@@ -63,13 +63,20 @@ var w3cSecurityV2Context []byte
 //go:embed w3c.security.secp256k1-2019.v1.json
 var w3cSecuritySecp256k1V1Context []byte
 
+// Fetched 2026-11-21; sha256 82dab514ba44eb18f5d1b0f638c5e140c6a556fbfb5089601bdc0fa5eb8b2581.
+//
+//go:embed w3c.credential.undefined-terms.v2.json
+var w3cCredentialUndefinedTermsV2Context []byte
+
 //go:embed w3c.security.jws-2020.v1.json
 var w3cSecurityJWS2020V1Context []byte
 
 // Well-known W3C context URLs mapped to their embedded JSON bytes. These are
 // frozen, immutable published contexts, so serving them from embedded copies is
 // byte-for-byte equivalent to fetching them — it only removes the network
-// dependency (and avoids w3.org rate-limiting / 403s).
+// dependency (and avoids w3.org rate-limiting / 403s). Only a URL its publisher
+// serves goes here: an unpublished spelling would make the SDK accept, offline,
+// a document every other processor fails to load.
 //
 // Two URLs pointing at the same document is a fact callers outside this package
 // have to agree with: jsonmap's suite contexts decide whether a document
@@ -77,12 +84,13 @@ var w3cSecurityJWS2020V1Context []byte
 // known here but not there makes it append a context on top of @protected terms
 // and fail. Adding an entry means checking that list too.
 var wellKnownContexts = map[string][]byte{
-	"https://www.w3.org/2018/credentials/v1":               w3cCredentialV1Context,
-	"https://www.w3.org/2018/credentials/v1.jsonld":        w3cCredentialV1Context,
-	"https://www.w3.org/ns/credentials/v2":                 w3cCredentialV2Context,
-	"https://www.w3.org/ns/credentials/v2.jsonld":          w3cCredentialV2Context,
-	"https://www.w3.org/ns/credentials/examples/v2":        w3cCredentialExamplesV2Context,
-	"https://www.w3.org/ns/credentials/examples/v2.jsonld": w3cCredentialExamplesV2Context,
+	"https://www.w3.org/2018/credentials/v1":        w3cCredentialV1Context,
+	"https://www.w3.org/2018/credentials/v1.jsonld": w3cCredentialV1Context,
+	"https://www.w3.org/ns/credentials/v2":          w3cCredentialV2Context,
+	"https://www.w3.org/ns/credentials/examples/v2": w3cCredentialExamplesV2Context,
+	// VCDM 2.0 §5.2: a document with terms no other context defines ends its
+	// @context with undefined-terms/v2.
+	"https://www.w3.org/ns/credentials/undefined-terms/v2": w3cCredentialUndefinedTermsV2Context,
 	"https://w3id.org/security/data-integrity/v2":          w3cSecurityDataIntegrityV2Context,
 	// security/v1 and /v2 define the Linked Data Signature terms
 	// (EcdsaSecp256k1Signature2019, jws, proofPurpose, challenge, domain).
