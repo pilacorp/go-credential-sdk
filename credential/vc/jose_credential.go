@@ -561,7 +561,13 @@ func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, erro
 	if err := requireParentsSelected(payload, j.disclosures, selectedDisclosures); err != nil {
 		return nil, err
 	}
-	return ParseJOSECredential(sdjwt.BuildSDJWTPresentation(issuerJWT, selectedDisclosures))
+	// The concrete nil of a failed parse must not reach the caller as a
+	// non-nil Credential (#99 item 8).
+	presented, err := ParseJOSECredential(sdjwt.BuildSDJWTPresentation(issuerJWT, selectedDisclosures))
+	if err != nil {
+		return nil, err
+	}
+	return presented, nil
 }
 
 func (j *JOSECredential) Hash() (string, error) {

@@ -1324,3 +1324,36 @@ func TestJOSEStrict_RootConcealmentRefusedAtBuild(t *testing.T) {
 		}
 	}
 }
+
+// #99 item 8 holds for Present too: a disclosure the credential has no digest
+// for fails the parse of the presented token, and the caller gets an untyped
+// nil, not a nil *JOSECredential.
+func TestJOSEStrict_PresentReturnsUntypedNilOnError(t *testing.T) {
+	did, priv, resolver := joseSetup(t)
+	prov, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := func() *vc.JOSECredential {
+		cred, err := vc.NewJOSECredential(joseContents(did), vc.WithVerificationMethodKey("key-1"),
+			vc.WithResolver(resolver), vc.WithSDSelectivePaths([]string{"credentialSubject.id"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cred.AddProofByProvider(prov, vc.WithResolver(resolver)); err != nil {
+			t.Fatal(err)
+		}
+		return cred
+	}
+	other, err := issue().DecodedDisclosures()
+	if err != nil || len(other) == 0 {
+		t.Fatalf("disclosures: %v", err)
+	}
+	presented, err := issue().Present([]string{other[0].Disclosure})
+	if err == nil {
+		t.Fatal("presented a disclosure the credential has no digest for")
+	}
+	if presented != nil {
+		t.Fatalf("Present returned a non-nil Credential (%T) on error", presented)
+	}
+}
