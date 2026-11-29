@@ -686,6 +686,11 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
+	// CID 1.0 §3.3, as the Data Integrity and JWT routes check it: the method
+	// and the document belong to the DID the method names.
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return false, err
+	}
 	pub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
 		return false, err

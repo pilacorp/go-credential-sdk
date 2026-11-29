@@ -136,3 +136,27 @@ func TestResolveSigningVM_RefusesAnExpiredPinnedKey(t *testing.T) {
 		t.Fatalf("err = %v, want the expired key refused", err)
 	}
 }
+
+// Signing refuses a key the verifier would refuse under CID 1.0 §3.3: a
+// document whose id is another DID, or a method whose controller is.
+func TestResolveSigningVM_RefusesADocumentOfAnotherDID(t *testing.T) {
+	const did = "did:example:sign"
+	for name, edit := range map[string]func(*DIDDocument){
+		"document id":       func(d *DIDDocument) { d.ID = "did:example:other" },
+		"method controller": func(d *DIDDocument) { d.VerificationMethod[0].Controller = "did:example:other" },
+	} {
+		vm := NewSecp256k1VM(did, "key-1", "02b9e72dfd423bcf95b3801ac93f4392be5ff22143f9980eb78b3a860c4843bfd0")
+		doc := NewDIDDocument(did, vm)
+		edit(doc)
+		resolver := resolverFunc(func(context.Context, string) (*DIDDocument, error) { return doc, nil })
+		if _, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "key-1", resolver); err == nil {
+			t.Fatalf("%s: signed with a key the verifier refuses", name)
+		}
+	}
+}
+
+type resolverFunc func(context.Context, string) (*DIDDocument, error)
+
+func (f resolverFunc) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
+	return f(ctx, did)
+}

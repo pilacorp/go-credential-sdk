@@ -28,7 +28,9 @@ func ResolveVerificationMethodURLForKey(ctx context.Context, did, purpose string
 // ResolveSigningVM resolves the DID document and returns the verification method
 // to sign with: the pinned kid when given, otherwise SelectDefaultSigningVM
 // (the only VM, or the latest active one for purpose). The returned entry lets
-// the caller read the key type and pick the cryptosuite.
+// the caller read the key type and pick the cryptosuite. Its key material is
+// not parsed here: read it with ECPubFromVM before signing, as the SDK's
+// signing entries do, so a key the verifier refuses is not signed with.
 func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resolver ResolverProvider) (*VerificationMethodEntry, string, error) {
 	if resolver == nil {
 		return nil, "", fmt.Errorf("document resolver is not configured")
@@ -55,6 +57,11 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 		return nil, "", err
 	}
 
+	// CID 1.0 §3.3, as every verify route checks it: a key signed with here
+	// must belong to the DID it signs for, or the proof fails at the verifier.
+	if err := RequireController(doc, vm); err != nil {
+		return nil, "", err
+	}
 	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
 		return nil, "", err
 	}
