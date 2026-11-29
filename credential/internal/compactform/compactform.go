@@ -498,8 +498,9 @@ func nullElement(raw, own interface{}, path string) (string, bool) {
 	return path, false
 }
 
-// examplesVocab is the @vocab of the bundled examples context, the only
-// bundled context with one.
+// examplesVocab is the @vocab of the bundled examples context. undefined-terms/v2
+// has an @vocab too, but no bundled term typed @vocab takes a value from it, so
+// a node reference compacts relative to the examples vocabulary only.
 const examplesVocab = "https://www.w3.org/ns/credentials/examples#"
 
 // isJSONLiteral reports a value object of type @json ("type" is the bundled

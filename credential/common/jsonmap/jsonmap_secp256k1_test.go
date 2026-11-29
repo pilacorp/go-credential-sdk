@@ -535,27 +535,6 @@ func TestEnsureSecp256k1SuiteContext_InsertsBeforeUndefinedTerms(t *testing.T) {
 	}
 }
 
-// The ".jsonld" spelling of undefined-terms/v2 loads the same document, so it
-// stays last too. JsonWebSignature2020 goes through the same helper as
-// secp256k1, so its suite context is inserted before it as well.
-func TestEnsureSuiteContext_UndefinedTermsSpellingsAndSuites(t *testing.T) {
-	const v2 = "https://www.w3.org/ns/credentials/v2"
-	for _, sc := range []suiteContext{secp256k1Suite, jws2020Suite} {
-		for _, last := range []string{undefinedTermsV2Context, undefinedTermsV2Context + ".jsonld"} {
-			t.Run(string(sc.suite)+" "+last, func(t *testing.T) {
-				m := JSONMap{"id": "urn:uuid:undefined-terms", "@context": []interface{}{v2, last}}
-				if err := (&m).ensureSuiteContext(sc); err != nil {
-					t.Fatalf("ensure: %v", err)
-				}
-				want := []interface{}{v2, sc.narrow, last}
-				if got := m["@context"]; !reflect.DeepEqual(got, want) {
-					t.Fatalf("@context = %#v, want %#v", got, want)
-				}
-			})
-		}
-	}
-}
-
 // elliptic.Curve is an interface, so comparing it with != compares the dynamic
 // type and pointer. go-ethereum parses a secp256k1 key into
 // *secp256k1.BitCurve and btcec/decred into *secp256k1.KoblitzCurve — the same
@@ -641,5 +620,19 @@ func TestJoseSecp256k1Signature_FoldsAgainstTheSecp256k1Order(t *testing.T) {
 	}
 	if got := new(big.Int).SetBytes(out[32:]); got.Cmp(big.NewInt(1)) != 0 {
 		t.Fatalf("s = %s, want 1", got)
+	}
+}
+
+// JsonWebSignature2020 (#229) adds its suite context through the same helper;
+// it too goes before a trailing undefined-terms/v2.
+func TestEnsureSuiteContext_JWS2020InsertsBeforeUndefinedTerms(t *testing.T) {
+	const v2 = "https://www.w3.org/ns/credentials/v2"
+	m := JSONMap{"id": "urn:uuid:undefined-terms", "@context": []interface{}{v2, undefinedTermsV2Context}}
+	if err := (&m).ensureSuiteContext(jws2020Suite); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	want := []interface{}{v2, jws2020SuiteContext, undefinedTermsV2Context}
+	if got := m["@context"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("@context = %#v, want %#v", got, want)
 	}
 }

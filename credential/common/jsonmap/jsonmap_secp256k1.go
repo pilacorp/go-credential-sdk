@@ -447,20 +447,13 @@ func (m *JSONMap) ensureSuiteContext(sc suiteContext) error {
 	return nil
 }
 
-// isUndefinedTermsV2 reports whether s names undefined-terms/v2. The ".jsonld"
-// spelling counts too: processor.wellKnownContexts maps both URLs to the same
-// document, so a credential ending with either one must keep it last.
-func isUndefinedTermsV2(s string) bool {
-	return s == undefinedTermsV2Context || s == undefinedTermsV2Context+".jsonld"
-}
-
 // insertBeforeUndefinedTerms appends entry to contexts, except when the last
 // element is undefined-terms/v2 — then it inserts entry before that element so
 // undefined-terms/v2 stays last (VCDM 2.0 §5.2).
 func insertBeforeUndefinedTerms(contexts []interface{}, entry string) []interface{} {
 	out := append([]interface{}{}, contexts...)
 	if n := len(out); n > 0 {
-		if last, ok := out[n-1].(string); ok && isUndefinedTermsV2(last) {
+		if last, ok := out[n-1].(string); ok && last == undefinedTermsV2Context {
 			// Insert before the trailing undefined-terms/v2.
 			out = append(out, "")
 			copy(out[n:], out[n-1:])

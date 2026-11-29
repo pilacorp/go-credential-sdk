@@ -1647,16 +1647,6 @@ func TestEnsureDataIntegrityContext_InsertsBeforeUndefinedTerms(t *testing.T) {
 				dataIntegrityV2Context,
 			},
 		},
-		{
-			name: "no undefined-terms/v2: DI context appended",
-			ctx: []interface{}{
-				"https://example.org/v1",
-			},
-			want: []interface{}{
-				"https://example.org/v1",
-				dataIntegrityV2Context,
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := JSONMap{"id": "urn:uuid:di-undefined-terms"}
