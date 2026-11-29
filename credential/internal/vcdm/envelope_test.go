@@ -98,7 +98,9 @@ func TestOpenEnvelope(t *testing.T) {
 		{"vc+jwt token under vc+sd-jwt", entry(ContextV2, "data:application/vc+sd-jwt,"+jwtTok), "typ is not application/vc+sd-jwt"},
 		{"vc+sd-jwt token under vc+jwt", entry(ContextV2, "data:application/vc+jwt,"+sdTok), "typ is not application/vc+jwt"},
 		{"token without typ", entry(ContextV2, "data:application/vc+jwt,"+seg(`{"alg":"ES256"}`)+".e30.c2ln"), "typ is not"},
-		{"wrong type", map[string]interface{}{"@context": ContextV2, "type": "VerifiableCredential", "id": "data:application/vc+jwt," + jwtTok}, "type must include"},
+		{"a second type beside it", map[string]interface{}{"@context": ContextV2, "type": []interface{}{TypeEnvelopedVC, "Other"}, "id": "data:application/vc+jwt," + jwtTok}, "type must be"},
+		{"type as a one-element array", map[string]interface{}{"@context": ContextV2, "type": []interface{}{TypeEnvelopedVC}, "id": "data:application/vc+jwt," + jwtTok}, ""},
+		{"wrong type", map[string]interface{}{"@context": ContextV2, "type": "VerifiableCredential", "id": "data:application/vc+jwt," + jwtTok}, "type must be"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := OpenEnvelope(tc.entry)

@@ -496,7 +496,7 @@ func TestParsePresentation_HoldsEnvelopesToOneRule(t *testing.T) {
 		{"enveloped type, no @context", map[string]interface{}{"type": "EnvelopedVerifiableCredential", "id": id}, "@context must include"},
 		{"data: URL id on a plain credential", map[string]interface{}{
 			"@context": "https://www.w3.org/ns/credentials/v2", "type": "VerifiableCredential", "id": id,
-		}, "type must include EnvelopedVerifiableCredential"},
+		}, "type must be EnvelopedVerifiableCredential"},
 	} {
 		vpDoc := map[string]interface{}{
 			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},

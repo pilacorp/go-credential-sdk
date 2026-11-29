@@ -8,9 +8,11 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
-// Media types an EnvelopedVerifiableCredential's data: URL may name (VCDM 2.0
-// §4.13): a credential secured with vc-jose-cose, as a JWS or as an SD-JWT.
-// They are also the typ values of those tokens.
+// Media types of the enveloped credentials this SDK opens: a credential
+// secured with vc-jose-cose as a JWS or as an SD-JWT (VC-JOSE-COSE §6.1.1,
+// §6.1.3). VCDM 2.0 §4.13 lets the data: URL name any enveloping scheme;
+// vc+cose is one this SDK does not read. They are also the typ values of those
+// tokens.
 const (
 	MediaTypeVCJWT   = "vc+jwt"
 	MediaTypeVCSDJWT = "vc+sd-jwt"
@@ -53,7 +55,9 @@ func IsEnvelope(entry map[string]interface{}) bool {
 // defines one and returns the token it carries. Every place that reads an
 // envelope calls it, so the presentation that accepts an envelope and the code
 // that opens it apply the same rules:
-//   - type includes EnvelopedVerifiableCredential;
+//   - type is EnvelopedVerifiableCredential, as a string or a one-element
+//     array: §4.13 says "The type value of the object MUST be
+//     EnvelopedVerifiableCredential", so a second type is refused;
 //   - @context includes the v2 context. §4.13 asks for a context that defines
 //     id, type and EnvelopedVerifiableCredential; v2 is the one that does, and
 //     another context or an inline object is refused rather than checked;
@@ -64,8 +68,8 @@ func IsEnvelope(entry map[string]interface{}) bool {
 // Errors do not quote the refused values: they come from the document and are
 // not verified yet.
 func OpenEnvelope(entry map[string]interface{}) (string, error) {
-	if !HasType(entry["type"], TypeEnvelopedVC) {
-		return "", fmt.Errorf("enveloped credential type must include %s", TypeEnvelopedVC)
+	if !isOnlyEnvelopedType(entry["type"]) {
+		return "", fmt.Errorf("enveloped credential type must be %s and nothing else", TypeEnvelopedVC)
 	}
 	if !HasType(entry["@context"], ContextV2) {
 		return "", fmt.Errorf("enveloped credential @context must include %s", ContextV2)
@@ -88,4 +92,18 @@ func OpenEnvelope(entry map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("enveloped credential token typ is not application/%s, the media type its data: URL names", mediaType)
 	}
 	return token, nil
+}
+
+// isOnlyEnvelopedType reports whether v is EnvelopedVerifiableCredential alone,
+// written as a string or as a one-element array.
+func isOnlyEnvelopedType(v interface{}) bool {
+	switch t := v.(type) {
+	case string:
+		return t == TypeEnvelopedVC
+	case []interface{}:
+		return len(t) == 1 && t[0] == TypeEnvelopedVC
+	case []string:
+		return len(t) == 1 && t[0] == TypeEnvelopedVC
+	}
+	return false
 }

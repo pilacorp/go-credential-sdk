@@ -340,12 +340,12 @@ func TestParseCredential_EnvelopeRequiresEnvelopedType(t *testing.T) {
 		{
 			name:    "no type",
 			raw:     envelope(nil, token),
-			wantErr: "type must include EnvelopedVerifiableCredential",
+			wantErr: "type must be EnvelopedVerifiableCredential",
 		},
 		{
 			name:    "typed as a plain credential",
 			raw:     envelope([]interface{}{"VerifiableCredential"}, token),
-			wantErr: "type must include EnvelopedVerifiableCredential",
+			wantErr: "type must be EnvelopedVerifiableCredential",
 		},
 		{
 			// The envelope is defined to hold a vc+jwt; a VC 1.1 JWT inside one
