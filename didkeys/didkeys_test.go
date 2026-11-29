@@ -9,10 +9,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 )
 
@@ -64,372 +69,211 @@ func newDoc(did string, vms []verificationmethod.VerificationMethodEntry, assert
 	}
 }
 
-// TC4: active key is returned.
-func TestActiveKeyReturned(t *testing.T) {
-	vm := p256VM(testDID, "key-1")
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
+func keysOf(t *testing.T, p verificationmethod.ResolverProvider, cfg ...Config) ([]issuerkey.PublicKey, error) {
+	t.Helper()
+	c := Config{Provider: p}
+	if len(cfg) > 0 {
+		c = cfg[0]
+		c.Provider = p
+	}
+	r, err := NewResolverWithConfig(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := r.Keys(context.Background(), testDID)
+	return r.Keys(context.Background(), testDID)
+}
+
+func kids(keys []issuerkey.PublicKey) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = k.KID
+	}
+	return out
+}
+
+// The document goes through didresolver: a relative reference under
+// assertionMethod resolves against the DID, and a method didresolver's rule
+// refuses (revoked with no reason, in the past) is left out.
+func TestKeys_ReadsTheDocumentThroughDidresolver(t *testing.T) {
+	good := p256VM(testDID, "key-1")
+	revoked := p256VM(testDID, "key-2")
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	revoked.Revoked = &past
+	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{good, revoked}, []string{"#key-1", testDID + "#key-2"})
+	keys, err := keysOf(t, &staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 1 {
-		t.Fatalf("got %d keys; want 1", len(keys))
-	}
-	if keys[0].KID != testDID+"#key-1" {
-		t.Errorf("KID = %q; want %q", keys[0].KID, testDID+"#key-1")
+	if got := kids(keys); len(got) != 1 || got[0] != testDID+"#key-1" {
+		t.Fatalf("keys = %v, want only %s#key-1", got, testDID)
 	}
 }
 
-// TC5: hard-revoked key (keyCompromise) is excluded.
-func TestHardRevokedKeyExcluded(t *testing.T) {
+// Config.AcceptKey replaces didresolver.DefaultAcceptKey.
+func TestKeys_AcceptKeyReplacesTheDefault(t *testing.T) {
 	vm := p256VM(testDID, "key-1")
-	past := time.Now().Add(-time.Hour)
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	vm.Revoked = &past
-	vm.RevocationReason = "keyCompromise"
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 0 {
-		t.Fatalf("got %d keys; want 0 (hard-revoked)", len(keys))
+	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{vm.ID})
+	keys, err := keysOf(t, &staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}},
+		Config{AcceptKey: func(didresolver.KeyInfo) bool { return true }})
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("keys = %v, err = %v; want the revoked key accepted", kids(keys), err)
 	}
 }
 
-// TC6: soft-revoked key (superseded) is included.
-func TestSoftRevokedKeyIncluded(t *testing.T) {
+// What didresolver refuses in a document reaches the caller as
+// ErrNoUsableKey: another document id (CID 1.0 §3.3), a deactivated DID
+// (DID Resolution §4.4).
+func TestKeys_RefusesWhatDidresolverRefuses(t *testing.T) {
 	vm := p256VM(testDID, "key-1")
-	past := time.Now().Add(-time.Hour)
-	vm.Revoked = &past
-	vm.RevocationReason = "superseded"
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 1 {
-		t.Fatalf("got %d keys; want 1 (soft-revoked, included)", len(keys))
+	other := newDoc("did:example:other", []verificationmethod.VerificationMethodEntry{vm}, []string{vm.ID})
+	deactivated := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{vm.ID})
+	deactivated.DIDDocumentMetadata = map[string]interface{}{"deactivated": true}
+	for name, doc := range map[string]*verificationmethod.DIDDocument{"other id": other, "deactivated": deactivated} {
+		t.Run(name, func(t *testing.T) {
+			_, err := keysOf(t, &staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
+			if !errors.Is(err, issuerkey.ErrNoUsableKey) {
+				t.Fatalf("err = %v, want ErrNoUsableKey", err)
+			}
+		})
 	}
 }
 
-// Unified rule: a key revoked with no stated reason is also included
-// (soft-revoked). Only keyCompromise is hard.
-func TestNoReasonRevokedKeyIncluded(t *testing.T) {
-	vm := p256VM(testDID, "key-1")
-	past := time.Now().Add(-time.Hour)
-	vm.Revoked = &past
-	vm.RevocationReason = "" // no reason
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 1 {
-		t.Fatalf("got %d keys; want 1 (no-reason revocation is soft)", len(keys))
-	}
-}
-
-// TC7: expired key is excluded.
-func TestExpiredKeyExcluded(t *testing.T) {
-	vm := p256VM(testDID, "key-1")
-	past := time.Now().Add(-time.Hour)
-	vm.Expires = &past
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 0 {
-		t.Fatalf("got %d keys; want 0 (expired)", len(keys))
-	}
-}
-
-// ErrIssuerNotSupported for non-DID iss.
-func TestNonDIDIssReturnsErrIssuerNotSupported(t *testing.T) {
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, iss := range []string{
-		"",
-		"https://issuer.example",
-		"did:",
-		"did:example",
-		"did:Example:123",
-		"did:example:a/b",
+// The provider's errors: not found and an invalid document are
+// ErrNoUsableKey, the latter with no text of the document; anything else
+// passes through as a failed retrieval.
+func TestKeys_MapsProviderErrors(t *testing.T) {
+	transport := errors.New("dial tcp: connection refused")
+	for _, tc := range []struct {
+		name     string
+		err      error
+		noKey    bool
+		mustLack string
+	}{
+		{"not found", fmt.Errorf("%w: 404", verificationmethod.ErrDIDNotFound), true, ""},
+		{"refused by the resolver", fmt.Errorf("%w: 400", verificationmethod.ErrDIDNotSupported), false, ""},
+		{"invalid document", fmt.Errorf("%w: parsing time \"secret-bytes\"", verificationmethod.ErrInvalidDocument), true, "secret-bytes"},
+		{"transport", transport, false, ""},
 	} {
-		_, err := r.Keys(context.Background(), iss)
-		if !errors.Is(err, issuerkey.ErrIssuerNotSupported) {
-			t.Errorf("iss=%q: err = %v; want ErrIssuerNotSupported", iss, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := keysOf(t, &staticResolver{err: tc.err})
+			if errors.Is(err, issuerkey.ErrNoUsableKey) != tc.noKey {
+				t.Fatalf("err = %v, want ErrNoUsableKey %v", err, tc.noKey)
+			}
+			if tc.name == "refused by the resolver" {
+				if !errors.Is(err, issuerkey.ErrIssuerNotSupported) {
+					t.Fatalf("err = %v, want ErrIssuerNotSupported", err)
+				}
+				return
+			}
+			if !tc.noKey && !errors.Is(err, transport) {
+				t.Fatalf("err = %v, want the transport cause wrapped", err)
+			}
+			if tc.mustLack != "" && strings.Contains(err.Error(), tc.mustLack) {
+				t.Fatalf("err = %v quotes the document", err)
+			}
+		})
 	}
 }
 
-// TC3: ErrDIDNotFound from provider maps to ErrNoUsableKey.
-func TestDIDNotFoundMapsToErrNoUsableKey(t *testing.T) {
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{}})
-	if err != nil {
-		t.Fatal(err)
+// Through HTTPResolver: a method whose expires is not a date-time makes the
+// document non-conforming (CID 1.0 §3.3), so the DID gives no key at all.
+func TestKeys_RefusesADocumentWithAnUnreadableTime(t *testing.T) {
+	good := p256VM(testDID, "key-1")
+	bad := p256VM(testDID, "key-2")
+	jwk := func(vm verificationmethod.VerificationMethodEntry) string {
+		return fmt.Sprintf(`{"kty":"EC","crv":"P-256","x":%q,"y":%q}`, vm.PublicKeyJwk.X, vm.PublicKeyJwk.Y)
 	}
-	_, err = r.Keys(context.Background(), "did:example:unknown")
-	if !errors.Is(err, issuerkey.ErrNoUsableKey) {
-		t.Errorf("err = %v; want ErrNoUsableKey", err)
-	}
-	// Also check the original cause is accessible.
-	if !errors.Is(err, verificationmethod.ErrDIDNotFound) {
-		t.Errorf("err = %v; want ErrDIDNotFound in chain", err)
-	}
-}
-
-// A document with an embedded object in assertionMethod (instead of a string
-// reference) will not decode into DIDDocument.AssertionMethod ([]string).
-// When the provider wraps that as ErrInvalidDocument, the adapter returns
-// ErrNoUsableKey, not a transport error.
-func TestEmbeddedAssertionMethodNotDecoded(t *testing.T) {
-	decodeErr := fmt.Errorf("%w: cannot unmarshal object into Go struct field "+
-		"DIDDocument.assertionMethod of type string", verificationmethod.ErrInvalidDocument)
-	r, err := NewResolver(&staticResolver{err: decodeErr})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = r.Keys(context.Background(), "did:example:embedded")
-	if !errors.Is(err, issuerkey.ErrNoUsableKey) {
-		t.Errorf("err = %v; want ErrNoUsableKey for embedded assertionMethod", err)
+	body := fmt.Sprintf(`{"id":%q,"verificationMethod":[
+		{"id":%q,"type":"JsonWebKey2020","controller":%q,"publicKeyJwk":%s},
+		{"id":%q,"type":"JsonWebKey2020","controller":%q,"publicKeyJwk":%s,"expires":"2027-01-01"}],
+		"assertionMethod":[%q,%q]}`,
+		testDID, good.ID, testDID, jwk(good), bad.ID, testDID, jwk(bad), good.ID, bad.ID)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+	defer srv.Close()
+	keys, err := keysOf(t, verificationmethod.NewHTTPResolver(srv.URL))
+	if !errors.Is(err, issuerkey.ErrNoUsableKey) || len(keys) != 0 {
+		t.Fatalf("keys = %v, err = %v; want ErrNoUsableKey", kids(keys), err)
 	}
 }
 
-// ErrInvalidDocument from provider maps to ErrNoUsableKey.
-func TestInvalidDocumentMapsToErrNoUsableKey(t *testing.T) {
-	decodeErr := fmt.Errorf("%w: unexpected end of JSON input", verificationmethod.ErrInvalidDocument)
-	r, err := NewResolver(&staticResolver{err: decodeErr})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = r.Keys(context.Background(), "did:example:badformat")
-	if !errors.Is(err, issuerkey.ErrNoUsableKey) {
-		t.Errorf("err = %v; want ErrNoUsableKey", err)
-	}
-	if !errors.Is(err, verificationmethod.ErrInvalidDocument) {
-		t.Errorf("err = %v; want ErrInvalidDocument in chain", err)
-	}
-}
-
-// A transport error passes through without wrapping as ErrNoUsableKey.
-func TestTransportErrorPassesThrough(t *testing.T) {
-	transportErr := errors.New("connection refused")
-	r, err := NewResolver(&staticResolver{err: transportErr})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = r.Keys(context.Background(), "did:example:123")
-	if errors.Is(err, issuerkey.ErrNoUsableKey) {
-		t.Error("transport error should not be ErrNoUsableKey")
-	}
-	if errors.Is(err, issuerkey.ErrIssuerNotSupported) {
-		t.Error("transport error should not be ErrIssuerNotSupported")
-	}
-	if !errors.Is(err, transportErr) {
-		t.Errorf("err = %v; want transportErr in chain", err)
-	}
-}
-
-// A key not in assertionMethod is excluded.
-func TestKeyNotInAssertionMethodExcluded(t *testing.T) {
+func TestKeys_KeyFilterNarrows(t *testing.T) {
 	vm := p256VM(testDID, "key-1")
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, nil)
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 0 {
-		t.Fatalf("got %d keys; want 0 (not in assertionMethod)", len(keys))
+	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{vm.ID})
+	keys, err := keysOf(t, &staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}},
+		Config{KeyFilter: func(pub crypto.PublicKey) bool { return false }})
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("keys = %v, err = %v; want none", kids(keys), err)
 	}
 }
 
-// A key controlled by another DID is excluded.
-func TestForeignControllerExcluded(t *testing.T) {
+func TestNewResolver_NilProvider(t *testing.T) {
+	if _, err := NewResolver(nil); err == nil {
+		t.Fatal("accepted a nil provider")
+	}
+}
+
+type nilDocResolver struct{}
+
+func (nilDocResolver) ResolveDocument(context.Context, string) (*verificationmethod.DIDDocument, error) {
+	return nil, nil
+}
+
+// Through HTTPResolver: a key whose JWK carries d, a published private key, is
+// refused as didresolver refuses it, and one carrying p, which didresolver
+// accepts, as CID 1.0 §2.2.3 says; the mark survives the adapter's re-encoding.
+func TestKeys_RefusesAKeyWithAPrivatePart(t *testing.T) {
 	vm := p256VM(testDID, "key-1")
-	vm.Controller = "did:example:other"
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 0 {
-		t.Fatalf("got %d keys; want 0 (foreign controller)", len(keys))
-	}
-}
-
-// A key with a relative id in assertionMethod is resolved.
-func TestRelativeAssertionMethodRef(t *testing.T) {
-	vm := p256VM(testDID, "key-1")
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{"#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 1 {
-		t.Fatalf("got %d keys; want 1 (relative ref resolved)", len(keys))
+	for _, member := range []string{"d", "p"} {
+		t.Run(member, func(t *testing.T) {
+			body := fmt.Sprintf(`{"id":%q,"verificationMethod":[{"id":%q,"type":"JsonWebKey2020","controller":%q,
+				"publicKeyJwk":{"kty":"EC","crv":"P-256","x":%q,"y":%q,%q:"c2VjcmV0"}}],"assertionMethod":[%q]}`,
+				testDID, vm.ID, testDID, vm.PublicKeyJwk.X, vm.PublicKeyJwk.Y, member, vm.ID)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+			defer srv.Close()
+			keys, err := keysOf(t, verificationmethod.NewHTTPResolver(srv.URL))
+			if err != nil || len(keys) != 0 {
+				t.Fatalf("keys = %v, err = %v; want none", kids(keys), err)
+			}
+		})
 	}
 }
 
-// A document that writes the method id as "#key-1" (relative DID URL)
-// is handled: the adapter resolves it against the DID before comparing.
-func TestRelativeMethodIDInDocument(t *testing.T) {
-	vm := p256VM(testDID, "key-1")
-	vm.ID = "#key-1" // relative form in the document
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{"#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
+// The members of a JWK that decide whether jose uses a secp256k1 key (RFC
+// 8812 §3.2) reach didresolver: the key verifies with use sig, not with use
+// enc.
+func TestKeys_KeepsTheJWKMembersDidresolverReads(t *testing.T) {
+	priv, err := secp256k1.GeneratePrivateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 1 {
-		t.Fatalf("got %d keys; want 1 (relative method id resolved)", len(keys))
-	}
-	if keys[0].KID != testDID+"#key-1" {
-		t.Errorf("KID = %q; want %q", keys[0].KID, testDID+"#key-1")
+	// Full-size coordinates (RFC 8812 §3.1); big.Int.Bytes drops leading zeros.
+	x, y := priv.PubKey().X().FillBytes(make([]byte, 32)), priv.PubKey().Y().FillBytes(make([]byte, 32))
+	for use, want := range map[string]int{"sig": 1, "enc": 0} {
+		t.Run(use, func(t *testing.T) {
+			body := fmt.Sprintf(`{"id":%q,"verificationMethod":[{"id":"%s#k","type":"JsonWebKey2020","controller":%q,
+				"publicKeyJwk":{"kty":"EC","crv":"secp256k1","x":%q,"y":%q,"use":%q}}],"assertionMethod":["%s#k"]}`,
+				testDID, testDID, testDID, base64.RawURLEncoding.EncodeToString(x[:]), base64.RawURLEncoding.EncodeToString(y[:]), use, testDID)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+			defer srv.Close()
+			keys, err := keysOf(t, verificationmethod.NewHTTPResolver(srv.URL))
+			if err != nil || len(keys) != want {
+				t.Fatalf("keys = %v, err = %v; want %d", kids(keys), err, want)
+			}
+		})
 	}
 }
 
-// NewResolver rejects nil provider.
-func TestNewResolverNilProvider(t *testing.T) {
-	_, err := NewResolver(nil)
-	if err == nil {
-		t.Error("want error for nil provider")
+// A document with no methods has no key, as didresolver reads it; a provider
+// that returns no document is ErrNoUsableKey.
+func TestKeys_EmptyAndMissingDocuments(t *testing.T) {
+	keys, err := keysOf(t, &staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: {ID: testDID}}})
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("empty document: keys = %v, err = %v; want none and no error", kids(keys), err)
 	}
-}
-
-// KeyFilter can exclude specific curves.
-func TestKeyFilter(t *testing.T) {
-	vm := p256VM(testDID, "key-1")
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
-	r, err := NewResolverWithConfig(Config{
-		Provider: &staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}},
-		KeyFilter: func(pub crypto.PublicKey) bool {
-			return false // reject everything
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 0 {
-		t.Fatalf("got %d keys; want 0 (KeyFilter rejects all)", len(keys))
-	}
-}
-
-// The DC path verifies with module jose, which takes ES256 and ES256K only.
-// A P-384 key is not returned by default: handed to jws it fails as a policy
-// error rather than as "no usable key". authen-service's adapter dropped such
-// keys the same way.
-func TestKeyJOSECannotUseExcludedByDefault(t *testing.T) {
-	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	xb := make([]byte, 48)
-	yb := make([]byte, 48)
-	priv.X.FillBytes(xb)
-	priv.Y.FillBytes(yb)
-	p384 := verificationmethod.VerificationMethodEntry{
-		ID:         testDID + "#key-384",
-		Type:       "JsonWebKey2020",
-		Controller: testDID,
-		PublicKeyJwk: &verificationmethod.JWK{
-			Kty: "EC",
-			Crv: "P-384",
-			X:   base64.RawURLEncoding.EncodeToString(xb),
-			Y:   base64.RawURLEncoding.EncodeToString(yb),
-		},
-	}
-	p256 := p256VM(testDID, "key-1")
-	doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{p384, p256},
-		[]string{testDID + "#key-384", testDID + "#key-1"})
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 1 || keys[0].KID != testDID+"#key-1" {
-		t.Fatalf("keys = %+v, want only the P-256 key", keys)
-	}
-}
-
-// Multiple keys: rotation scenario with one superseded and one active.
-func TestRotationScenario(t *testing.T) {
-	old := p256VM(testDID, "key-1")
-	past := time.Now().Add(-time.Hour)
-	old.Revoked = &past
-	old.RevocationReason = "superseded"
-
-	stolen := p256VM(testDID, "key-2")
-	stolen.Revoked = &past
-	stolen.RevocationReason = "keyCompromise"
-
-	fresh := p256VM(testDID, "key-3")
-
-	doc := newDoc(testDID,
-		[]verificationmethod.VerificationMethodEntry{old, stolen, fresh},
-		[]string{testDID + "#key-1", testDID + "#key-2", testDID + "#key-3"},
-	)
-	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := r.Keys(context.Background(), testDID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 2 {
-		t.Fatalf("got %d keys; want 2 (old superseded + fresh)", len(keys))
-	}
-	if keys[0].KID != testDID+"#key-1" {
-		t.Errorf("keys[0].KID = %q; want #key-1", keys[0].KID)
-	}
-	if keys[1].KID != testDID+"#key-3" {
-		t.Errorf("keys[1].KID = %q; want #key-3", keys[1].KID)
+	if _, err := keysOf(t, nilDocResolver{}); !errors.Is(err, issuerkey.ErrNoUsableKey) {
+		t.Fatalf("nil document: err = %v, want ErrNoUsableKey", err)
 	}
 }
 
