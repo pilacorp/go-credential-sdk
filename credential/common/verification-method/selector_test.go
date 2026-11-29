@@ -1,6 +1,8 @@
 package verificationmethod
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -119,5 +121,18 @@ func TestSelectLatestActiveVMForPurpose_SkipsExpired(t *testing.T) {
 	doc.VerificationMethod[0].Expires = &past
 	if _, err := SelectLatestActiveVMForPurpose(doc, "assertionMethod"); err == nil {
 		t.Fatal("picked a key although every key has expired")
+	}
+}
+
+// Signing refuses a pinned key that is past its expires time, as verifying
+// would refuse its proof.
+func TestResolveSigningVM_RefusesAnExpiredPinnedKey(t *testing.T) {
+	const did = "did:example:sign"
+	vm := NewSecp256k1VM(did, "key-1", "02b9e72dfd423bcf95b3801ac93f4392be5ff22143f9980eb78b3a860c4843bfd0")
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	vm.Expires = &past
+	_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "key-1", NewStaticResolver(NewDIDDocument(did, vm)))
+	if err == nil || !strings.Contains(err.Error(), "expired at") {
+		t.Fatalf("err = %v, want the expired key refused", err)
 	}
 }

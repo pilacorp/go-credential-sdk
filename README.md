@@ -451,7 +451,8 @@ SHA-256 of the canonical document, so `proofPurpose`, `created`, `challenge`
 and `domain` are signed. The algorithm is ES256 or PS256, the two of the
 suite's table this SDK implements; RS256/384/512 and PS384/512 are refused. The
 signer DID must expose a `JsonWebKey2020` verification method with a P-256 or
-RSA (2048 bits or more) `publicKeyJwk` that carries no `d`.
+RSA (2048 bits or more) `publicKeyJwk` that carries no private member (`d`,
+`p`, `k` or another of the IANA private class, CID 1.0 §2.2.3).
 
 > **Breaking change.** Before this, the SDK signed only the document hash, and
 > defaulted to RS256. A `JsonWebSignature2020` proof made by an older SDK does

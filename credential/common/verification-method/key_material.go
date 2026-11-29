@@ -129,7 +129,7 @@ func RSAPubKeyFromJWK(jwk *JWK) (*rsa.PublicKey, error) {
 const minRSABits = 2048
 
 // errPrivateJWK refuses a verification method JWK that carries the private key.
-var errPrivateJWK = fmt.Errorf("publicKeyJwk must not contain the private key member d")
+var errPrivateJWK = fmt.Errorf("publicKeyJwk must not contain private key members such as d (CID 1.0 §2.2.3)")
 
 // Multicodec varint prefixes for P-256 Multikeys:
 //
