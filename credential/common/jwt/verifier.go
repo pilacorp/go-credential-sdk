@@ -88,14 +88,9 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 		return derr
 	}
 
-	// VC-JOSE-COSE: a relative kid (#fragment) is resolved against iss when
-	// present. Without iss, a relative kid cannot name a verification method.
-	if strings.HasPrefix(kid, "#") {
-		iss, _ := body["iss"].(string)
-		if iss == "" {
-			return fmt.Errorf("relative kid %q requires an iss claim", kid)
-		}
-		kid = iss + kid
+	kid, err = resolveKid(kid, body)
+	if err != nil {
+		return err
 	}
 
 	doc, derr := v.docResolver.ResolveDocument(context.Background(), issuer)
@@ -331,6 +326,24 @@ func jwtSigner(body map[string]interface{}, purpose string) (string, error) {
 		return claimed, nil
 	}
 	return "", fmt.Errorf("JWT names no signer: both iss and %s are absent", field)
+}
+
+// resolveKid resolves a relative kid ("#fragment") against iss, a DID with no
+// fragment, by appending it.
+// vc-jose-cose §4.1 requires an absolute kid when iss is absent, so a relative
+// one without iss is refused before any DID is resolved. jwtSigner has already
+// required iss to name the signer, so the kid cannot point into another DID's
+// document. Every JWT route verifies through VerifyJWT, the VC 1.1 and vp+jwt
+// ones included, so all of them read a relative kid this way.
+func resolveKid(kid string, body map[string]interface{}) (string, error) {
+	if !strings.HasPrefix(kid, "#") {
+		return kid, nil
+	}
+	iss, _ := body["iss"].(string)
+	if iss == "" {
+		return "", fmt.Errorf("relative kid %q requires an iss claim", errtext.Clip(kid))
+	}
+	return iss + kid, nil
 }
 
 // didFromClaim reads a DID out of a property the data model allows in two
