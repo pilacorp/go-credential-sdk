@@ -26,7 +26,9 @@
 // member or miss a signed one.
 //
 // A member a bundled context does not define comes out of the known form as a
-// full or compact IRI and is checked only for being written in compacted form:
+// full or compact IRI and is checked only for being written in compacted form
+// (with undefined-terms/v2 last, only a member written as a full or compact IRI,
+// or mapped outside its vocabulary by a context that is not bundled, does):
 // the own form comes from the holder's context and binds nothing. Validating
 // such contexts (VC Data Integrity 1.0 §2.4.1) is the application's duty.
 //
@@ -498,8 +500,9 @@ func nullElement(raw, own interface{}, path string) (string, bool) {
 	return path, false
 }
 
-// examplesVocab is the @vocab of the bundled examples context, the only
-// bundled context with one.
+// examplesVocab is the @vocab of the bundled examples context. undefined-terms/v2
+// has an @vocab too, but no bundled term typed @vocab takes a value from it, so
+// a node reference compacts relative to the examples vocabulary only.
 const examplesVocab = "https://www.w3.org/ns/credentials/examples#"
 
 // isJSONLiteral reports a value object of type @json ("type" is the bundled

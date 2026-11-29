@@ -143,7 +143,7 @@ type RenderStyle struct {
 
 ### 5.3 JSON-LD render-method context
 
-The SDK does not add a context and keeps the caller's `@context` unchanged. The active JSON-LD context MUST define every render-method term the credential uses; signing fails on a term it does not define. The W3C Credentials Examples v2 context is accepted, and an issuer MAY provide an equivalent context.
+The SDK does not add a context and keeps the caller's `@context` unchanged. The active JSON-LD context MUST define every render-method term the credential uses; signing fails on a term it does not define. An issuer that publishes no context for these terms ends `@context` with `undefined-terms/v2`, as VCDM 2.0 §5.2 requires; an issuer MAY provide its own context instead. The W3C Credentials Examples v2 context is still accepted, for signing and verifying.
 
 The SDK does not check what a context maps a render-method term to. When the credential embeds a proof, `ParseRenderMethods` expands it and refuses a term the context does not define. That is not a coverage check: a context with `@vocab` defines every term. The consumer runs the context validation of VC Data Integrity 1.0 §4.6 before reading render methods (§8).
 
@@ -347,7 +347,8 @@ The issuer creates the credential with render methods already attached:
 credential, err := vc.NewJSONCredential(vc.CredentialContents{
 	Context: []interface{}{
 		"https://www.w3.org/ns/credentials/v2",
-		"https://www.w3.org/ns/credentials/examples/v2",
+		// credentials/v2 does not define renderSuite or template (VCDM 2.0 §5.2).
+		"https://www.w3.org/ns/credentials/undefined-terms/v2",
 	},
 	Types:   []string{"VerifiableCredential", "UniversityDegreeCredential"},
 	Issuer:  "did:example:issuer",
@@ -551,7 +552,7 @@ go vet ./...
 ## 14. References
 
 - W3C Verifiable Credential Rendering Methods v1.0, Working Draft 2026-10-13: https://www.w3.org/TR/2026/WD-vc-render-method-20261013/
-- W3C Credentials Examples vocabulary v2: https://www.w3.org/ns/credentials/examples/v2
+- W3C undefined-terms context v2 (VCDM 2.0 §5.2): https://www.w3.org/ns/credentials/undefined-terms/v2
 - W3C Verifiable Credentials Data Model v2.0: https://www.w3.org/TR/vc-data-model-2.0/
 - W3C Verifiable Credential Data Integrity 1.0: https://www.w3.org/TR/vc-data-integrity/
 - RFC 6901 JSON Pointer: https://www.rfc-editor.org/rfc/rfc6901

@@ -80,6 +80,10 @@ type CredentialData jsonmap.JSONMap
 // RenderMethods is signed with the rest of the credential. With ecdsa-sd-2023,
 // pass "/renderMethod" as a mandatory pointer, or the holder can drop or trim
 // methods and the derived proof still verifies.
+//
+// Context is kept in the order given. When some term is defined by no context,
+// VCDM 2.0 §5.2 requires undefined-terms/v2 as the last entry: put it last, and
+// a context the SDK adds while signing goes before it.
 type CredentialContents struct {
 	Context          []interface{}  `json:"context,omitempty"`          // JSON-LD contexts
 	ID               string         `json:"id,omitempty"`               // Credential identifier

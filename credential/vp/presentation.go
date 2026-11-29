@@ -48,6 +48,10 @@ type Presentation interface {
 type PresentationData jsonmap.JSONMap
 
 // PresentationContents represents the structured contents of a Presentation.
+//
+// Context is kept in the order given. When some term is defined by no context,
+// VCDM 2.0 §5.2 requires undefined-terms/v2 as the last entry: put it last, and
+// a context the SDK adds while signing goes before it.
 type PresentationContents struct {
 	Context               []interface{}   `json:"context,omitempty"`
 	ID                    string          `json:"id,omitempty"`
