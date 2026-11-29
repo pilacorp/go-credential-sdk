@@ -330,7 +330,7 @@ func jwtSigner(body map[string]interface{}, purpose string) (string, error) {
 
 // resolveKid resolves a relative kid ("#fragment") against iss, a DID with no
 // fragment, by appending it.
-// vc-jose-cose §4.1 requires an absolute kid when iss is absent, so a relative
+// vc-jose-cose §4.2 requires an absolute kid when iss is absent, so a relative
 // one without iss is refused before any DID is resolved. jwtSigner has already
 // required iss to name the signer, so the kid cannot point into another DID's
 // document. Every JWT route verifies through VerifyJWT, the VC 1.1 and vp+jwt

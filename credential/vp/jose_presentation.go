@@ -247,7 +247,6 @@ const typeVerifiablePresentation = "VerifiablePresentation"
 // jwt.purposeFromTyp has to recognise every value accepted here, or a token this
 // function routes would have its kind decided by its own payload. Adding one
 // means adding it there.
-// Case is ignored and "application/" is implied (RFC 7515 §4.1.9).
 func isJOSEPresentationTyp(typ string) bool {
 	return jws.Header{"typ": typ}.TypIs(TypeVPJWT)
 }
