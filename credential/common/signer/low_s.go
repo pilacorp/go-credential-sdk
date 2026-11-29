@@ -20,6 +20,12 @@ func LowSSignature(curve elliptic.Curve, sig []byte) []byte {
 		return sig
 	}
 	s := new(big.Int).SetBytes(sig[size:])
+	// An s of n or more is no ECDSA signature (FIPS 186-5 §6.4.2 step 1);
+	// folding it would turn it into a valid one, so it is left for the
+	// verifier to refuse.
+	if s.Cmp(curve.Params().N) >= 0 {
+		return sig
+	}
 	low := NormalizeLowS(curve, s)
 	if low == s {
 		return sig

@@ -54,9 +54,10 @@ func lowSProof(p dto.Proof) dto.Proof {
 	return p
 }
 
-// lowSJwtProof folds the signature of a JwtProof2020 JWT. ES256K carries r||s;
-// ES256K-R appends a recovery id, whose parity flips with s, or the key it
-// recovers would no longer be the signer's.
+// lowSJwtProof folds the signature of a JwtProof2020 JWT (ES256K or ES256K-R).
+// A 64-byte r||s is folded as is; a 65-byte r||s||v also has its recovery id
+// flipped, since its parity follows s, or the key it recovers would no longer
+// be the signer's.
 func lowSJwtProof(jwt string) string {
 	parts := strings.Split(jwt, ".")
 	if len(parts) != 3 {
@@ -70,11 +71,20 @@ func lowSJwtProof(jwt string) string {
 	if err != nil {
 		return jwt
 	}
+	if alg := hdr["alg"]; alg != "ES256K" && alg != "ES256K-R" {
+		return jwt
+	}
 	var low []byte
-	switch {
-	case hdr["alg"] == "ES256K" && len(sig) == 64:
+	switch len(sig) {
+	case 64:
 		low = signer.LowSSignature(ethcrypto.S256(), sig)
-	case hdr["alg"] == "ES256K-R" && len(sig) == 65:
+	case 65:
+		// r||s||v, which the verifier reads with Ecrecover under either alg.
+		// The parity of v flips with s; a v outside 0-3 is no recovery id
+		// this fold knows, so the signature is left as given.
+		if sig[64] > 3 {
+			return jwt
+		}
 		folded := signer.LowSSignature(ethcrypto.S256(), sig[:64])
 		if bytes.Equal(folded, sig[:64]) {
 			return jwt

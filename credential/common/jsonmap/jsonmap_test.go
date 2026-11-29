@@ -1964,6 +1964,7 @@ func TestAddCustomProof_AttachesLowS(t *testing.T) {
 			}
 		})
 	}
+
 }
 
 func jwsSig(p map[string]interface{}) []byte {
@@ -2046,9 +2047,10 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 		t.Fatal(err)
 	}
 	k1N := ethcrypto.S256().Params().N
-	for _, alg := range []string{"ES256K", "ES256K-R"} {
+	for _, alg := range []string{"ES256K", "ES256K 65-byte", "ES256K-R"} {
 		t.Run("JwtProof2020 "+alg, func(t *testing.T) {
-			input := seg([]byte(`{"alg":"`+alg+`","typ":"JWT"}`)) + "." + seg([]byte(`{"iss":"did:example:issuer"}`))
+			hdrAlg := strings.TrimSuffix(alg, " 65-byte")
+			input := seg([]byte(`{"alg":"`+hdrAlg+`","typ":"JWT"}`)) + "." + seg([]byte(`{"iss":"did:example:issuer"}`))
 			digest := sha256.Sum256([]byte(input))
 			sig, err := ethcrypto.Sign(digest[:], key) // low-S r||s||v
 			if err != nil {
@@ -2066,7 +2068,7 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 				t.Fatalf("signature: %d bytes, %v", len(got), err)
 			}
 			lowHalf(t, k1N, got[32:64])
-			if alg == "ES256K-R" {
+			if len(got) == 65 {
 				pub, err := ethcrypto.SigToPub(digest[:], got)
 				if err != nil || !pub.Equal(&key.PublicKey) {
 					t.Fatalf("folded signature recovers another key: %v", err)
@@ -2074,4 +2076,18 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 			}
 		})
 	}
+
+	// A v outside 0-3 is no recovery id the fold knows: left as given.
+	t.Run("JwtProof2020 v=27", func(t *testing.T) {
+		input := seg([]byte(`{"alg":"ES256K-R","typ":"JWT"}`)) + "." + seg([]byte(`{"iss":"did:example:issuer"}`))
+		sig := make([]byte, 65)
+		sig[31] = 1
+		new(big.Int).Sub(k1N, big.NewInt(1)).FillBytes(sig[32:64])
+		sig[64] = 27
+		jwt := input + "." + seg(sig)
+		p := attach(t, dto.Proof{Type: JwtProof2020, Extra: map[string]interface{}{"jwt": jwt}})
+		if p["jwt"] != jwt {
+			t.Fatal("a signature with v = 27 was rewritten")
+		}
+	})
 }
