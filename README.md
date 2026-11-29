@@ -258,18 +258,20 @@ are illustrative.
 
 #### Declaring your policy type
 
-Your policy type **must** be declared in `@context` — either through an `@vocab` mapping or
-by using an absolute IRI as the type. The base context
+Your policy type **must** be declared in `@context`: by a context you publish that defines
+it, by an absolute IRI as the type, or, when no context defines it, by ending `@context` with
+`https://www.w3.org/ns/credentials/undefined-terms/v2` (VCDM 2.0 §5.2). The base context
 `https://www.w3.org/ns/credentials/v2` defines the `termsOfUse` *property*, but it defines
 no policy types and carries **no `@vocab`**, so an undeclared type has nothing to resolve
-against:
+against. Do not add an inline `@vocab` of your own: §5.2 says a document SHOULD NOT use
+`@vocab` in production.
 
 ```
 // @context: ["https://www.w3.org/ns/credentials/v2"]
 // signing refuses the type; the legacy hex path drops it from the canonical form
 
-// @context: [..., {"@vocab": "https://ndadid.vn/ns#"}]
-_:c14n0 <...#type> <https://ndadid.vn/ns#PresentationRequiredPolicy> .
+// @context: ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"]
+_:c14n1 <...#type> <https://www.w3.org/ns/credentials/undefined-term#PresentationRequiredPolicy> .
 ```
 
 This is **mandatory** for the `ecdsa-rdfc-2019` and `ecdsa-sd-2023` proof suites, which sign
@@ -1107,11 +1109,11 @@ func main() {
 		Context: []interface{}{
 			"https://www.w3.org/ns/credentials/v2",
 			map[string]interface{}{
-				// Map custom terms to explicit IRIs when you need a specific namespace.
-				"VerifiableAttestation":      "ex:VerifiableAttestation",
-				"VerifiableEducationalID":    "ex:VerifiableEducationalID",
-				"eduPersonScopedAffiliation": "ex:eduPersonScopedAffiliation",
-				"identifier":                 "ex:identifier",
+				// Map custom terms to IRIs in a namespace you control.
+				"VerifiableAttestation":      "https://example.com/ns#VerifiableAttestation",
+				"VerifiableEducationalID":    "https://example.com/ns#VerifiableEducationalID",
+				"eduPersonScopedAffiliation": "https://example.com/ns#eduPersonScopedAffiliation",
+				"identifier":                 "https://example.com/ns#identifier",
 			},
 			// VCDM 2.0 §5.2: undefined-terms/v2 must be the last @context entry
 			// when the document uses terms no other context defines.
