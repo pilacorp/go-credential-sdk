@@ -374,9 +374,9 @@ func ParseJOSECredential(rawJWT string, opts ...CredentialOpt) (*JOSECredential,
 // applies depends on the securing mechanism: JWS gives vc+jwt, SD-JWT gives
 // vc+sd-jwt.
 const (
-	TypeVCJWT       = "vc+jwt"
-	TypeVCSDJWT     = "vc+sd-jwt"
-	TypeEnvelopedVC = "EnvelopedVerifiableCredential"
+	TypeVCJWT       = vcdm.MediaTypeVCJWT
+	TypeVCSDJWT     = vcdm.MediaTypeVCSDJWT
+	TypeEnvelopedVC = vcdm.TypeEnvelopedVC
 )
 
 // TypeJOSE is what GetType reports for a credential secured with vc-jose-cose.

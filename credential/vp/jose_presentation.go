@@ -308,25 +308,8 @@ func requireEnvelopedCredentials(m PresentationData) error {
 				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
 				i, vc.TypeEnvelopedVC, TypeVPJWT)
 		}
-
-		// VCDM 2.0 §4.13: the envelope MUST carry the v2 @context.
-		if !vcdm.HasType(entry["@context"], vcdm.ContextV2) {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential @context must include %s",
-				i, vcdm.ContextV2)
-		}
-
-		// VCDM 2.0 §4.13: id MUST be a data: URL whose media type names a
-		// secured credential scheme (application/vc+jwt or application/vc+sd-jwt).
-		id, _ := entry["id"].(string)
-		_, envToken, ok := vcdm.CutEnvelopedDataURL(id)
-		if !ok {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential id must be a data: URL "+
-					"with media type application/vc+jwt or application/vc+sd-jwt", i)
-		}
-		if envToken == "" {
-			return fmt.Errorf("credential at index %d: enveloped credential id is a data: URL with no token", i)
+		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+			return fmt.Errorf("credential at index %d: %w", i, err)
 		}
 	}
 

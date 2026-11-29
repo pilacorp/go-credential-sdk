@@ -183,7 +183,7 @@ func TestVPJOSEStrict_EnvelopedCredentialMissingContext(t *testing.T) {
 	did, priv, _ := vpJoseSetup(t)
 	entry := map[string]interface{}{
 		"type": "EnvelopedVerifiableCredential",
-		"id":   "data:application/vc+jwt,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+		"id":   "data:application/vc+jwt,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
 	}
 	token := vpTokenWithEnvelopedVC(t, priv, did, entry)
 	_, err := vp.ParseJOSEPresentation(token)
@@ -201,8 +201,8 @@ func TestVPJOSEStrict_EnvelopedCredentialValidDataURL(t *testing.T) {
 	// (RFC 2397, RFC 2045 section 5.1), so another implementation's
 	// capitalization is accepted too.
 	for _, id := range []string{
-		"data:application/vc+jwt,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
-		"DATA:Application/VC+JWT,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+		"data:application/vc+jwt,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+		"DATA:Application/VC+JWT,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
 	} {
 		t.Run(id[:24], func(t *testing.T) {
 			entry := map[string]interface{}{
@@ -274,7 +274,7 @@ func TestVPJOSEStrict_EnvelopeContextIncludesV2(t *testing.T) {
 	entry := map[string]interface{}{
 		"@context": []interface{}{"https://example.org/ctx", "https://www.w3.org/ns/credentials/v2"},
 		"type":     "EnvelopedVerifiableCredential",
-		"id":       "data:application/vc+jwt,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+		"id":       "data:application/vc+jwt,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
 	}
 	token := vpTokenWithEnvelopedVC(t, priv, did, entry)
 	pres, err := vp.ParsePresentation([]byte(token), vp.WithResolver(resolver))
@@ -477,6 +477,35 @@ func TestParsePresentation_ReturnsUntypedNilOnError(t *testing.T) {
 			}
 			if p != nil {
 				t.Fatalf("ParsePresentation returned a non-nil Presentation (%T) on error", p)
+			}
+		})
+	}
+}
+
+// A JSON-LD presentation holds an enveloped credential to the same rule as a
+// vp+jwt when it is parsed, without WithVCValidation, and picks envelopes the
+// way vc.ParseCredential does: by type or by a data: URL id.
+func TestParseJSONPresentation_HoldsEnvelopesToOneRule(t *testing.T) {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"vc+jwt"}`))
+	id := "data:application/vc+jwt," + hdr + ".e30.c2ln"
+	for _, tc := range []struct {
+		name    string
+		entry   map[string]interface{}
+		wantErr string
+	}{
+		{"enveloped type, no @context", map[string]interface{}{"type": "EnvelopedVerifiableCredential", "id": id}, "@context must include"},
+		{"data: URL id on a plain credential", map[string]interface{}{
+			"@context": "https://www.w3.org/ns/credentials/v2", "type": "VerifiableCredential", "id": id,
+		}, "type must include EnvelopedVerifiableCredential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(map[string]interface{}{
+				"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"type":                 []interface{}{"VerifiablePresentation"},
+				"verifiableCredential": []interface{}{tc.entry},
+			})
+			if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
 			}
 		})
 	}

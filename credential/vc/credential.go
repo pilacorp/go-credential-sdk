@@ -613,23 +613,16 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		// own type, issuer and subject silently discarded.
 		var peek map[string]interface{}
 		if err := json.Unmarshal(rawCredential, &peek); err == nil {
-			if idStr, ok := peek["id"].(string); ok {
-				if _, token, ok := vcdm.CutEnvelopedDataURL(idStr); ok {
-					if !hasType(peek["type"], TypeEnvelopedVC) {
-						return nil, fmt.Errorf(
-							"credential carries an enveloped data: URL id but its type is not %s",
-							TypeEnvelopedVC)
-					}
-					if token == "" {
-						return nil, fmt.Errorf(
-							"enveloped credential id is a data: URL with no token")
-					}
-					// Parse the token as vc-jose-cose rather than recursing through
-					// ParseCredential: the envelope is defined to hold a vc+jwt, so
-					// this refuses a VC 1.1 JWT hidden inside a v2 envelope, and
-					// keeps the nesting to one level.
-					return ParseJOSECredential(token, opts...)
+			if vcdm.IsEnvelope(peek) {
+				token, err := vcdm.OpenEnvelope(peek)
+				if err != nil {
+					return nil, err
 				}
+				// Parse the token as vc-jose-cose rather than recursing through
+				// ParseCredential: the envelope is defined to hold a vc+jwt, so
+				// this refuses a VC 1.1 JWT hidden inside a v2 envelope, and
+				// keeps the nesting to one level.
+				return ParseJOSECredential(token, opts...)
 			}
 		}
 		return ParseJSONCredential(rawCredential, opts...)
