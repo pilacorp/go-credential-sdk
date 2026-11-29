@@ -284,3 +284,26 @@ func parsePresentationContents(vp PresentationData) (PresentationContents, error
 	}
 	return contents, nil
 }
+
+// openEnvelopedEntries holds every entry of a JSON-LD or VC 1.1 JWT
+// presentation that claims to be an enveloped credential (vcdm.IsEnvelope) to
+// vcdm.OpenEnvelope when the presentation is parsed, as the vp+jwt route does,
+// so the same envelope gets the same answer on every route whether or not
+// WithVCValidation opens it later. Bare credentials stay allowed on these
+// routes.
+func openEnvelopedEntries(m PresentationData) error {
+	list, isList := m["verifiableCredential"].([]interface{})
+	if !isList {
+		list = []interface{}{m["verifiableCredential"]}
+	}
+	for i, item := range list {
+		entry, ok := item.(map[string]interface{})
+		if !ok || !vcdm.IsEnvelope(entry) {
+			continue
+		}
+		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+			return fmt.Errorf("credential at index %d: %w", i, err)
+		}
+	}
+	return nil
+}

@@ -160,6 +160,9 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	if !ok {
 		return nil, fmt.Errorf("vp claim is not a valid JSON object")
 	}
+	if err := openEnvelopedEntries(PresentationData(vpMap)); err != nil {
+		return nil, err
+	}
 
 	// Create signing input (header.payload)
 	signingInput := headerEncoded + "." + payloadEncoded

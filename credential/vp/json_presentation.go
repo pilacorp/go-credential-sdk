@@ -13,7 +13,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 type JSONPresentation struct {
@@ -79,28 +78,6 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	e := &JSONPresentation{presentationData: m}
 
 	return e, e.executeOptions(opts...)
-}
-
-// openEnvelopedEntries holds every EnvelopedVerifiableCredential in a JSON-LD
-// presentation to vcdm.OpenEnvelope when the presentation is parsed, as the
-// vp+jwt route does, so the same envelope gets the same answer on both routes
-// whether or not WithVCValidation opens it later. Bare credentials stay
-// allowed here.
-func openEnvelopedEntries(m PresentationData) error {
-	list, isList := m["verifiableCredential"].([]interface{})
-	if !isList {
-		list = []interface{}{m["verifiableCredential"]}
-	}
-	for i, item := range list {
-		entry, ok := item.(map[string]interface{})
-		if !ok || !vcdm.IsEnvelope(entry) {
-			continue
-		}
-		if _, err := vcdm.OpenEnvelope(entry); err != nil {
-			return fmt.Errorf("credential at index %d: %w", i, err)
-		}
-	}
-	return nil
 }
 
 // Deprecated: prefer AddProofByProvider with a signer provider; this legacy signing helper may be removed in a future release.

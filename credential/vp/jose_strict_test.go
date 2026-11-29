@@ -482,10 +482,10 @@ func TestParsePresentation_ReturnsUntypedNilOnError(t *testing.T) {
 	}
 }
 
-// A JSON-LD presentation holds an enveloped credential to the same rule as a
-// vp+jwt when it is parsed, without WithVCValidation, and picks envelopes the
-// way vc.ParseCredential does: by type or by a data: URL id.
-func TestParseJSONPresentation_HoldsEnvelopesToOneRule(t *testing.T) {
+// A JSON-LD or VC 1.1 JWT presentation holds an enveloped credential to the
+// same rule as a vp+jwt when it is parsed, without WithVCValidation, and picks
+// envelopes the way vc.ParseCredential does: by type or by a data: URL id.
+func TestParsePresentation_HoldsEnvelopesToOneRule(t *testing.T) {
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"vc+jwt"}`))
 	id := "data:application/vc+jwt," + hdr + ".e30.c2ln"
 	for _, tc := range []struct {
@@ -498,15 +498,21 @@ func TestParseJSONPresentation_HoldsEnvelopesToOneRule(t *testing.T) {
 			"@context": "https://www.w3.org/ns/credentials/v2", "type": "VerifiableCredential", "id": id,
 		}, "type must include EnvelopedVerifiableCredential"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw, _ := json.Marshal(map[string]interface{}{
-				"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
-				"type":                 []interface{}{"VerifiablePresentation"},
-				"verifiableCredential": []interface{}{tc.entry},
+		vpDoc := map[string]interface{}{
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":                 []interface{}{"VerifiablePresentation"},
+			"verifiableCredential": []interface{}{tc.entry},
+		}
+		jsonLD, _ := json.Marshal(vpDoc)
+		payload, _ := json.Marshal(map[string]interface{}{"iss": "did:example:holder", "vp": vpDoc})
+		jwt11 := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256K","typ":"JWT"}`)) + "." +
+			base64.RawURLEncoding.EncodeToString(payload) + ".c2ln"
+		for route, raw := range map[string][]byte{"JSON-LD": jsonLD, "VC 1.1 JWT": []byte(jwt11)} {
+			t.Run(tc.name+"/"+route, func(t *testing.T) {
+				if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
 			})
-			if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("err = %v, want %q", err, tc.wantErr)
-			}
-		})
+		}
 	}
 }
