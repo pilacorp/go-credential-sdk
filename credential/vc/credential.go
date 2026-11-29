@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // ErrSDJWTRequiresJOSE is returned when selective disclosure is asked of the VC
@@ -56,7 +57,11 @@ type Credential interface {
 	// Serialize returns the JWT string (JWT) or the JSON object with proof (JSON).
 	Serialize() (any, error)
 
-	// Hash returns the SHA-256 hash (hex-encoded) of the full credential, including proof/signature.
+	// Hash returns the SHA-256 hash (hex-encoded) of the full credential,
+	// including proof/signature. Hash identifies these exact token bytes.
+	// ECDSA lets anyone holding the token derive a second valid signature,
+	// so a verifier must not treat Hash() as a unique identifier for a
+	// credential it did not issue.
 	Hash() (string, error)
 
 	GetContents() ([]byte, error)
@@ -585,6 +590,16 @@ func getOptions(opts ...CredentialOpt) *credentialOptions {
 
 // ParseCredential parses a credential from various formats into a Credential.
 func ParseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, error) {
+	c, err := parseCredential(rawCredential, opts...)
+	if err != nil {
+		// The parsers return concrete pointer types; a nil one must not reach
+		// the caller as a non-nil Credential.
+		return nil, err
+	}
+	return c, nil
+}
+
+func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, error) {
 	if len(rawCredential) == 0 {
 		return nil, fmt.Errorf("JSON string is empty")
 	}
@@ -598,23 +613,16 @@ func ParseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		// own type, issuer and subject silently discarded.
 		var peek map[string]interface{}
 		if err := json.Unmarshal(rawCredential, &peek); err == nil {
-			if idStr, ok := peek["id"].(string); ok {
-				for _, prefix := range []string{
-					"data:application/" + TypeVCJWT + ",",
-					"data:application/" + TypeVCSDJWT + ",",
-				} {
-					if !strings.HasPrefix(idStr, prefix) {
-						continue
-					}
-					if !hasType(peek["type"], TypeEnvelopedVC) {
-						return nil, fmt.Errorf("credential carries a %s id but its type is not %s", prefix, TypeEnvelopedVC)
-					}
-					// Parse the token as vc-jose-cose rather than recursing through
-					// ParseCredential: the envelope is defined to hold a vc+jwt, so
-					// this refuses a VC 1.1 JWT hidden inside a v2 envelope, and
-					// keeps the nesting to one level.
-					return ParseJOSECredential(strings.TrimPrefix(idStr, prefix), opts...)
+			if vcdm.IsEnvelope(peek) {
+				token, err := vcdm.OpenEnvelope(peek)
+				if err != nil {
+					return nil, err
 				}
+				// Parse the token as vc-jose-cose rather than recursing through
+				// ParseCredential: the envelope is defined to hold a vc+jwt, so
+				// this refuses a VC 1.1 JWT hidden inside a v2 envelope, and
+				// keeps the nesting to one level.
+				return ParseJOSECredential(token, opts...)
 			}
 		}
 		return ParseJSONCredential(rawCredential, opts...)

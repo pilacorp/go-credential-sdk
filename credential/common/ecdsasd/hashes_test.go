@@ -1,14 +1,20 @@
 package ecdsasd
 
 import (
+	"bytes"
+	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math/big"
 	"strings"
 	"testing"
 
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	commoncrypto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 )
 
 const testProofContext = "https://w3id.org/security/data-integrity/v2"
@@ -167,5 +173,129 @@ func TestVerifyP256_AcceptsHighS(t *testing.T) {
 	}
 	if !commoncrypto.VerifyECDSA(pub, digest[:], flipped) {
 		t.Fatal("VerifyECDSA must accept high-S signatures")
+	}
+}
+
+// highSSigner signs with a real key and hands back the high-S twin of each
+// signature as 64-byte r||s, as a Vault or KMS signer that does not normalize may.
+type highSSigner struct {
+	inner signer.SignerProvider
+	n     *big.Int
+}
+
+func (h highSSigner) Sign(digest []byte) ([]byte, error) {
+	sig, err := h.inner.Sign(digest)
+	if err != nil {
+		return nil, err
+	}
+	sig = append([]byte{}, sig[:64]...)
+	s := new(big.Int).SetBytes(sig[32:])
+	if s.Cmp(new(big.Int).Rsh(h.n, 1)) <= 0 {
+		new(big.Int).Sub(h.n, s).FillBytes(sig[32:])
+	}
+	return sig, nil
+}
+
+// #99 item 14: the base signature is written low-S whatever the signer hands
+// back, folded with the issuer key's own curve. The verifier also reads base
+// proofs signed on secp256k1, so folding one with the P-256 order would break
+// it: the proof must still verify against the key.
+func TestCreateBaseProof_WritesLowSBaseSignature(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256Signer, err := signer.NewP256Provider(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k1, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k1Signer, err := signer.NewDefaultProvider(hex.EncodeToString(ethcrypto.FromECDSA(k1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		inner signer.SignerProvider
+		pub   *ecdsa.PublicKey
+	}{
+		{"P-256", p256Signer, &p256.PublicKey},
+		{"secp256k1", k1Signer, &k1.PublicKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := tc.pub.Curve.Params().N
+			cred := w3cCred(t)
+			for i := 0; i < 5; i++ {
+				pv, err := createBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, highSSigner{inner: tc.inner, n: n}, tc.pub)
+				if err != nil {
+					t.Fatalf("createBaseProof: %v", err)
+				}
+				base, err := parseBaseProofValue(pv)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if new(big.Int).SetBytes(base.BaseSignature[32:]).Cmp(new(big.Int).Rsh(n, 1)) > 0 {
+					t.Fatal("base signature is high-S")
+				}
+			}
+		})
+	}
+}
+
+// A base or derived proof value attached from outside the SDK carries its base
+// signature low-S after LowSProofValue, and keeps every other component.
+func TestLowSProofValue_FoldsBaseSignature(t *testing.T) {
+	n := elliptic.P256().Params().N
+	high := make([]byte, 64)
+	high[31] = 1
+	new(big.Int).Sub(n, big.NewInt(1)).FillBytes(high[32:])
+
+	base, err := serializeBaseProofValue(&specBaseProof{
+		BaseSignature: high, PublicKey: []byte{1}, HMACKey: []byte{2}, Signatures: [][]byte{high}, MandatoryPointers: []string{"/issuer"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, err := serializeDisclosureProofValue(&specDerivedProof{
+		BaseSignature: high, PublicKey: []byte{1}, Signatures: [][]byte{high}, LabelMap: map[string]string{}, MandatoryIndexes: []int{0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bp, err := parseBaseProofValue(LowSProofValue(base, elliptic.P256()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := new(big.Int).SetBytes(bp.BaseSignature[32:]); s.Cmp(big.NewInt(1)) != 0 || bp.MandatoryPointers[0] != "/issuer" {
+		t.Fatalf("base: s = %s, pointers %v", s, bp.MandatoryPointers)
+	}
+	if s := new(big.Int).SetBytes(bp.Signatures[0][32:]); s.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("base: statement signature s = %s, want 1", s)
+	}
+	// Without the issuer's curve the base signature is kept as given; the
+	// statement signatures, always P-256, are still folded.
+	kept, err := parseBaseProofValue(LowSProofValue(base, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(kept.BaseSignature, high) || new(big.Int).SetBytes(kept.Signatures[0][32:]).Cmp(big.NewInt(1)) != 0 {
+		t.Fatal("nil curve: base signature changed or statement signature not folded")
+	}
+	dp, err := parseDisclosureProofValue(LowSProofValue(derived, elliptic.P256()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := new(big.Int).SetBytes(dp.BaseSignature[32:]); s.Cmp(big.NewInt(1)) != 0 || len(dp.MandatoryIndexes) != 1 {
+		t.Fatalf("derived: s = %s, indexes %v", s, dp.MandatoryIndexes)
+	}
+	if s := new(big.Int).SetBytes(dp.Signatures[0][32:]); s.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("derived: statement signature s = %s, want 1", s)
+	}
+	if got := LowSProofValue("not a proof value", elliptic.P256()); got != "not a proof value" {
+		t.Fatalf("an unreadable value changed: %q", got)
 	}
 }

@@ -241,12 +241,12 @@ const TypeJOSE = "JOSE"
 const typeVerifiablePresentation = "VerifiablePresentation"
 
 // isJOSEPresentationTyp reports whether typ names a presentation secured the
-// way vc-jose-cose defines, in either media type spelling.
+// way vc-jose-cose defines. The comparison is case-insensitive and treats a
+// value without "/" as "application/" + value, per RFC 7515 section 4.1.9.
 //
 // jwt.purposeFromTyp has to recognise every value accepted here, or a token this
 // function routes would have its kind decided by its own payload. Adding one
 // means adding it there.
-// Case is ignored and "application/" is implied (RFC 7515 §4.1.9).
 func isJOSEPresentationTyp(typ string) bool {
 	return jws.Header{"typ": typ}.TypIs(TypeVPJWT)
 }
@@ -306,6 +306,9 @@ func requireEnvelopedCredentials(m PresentationData) error {
 			return fmt.Errorf(
 				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
 				i, vc.TypeEnvelopedVC, TypeVPJWT)
+		}
+		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+			return fmt.Errorf("credential at index %d: %w", i, err)
 		}
 	}
 
@@ -391,6 +394,9 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 // Challenge and domain cannot be applied here: the signature already covers the
 // signing input, so rewriting the payload would invalidate it. Pass them to
 // NewJOSEPresentation before GetSigningInput.
+//
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")

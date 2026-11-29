@@ -256,6 +256,7 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	if l := len(signature); l != 64 {
 		return fmt.Errorf("jsonmap: ecdsa-rdfc-2019 expects a 64-byte P-256 signature (r||s) but the signer returned %d bytes; the signer does not match the verification method — pin the right VM with WithVerificationMethodKey", l)
 	}
+	signature = signer.LowSSignature(elliptic.P256(), signature)
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if vmPub := options.vmPub; vmPub != nil {
 		if !crypto.VerifyECDSA(vmPub, signDigest[:], signature) {
@@ -269,7 +270,8 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	return nil
 }
 
-// AddCustomProof adds custom proof to the JSONMap.
+// AddCustomProof attaches a proof signed outside the SDK, with a high-S ECDSA
+// signature folded to low-S (lowSProof).
 func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 	if m == nil {
 		return fmt.Errorf("JSONMap is nil")
@@ -277,7 +279,7 @@ func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 	if proof == nil {
 		return fmt.Errorf("proof is nil")
 	}
-	m.appendProof(*proof)
+	m.appendProof(lowSProof(*proof))
 
 	return nil
 }

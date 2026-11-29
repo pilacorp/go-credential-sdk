@@ -417,6 +417,16 @@ func getOptions(opts ...PresentationOpt) *presentationOptions {
 
 // ParsePresentation parses a presentation into a Presentation.
 func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
+	p, err := parsePresentation(rawPresentation, opts...)
+	if err != nil {
+		// The parsers return concrete pointer types; a nil one must not reach
+		// the caller as a non-nil Presentation.
+		return nil, err
+	}
+	return p, nil
+}
+
+func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
 	if len(rawPresentation) == 0 {
 		return nil, fmt.Errorf("presentation is empty")
 	}

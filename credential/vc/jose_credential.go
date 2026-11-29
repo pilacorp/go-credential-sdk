@@ -374,9 +374,9 @@ func ParseJOSECredential(rawJWT string, opts ...CredentialOpt) (*JOSECredential,
 // applies depends on the securing mechanism: JWS gives vc+jwt, SD-JWT gives
 // vc+sd-jwt.
 const (
-	TypeVCJWT       = "vc+jwt"
-	TypeVCSDJWT     = "vc+sd-jwt"
-	TypeEnvelopedVC = "EnvelopedVerifiableCredential"
+	TypeVCJWT       = vcdm.MediaTypeVCJWT
+	TypeVCSDJWT     = vcdm.MediaTypeVCSDJWT
+	TypeEnvelopedVC = vcdm.TypeEnvelopedVC
 )
 
 // TypeJOSE is what GetType reports for a credential secured with vc-jose-cose.
@@ -385,12 +385,12 @@ const (
 const TypeJOSE = "JOSE"
 
 // isJOSECredentialTyp reports whether typ names a credential secured the way
-// vc-jose-cose defines, in either the short or the full media type spelling.
+// vc-jose-cose defines. The comparison is case-insensitive and treats a value
+// without "/" as "application/" + value, per RFC 7515 section 4.1.9.
 //
 // jwt.purposeFromTyp has to recognise every value accepted here, or a token this
 // function routes would have its kind decided by its own payload. Adding one
 // means adding it there.
-// Case is ignored and "application/" is implied (RFC 7515 §4.1.9).
 func isJOSECredentialTyp(typ string) bool {
 	h := jws.Header{"typ": typ}
 	return h.TypIs(TypeVCJWT) || h.TypIs(TypeVCSDJWT)
@@ -444,6 +444,9 @@ func (j *JOSECredential) GetSigningInput() ([]byte, error) {
 // AddCustomProof attaches a signature produced outside the SDK over
 // GetSigningInput. Not deprecated, for the same reason: an HSM signs, the SDK
 // attaches.
+//
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
@@ -557,7 +560,13 @@ func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, erro
 	if err := requireParentsSelected(payload, j.disclosures, selectedDisclosures); err != nil {
 		return nil, err
 	}
-	return ParseJOSECredential(sdjwt.BuildSDJWTPresentation(issuerJWT, selectedDisclosures))
+	// The concrete nil of a failed parse must not reach the caller as a
+	// non-nil Credential (#99 item 8).
+	presented, err := ParseJOSECredential(sdjwt.BuildSDJWTPresentation(issuerJWT, selectedDisclosures))
+	if err != nil {
+		return nil, err
+	}
+	return presented, nil
 }
 
 func (j *JOSECredential) Hash() (string, error) {

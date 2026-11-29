@@ -71,6 +71,9 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
 	}
+	if err := openEnvelopedEntries(m); err != nil {
+		return nil, err
+	}
 
 	e := &JSONPresentation{presentationData: m}
 
@@ -193,9 +196,10 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 // AddCustomProof attaches a proof signed outside the SDK, the last step of
 // GetSigningInput → CreateProofSigning → sign → AddCustomProof.
 //
-// The proof is attached as given, apart from the proofValue encoding: this
-// release issues base58btc ("z") values only, and the legacy hex form is
-// refused.
+// The proof is attached as given, apart from two things: this release issues
+// base58btc ("z") ecdsa-rdfc-2019 values only, and the legacy hex form is
+// refused; and a high-S ECDSA signature is attached as its low-S twin (s
+// replaced by n-s), since both verify and one form keeps one Hash().
 //
 // Pass WithVerifyProof to have the proof checked before it is attached: the DID
 // in proof.verificationMethod is resolved and the signature checked against

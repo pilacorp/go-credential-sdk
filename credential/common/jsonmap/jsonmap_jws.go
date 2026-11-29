@@ -1,6 +1,7 @@
 package jsonmap
 
 import (
+	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -91,6 +92,9 @@ func (m *JSONMap) AddJWSProof(signerProvider signer.SignerProvider, verification
 	}
 	if err = validateJWSSigShape(alg, len(sig)); err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
+	}
+	if alg == "ES256" {
+		sig = signer.LowSSignature(elliptic.P256(), sig)
 	}
 	// Catch an ES256 signer bound to the wrong VM here, not at the verifier,
 	// when the caller named the VM's key (WithVMPublicKey). The option holds

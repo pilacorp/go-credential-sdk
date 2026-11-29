@@ -1,0 +1,118 @@
+package vcdm
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+func TestCutEnvelopedDataURL(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		id        string
+		wantOK    bool
+		wantMedia string
+		wantToken string
+	}{
+		{
+			name:      "vc+jwt",
+			id:        "data:application/vc+jwt,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+			wantOK:    true,
+			wantMedia: MediaTypeVCJWT,
+			wantToken: "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+		},
+		{
+			name:      "vc+sd-jwt",
+			id:        "data:application/vc+sd-jwt,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln~disc1~",
+			wantOK:    true,
+			wantMedia: MediaTypeVCSDJWT,
+			wantToken: "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln~disc1~",
+		},
+		{
+			name:      "mixed case prefix",
+			id:        "DATA:Application/VC+JWT,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+			wantOK:    true,
+			wantMedia: MediaTypeVCJWT,
+			wantToken: "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+		},
+		{
+			name:      "empty token",
+			id:        "data:application/vc+jwt,",
+			wantOK:    true,
+			wantMedia: MediaTypeVCJWT,
+			wantToken: "",
+		},
+		{
+			name:   "other media type",
+			id:     "data:application/jwt,eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
+			wantOK: false,
+		},
+		{
+			name:   "no comma",
+			id:     "data:application/vc+jwt",
+			wantOK: false,
+		},
+		{
+			name:   "plain URL",
+			id:     "https://example.com/vc/1",
+			wantOK: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mediaType, token, ok := CutEnvelopedDataURL(tc.id)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if mediaType != tc.wantMedia {
+				t.Fatalf("mediaType = %q, want %q", mediaType, tc.wantMedia)
+			}
+			if token != tc.wantToken {
+				t.Fatalf("token = %q, want %q", token, tc.wantToken)
+			}
+		})
+	}
+}
+
+// VCDM 2.0 §4.13, as both the vp+jwt gate and vc.ParseCredential apply it.
+func TestOpenEnvelope(t *testing.T) {
+	seg := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	jwtTok := seg(`{"alg":"ES256","typ":"vc+jwt"}`) + "." + seg(`{}`) + ".c2ln"
+	sdTok := seg(`{"alg":"ES256","typ":"vc+sd-jwt"}`) + "." + seg(`{}`) + ".c2ln~"
+	entry := func(ctx interface{}, id string) map[string]interface{} {
+		return map[string]interface{}{"@context": ctx, "type": TypeEnvelopedVC, "id": id}
+	}
+	for _, tc := range []struct {
+		name    string
+		entry   map[string]interface{}
+		wantErr string
+	}{
+		{"vc+jwt", entry(ContextV2, "data:application/vc+jwt,"+jwtTok), ""},
+		{"vc+sd-jwt", entry([]interface{}{ContextV2}, "data:application/vc+sd-jwt,"+sdTok), ""},
+		{"no @context", entry(nil, "data:application/vc+jwt,"+jwtTok), "@context must include"},
+		{"v1 @context", entry(ContextV1, "data:application/vc+jwt,"+jwtTok), "@context must include"},
+		{"not a data: URL", entry(ContextV2, "https://example.com/vc/1"), "must be a data: URL"},
+		{"no token", entry(ContextV2, "data:application/vc+jwt,"), "no token"},
+		{"vc+jwt token under vc+sd-jwt", entry(ContextV2, "data:application/vc+sd-jwt,"+jwtTok), "typ is not application/vc+sd-jwt"},
+		{"vc+sd-jwt token under vc+jwt", entry(ContextV2, "data:application/vc+jwt,"+sdTok), "typ is not application/vc+jwt"},
+		{"token without typ", entry(ContextV2, "data:application/vc+jwt,"+seg(`{"alg":"ES256"}`)+".e30.c2ln"), "typ is not"},
+		{"a second type beside it", map[string]interface{}{"@context": ContextV2, "type": []interface{}{TypeEnvelopedVC, "Other"}, "id": "data:application/vc+jwt," + jwtTok}, "type must be"},
+		{"type as a one-element array", map[string]interface{}{"@context": ContextV2, "type": []interface{}{TypeEnvelopedVC}, "id": "data:application/vc+jwt," + jwtTok}, ""},
+		{"wrong type", map[string]interface{}{"@context": ContextV2, "type": "VerifiableCredential", "id": "data:application/vc+jwt," + jwtTok}, "type must be"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := OpenEnvelope(tc.entry)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}

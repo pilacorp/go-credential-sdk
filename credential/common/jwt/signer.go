@@ -29,7 +29,8 @@ func NewJWTSigner(signer signer.SignerProvider) *JWTSigner {
 	}
 }
 
-// SignString signs a string and returns the signature
+// SignString signs a string and returns the signature. It does not fold s to
+// low-S as SigningKey.Accept does: it does not know the key's curve.
 func (s *JWTSigner) SignString(signingString string) (string, error) {
 	if s.signer == nil {
 		return "", fmt.Errorf("jwt signer: signer cannot be nil")

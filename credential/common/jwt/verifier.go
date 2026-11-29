@@ -87,6 +87,12 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	if derr != nil {
 		return derr
 	}
+
+	kid, err = resolveKid(kid, body)
+	if err != nil {
+		return err
+	}
+
 	doc, derr := v.docResolver.ResolveDocument(context.Background(), issuer)
 	if derr != nil {
 		return fmt.Errorf("failed to resolve DID document for issuer %.64q: %w", issuer, derr)
@@ -167,6 +173,8 @@ func jwtProofPurpose(header map[string]interface{}, body map[string]interface{})
 
 // purposeFromTyp reads the media types vc-jose-cose gives the two document
 // kinds. Anything else — including VC 1.1's "JWT" — says nothing and yields "".
+// The comparison is case-insensitive and treats a value without "/" as
+// "application/" + value, per RFC 7515 section 4.1.9.
 //
 // This list must cover every typ the parsers accept: vc.isJOSECredentialTyp and
 // vp.isJOSEPresentationTyp. A typ they route but this one does not know yields
@@ -318,6 +326,24 @@ func jwtSigner(body map[string]interface{}, purpose string) (string, error) {
 		return claimed, nil
 	}
 	return "", fmt.Errorf("JWT names no signer: both iss and %s are absent", field)
+}
+
+// resolveKid resolves a relative kid ("#fragment") against iss, a DID with no
+// fragment, by appending it.
+// vc-jose-cose §4.2 requires an absolute kid when iss is absent, so a relative
+// one without iss is refused before any DID is resolved. jwtSigner has already
+// required iss to name the signer, so the kid cannot point into another DID's
+// document. Every JWT route verifies through VerifyJWT, the VC 1.1 and vp+jwt
+// ones included, so all of them read a relative kid this way.
+func resolveKid(kid string, body map[string]interface{}) (string, error) {
+	if !strings.HasPrefix(kid, "#") {
+		return kid, nil
+	}
+	iss, _ := body["iss"].(string)
+	if iss == "" {
+		return "", fmt.Errorf("relative kid %q requires an iss claim", errtext.Clip(kid))
+	}
+	return iss + kid, nil
 }
 
 // didFromClaim reads a DID out of a property the data model allows in two

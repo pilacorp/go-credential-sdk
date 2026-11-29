@@ -160,6 +160,9 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	if !ok {
 		return nil, fmt.Errorf("vp claim is not a valid JSON object")
 	}
+	if err := openEnvelopedEntries(PresentationData(vpMap)); err != nil {
+		return nil, err
+	}
 
 	// Create signing input (header.payload)
 	signingInput := headerEncoded + "." + payloadEncoded
@@ -225,6 +228,8 @@ func (j *JWTPresentation) GetSigningInput() ([]byte, error) {
 // AddCustomProof attaches a signature made outside the SDK over GetSigningInput.
 // It is held to the same check as every signing path: the signature must be
 // 64-byte r||s and verify against the verification method the header names.
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
