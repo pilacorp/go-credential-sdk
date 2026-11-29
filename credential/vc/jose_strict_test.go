@@ -456,6 +456,9 @@ func TestParseCredential_ReturnsUntypedNilOnError(t *testing.T) {
 		{"invalid JSON object", []byte(`{"type": "not-a-credential"}`)},
 		{"invalid JWT", []byte(`eyJhbGciOiJub25lIn0.eyJpc3MiOiJ0ZXN0In0.`)},
 		{"garbage", []byte(`not-a-credential-at-all!!!`)},
+		// {"typ":"vc+jwt"} and {"typ":"vc+sd-jwt"} headers with a payload that is no credential.
+		{"invalid vc+jwt", []byte(`eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCIsImtpZCI6ImRpZDpleGFtcGxlOmkjayJ9.eyJ4IjoxfQ.c2ln`)},
+		{"invalid vc+sd-jwt", []byte(`eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK3NkLWp3dCIsImtpZCI6ImRpZDpleGFtcGxlOmkjayJ9.eyJ4IjoxfQ.c2ln~`)},
 	}
 
 	for _, tc := range cases {

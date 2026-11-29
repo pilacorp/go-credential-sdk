@@ -454,6 +454,10 @@ func TestParsePresentation_ReturnsUntypedNilOnError(t *testing.T) {
 	jwtPayload, _ := json.Marshal(map[string]interface{}{"iss": "did:example:123"})
 	jwtToken := base64.RawURLEncoding.EncodeToString(jwtHeader) + "." +
 		base64.RawURLEncoding.EncodeToString(jwtPayload) + ".fakesig"
+	// The same payload under a vp+jwt header goes to the vc-jose-cose parser.
+	joseHeader, _ := json.Marshal(map[string]interface{}{"alg": "ES256", "typ": "vp+jwt"})
+	joseToken := base64.RawURLEncoding.EncodeToString(joseHeader) + "." +
+		base64.RawURLEncoding.EncodeToString(jwtPayload) + ".fakesig"
 
 	cases := []struct {
 		name  string
@@ -462,6 +466,7 @@ func TestParsePresentation_ReturnsUntypedNilOnError(t *testing.T) {
 		{"empty", nil},
 		{"JWT missing vp claim", []byte(jwtToken)},
 		{"garbage", []byte(`not-a-presentation!!!`)},
+		{"invalid vp+jwt", []byte(joseToken)},
 	}
 
 	for _, tc := range cases {

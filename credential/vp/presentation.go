@@ -417,16 +417,22 @@ func getOptions(opts ...PresentationOpt) *presentationOptions {
 
 // ParsePresentation parses a presentation into a Presentation.
 func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
+	p, err := parsePresentation(rawPresentation, opts...)
+	if err != nil {
+		// The parsers return concrete pointer types; a nil one must not reach
+		// the caller as a non-nil Presentation.
+		return nil, err
+	}
+	return p, nil
+}
+
+func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
 	if len(rawPresentation) == 0 {
 		return nil, fmt.Errorf("presentation is empty")
 	}
 
 	if isJSONPresentation(rawPresentation) {
-		p, err := ParseJSONPresentation(rawPresentation, opts...)
-		if err != nil {
-			return nil, err
-		}
-		return p, nil
+		return ParseJSONPresentation(rawPresentation, opts...)
 	}
 
 	valStr := strings.TrimSpace(strings.Trim(string(rawPresentation), "\""))
@@ -443,11 +449,7 @@ func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 				return ParseJOSEPresentation(valStr, opts...)
 			}
 		}
-		p, err := ParseJWTPresentation(valStr, opts...)
-		if err != nil {
-			return nil, err
-		}
-		return p, nil
+		return ParseJWTPresentation(valStr, opts...)
 	}
 
 	if isSDJWTShaped(valStr) {

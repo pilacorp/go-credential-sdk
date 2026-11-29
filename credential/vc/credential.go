@@ -590,6 +590,16 @@ func getOptions(opts ...CredentialOpt) *credentialOptions {
 
 // ParseCredential parses a credential from various formats into a Credential.
 func ParseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, error) {
+	c, err := parseCredential(rawCredential, opts...)
+	if err != nil {
+		// The parsers return concrete pointer types; a nil one must not reach
+		// the caller as a non-nil Credential.
+		return nil, err
+	}
+	return c, nil
+}
+
+func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, error) {
 	if len(rawCredential) == 0 {
 		return nil, fmt.Errorf("JSON string is empty")
 	}
@@ -618,19 +628,11 @@ func ParseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 					// ParseCredential: the envelope is defined to hold a vc+jwt, so
 					// this refuses a VC 1.1 JWT hidden inside a v2 envelope, and
 					// keeps the nesting to one level.
-					c, err := ParseJOSECredential(token, opts...)
-					if err != nil {
-						return nil, err
-					}
-					return c, nil
+					return ParseJOSECredential(token, opts...)
 				}
 			}
 		}
-		c, err := ParseJSONCredential(rawCredential, opts...)
-		if err != nil {
-			return nil, err
-		}
-		return c, nil
+		return ParseJSONCredential(rawCredential, opts...)
 	}
 
 	valStr := strings.TrimSpace(strings.Trim(string(rawCredential), "\""))
@@ -665,11 +667,7 @@ func ParseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 				}
 			}
 		}
-		c, err := ParseJWTCredential(valStr, opts...)
-		if err != nil {
-			return nil, err
-		}
-		return c, nil
+		return ParseJWTCredential(valStr, opts...)
 	}
 
 	return nil, fmt.Errorf("failed to parse credential: not a valid JSON, SD-JWT, or JWT credential")
