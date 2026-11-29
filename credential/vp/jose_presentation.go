@@ -412,6 +412,9 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 // Challenge and domain cannot be applied here: the signature already covers the
 // signing input, so rewriting the payload would invalidate it. Pass them to
 // NewJOSEPresentation before GetSigningInput.
+//
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")

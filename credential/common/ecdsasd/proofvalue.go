@@ -2,6 +2,7 @@ package ecdsasd
 
 import (
 	"bytes"
+	"crypto/elliptic"
 	"encoding/base64"
 	"fmt"
 	"sort"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -207,4 +209,34 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ecdsasd: proof value has wrong header")
 	}
 	return raw[len(header):], nil
+}
+
+// LowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
+// value, with its base signature folded to low-S (signer.LowSSignature), so a
+// proof attached from outside the SDK has one form and one Hash(). A value it
+// cannot read, or whose base signature is already low-S, is returned as given:
+// reading it is the verifier's job, and an unchanged value keeps its bytes.
+func LowSProofValue(proofValue string) string {
+	if bp, err := parseBaseProofValue(proofValue); err == nil {
+		low := signer.LowSSignature(elliptic.P256(), bp.BaseSignature)
+		if bytes.Equal(low, bp.BaseSignature) {
+			return proofValue
+		}
+		bp.BaseSignature = low
+		if out, err := serializeBaseProofValue(bp); err == nil {
+			return out
+		}
+		return proofValue
+	}
+	if dp, err := parseDisclosureProofValue(proofValue); err == nil {
+		low := signer.LowSSignature(elliptic.P256(), dp.BaseSignature)
+		if bytes.Equal(low, dp.BaseSignature) {
+			return proofValue
+		}
+		dp.BaseSignature = low
+		if out, err := serializeDisclosureProofValue(dp); err == nil {
+			return out
+		}
+	}
+	return proofValue
 }

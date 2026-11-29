@@ -28,7 +28,6 @@ func NewSigner(alg string, sp signer.SignerProvider) (jws.Signer, error) {
 		if err != nil {
 			return nil, err
 		}
-		sig := jwtutil.TrimRecoveryByte(raw)
-		return jwtutil.NormalizeLowS(alg, sig), nil
+		return jwtutil.TrimRecoveryByte(raw), nil
 	})
 }

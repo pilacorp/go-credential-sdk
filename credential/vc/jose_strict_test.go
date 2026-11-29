@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwttest"
@@ -535,6 +536,49 @@ func TestJOSE_LowS_P256_HighSInput(t *testing.T) {
 		if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
+	}
+}
+
+// A signature made outside the SDK (an HSM, through AddCustomProof) takes the
+// same path into the token, so it is written low-S too.
+func TestJOSE_LowS_AddCustomProof_HighSInput(t *testing.T) {
+	const did = "did:example:lows-custom"
+	n := elliptic.P256().Params().N
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highS := &highSSecp256k1Signer{inner: inner, n: n}
+	resolver := vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &priv.PublicKey)))
+
+	cred, err := vc.NewJOSECredential(joseContents(did),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := cred.GetSigningInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(input)
+	sig, err := highS.Sign(digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddCustomProof(&dto.Proof{Signature: sig}); err != nil {
+		t.Fatal(err)
+	}
+	ser, err := cred.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := extractS(t, ser.(string)); s.Cmp(new(big.Int).Rsh(n, 1)) > 0 {
+		t.Fatal("the token carries the high-S signature it was given")
 	}
 }
 

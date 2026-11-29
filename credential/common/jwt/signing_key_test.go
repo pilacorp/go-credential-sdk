@@ -100,9 +100,19 @@ func TestSigningKeyAccept(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Accept: %v", err)
 			}
+			// The token keeps r and carries the low one of s and n-s (#99 item 14).
 			raw, err := base64.RawURLEncoding.DecodeString(got)
-			if err != nil || len(raw) != 64 || !bytes.Equal(raw, tc.sig[:64]) {
-				t.Fatalf("encoded signature = %q, want base64url of the first 64 bytes", got)
+			if err != nil || len(raw) != 64 || !bytes.Equal(raw[:32], tc.sig[:32]) {
+				t.Fatalf("encoded signature = %q, want r of the first 64 bytes", got)
+			}
+			n := tc.key.PublicKey.Curve.Params().N
+			s, gotS := new(big.Int).SetBytes(tc.sig[32:64]), new(big.Int).SetBytes(raw[32:])
+			want := s
+			if s.Cmp(new(big.Int).Rsh(n, 1)) > 0 {
+				want = new(big.Int).Sub(n, s)
+			}
+			if gotS.Cmp(want) != 0 {
+				t.Fatalf("s = %s, want %s", gotS, want)
 			}
 			digest := p256Digest
 			if tc.key.Alg == AlgES256K {

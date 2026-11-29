@@ -2,6 +2,7 @@ package ecdsasd
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
@@ -71,6 +72,7 @@ func createBaseProof(document map[string]interface{}, proofConfig map[string]int
 	if err != nil {
 		return "", fmt.Errorf("ecdsasd: base signature: %w", err)
 	}
+	baseSig = signer.LowSSignature(elliptic.P256(), baseSig)
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if issuerPub != nil && !commoncrypto.VerifyECDSA(issuerPub, digest[:], baseSig) {
 		return "", fmt.Errorf("ecdsasd: the base signature does not verify against the verification method; the signer does not hold that key")

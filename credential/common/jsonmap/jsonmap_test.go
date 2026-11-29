@@ -2,11 +2,15 @@ package jsonmap
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/fxamacker/cbor/v2"
 	"math"
+	"math/big"
 	"reflect"
 	"sort"
 	"strings"
@@ -1836,6 +1840,227 @@ func TestSignsCanonicalForm(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("SignsCanonicalForm = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// highSP256Signer returns one fixed P-256 signature with the highest s there is
+// (r = 1, s = n-1), as a Vault or KMS signer that does not normalize may.
+type highSP256Signer struct{}
+
+func (highSP256Signer) Algorithm() string { return "ES256" }
+
+func (highSP256Signer) Sign([]byte) ([]byte, error) {
+	sig := make([]byte, 64)
+	sig[31] = 1
+	new(big.Int).Sub(elliptic.P256().Params().N, big.NewInt(1)).FillBytes(sig[32:])
+	return sig, nil
+}
+
+// #99 item 14: a high-S signature and its low-S twin both verify, so a proof
+// that kept the signer's high-S form would give the credential a second
+// Hash(). Every Data Integrity suite writes s = n-(n-1) = 1.
+func TestDataIntegrityP256_WritesLowSWhateverTheSigner(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sign func(m *JSONMap) error
+		sig  func(t *testing.T, proof map[string]interface{}) []byte
+	}{
+		{
+			name: "ecdsa-rdfc-2019",
+			sign: func(m *JSONMap) error {
+				return m.AddECDSAProof(highSP256Signer{}, "did:example:issuer#key-1", "assertionMethod")
+			},
+			sig: func(t *testing.T, proof map[string]interface{}) []byte {
+				raw, err := verificationmethod.DecodeMultibaseKey(proof["proofValue"].(string))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			},
+		},
+		{
+			name: "JsonWebSignature2020 ES256",
+			sign: func(m *JSONMap) error {
+				return m.AddJWSProof(highSP256Signer{}, "did:example:issuer#key-1", "assertionMethod")
+			},
+			sig: func(t *testing.T, proof map[string]interface{}) []byte {
+				parts := strings.Split(proof["jws"].(string), ".")
+				raw, err := base64.RawURLEncoding.DecodeString(parts[2])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testCredential()
+			if err := tc.sign(&m); err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			sig := tc.sig(t, proofObject(t, m))
+			if s := new(big.Int).SetBytes(sig[32:]); s.Cmp(big.NewInt(1)) != 0 {
+				t.Fatalf("s = %s, want 1", s)
+			}
+		})
+	}
+}
+
+// The same rule for a proof signed outside the SDK and attached with
+// AddCustomProof: the high-S signature (s = n-1) is attached as s = 1.
+func TestAddCustomProof_AttachesLowS(t *testing.T) {
+	highS := func(n *big.Int) []byte {
+		sig := make([]byte, 64)
+		sig[31] = 1
+		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[32:])
+		return sig
+	}
+	jwsWith := func(alg string, sig []byte) string {
+		hdr, err := encodeDetachedJWSHeader(alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hdr + ".." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+	p256N, k1N := elliptic.P256().Params().N, ethcrypto.S256().Params().N
+	for _, tc := range []struct {
+		name  string
+		proof dto.Proof
+		sig   func(p map[string]interface{}) []byte
+	}{
+		{
+			name:  "ecdsa-rdfc-2019",
+			proof: dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(highS(p256N))},
+			sig: func(p map[string]interface{}) []byte {
+				raw, _ := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+				return raw
+			},
+		},
+		{
+			name:  "JsonWebSignature2020 ES256",
+			proof: dto.Proof{Type: JsonWebSignature2020, JWS: jwsWith("ES256", highS(p256N))},
+			sig:   jwsSig,
+		},
+		{
+			name:  "EcdsaSecp256k1Signature2019 ES256K",
+			proof: dto.Proof{Type: EcdsaSecp256k1Signature2019, JWS: jwsWith("ES256K", highS(k1N))},
+			sig:   jwsSig,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testCredential()
+			if err := (&m).AddCustomProof(&tc.proof); err != nil {
+				t.Fatal(err)
+			}
+			sig := tc.sig(proofObject(t, m))
+			if len(sig) != 64 {
+				t.Fatalf("signature is %d bytes", len(sig))
+			}
+			if s := new(big.Int).SetBytes(sig[32:]); s.Cmp(big.NewInt(1)) != 0 {
+				t.Fatalf("s = %s, want 1", s)
+			}
+		})
+	}
+}
+
+func jwsSig(p map[string]interface{}) []byte {
+	parts := strings.Split(p["jws"].(string), ".")
+	raw, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	return raw
+}
+
+// The other custom proof forms: ecdsa-rdfc-2019 on P-384, an ecdsa-sd-2023
+// base proof value, and JwtProof2020 in both of its algorithms. For ES256K-R
+// the recovery id flips with s, so the folded signature still recovers the
+// signer's key.
+func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
+	seg := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+	attach := func(t *testing.T, p dto.Proof) map[string]interface{} {
+		t.Helper()
+		m := testCredential()
+		if err := (&m).AddCustomProof(&p); err != nil {
+			t.Fatal(err)
+		}
+		return proofObject(t, m)
+	}
+	lowHalf := func(t *testing.T, n *big.Int, s []byte) {
+		t.Helper()
+		if new(big.Int).SetBytes(s).Cmp(new(big.Int).Rsh(n, 1)) > 0 {
+			t.Fatalf("s is high: %x", s)
+		}
+	}
+
+	t.Run("ecdsa-rdfc-2019 P-384", func(t *testing.T) {
+		n := elliptic.P384().Params().N
+		sig := make([]byte, 96)
+		sig[47] = 1
+		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[48:])
+		p := attach(t, dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(sig)})
+		raw, err := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+		if err != nil || len(raw) != 96 {
+			t.Fatalf("proofValue: %d bytes, %v", len(raw), err)
+		}
+		lowHalf(t, n, raw[48:])
+	})
+
+	t.Run("ecdsa-sd-2023 base proof", func(t *testing.T) {
+		n := elliptic.P256().Params().N
+		sig := make([]byte, 64)
+		sig[31] = 1
+		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[32:])
+		enc, err := cbor.Marshal([]interface{}{sig, []byte{1}, []byte{2}, [][]byte{{3}}, []string{"/issuer"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pv := "u" + seg(append([]byte{0xd9, 0x5d, 0x00}, enc...))
+		p := attach(t, dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSASD2023, ProofValue: pv})
+		raw, err := base64.RawURLEncoding.DecodeString(p["proofValue"].(string)[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var arr []cbor.RawMessage
+		if err := cbor.Unmarshal(raw[3:], &arr); err != nil {
+			t.Fatal(err)
+		}
+		var base []byte
+		if err := cbor.Unmarshal(arr[0], &base); err != nil {
+			t.Fatal(err)
+		}
+		lowHalf(t, n, base[32:])
+	})
+
+	key, err := ethcrypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k1N := ethcrypto.S256().Params().N
+	for _, alg := range []string{"ES256K", "ES256K-R"} {
+		t.Run("JwtProof2020 "+alg, func(t *testing.T) {
+			input := seg([]byte(`{"alg":"`+alg+`","typ":"JWT"}`)) + "." + seg([]byte(`{"iss":"did:example:issuer"}`))
+			digest := sha256.Sum256([]byte(input))
+			sig, err := ethcrypto.Sign(digest[:], key) // low-S r||s||v
+			if err != nil {
+				t.Fatal(err)
+			}
+			new(big.Int).Sub(k1N, new(big.Int).SetBytes(sig[32:64])).FillBytes(sig[32:64])
+			sig[64] ^= 1 // the high-S twin, still recovering the same key
+			if alg == "ES256K" {
+				sig = sig[:64]
+			}
+			p := attach(t, dto.Proof{Type: JwtProof2020, Extra: map[string]interface{}{"jwt": input + "." + seg(sig)}})
+			parts := strings.Split(p["jwt"].(string), ".")
+			got, err := base64.RawURLEncoding.DecodeString(parts[2])
+			if err != nil || len(got) != len(sig) {
+				t.Fatalf("signature: %d bytes, %v", len(got), err)
+			}
+			lowHalf(t, k1N, got[32:64])
+			if alg == "ES256K-R" {
+				pub, err := ethcrypto.SigToPub(digest[:], got)
+				if err != nil || !pub.Equal(&key.PublicKey) {
+					t.Fatalf("folded signature recovers another key: %v", err)
+				}
 			}
 		})
 	}

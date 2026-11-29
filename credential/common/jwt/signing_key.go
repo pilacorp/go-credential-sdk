@@ -73,6 +73,8 @@ func (k SigningKey) Accept(signingInput string, signature []byte) (string, error
 	if err := k.requireBound(); err != nil {
 		return "", err
 	}
+	// #99 item 14: one canonical signature per token, whatever made it.
+	signature = signer.LowSSignature(k.PublicKey.Curve, signature)
 	encoded := jose.EncodeSegment(signature)
 	compact := signingInput + "." + encoded
 	if _, _, err := jws.Verify(compact, k.PublicKey, []string{k.Alg}); err != nil {

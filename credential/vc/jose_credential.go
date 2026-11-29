@@ -445,6 +445,9 @@ func (j *JOSECredential) GetSigningInput() ([]byte, error) {
 // AddCustomProof attaches a signature produced outside the SDK over
 // GetSigningInput. Not deprecated, for the same reason: an HSM signs, the SDK
 // attaches.
+//
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")

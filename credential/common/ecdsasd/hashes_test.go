@@ -169,3 +169,71 @@ func TestVerifyP256_AcceptsHighS(t *testing.T) {
 		t.Fatal("VerifyECDSA must accept high-S signatures")
 	}
 }
+
+type highSSigner struct{}
+
+// Sign returns r = 1, s = n-1: the highest s there is, as a Vault or KMS signer
+// that does not normalize may.
+func (highSSigner) Sign([]byte) ([]byte, error) {
+	sig := make([]byte, 64)
+	sig[31] = 1
+	new(big.Int).Sub(elliptic.P256().Params().N, big.NewInt(1)).FillBytes(sig[32:])
+	return sig, nil
+}
+
+// #99 item 14: the base signature is written low-S whatever the signer hands
+// back, so a credential has one base proof and one Hash().
+func TestCreateBaseProof_WritesLowSBaseSignature(t *testing.T) {
+	cred := w3cCred(t)
+	pv, err := createBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, highSSigner{}, nil)
+	if err != nil {
+		t.Fatalf("createBaseProof: %v", err)
+	}
+	base, err := parseBaseProofValue(pv)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if s := new(big.Int).SetBytes(base.BaseSignature[32:]); s.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("base signature s = %s, want 1", s)
+	}
+}
+
+// A base or derived proof value attached from outside the SDK carries its base
+// signature low-S after LowSProofValue, and keeps every other component.
+func TestLowSProofValue_FoldsBaseSignature(t *testing.T) {
+	n := elliptic.P256().Params().N
+	high := make([]byte, 64)
+	high[31] = 1
+	new(big.Int).Sub(n, big.NewInt(1)).FillBytes(high[32:])
+
+	base, err := serializeBaseProofValue(&specBaseProof{
+		BaseSignature: high, PublicKey: []byte{1}, HMACKey: []byte{2}, Signatures: [][]byte{{3}}, MandatoryPointers: []string{"/issuer"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, err := serializeDisclosureProofValue(&specDerivedProof{
+		BaseSignature: high, PublicKey: []byte{1}, Signatures: [][]byte{{3}}, LabelMap: map[string]string{}, MandatoryIndexes: []int{0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bp, err := parseBaseProofValue(LowSProofValue(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := new(big.Int).SetBytes(bp.BaseSignature[32:]); s.Cmp(big.NewInt(1)) != 0 || bp.MandatoryPointers[0] != "/issuer" {
+		t.Fatalf("base: s = %s, pointers %v", s, bp.MandatoryPointers)
+	}
+	dp, err := parseDisclosureProofValue(LowSProofValue(derived))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := new(big.Int).SetBytes(dp.BaseSignature[32:]); s.Cmp(big.NewInt(1)) != 0 || len(dp.MandatoryIndexes) != 1 {
+		t.Fatalf("derived: s = %s, indexes %v", s, dp.MandatoryIndexes)
+	}
+	if got := LowSProofValue("not a proof value"); got != "not a proof value" {
+		t.Fatalf("an unreadable value changed: %q", got)
+	}
+}

@@ -303,12 +303,7 @@ func joseSecp256k1Signature(sig []byte) ([]byte, error) {
 			EcdsaSecp256k1Signature2019, len(sig))
 	}
 
-	lowS := signer.NormalizeLowS(ethcrypto.S256(), new(big.Int).SetBytes(sig[32:]))
-	out := make([]byte, 64)
-	copy(out[:32], sig[:32])
-	lowS.FillBytes(out[32:])
-
-	return out, nil
+	return signer.LowSSignature(ethcrypto.S256(), sig), nil
 }
 
 // contextSnapshot returns a function that puts @context back the way it is
