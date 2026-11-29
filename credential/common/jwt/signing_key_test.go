@@ -54,6 +54,16 @@ func TestSigningKeyAccept(t *testing.T) {
 		s.FillBytes(out[32:])
 		return out
 	}
+	// highS returns sig with s replaced by n-s when it is low, so the case
+	// below always hands Accept the high-S form (#99 item 14).
+	highS := func(sig []byte, n *big.Int) []byte {
+		out := append([]byte{}, sig...)
+		s := new(big.Int).SetBytes(out[32:64])
+		if s.Cmp(new(big.Int).Rsh(n, 1)) <= 0 {
+			new(big.Int).Sub(n, s).FillBytes(out[32:64])
+		}
+		return out
+	}
 	secp65, err := crypto.Sign(secpDigest[:], secp) // r||s||v
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +80,7 @@ func TestSigningKeyAccept(t *testing.T) {
 		wantErr string // empty: accepted
 	}{
 		{"right key", p256SigningKey, p256Input, rs(p256Key, p256Input), ""},
+		{"right key, high-S", p256SigningKey, p256Input, highS(rs(p256Key, p256Input), elliptic.P256().Params().N), ""},
 		{"secp256k1 r||s||v is trimmed", secpSigningKey, secpInput, secp65, ""},
 		{"another key", p256SigningKey, p256Input, rs(other, p256Input), "does not verify against verification method"},
 		{"right key over other data", p256SigningKey, p256Input, rs(p256Key, p256Input+"x"), "does not verify against verification method"},

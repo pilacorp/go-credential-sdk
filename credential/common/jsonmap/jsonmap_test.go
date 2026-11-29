@@ -1,6 +1,7 @@
 package jsonmap
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -2010,7 +2011,7 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 		sig := make([]byte, 64)
 		sig[31] = 1
 		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[32:])
-		enc, err := cbor.Marshal([]interface{}{sig, []byte{1}, []byte{2}, [][]byte{{3}}, []string{"/issuer"}})
+		enc, err := cbor.Marshal([]interface{}{sig, []byte{1}, []byte{2}, [][]byte{sig}, []string{"/issuer"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2024,11 +2025,20 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 		if err := cbor.Unmarshal(raw[3:], &arr); err != nil {
 			t.Fatal(err)
 		}
+		// The issuer key, and so the base signature's curve, is unknown here:
+		// the base signature is kept, the P-256 ephemeral one is folded.
 		var base []byte
+		var stmt [][]byte
 		if err := cbor.Unmarshal(arr[0], &base); err != nil {
 			t.Fatal(err)
 		}
-		lowHalf(t, n, base[32:])
+		if err := cbor.Unmarshal(arr[3], &stmt); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(base, sig) {
+			t.Fatal("the base signature changed without its curve being known")
+		}
+		lowHalf(t, n, stmt[0][32:])
 	})
 
 	key, err := ethcrypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")

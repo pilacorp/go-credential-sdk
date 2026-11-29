@@ -2,7 +2,6 @@ package ecdsasd
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
@@ -72,7 +71,12 @@ func createBaseProof(document map[string]interface{}, proofConfig map[string]int
 	if err != nil {
 		return "", fmt.Errorf("ecdsasd: base signature: %w", err)
 	}
-	baseSig = signer.LowSSignature(elliptic.P256(), baseSig)
+	// Fold with the issuer key's own curve: the verifier still reads base
+	// proofs signed on secp256k1, and folding one with the P-256 order would
+	// break it. Without the key the curve is unknown and nothing is folded.
+	if issuerPub != nil {
+		baseSig = signer.LowSSignature(issuerPub.Curve, baseSig)
+	}
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if issuerPub != nil && !commoncrypto.VerifyECDSA(issuerPub, digest[:], baseSig) {
 		return "", fmt.Errorf("ecdsasd: the base signature does not verify against the verification method; the signer does not hold that key")

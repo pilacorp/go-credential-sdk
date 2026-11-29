@@ -212,28 +212,43 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 }
 
 // LowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
-// value, with its base signature folded to low-S (signer.LowSSignature), so a
-// proof attached from outside the SDK has one form and one Hash(). A value it
-// cannot read, or whose base signature is already low-S, is returned as given:
-// reading it is the verifier's job, and an unchanged value keeps its bytes.
-func LowSProofValue(proofValue string) string {
+// value, with its ECDSA signatures folded to low-S (signer.LowSSignature), so
+// a proof attached from outside the SDK has one form and one Hash(). The
+// per-statement signatures are made with a P-256 ephemeral key, so they are
+// always folded on P-256. The base signature is folded only when baseCurve, the
+// curve of the issuer's key, is given: a 64-byte base signature may be P-256 or
+// secp256k1, and folding with the wrong order breaks it. A value it cannot read,
+// or that is already low-S, is returned as given.
+func LowSProofValue(proofValue string, baseCurve elliptic.Curve) string {
+	foldAll := func(base []byte, sigs [][]byte) ([]byte, bool) {
+		changed := false
+		if baseCurve != nil {
+			if low := signer.LowSSignature(baseCurve, base); !bytes.Equal(low, base) {
+				base, changed = low, true
+			}
+		}
+		for i, sig := range sigs {
+			if low := signer.LowSSignature(elliptic.P256(), sig); !bytes.Equal(low, sig) {
+				sigs[i], changed = low, true
+			}
+		}
+		return base, changed
+	}
 	if bp, err := parseBaseProofValue(proofValue); err == nil {
-		low := signer.LowSSignature(elliptic.P256(), bp.BaseSignature)
-		if bytes.Equal(low, bp.BaseSignature) {
+		var changed bool
+		if bp.BaseSignature, changed = foldAll(bp.BaseSignature, bp.Signatures); !changed {
 			return proofValue
 		}
-		bp.BaseSignature = low
 		if out, err := serializeBaseProofValue(bp); err == nil {
 			return out
 		}
 		return proofValue
 	}
 	if dp, err := parseDisclosureProofValue(proofValue); err == nil {
-		low := signer.LowSSignature(elliptic.P256(), dp.BaseSignature)
-		if bytes.Equal(low, dp.BaseSignature) {
+		var changed bool
+		if dp.BaseSignature, changed = foldAll(dp.BaseSignature, dp.Signatures); !changed {
 			return proofValue
 		}
-		dp.BaseSignature = low
 		if out, err := serializeDisclosureProofValue(dp); err == nil {
 			return out
 		}
