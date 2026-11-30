@@ -545,8 +545,8 @@ func TestDecryptJWE_DoesNotKeepUnknownMembers(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	// Unmarshaling the object into a map cost about 14 times its size; one
-	// pass over it costs about 2.
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 4*uint64(len(msg)) {
+	// pass over it costs about 4, a json.Number per number read past.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 6*uint64(len(msg)) {
 		t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(msg))
 	}
 }
@@ -618,16 +618,27 @@ func TestDecryptJWE_RefusesAnUnsupportedMemberByItsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
-	msg := body + `,"header":[` + strings.Repeat("0,", 900_000) + `0]}`
 
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	_, err = DecryptJWE(msg, key)
-	runtime.ReadMemStats(&after)
-
+	// The value is not even JSON: refused for the name means it was never
+	// read, neither decoded nor skipped.
+	_, err = DecryptJWE(body+`,"header":]]]}`, key)
 	wantErr(t, err, `unsupported JWE member "header"`)
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(len(msg))/2 {
-		t.Fatalf("allocated %d bytes refusing a %d-byte message", alloc, len(msg))
+}
+
+// RFC 7516 §7.2.1: an unknown member is ignored, whatever JSON it holds. A
+// number beyond float64 failed to convert and refused a valid message.
+func TestDecryptJWE_IgnoresAnyNumberInAnUnknownMember(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
+
+	for _, n := range []string{"1e309", "-1e999", "123456789012345678901234567890"} {
+		got, err := DecryptJWE(body+`,"x":`+n+`}`, key)
+		if err != nil || got != "hi" {
+			t.Fatalf("%s: %q, %v", n, got, err)
+		}
 	}
 }

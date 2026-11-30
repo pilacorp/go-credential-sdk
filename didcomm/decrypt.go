@@ -59,10 +59,11 @@ var unsupportedMembers = []string{"encrypted_key", "aad", "unprotected", "header
 // sharedKey must be the 32 bytes RecipientKey returns for the message's
 // sender; the key for the other direction does not open it.
 //
-// Order of work: the message length; one pass over the members, keeping only
-// the ones this package reads; the encoded lengths of the protected header,
-// IV, tag and ciphertext; then the protected header is decoded and checked;
-// and only then are the IV, tag and ciphertext decoded. Unknown members cost
+// Order of work: the message length; UTF-8; one pass over the members,
+// keeping only the ones this package reads, as strings; the encoded lengths
+// of the protected header, IV, tag and ciphertext; the key length; then the
+// protected header is decoded and checked; and only then are the IV, tag and
+// ciphertext decoded. Unknown members cost
 // their one pass, up to about 35 ms for a message of MaxJWEBytes made of
 // them; that bound is SDK policy, as MaxJWEBytes is.
 func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
@@ -79,14 +80,12 @@ func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 		return "", err
 	}
 
-	// Bounded as written, before it is unquoted: base64url needs no escapes,
-	// so the quoted form of a header within the bound is 2 bytes longer.
-	if raw := members["protected"]; len(raw) > maxProtectedBytes+2 {
-		return "", fmt.Errorf(`"protected" is %d bytes; at most %d are read`, len(raw)-2, maxProtectedBytes)
-	}
 	protected, err := stringMember(members, "protected")
 	if err != nil {
 		return "", err
+	}
+	if len(protected) > maxProtectedBytes {
+		return "", fmt.Errorf(`"protected" is %d bytes; at most %d are read`, len(protected), maxProtectedBytes)
 	}
 	encIV, err := stringMember(members, "iv")
 	if err != nil {
@@ -168,14 +167,17 @@ var memberNames = map[string]struct{}{
 // its size for one made of unknown members, all of it before any refusal.
 // Member names are case-sensitive: encoding/json would fill a struct field
 // from "Tag" too.
-func readMembers(jweStr string) (map[string]json.RawMessage, error) {
+func readMembers(jweStr string) (map[string]string, error) {
 	dec := json.NewDecoder(strings.NewReader(jweStr))
+	// A number in an unknown member is read past, not converted: as float64,
+	// 1e309 failed and refused a valid message.
+	dec.UseNumber()
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, errors.New("unmarshal error: a JWE is a JSON object")
 	}
 
-	members := make(map[string]json.RawMessage, len(memberNames))
+	members := make(map[string]string, len(memberNames))
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
@@ -193,9 +195,15 @@ func readMembers(jweStr string) (map[string]json.RawMessage, error) {
 			if _, seen := members[name]; seen {
 				return nil, fmt.Errorf("JWE member %q appears twice", name)
 			}
-			var v json.RawMessage
-			if err := dec.Decode(&v); err != nil {
+			// Read as the string RFC 7516 §7.2.1 defines it to be, straight
+			// from the token: null, a number or a structure is refused.
+			tok, err := dec.Token()
+			if err != nil {
 				return nil, fmt.Errorf("unmarshal error: %w", err)
+			}
+			v, isString := tok.(string)
+			if !isString {
+				return nil, fmt.Errorf("JWE member %q is not a string", name)
 			}
 			members[name] = v
 
@@ -277,19 +285,13 @@ func checkProtectedHeader(protected string) error {
 	return nil
 }
 
-// stringMember returns a member that RFC 7516 §7.2.1 defines as a string. A
-// null is not one: "ciphertext":null read as "" made a second spelling of
-// the empty ciphertext.
-func stringMember(members map[string]json.RawMessage, name string) (string, error) {
+// stringMember returns a member readMembers kept, all of them strings.
+func stringMember(members map[string]string, name string) (string, error) {
 	v, ok := members[name]
 	if !ok {
 		return "", fmt.Errorf("missing JWE member %q", name)
 	}
-	var s string
-	if len(v) == 0 || v[0] != '"' || json.Unmarshal(v, &s) != nil {
-		return "", fmt.Errorf("JWE member %q is not a string", name)
-	}
-	return s, nil
+	return v, nil
 }
 
 func decodeSegment(name, s string) ([]byte, error) {
