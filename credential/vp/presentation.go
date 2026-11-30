@@ -415,13 +415,13 @@ func WithSDHashAlgorithm(alg string) PresentationOpt {
 }
 
 // WithKBJWT (verifying) requires a Key Binding JWT (RFC 9901 §7.3) on a
-// vp+sd-jwt presentation. The audience is this verifier's identifier, the
-// nonce was given to the holder for this transaction. Pass it to
-// ParseJOSEPresentation with the token. Without it the caller expects an SD-JWT,
-// so a token that carries a KB-JWT is refused, at parse too
-// (RFC 9901 §4: "A Verifier that expects an SD-JWT MUST verify that the final
-// tilde-separated component is empty"); whether Key Binding is required is the
-// verifier's choice, never the token's (RFC 9901 §7.3 step 1).
+// vp+sd-jwt presentation. The audience is this verifier's identifier, the nonce
+// was given to the holder for this transaction. Pass it to Verify, or to
+// ParseJOSEPresentation with the token. A token that carries a KB-JWT parses
+// without it, but verifying without it refuses the KB-JWT (RFC 9901 §4: "A
+// Verifier that expects an SD-JWT MUST verify that the final tilde-separated
+// component is empty"): whether Key Binding is required is the verifier's
+// choice, never the token's (RFC 9901 §7.3 step 1).
 //
 // Implies WithVerifyProof.
 func WithKBJWT(audience, nonce string) PresentationOpt {

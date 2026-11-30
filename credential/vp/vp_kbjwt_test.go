@@ -146,15 +146,25 @@ func testECPublicKeyToJWK(t *testing.T, pub *ecdsa.PublicKey) map[string]interfa
 	return m
 }
 
-// F2a: VP with KB-JWT, parsed without the policy → refused. A verifier that
-// expects an SD-JWT MUST verify that the final component is empty (RFC 9901
-// §4).
+// F2a: a VP with a KB-JWT parses without the policy and keeps it; Verify
+// without WithKBJWT refuses it, since a verifier that expects an SD-JWT MUST
+// find the final component empty (RFC 9901 §4), and Verify with WithKBJWT
+// checks it.
 func TestVPKBJWT_RefusedWithoutPolicy(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
-	_, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver))
-	if err == nil || !strings.Contains(err.Error(), "key binding JWT") {
-		t.Fatalf("err = %v, want the key binding JWT refused without WithKBJWT", err)
+	parsed, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("parse without WithKBJWT: %v", err)
+	}
+	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "key binding JWT") {
+		t.Fatalf("Verify() = %v, want the key binding JWT refused without WithKBJWT", err)
+	}
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithKBJWT("verifier-1", "nonce-1")); err != nil {
+		t.Fatalf("Verify(WithKBJWT) after parse: %v", err)
+	}
+	if _, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver), vp.WithVerifyProof()); err == nil || !strings.Contains(err.Error(), "key binding JWT") {
+		t.Fatalf("parse with WithVerifyProof and no WithKBJWT = %v, want the key binding JWT refused", err)
 	}
 }
 

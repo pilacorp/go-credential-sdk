@@ -352,7 +352,12 @@ func TestJOSEStrict_KBJWTRefused(t *testing.T) {
 		"opaque a.b.c": "a.b.c",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := vc.ParseCredential([]byte(token+kb), vc.WithResolver(resolver))
+			// Parsing keeps the KB-JWT for Verify(WithKBJWT); verifying
+			// without that policy refuses it rather than drop it.
+			parsed, err := vc.ParseCredential([]byte(token+kb), vc.WithResolver(resolver))
+			if err == nil {
+				err = parsed.Verify(vc.WithResolver(resolver))
+			}
 			if err == nil || !strings.Contains(err.Error(), "key binding JWT") {
 				t.Fatalf("err = %v, want the key binding JWT refused", err)
 			}

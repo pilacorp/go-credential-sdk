@@ -864,7 +864,7 @@ contents, _ := cred.GetContents()
   - Duplicate digest detection
   - Disclosure context validation (object vs array)
   - Hash algorithm support
-- **Key Binding (RFC 9901 §4.3):** the issuer binds a holder with `vc.WithConfirmationKey(holderPub)` (written as `cnf.jwk`). The holder presents with `cred.PresentWithKBJWT(ctx, disclosures, holderSigner, holderPub, audience, nonce)`. The verifier passes its policy to the parse: `vc.ParseCredential(raw, vc.WithResolver(r), vc.WithKBJWT(audience, nonce))`. Without `WithKBJWT`, a token that carries a KB-JWT is refused (§4, §7.2): whether binding is required is the verifier's choice, not the token's. `vp.WithKBJWT` does the same for a `vp+sd-jwt`.
+- **Key Binding (RFC 9901 §4.3):** the issuer binds a holder with `vc.WithConfirmationKey(holderPub)` (written as `cnf.jwk`). The holder presents with `cred.PresentWithKBJWT(ctx, disclosures, holderSigner, holderPub, audience, nonce)`. The verifier checks it with `cred.Verify(vc.WithResolver(r), vc.WithKBJWT(audience, nonce))`, or passes the same options to `vc.ParseCredential`. A token that carries a KB-JWT parses without `WithKBJWT`, but verifying it without `WithKBJWT` refuses it (§4, §7.3): whether binding is required is the verifier's choice, not the token's. `vp.WithKBJWT` does the same for a `vp+sd-jwt`.
 
 #### Summary
 

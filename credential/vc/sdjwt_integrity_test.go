@@ -105,12 +105,15 @@ func TestJOSECredential_DisclosureListIntegrity(t *testing.T) {
 			token:   base + "~" + real + "~" + real + "~",
 			wantErr: "given twice",
 		},
-		// RFC 9901 §4: a verifier that expects an SD-JWT, which is what
-		// parsing without WithKBJWT means, refuses a KB-JWT.
+		// RFC 9901 §4, §7.3: a verifier without WithKBJWT expects an SD-JWT
+		// and refuses a KB-JWT; parsing keeps it, Verify refuses it.
 		{name: "a key binding JWT appended", token: base + "~" + real + "~" + kb, wantErr: "key binding JWT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := vc.ParseCredential([]byte(tc.token), vc.WithResolver(resolver))
+			if err == nil {
+				err = parsed.Verify(vc.WithResolver(resolver))
+			}
 			if tc.wantErr != "" {
 				if err == nil {
 					h, _ := parsed.Hash()

@@ -555,11 +555,11 @@ func WithResolver(resolver verificationmethod.ResolverProvider) CredentialOpt {
 
 // WithKBJWT (verifying) requires a Key Binding JWT (RFC 9901 §7.3) on a
 // vc+sd-jwt credential. The audience is this verifier's identifier, the nonce
-// was given to the holder for this transaction. Pass it to ParseJOSECredential
-// with the token. Without it the caller expects an SD-JWT, so a token that
-// carries a KB-JWT is refused, at parse too (RFC 9901 §4: "A
+// was given to the holder for this transaction. Pass it to Verify, or to
+// ParseJOSECredential with the token. A token that carries a KB-JWT parses
+// without it, but verifying without it refuses the KB-JWT (RFC 9901 §4: "A
 // Verifier that expects an SD-JWT MUST verify that the final tilde-separated
-// component is empty"); whether Key Binding is required is the verifier's
+// component is empty"): whether Key Binding is required is the verifier's
 // choice, never the token's (RFC 9901 §7.3 step 1).
 //
 // Implies WithVerifyProof.

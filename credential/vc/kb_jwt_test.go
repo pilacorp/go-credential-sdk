@@ -547,3 +547,37 @@ func TestKBJWT_EmptyAudienceDoesNotSkipRequirement(t *testing.T) {
 		t.Fatal("expected error: WithKBJWT(\"\", \"nonce\") must not silently verify without KB-JWT")
 	}
 }
+
+// The API keeps parse and verify apart: a token carrying a KB-JWT parses
+// without WithKBJWT, Verify with WithKBJWT checks it, and Verify without it
+// refuses the KB-JWT instead of dropping it (RFC 9901 §7.3 step 1).
+func TestKBJWT_ParseThenVerifyWithKBJWT(t *testing.T) {
+	issuerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen issuer key: %v", err)
+	}
+	holderPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen holder key: %v", err)
+	}
+	const issuerDID = "did:example:kb-parse-then-verify"
+	cred := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
+	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+	presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner, &holderPriv.PublicKey, "verifier-1", "abc")
+	if err != nil {
+		t.Fatalf("PresentWithKBJWT: %v", err)
+	}
+	serialized, _ := presented.Serialize()
+	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+
+	parsed, err := vc.ParseCredential([]byte(serialized.(string)), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("parse without WithKBJWT: %v", err)
+	}
+	if err := parsed.Verify(vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc")); err != nil {
+		t.Fatalf("Verify(WithKBJWT): %v", err)
+	}
+	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "key binding JWT") {
+		t.Fatalf("Verify() without WithKBJWT = %v, want the key binding JWT refused", err)
+	}
+}
