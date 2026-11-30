@@ -32,7 +32,7 @@ func EncryptAESGCM(key, plaintext, aad []byte) (nonce, ciphertext, tag []byte, e
 	sealed := gcm.Seal(nil, nonce, plaintext, aad)
 	split := len(sealed) - gcm.Overhead()
 
-	tag = append([]byte(nil), sealed[split:]...)
-
-	return nonce, sealed[:split:split], tag, nil
+	// The ciphertext's capacity ends at the tag, so a caller appending to it
+	// reallocates rather than writing over the tag.
+	return nonce, sealed[:split:split], sealed[split:], nil
 }

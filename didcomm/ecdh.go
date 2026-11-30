@@ -66,6 +66,11 @@ func directionKey(own *secp256k1.PrivateKey, peer, sender, recipient *secp256k1.
 	return concatKDF(z, jwe.Encryption, sender.SerializeCompressed(), recipient.SerializeCompressed(), 8*keySize)
 }
 
+// parsePublicKey reads a SEC 1 public key written as plain hex, without a 0x
+// prefix: the form the README and the secp256k1 serializers produce. Unlike a
+// DID document's key, which digitalcredential/didresolver reads with its 0x,
+// nothing here is a document field; every SEC 1 form, hybrid included, names
+// one point and so one party.
 func parsePublicKey(pubHex string) (*secp256k1.PublicKey, error) {
 	pubBytes, err := hex.DecodeString(pubHex)
 	if err != nil {

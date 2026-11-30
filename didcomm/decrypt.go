@@ -28,7 +28,7 @@ const (
 	ivSize = 12
 	// maxProtectedBytes bounds the encoded protected header, SDK policy: the
 	// header Encrypt writes is 39 bytes, and one padded to 1.5 MB was decoded
-	// and parsed before the tag was looked at (review of #225, F2).
+	// and parsed before the tag was looked at.
 	maxProtectedBytes = 4096
 
 	// MaxPlaintextBytes is the largest plaintext Encrypt takes, and so the
@@ -58,11 +58,19 @@ var unsupportedMembers = []string{"encrypted_key", "aad", "unprotected", "header
 // sharedKey must be the 32 bytes RecipientKey returns for the message's
 // sender; the key for the other direction does not open it.
 //
-// The cheap checks run first, on the encoded members: a malformed message is
-// refused before anything in it is decoded beyond the member names.
+// Order of work: the message length; one pass over the members, keeping only
+// the ones this package reads; the encoded lengths of the protected header,
+// IV, tag and ciphertext; then the protected header is decoded and checked;
+// and only then are the IV, tag and ciphertext decoded. Unknown members cost
+// their one pass, up to about 35 ms for a message of MaxJWEBytes made of
+// them; that bound is SDK policy, as MaxJWEBytes is.
 func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 	if len(jweStr) > MaxJWEBytes {
 		return "", fmt.Errorf("message is %d bytes; at most %d are read", len(jweStr), MaxJWEBytes)
+	}
+	// RFC 8259 §8.1: a JSON text exchanged between systems is UTF-8.
+	if !utf8.ValidString(jweStr) {
+		return "", errors.New("message is not valid UTF-8")
 	}
 
 	members, err := readMembers(jweStr)
@@ -75,12 +83,14 @@ func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 		}
 	}
 
+	// Bounded as written, before it is unquoted: base64url needs no escapes,
+	// so the quoted form of a header within the bound is 2 bytes longer.
+	if raw := members["protected"]; len(raw) > maxProtectedBytes+2 {
+		return "", fmt.Errorf(`"protected" is %d bytes; at most %d are read`, len(raw)-2, maxProtectedBytes)
+	}
 	protected, err := stringMember(members, "protected")
 	if err != nil {
 		return "", err
-	}
-	if len(protected) > maxProtectedBytes {
-		return "", fmt.Errorf(`"protected" is %d bytes; at most %d are read`, len(protected), maxProtectedBytes)
 	}
 	encIV, err := stringMember(members, "iv")
 	if err != nil {
@@ -158,7 +168,7 @@ var knownMembers = map[string]struct{}{
 // readMembers reads the top-level members of a JWE JSON object, keeping only
 // knownMembers, the last of a repeated one as encoding/json would. Unmarshaling
 // the whole object into a map cost 15 times its size for one made of unknown
-// members, all of it before any refusal (review of #225, F3). Member names
+// members, all of it before any refusal. Member names
 // are case-sensitive: encoding/json would fill a struct field from "Tag" too.
 func readMembers(jweStr string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(strings.NewReader(jweStr))
@@ -176,6 +186,12 @@ func readMembers(jweStr string) (map[string]json.RawMessage, error) {
 		name, _ := tok.(string)
 
 		if _, known := knownMembers[name]; known {
+			// Refused, as jose refuses a repeated name: keeping the last
+			// would read a message another way than a parser keeping the
+			// first, and each copy cost a decode.
+			if _, seen := members[name]; seen {
+				return nil, fmt.Errorf("JWE member %q appears twice", name)
+			}
 			var v json.RawMessage
 			if err := dec.Decode(&v); err != nil {
 				return nil, fmt.Errorf("unmarshal error: %w", err)
@@ -221,8 +237,11 @@ func skipValue(dec *json.Decoder) error {
 
 // checkProtectedHeader decodes the protected header and refuses any header
 // but {"alg":"dir","enc":"A256GCM"} with optional parameters this package
-// can ignore (RFC 7516 §5.2 steps 2-5). Header parameter names are
-// case-sensitive.
+// can ignore (RFC 7516 §5.2 steps 2-5). It reads the header with
+// jose.DecodeJSONObject, as every JOSE header in this SDK is read: UTF-8
+// only, and a parameter named twice is refused. RFC 7515 §4 lets a parser
+// keep the last of a repeated name, and one keeping the first would read
+// {"alg":"ECDH-ES","alg":"dir"} another way. Names are case-sensitive.
 func checkProtectedHeader(protected string) error {
 	if protected == "" {
 		return errors.New(`missing "protected" header`)
@@ -231,12 +250,9 @@ func checkProtectedHeader(protected string) error {
 	if err != nil {
 		return fmt.Errorf("base64url decode protected header: %w", err)
 	}
-	if !utf8.Valid(raw) {
-		return errors.New("protected header is not valid UTF-8")
-	}
-	var header map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &header); err != nil || header == nil {
-		return errors.New("protected header is not a JSON object")
+	header, err := jose.DecodeJSONObject(raw)
+	if err != nil {
+		return fmt.Errorf("protected header: %w", err)
 	}
 
 	// RFC 7515 §4.1.11: every extension "crit" lists must be understood,
@@ -252,9 +268,7 @@ func checkProtectedHeader(protected string) error {
 		{"alg", jwe.Algorithm},
 		{"enc", jwe.Encryption},
 	} {
-		var got string
-		v, ok := header[p.name]
-		if !ok || json.Unmarshal(v, &got) != nil || got != p.want {
+		if got, ok := header[p.name].(string); !ok || got != p.want {
 			return fmt.Errorf("unsupported %q header parameter: want %q", p.name, p.want)
 		}
 	}
@@ -264,7 +278,7 @@ func checkProtectedHeader(protected string) error {
 
 // stringMember returns a member that RFC 7516 §7.2.1 defines as a string. A
 // null is not one: "ciphertext":null read as "" made a second spelling of
-// the empty ciphertext (review of #225, F5).
+// the empty ciphertext.
 func stringMember(members map[string]json.RawMessage, name string) (string, error) {
 	v, ok := members[name]
 	if !ok {

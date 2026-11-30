@@ -139,8 +139,12 @@ func TestDecryptJWE_RefusesHeader(t *testing.T) {
 		{name: "alg not a string", header: `{"alg":["dir"],"enc":"A256GCM"}`, errSub: `"alg"`},
 		{name: "crit", header: `{"alg":"dir","enc":"A256GCM","crit":["exp"],"exp":1}`, errSub: `"crit"`},
 		{name: "zip", header: `{"alg":"dir","enc":"A256GCM","zip":"DEF"}`, errSub: `"zip"`},
-		{name: "array", header: `[]`, errSub: "JSON object"},
-		{name: "null", header: `null`, errSub: "JSON object"},
+		{name: "array", header: `[]`, errSub: "not an object"},
+		{name: "null", header: `null`, errSub: "not an object"},
+		// A parser keeping the first of a repeated name reads these as
+		// ECDH-ES and A128GCM; the SDK's JOSE headers refuse a repeat.
+		{name: "alg twice", header: `{"alg":"ECDH-ES","alg":"dir","enc":"A256GCM"}`, errSub: "duplicate"},
+		{name: "enc twice", header: `{"enc":"A128GCM","alg":"dir","enc":"A256GCM"}`, errSub: "duplicate"},
 		{name: "invalid UTF-8", header: "{\"alg\":\"dir\",\"enc\":\"A256GCM\",\"x\":\"\xff\"}", errSub: "UTF-8"},
 	}
 	for _, tc := range cases {
@@ -344,7 +348,7 @@ func TestSenderAndRecipientAgree(t *testing.T) {
 }
 
 // With one key for both directions, a message Alice sent Bob, sent back to
-// Alice, decrypted as if Bob had sent it (review of #225, F1). Each direction
+// Alice, decrypted as if Bob had sent it. Each direction
 // now has its own key.
 func TestAReflectedMessageDoesNotDecrypt(t *testing.T) {
 	aliceSends, err := SenderKey(pubHex(t, bobPriv), alicePriv)
@@ -402,7 +406,7 @@ func TestDerivingAKeyRefusesABadPrivateKey(t *testing.T) {
 		"zero":     strings.Repeat("00", 32),
 		"order N":  "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
 		// Above n, reduced mod n it would be the key 1: the overflow check,
-		// not the zero check, refuses it (review of #225, F3).
+		// not the zero check, refuses it.
 		"order N + 1": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -416,7 +420,7 @@ func TestDerivingAKeyRefusesABadPrivateKey(t *testing.T) {
 
 // A message is bounded before it is parsed, and a wrong tag is refused before
 // the ciphertext is decoded: a 64 MiB message with a 1-byte tag cost 113 ms
-// and 252 MB before it was refused (review of #225, F2). Every message Encrypt writes is
+// and 252 MB before it was refused. Every message Encrypt writes is
 // still one DecryptJWE reads.
 func TestMessageSizeIsBoundedOnBothSides(t *testing.T) {
 	key := testKey()
@@ -488,7 +492,7 @@ func TestDecryptJWE_NotAJSONObject(t *testing.T) {
 
 // The protected header was bounded only by MaxJWEBytes, and decoded and parsed
 // before the IV and tag were looked at: 1.5 MB of padding with a 1-byte tag
-// cost 23 ms and 35 MB first (review of #225, F2). Now the encoded lengths of
+// cost 23 ms and 35 MB first. Now the encoded lengths of
 // the protected header, the IV and the tag are checked before anything is
 // decoded.
 func TestDecryptJWE_ChecksEncodedLengthsBeforeDecoding(t *testing.T) {
@@ -515,7 +519,7 @@ func TestDecryptJWE_ChecksEncodedLengthsBeforeDecoding(t *testing.T) {
 
 // RFC 7516 §7.2.1 has unknown members ignored. They are now read past rather
 // than kept: unmarshaling the object into a map cost 15 times its size before
-// any refusal (review of #225, F3).
+// any refusal.
 func TestDecryptJWE_DoesNotKeepUnknownMembers(t *testing.T) {
 	key := testKey()
 	out, err := Encrypt(key, "hi")
@@ -540,7 +544,9 @@ func TestDecryptJWE_DoesNotKeepUnknownMembers(t *testing.T) {
 	if err != nil || got != "hi" {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 16*uint64(len(msg)) {
+	// Unmarshaling the object into a map cost about 14 times its size; one
+	// pass over it costs about 2.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 4*uint64(len(msg)) {
 		t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(msg))
 	}
 }
@@ -563,5 +569,43 @@ func TestDecryptJWE_ANullMemberIsNotAString(t *testing.T) {
 		m[member] = nil
 		_, err := DecryptJWE(marshal(t, m), key)
 		wantErr(t, err, "not a string")
+	}
+}
+
+// A known member named twice is refused, as the SDK's JOSE parsing refuses a
+// repeated name: keeping the last read the message another way than a parser
+// keeping the first, and each copy was decoded.
+func TestDecryptJWE_RefusesAMemberNamedTwice(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parseMembers(t, out)
+	tag := m["tag"].(string)
+	msg := strings.Replace(marshal(t, m), `"tag":`, `"tag":"`+tag+`","tag":`, 1)
+
+	_, err = DecryptJWE(msg, key)
+	wantErr(t, err, "twice")
+}
+
+// The message is a JSON text exchanged between systems: UTF-8 only (RFC 8259
+// §8.1), in unknown members too; and nothing may follow the object.
+func TestDecryptJWE_RefusesInvalidUTF8AndTrailingData(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
+
+	_, err = DecryptJWE(body+",\"x\":\"\xff\xfe\"}", key)
+	wantErr(t, err, "UTF-8")
+
+	_, err = DecryptJWE(out+"{}", key)
+	wantErr(t, err, "after the JWE object")
+
+	if _, err := DecryptJWE(out+"\n", key); err != nil {
+		t.Fatalf("trailing whitespace refused: %v", err)
 	}
 }
