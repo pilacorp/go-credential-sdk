@@ -1296,3 +1296,38 @@ func mustP256Provider(t *testing.T, key *ecdsa.PrivateKey) signer.SignerProvider
 	}
 	return p
 }
+
+// VC-JOSE-COSE §4.1.2: "When issuer value is a string, iss value, if present,
+// MUST match issuer value", whatever form the kid takes. With an absolute kid
+// the check used to be skipped, so iss could name another DID.
+func TestCOSECredential_AbsoluteKid_IssNotIssuer_Rejected(t *testing.T) {
+	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen P-256: %v", err)
+	}
+	did := "did:example:cose-abs-kid-iss"
+	vm := mustP256VM(t, did, "key-1", &p256Key.PublicKey)
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
+	payloadJSON, _ := json.Marshal(map[string]interface{}{
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":              []interface{}{"VerifiableCredential"},
+		"id":                "urn:uuid:abs-kid-iss-001",
+		"issuer":            did,
+		"iss":               "did:example:someone-else",
+		"validFrom":         time.Now().Add(-time.Hour).Format(time.RFC3339),
+		"iat":               time.Now().Unix(),
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	})
+	prot := cose.Protected{Alg: cose.AlgES256, ContentType: "application/vc", Kid: did + "#key-1", Typ: "application/vc+cose"}
+	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
+	if err != nil {
+		t.Fatalf("sign1: %v", err)
+	}
+	parsed, err := vc.ParseCOSECredential(coseBytes)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "does not match issuer") {
+		t.Fatalf("Verify error = %v, want iss/issuer mismatch", err)
+	}
+}

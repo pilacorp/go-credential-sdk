@@ -83,12 +83,7 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 		return perr
 	}
 
-	issuer, derr := jwtSigner(body, purpose)
-	if derr != nil {
-		return derr
-	}
-
-	kid, err = resolveKid(kid, body)
+	issuer, kid, err := SignerAndKid(body, purpose, kid)
 	if err != nil {
 		return err
 	}
@@ -335,6 +330,23 @@ func jwtSigner(body map[string]interface{}, purpose string) (string, error) {
 // required iss to name the signer, so the kid cannot point into another DID's
 // document. Every JWT route verifies through VerifyJWT, the VC 1.1 and vp+jwt
 // ones included, so all of them read a relative kid this way.
+// SignerAndKid applies the rules of VC-JOSE-COSE §4.1.2 to a token's claims
+// and kid, for every route that verifies a vc-jose-cose token (JWT and COSE):
+// the signer is the issuer of a credential (purpose assertionMethod) or the
+// holder of a presentation, iss must match it when present, and a relative
+// kid is read against iss. It returns the signer's DID and the absolute kid.
+func SignerAndKid(body map[string]interface{}, purpose, kid string) (signer, absoluteKid string, err error) {
+	signer, err = jwtSigner(body, purpose)
+	if err != nil {
+		return "", "", err
+	}
+	absoluteKid, err = resolveKid(kid, body)
+	if err != nil {
+		return "", "", err
+	}
+	return signer, absoluteKid, nil
+}
+
 func resolveKid(kid string, body map[string]interface{}) (string, error) {
 	if !strings.HasPrefix(kid, "#") {
 		return kid, nil

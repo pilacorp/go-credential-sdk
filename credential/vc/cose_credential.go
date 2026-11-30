@@ -355,18 +355,11 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 		return fmt.Errorf("COSE credential has no issuer")
 	}
 
-	// VC-JOSE-COSE §4.1.2: resolve a relative kid (#fragment) only when iss
-	// is present and identifies the same entity as issuer. When iss is absent,
-	// the kid MUST be an absolute URL.
-	if len(kid) > 0 && kid[0] == '#' {
-		iss, _ := body["iss"].(string)
-		if iss == "" {
-			return fmt.Errorf("relative kid %.64q requires an iss claim", kid)
-		}
-		if iss != issuer {
-			return fmt.Errorf("iss %.64q does not match issuer %.64q", iss, issuer)
-		}
-		kid = iss + kid
+	// VC-JOSE-COSE §4.1.2, by the rule the JWT route applies: iss, if
+	// present, matches issuer, whatever form the kid takes, and a relative kid
+	// is read against iss.
+	if _, kid, err = jwt.SignerAndKid(body, "assertionMethod", kid); err != nil {
+		return err
 	}
 
 	if options.resolver == nil {

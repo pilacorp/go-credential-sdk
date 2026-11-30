@@ -1201,3 +1201,35 @@ func TestCOSEPresentation_DuplicatePayloadMemberRefused(t *testing.T) {
 		t.Fatalf("parse err = %v, want a duplicate member refusal", err)
 	}
 }
+
+// VC-JOSE-COSE §4.1.2, as for credentials: iss, if present, matches holder
+// whatever form the kid takes.
+func TestCOSEPresentation_AbsoluteKid_IssNotHolder_Rejected(t *testing.T) {
+	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen P-256: %v", err)
+	}
+	did := "did:example:cose-vp-abs-kid-iss"
+	vm := mustP256VM(t, did, "key-1", &p256Key.PublicKey)
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
+	payloadJSON, _ := json.Marshal(map[string]interface{}{
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":     []interface{}{"VerifiablePresentation"},
+		"id":       "urn:uuid:vp-abs-kid-iss-001",
+		"holder":   did,
+		"iss":      "did:example:someone-else",
+		"iat":      time.Now().Unix(),
+	})
+	prot := cose.Protected{Alg: cose.AlgES256, ContentType: "application/vp", Kid: did + "#key-1", Typ: "application/vp+cose"}
+	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
+	if err != nil {
+		t.Fatalf("sign1: %v", err)
+	}
+	parsed, err := vp.ParseCOSEPresentation(coseBytes)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "does not match holder") {
+		t.Fatalf("Verify error = %v, want iss/holder mismatch", err)
+	}
+}

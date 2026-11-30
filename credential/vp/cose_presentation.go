@@ -366,18 +366,11 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 		return fmt.Errorf("COSE presentation has no holder")
 	}
 
-	// VC-JOSE-COSE §4.1.2: resolve a relative kid (#fragment) only when iss
-	// is present and identifies the same entity as holder. When iss is absent,
-	// the kid MUST be an absolute URL.
-	if len(kid) > 0 && kid[0] == '#' {
-		iss, _ := body["iss"].(string)
-		if iss == "" {
-			return fmt.Errorf("relative kid %.64q requires an iss claim", kid)
-		}
-		if iss != holder {
-			return fmt.Errorf("iss %.64q does not match holder %.64q", iss, holder)
-		}
-		kid = iss + kid
+	// VC-JOSE-COSE §4.1.2, by the rule the JWT route applies: iss, if
+	// present, matches holder, whatever form the kid takes, and a relative kid
+	// is read against iss.
+	if _, kid, err = jwt.SignerAndKid(body, "authentication", kid); err != nil {
+		return err
 	}
 
 	if options.resolver == nil {
