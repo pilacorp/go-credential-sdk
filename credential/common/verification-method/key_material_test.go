@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -184,8 +185,9 @@ func TestECPubFromJWK_RejectsBadInput(t *testing.T) {
 	})
 }
 
-// Some DID documents strip leading zeros; those must still parse.
-func TestECPubFromJWK_AcceptsShortCoordinate(t *testing.T) {
+// RFC 7518 §6.2.1.2: a coordinate keeps its leading zeros, so one with them
+// stripped is refused, as module jose refuses it.
+func TestECPubFromJWK_RefusesShortCoordinate(t *testing.T) {
 	var pub *ecdsa.PublicKey
 	for i := 0; i < 3000 && pub == nil; i++ {
 		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -207,12 +209,13 @@ func TestECPubFromJWK_AcceptsShortCoordinate(t *testing.T) {
 		X:   base64.RawURLEncoding.EncodeToString(bytes.TrimLeft(x, "\x00")),
 		Y:   base64.RawURLEncoding.EncodeToString(bytes.TrimLeft(y, "\x00")),
 	}
-	got, err := ECPubFromJWK(jwk)
-	if err != nil {
-		t.Fatalf("ECPubFromJWK on a short coordinate: %v", err)
+	if _, err := ECPubFromJWK(jwk); err == nil {
+		t.Fatal("ECPubFromJWK accepted a short coordinate")
 	}
-	if !samePoint(t, got, pub) {
-		t.Error("short coordinate did not round-trip")
+	jwk.X, jwk.Y = base64.RawURLEncoding.EncodeToString(x), base64.RawURLEncoding.EncodeToString(y)
+	got, err := ECPubFromJWK(jwk)
+	if err != nil || !samePoint(t, got, pub) {
+		t.Fatalf("full-size coordinates: err = %v", err)
 	}
 }
 
@@ -258,6 +261,26 @@ func TestECPubFromMultibase_RejectsUnsupportedPrefix(t *testing.T) {
 				t.Fatalf("ECPubFromMultibase accepted a %s Multikey, want error", name)
 			}
 		})
+	}
+}
+
+// A multibase longer than the bound is refused, before base58 decoding when
+// its length alone shows it. 51 bytes of 0xff take 70 characters.
+func TestDecodeMultibaseKey_RefusesMoreThanAMultikey(t *testing.T) {
+	for name, tt := range map[string]struct {
+		s  string
+		ok bool
+	}{
+		"51 bytes, the longest Multikey": {EncodeMultibaseKey(bytes.Repeat([]byte{0xff}, 51)), true},
+		"52 bytes":                       {EncodeMultibaseKey(bytes.Repeat([]byte{0xff}, 52)), false},
+		"52 zero bytes, 52 characters":   {EncodeMultibaseKey(make([]byte, 52)), false},
+		// Not base58 at its end, so only the length check refuses it as too long.
+		"100000 characters": {"z" + strings.Repeat("2", 100000) + "0", false},
+	} {
+		_, err := DecodeMultibaseKey(tt.s)
+		if (err == nil) != tt.ok || (err != nil && !strings.Contains(err.Error(), "longer than")) {
+			t.Errorf("%s (%d characters): err = %v, want accepted = %v", name, len(tt.s), err, tt.ok)
+		}
 	}
 }
 

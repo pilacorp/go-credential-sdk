@@ -618,10 +618,14 @@ func (m *JSONMap) ecdsaHashData(proof *dto.Proof, cache *digestCache) ([]byte, e
 	return m.proofHashData(docHash, proof, cache.jsonldLimits())
 }
 
+// ecdsaRDFCMaxSignature is the longest ecdsa-rdfc-2019 signature, r||s on
+// P-384; the suite also signs on P-256, 64 bytes.
+const ecdsaRDFCMaxSignature = 96
+
 // verifyECDSASpecConformant verifies a multibase base58btc proofValue,
 // rebuilding hashData exactly as the signer did.
 func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache) (bool, error) {
-	signature, err := verificationmethod.DecodeMultibaseKey(proof.ProofValue)
+	signature, err := verificationmethod.DecodeMultibase(proof.ProofValue, ecdsaRDFCMaxSignature)
 	if err != nil {
 		return false, fmt.Errorf("failed to decode multibase proofValue: %w", err)
 	}

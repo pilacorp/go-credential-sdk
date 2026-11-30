@@ -40,8 +40,9 @@ func ecCurveForJWK(crv string) (elliptic.Curve, int, error) {
 }
 
 // ECPubFromJWK builds an *ecdsa.PublicKey from an EC JWK on secp256k1, P-256 or
-// P-384, rejecting off-curve points. A short coordinate is left-padded (some DID
-// documents strip leading zeros); a coordinate longer than the field is refused.
+// P-384, rejecting off-curve points. x and y must be the full size of a
+// coordinate, leading zeros kept (RFC 7518 §6.2.1.2 and §6.2.1.3, RFC 8812
+// §3.1), as module jose requires: otherwise two JWKs would name one key.
 func ECPubFromJWK(jwk *JWK) (*ecdsa.PublicKey, error) {
 	if jwk == nil {
 		return nil, fmt.Errorf("jwk is nil")
@@ -65,15 +66,15 @@ func ECPubFromJWK(jwk *JWK) (*ecdsa.PublicKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode Y coordinate: %w", err)
 	}
-	if len(xBytes) > size || len(yBytes) > size {
-		return nil, fmt.Errorf("jwk %s: coordinates must be at most %d bytes, got x=%d y=%d",
+	if len(xBytes) != size || len(yBytes) != size {
+		return nil, fmt.Errorf("jwk %s: coordinates must be %d bytes, got x=%d y=%d",
 			jwk.Crv, size, len(xBytes), len(yBytes))
 	}
 
 	point := make([]byte, 1+2*size)
 	point[0] = 4
-	copy(point[1+size-len(xBytes):1+size], xBytes)
-	copy(point[1+2*size-len(yBytes):], yBytes)
+	copy(point[1:1+size], xBytes)
+	copy(point[1+size:], yBytes)
 	pub, err := eckey.ParseUncompressed(curve, point)
 	if err != nil {
 		return nil, fmt.Errorf("jwk %s: invalid public key point: %w", jwk.Crv, err)
@@ -223,17 +224,44 @@ func ECPubFromMultibase(s string) (*ecdsa.PublicKey, error) {
 	return ECPubFromMultikeyBytes(raw)
 }
 
-// DecodeMultibaseKey decodes a base58btc ('z') multibase string into its raw
-// bytes (including any multicodec prefix).
+// maxMultikeyBytes is the size of the longest Multikey this package reads: a
+// P-384 public key, its two-byte header and a 49-byte compressed point.
+const maxMultikeyBytes = 2 + 49
+
+// DecodeMultibaseKey decodes a base58btc ('z') Multikey into its raw bytes,
+// multicodec header included, refusing one longer than any Multikey this
+// package reads.
 func DecodeMultibaseKey(s string) ([]byte, error) {
+	return DecodeMultibase(s, maxMultikeyBytes)
+}
+
+// DecodeMultibase decodes a base58btc ('z') multibase string of at most
+// maxBytes bytes. base58 decoding takes time quadratic in the length, so a
+// string longer than maxBytes bytes can be written in is refused before it is
+// decoded.
+func DecodeMultibase(s string, maxBytes int) ([]byte, error) {
 	if len(s) == 0 || s[0] != 'z' {
-		return nil, fmt.Errorf("multikey: expected base58btc 'z' multibase")
+		return nil, fmt.Errorf("multibase: expected base58btc 'z' multibase")
+	}
+	tooLong := fmt.Errorf("multibase: longer than %d bytes", maxBytes)
+	if len(s)-1 > base58Len(maxBytes) {
+		return nil, tooLong
 	}
 	b, err := base58.Decode(s[1:])
 	if err != nil {
-		return nil, fmt.Errorf("multikey: base58 decode: %w", err)
+		return nil, fmt.Errorf("multibase: base58 decode: %w", err)
+	}
+	if len(b) > maxBytes {
+		return nil, tooLong
 	}
 	return b, nil
+}
+
+// base58Len bounds the base58 length of n bytes from above: a byte takes
+// log 256 / log 58 ≈ 1.3657 characters, rounded up here to 1.366, and a
+// leading zero byte one character.
+func base58Len(n int) int {
+	return (n*1366 + 999) / 1000
 }
 
 // EncodeMultibaseKey encodes raw bytes as a base58btc ('z') multibase string.

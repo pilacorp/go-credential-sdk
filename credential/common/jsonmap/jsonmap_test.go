@@ -80,7 +80,7 @@ func TestJSONMap_AddECDSAProof_Accepts64ByteSignature(t *testing.T) {
 	}
 
 	pv, _ := proofObject(t, m)["proofValue"].(string)
-	raw, err := verificationmethod.DecodeMultibaseKey(pv)
+	raw, err := verificationmethod.DecodeMultibase(pv, ecdsaRDFCMaxSignature)
 	if err != nil {
 		t.Fatalf("proofValue is not multibase base58btc: %v", err)
 	}
@@ -1874,7 +1874,7 @@ func TestDataIntegrityP256_WritesLowSWhateverTheSigner(t *testing.T) {
 				return m.AddECDSAProof(highSP256Signer{}, "did:example:issuer#key-1", "assertionMethod")
 			},
 			sig: func(t *testing.T, proof map[string]interface{}) []byte {
-				raw, err := verificationmethod.DecodeMultibaseKey(proof["proofValue"].(string))
+				raw, err := verificationmethod.DecodeMultibase(proof["proofValue"].(string), ecdsaRDFCMaxSignature)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1935,7 +1935,7 @@ func TestAddCustomProof_AttachesLowS(t *testing.T) {
 			name:  "ecdsa-rdfc-2019",
 			proof: dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(highS(p256N))},
 			sig: func(p map[string]interface{}) []byte {
-				raw, _ := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+				raw, _ := verificationmethod.DecodeMultibase(p["proofValue"].(string), ecdsaRDFCMaxSignature)
 				return raw
 			},
 		},
@@ -2000,7 +2000,7 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 		sig[47] = 1
 		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[48:])
 		p := attach(t, dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(sig)})
-		raw, err := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+		raw, err := verificationmethod.DecodeMultibase(p["proofValue"].(string), ecdsaRDFCMaxSignature)
 		if err != nil || len(raw) != 96 {
 			t.Fatalf("proofValue: %d bytes, %v", len(raw), err)
 		}
