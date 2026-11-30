@@ -1248,3 +1248,51 @@ func TestCOSECredential_DuplicatePayloadMemberRefused(t *testing.T) {
 		t.Fatalf("parse err = %v, want a duplicate member refusal", err)
 	}
 }
+
+// As NewJOSECredential does, a COSE credential the SDK could not parse back
+// is refused before the signer is called: here a claim nested past
+// jose.MaxJSONDepth.
+func TestCOSECredential_UnparsableRefusedBeforeSigning(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen P-256: %v", err)
+	}
+	did := "did:example:cose-parse-back"
+	vm := mustP256VM(t, did, "key-1", &key.PublicKey)
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
+	deep := interface{}("leaf")
+	for i := 0; i < 70; i++ {
+		deep = map[string]interface{}{"n": deep}
+	}
+	contents := coseContents(did)
+	contents.Subject[0].CustomFields["deep"] = deep
+	cred, err := vc.NewCOSECredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		return // refused at build: nothing is signed either
+	}
+	calls := 0
+	provider := countingSigner{inner: mustP256Provider(t, key), calls: &calls}
+	err = cred.AddProofByProvider(provider)
+	if err == nil || calls != 0 {
+		t.Fatalf("err = %v, signer calls = %d; want a refusal before signing", err, calls)
+	}
+}
+
+type countingSigner struct {
+	inner signer.SignerProvider
+	calls *int
+}
+
+func (c countingSigner) Sign(digest []byte) ([]byte, error) {
+	*c.calls++
+	return c.inner.Sign(digest)
+}
+
+func mustP256Provider(t *testing.T, key *ecdsa.PrivateKey) signer.SignerProvider {
+	t.Helper()
+	p, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatalf("p256 provider: %v", err)
+	}
+	return p
+}

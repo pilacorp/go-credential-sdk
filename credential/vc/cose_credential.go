@@ -183,6 +183,19 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 		Typ:         "application/" + TypeVCCOSE,
 	}
 
+	// As the JOSE builders do, refuse before the signer runs what the parser
+	// would refuse once signed: the same message with a placeholder
+	// signature of the final size goes through ParseCOSECredential.
+	placeholder, err := coseinternal.Sign1(prot, c.payloadJSON, func([]byte) ([]byte, error) {
+		return make([]byte, 2*(((c.signingKey.PublicKey.Curve.Params().BitSize)+7)/8)), nil
+	})
+	if err != nil {
+		return fmt.Errorf("COSE_Sign1 signing failed: %w", err)
+	}
+	if _, err := ParseCOSECredential(placeholder); err != nil {
+		return fmt.Errorf("the SDK cannot parse back this credential: %w", err)
+	}
+
 	signFn := func(digest []byte) ([]byte, error) {
 		raw, err := signerProvider.Sign(digest)
 		if err != nil {
