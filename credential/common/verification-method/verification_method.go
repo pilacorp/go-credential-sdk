@@ -2,6 +2,7 @@ package verificationmethod
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -59,6 +60,15 @@ type VerificationMethodEntry struct {
 // A method is expired at exactly its expires instant.
 func (vm *VerificationMethodEntry) ExpiredAt(t time.Time) bool {
 	return vm.Expires != nil && !t.Before(*vm.Expires)
+}
+
+// RequireNotExpiredAt returns an error naming the method and its expires when
+// ExpiredAt(t) holds. The id comes from a resolved document, so it is clipped.
+func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
+	if !vm.ExpiredAt(t) {
+		return nil
+	}
+	return fmt.Errorf("verification method %.64q expired at %s", vm.ID, vm.Expires.UTC().Format(time.RFC3339))
 }
 
 // DIDDocument represents the structure of a resolved DID Document. Only

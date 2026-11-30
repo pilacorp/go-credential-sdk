@@ -384,8 +384,8 @@ func jwtIssuedAt(body map[string]interface{}) (*time.Time, error) {
 // timestamp check is omitted here — verifiers that need it should encode the
 // signing time as `iat` and add their own enforcement.
 func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose string, issuedAt *time.Time) error {
-	if vm.ExpiredAt(time.Now()) {
-		return fmt.Errorf("verification method '%s' expired at %s", vm.ID, vm.Expires.UTC().Format(time.RFC3339))
+	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
+		return err
 	}
 	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
 		return fmt.Errorf("verification method %q revoked with hard reason %q", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason))
