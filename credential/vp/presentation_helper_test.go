@@ -190,6 +190,19 @@ func TestValidateCustomFields_RejectsReserved(t *testing.T) {
 	}
 }
 
+// A key that differs from a reserved one only by case is refused too:
+// encoding/json reads "Holder" into a holder field, so a consumer would take
+// the custom value for the holder.
+func TestValidateCustomFields_RejectsCaseVariantsOfReserved(t *testing.T) {
+	for _, key := range []string{"Holder", "TYPE", "Id", "VerifiableCredential", "@Context", "validuntil"} {
+		t.Run(key, func(t *testing.T) {
+			if err := validateCustomFields(map[string]interface{}{key: "anything"}); err == nil {
+				t.Fatalf("accepted CustomFields key %q", key)
+			}
+		})
+	}
+}
+
 // S3: CustomFields with non-reserved keys must be accepted.
 func TestValidateCustomFields_AcceptsCustom(t *testing.T) {
 	err := validateCustomFields(map[string]interface{}{

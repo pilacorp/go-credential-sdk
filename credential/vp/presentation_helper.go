@@ -335,8 +335,12 @@ var vpReservedKeys = map[string]bool{
 // structural property the SDK writes from typed fields.
 func validateCustomFields(fields map[string]interface{}) error {
 	for k := range fields {
-		if vpReservedKeys[k] {
-			return fmt.Errorf("CustomFields key %q is a reserved presentation property; set it via PresentationContents instead", k)
+		// Case-insensitively, as encoding/json matches a key to a field: a
+		// "Holder" entry would be read as the holder by a consumer.
+		for reserved := range vpReservedKeys {
+			if strings.EqualFold(k, reserved) {
+				return fmt.Errorf("CustomFields key %.64q is a reserved presentation property (%s); set it via PresentationContents instead", k, reserved)
+			}
 		}
 	}
 	return nil
