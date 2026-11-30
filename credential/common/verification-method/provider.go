@@ -8,8 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ErrDIDNotFound is returned by a ResolverProvider when the DID does not
@@ -23,9 +27,11 @@ var ErrDIDNotFound = errors.New("verificationmethod: DID not found or deactivate
 // INVALID_OPTIONS, METHOD_NOT_SUPPORTED, FEATURE_NOT_SUPPORTED).
 var ErrDIDNotSupported = errors.New("verificationmethod: the DID resolver does not resolve this DID")
 
-// ErrInvalidDocument is returned by a ResolverProvider when the HTTP
-// response was received but the body could not be decoded as a valid DID
-// document. Callers can distinguish this from a transport failure.
+// ErrInvalidDocument is returned by a ResolverProvider when the response was
+// received but its body cannot be read as a DID document: JSON the reader
+// refuses, a verification method without id, type or controller as a string
+// or with a member it reads given as null, or a body that does not decode as
+// a DIDDocument. Callers can distinguish this from a transport failure.
 var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 
 // ResolverProvider resolves a DID Document by DID.
@@ -83,8 +89,11 @@ func NewHTTPResolver(baseURL string, opts ...Option) *HTTPResolver {
 }
 
 // ResolveDocument fetches and parses the DID Document for the given DID.
-// Returns an error when did is empty, the HTTP call fails, the response
-// status is non-2xx, or the body fails to decode as a DID Document.
+// Status 404 or 410, a deactivated DID and NOT_FOUND are ErrDIDNotFound; 400,
+// 501 and the error types DID Resolution §9.1 gives them are
+// ErrDIDNotSupported; a body it cannot read as a DID document is
+// ErrInvalidDocument. An empty did, a failed request, any other status or
+// error type, and a body over 1 MiB are other errors.
 func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
 	if did == "" {
 		return nil, fmt.Errorf("did is empty")
@@ -133,15 +142,15 @@ const maxDocumentBytes = 1 << 20
 //   - a didResolutionMetadata error is read by the §9.1 table: NOT_FOUND is
 //     ErrDIDNotFound, the types of 400 and 501 are ErrDIDNotSupported, and any
 //     other type is a failed retrieval, not a document;
-//   - a body that does not decode is ErrInvalidDocument.
+//   - a body that does not decode, or that readDocumentJSON refuses, is
+//     ErrInvalidDocument.
 //
 // Error texts quote nothing of the body.
 func decodeResolution(body []byte) (*DIDDocument, error) {
-	var result struct {
-		DIDDocument           json.RawMessage        `json:"didDocument"`
-		DIDDocumentMetadata   map[string]interface{} `json:"didDocumentMetadata"`
-		DIDResolutionMetadata map[string]interface{} `json:"didResolutionMetadata"`
+	if err := readDocumentJSON(body); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
 	}
+	var result resolutionResult
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("%w: the response is not a JSON object", ErrInvalidDocument)
 	}
@@ -159,6 +168,154 @@ func decodeResolution(body []byte) (*DIDDocument, error) {
 		return nil, fmt.Errorf("%w: the response does not decode as a DID document", ErrInvalidDocument)
 	}
 	return &doc, nil
+}
+
+// resolutionResult is what decodeResolution reads of a DID Resolution
+// Result (DID Resolution §7).
+type resolutionResult struct {
+	DIDDocument           json.RawMessage        `json:"didDocument"`
+	DIDDocumentMetadata   map[string]interface{} `json:"didDocumentMetadata"`
+	DIDResolutionMetadata map[string]interface{} `json:"didResolutionMetadata"`
+}
+
+// The member names encoding/json matches into each type that decodes a
+// resolution, read from the types so a field added later is covered:
+// readDocumentJSON holds them to their exact spelling.
+var (
+	resultMembers   = jsonNames(reflect.TypeOf(resolutionResult{}))
+	documentMembers = jsonNames(reflect.TypeOf(DIDDocument{}))
+	methodMembers   = jsonNames(reflect.TypeOf(VerificationMethodEntry{}))
+)
+
+// jsonNames returns the member names encoding/json decodes into the exported
+// fields of struct type t, the fields of an untagged embedded struct
+// included, as encoding/json promotes them.
+func jsonNames(t reflect.Type) []string {
+	var names []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
+			names = append(names, jsonNames(f.Type)...)
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// readDocumentJSON refuses what encoding/json would read otherwise than
+// digitalcredential's didresolver, which reads the same response, so one
+// document gives both readers the same keys:
+//   - JSON that jose.DecodeJSONObject refuses: invalid UTF-8 (RFC 8259 §8.1),
+//     a name given twice in one object, or more than one value;
+//   - a member whose name differs only in case from one the decoding types
+//     read, since encoding/json matches names regardless of case;
+//   - a verification method without id, type or controller as a string, or
+//     with a member this SDK reads given as null (CID 1.0 §2.2), as
+//     didresolver refuses a document that does not conform (CID 1.0 §1.3,
+//     §3.3); a member it does not read is not checked;
+//   - a DID Resolution Result whose didDocument is not an object, null
+//     included, unless it says the DID is deactivated or has an error.
+//
+// RFC 8259 §4 says only that names SHOULD be unique, so refusing a name
+// given twice is stricter than it; for a JWK it is one of the two parser
+// behaviours RFC 7517 §4 allows. It is refused because the two readers would
+// otherwise keep different values.
+// The texts name only this package's own member names.
+func readDocumentJSON(body []byte) error {
+	top, err := jose.DecodeJSONObject(body)
+	if err != nil {
+		return errors.New("the response is not a single JSON object in valid UTF-8 with unique member names")
+	}
+	// The result members are read at the top of both forms, as didresolver
+	// reads them; a deactivated DID or a resolution error needs no document.
+	if err := exactNames(top, resultMembers); err != nil {
+		return err
+	}
+	if meta, _ := top["didDocumentMetadata"].(map[string]any); meta["deactivated"] == true {
+		return nil
+	}
+	if meta, _ := top["didResolutionMetadata"].(map[string]any); meta["error"] != nil {
+		return nil
+	}
+	doc := top
+	if v, ok := top["didDocument"]; ok {
+		if doc, _ = v.(map[string]any); doc == nil {
+			return errors.New("the DID Resolution Result has no DID document")
+		}
+	}
+	if err := exactNames(doc, documentMembers); err != nil {
+		return err
+	}
+	methods, _ := doc["verificationMethod"].([]any)
+	for _, e := range methods {
+		vm, _ := e.(map[string]any)
+		if vm == nil {
+			continue // the typed decode refuses it
+		}
+		if err := conformingMethod(vm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// conformingMethod holds one verification method to CID 1.0 §2.2 where the
+// typed decode would not: id, type and controller present as strings, no
+// member this SDK reads given as null, and the JWK's typed members spelled
+// exactly and not null.
+func conformingMethod(vm map[string]any) error {
+	if err := exactNames(vm, methodMembers); err != nil {
+		return err
+	}
+	for _, name := range []string{"id", "type", "controller"} {
+		if _, ok := vm[name].(string); !ok {
+			return fmt.Errorf("a verification method has no %s string (CID 1.0 §2.2)", name)
+		}
+	}
+	for _, name := range methodMembers {
+		if v, present := vm[name]; present && v == nil {
+			return fmt.Errorf("a verification method gives %s as null (CID 1.0 §2.2)", name)
+		}
+	}
+	if jwk, ok := vm["publicKeyJwk"].(map[string]any); ok {
+		if err := exactNames(jwk, typedMembers); err != nil {
+			return err
+		}
+		for _, name := range typedMembers {
+			if v, present := jwk[name]; present && v == nil {
+				return fmt.Errorf("a publicKeyJwk gives %s as null (RFC 7517 §4)", name)
+			}
+		}
+	}
+	return nil
+}
+
+// exactNames refuses a member of obj whose name equals one of names in
+// another case.
+func exactNames(obj map[string]any, names []string) error {
+	for name := range obj {
+		if slices.Contains(names, name) {
+			continue
+		}
+		for _, want := range names {
+			if strings.EqualFold(name, want) {
+				return fmt.Errorf("a member name differs only in case from %s", want)
+			}
+		}
+	}
+	return nil
 }
 
 // statusOf is the table of DID Resolution §9.1: the HTTP status of each error

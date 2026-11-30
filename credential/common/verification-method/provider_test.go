@@ -231,6 +231,36 @@ func TestJWK_WritesItsMembersBackAsRead(t *testing.T) {
 	}
 }
 
+// HTTPResolver reads a response as digitalcredential's didresolver does, so
+// a shape encoding/json alone would read another way is ErrInvalidDocument.
+func TestHTTPResolver_ReadsTheJSONAsDidresolverDoes(t *testing.T) {
+	const did = "did:example:abc"
+	vm := func(members string) string {
+		return `{"id":"` + did + `","verificationMethod":[{` + members + `}],"assertionMethod":["` + did + `#k1"]}`
+	}
+	good := `"id":"` + did + `#k1","type":"JsonWebKey2020","controller":"` + did + `","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"AA","y":"AA"}`
+	if doc, err := serve(t, vm(good)).ResolveDocument(context.Background(), did); err != nil || len(doc.VerificationMethod) != 1 {
+		t.Fatalf("conforming document: doc = %+v, err = %v", doc, err)
+	}
+	for name, body := range map[string]string{
+		"a name twice":        vm(good + `,"controller":"did:example:other"`),
+		"invalid UTF-8":       vm(good + ",\"note\":\"k\xff\""),
+		"method ID":           vm(strings.Replace(good, `"id"`, `"ID"`, 1)),
+		"document Controller": `{"id":"` + did + `","Controller":"` + did + `"}`,
+		"result DIDDocument":  `{"DIDDocument":{"id":"` + did + `"}}`,
+		"JWK KTY":             vm(strings.Replace(good, `"kty"`, `"KTY"`, 1)),
+		"method without type": vm(strings.Replace(good, `"type":"JsonWebKey2020",`, ``, 1)),
+		"controller null":     vm(strings.Replace(good, `"controller":"`+did+`"`, `"controller":null`, 1)),
+		"publicKeyJwk null":   vm(`"id":"` + did + `#k1","type":"JsonWebKey2020","controller":"` + did + `","publicKeyJwk":null`),
+		"JWK kty null":        vm(strings.Replace(good, `"kty":"EC"`, `"kty":null`, 1)),
+		"two values":          vm(good) + `{}`,
+	} {
+		if _, err := serve(t, body).ResolveDocument(context.Background(), did); !errors.Is(err, ErrInvalidDocument) {
+			t.Errorf("%s: err = %v, want ErrInvalidDocument", name, err)
+		}
+	}
+}
+
 // CID 1.0 §2.2: no proof verifies "at or after the time of expiration".
 func TestExpiredAt_Boundary(t *testing.T) {
 	exp := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)

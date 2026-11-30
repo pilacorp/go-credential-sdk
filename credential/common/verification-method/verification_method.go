@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 )
 
-// JWK represents a JSON Web Key. It supports EC (secp256k1) and RSA keys.
+// JWK represents a JSON Web Key. It supports EC (secp256k1, P-256, P-384) and
+// RSA keys.
 type JWK struct {
 	Kty string `json:"kty"`           // "EC" or "RSA"
 	Crv string `json:"crv,omitempty"` // EC curve ("secp256k1")
@@ -34,7 +36,7 @@ type JWK struct {
 // typedMembers are the names JWK decodes into its fields. encoding/json
 // matches them regardless of case, so a member that differs only in case is
 // the one the field holds or one it dropped, and is not kept apart.
-var typedMembers = []string{"kty", "crv", "x", "y", "n", "e"}
+var typedMembers = jsonNames(reflect.TypeOf(JWK{}))
 
 // privateMembers is the private information class of the IANA JSON Web Key
 // Parameters registry: the members CID 1.0 §2.2.3 forbids in publicKeyJwk.
