@@ -27,7 +27,7 @@ func TestCheckRevocation_UnknownTypeSingleObject(t *testing.T) {
 			"id":   "https://example.org/status/1",
 		},
 	}
-	if err := checkRevocation(c, nil, false); err != nil {
+	if err := checkRevocation(c, &credentialOptions{}); err != nil {
 		t.Fatalf("checkRevocation = %v, want nil (unknown type ignored)", err)
 	}
 }
@@ -56,7 +56,7 @@ func TestCheckRevocation_ArrayWithUnknownType(t *testing.T) {
 			},
 		},
 	}
-	if err := checkRevocation(c, resolver, true); err != nil {
+	if err := checkRevocation(c, &credentialOptions{resolver: resolver, acceptLegacyStatusList: true}); err != nil {
 		t.Fatalf("checkRevocation (known + unknown) = %v, want nil", err)
 	}
 }
@@ -134,17 +134,19 @@ func TestCheckRevocation_ArrayAccepted(t *testing.T) {
 			},
 		},
 	}
-	if err := checkRevocation(c, nil, false); err != nil {
+	if err := checkRevocation(c, &credentialOptions{}); err != nil {
 		t.Fatalf("checkRevocation = %v, want nil (all unknown)", err)
 	}
 }
 
-// An empty array should return success.
+// VC Data Model 2.0 §4.10: credentialStatus is a single object or a set of
+// one or more objects, so an empty array is refused rather than read as no
+// status at all.
 func TestCheckRevocation_EmptyArray(t *testing.T) {
 	c := CredentialData{
 		"credentialStatus": []interface{}{},
 	}
-	if err := checkRevocation(c, nil, false); err != nil {
-		t.Fatalf("checkRevocation = %v, want nil (empty array)", err)
+	if err := checkRevocation(c, &credentialOptions{}); err == nil {
+		t.Fatal("checkRevocation accepted an empty credentialStatus array")
 	}
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/joseadapter"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
@@ -134,17 +133,18 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		"kid": signingKey.ID,
 	}
 
-	headerJSON, err := json.Marshal(header)
+	headerEncoded, err := jwtutil.EncodeSegment(header)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal header: %w", err)
 	}
-	headerEncoded := base64.RawURLEncoding.EncodeToString(headerJSON)
+	if err := jwtutil.CheckHeaderToSign(headerEncoded, signingKey.ID); err != nil {
+		return nil, err
+	}
 
-	payloadJSON, err := json.Marshal(payloadData)
+	payloadEncoded, err := jwtutil.EncodeSegment(payloadData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal payload: %w", err)
 	}
-	payloadEncoded := base64.RawURLEncoding.EncodeToString(payloadJSON)
 
 	signingInput := headerEncoded + "." + payloadEncoded
 
@@ -174,17 +174,15 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 		signature = parts[2]
 	}
 
-	headerBytes, err := jose.DecodeSegment(headerEncoded)
+	// Read by module jose's rules: over 64 KiB, a duplicate key, invalid
+	// UTF-8 or trailing data is refused, as jose/jws.Verify refuses it.
+	headerMap, err := jwtutil.DecodeHeaderSegment(headerEncoded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode header: %w", err)
 	}
-	var headerMap map[string]interface{}
-	if err := json.Unmarshal(headerBytes, &headerMap); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal header: %w", err)
-	}
 	typ, _ := headerMap["typ"].(string)
 	if !isJOSEPresentationTyp(typ) {
-		return nil, fmt.Errorf("invalid typ header for JOSEPresentation: got %q, want %q", typ, TypeVPJWT)
+		return nil, fmt.Errorf("invalid typ header for JOSEPresentation: got %.64q, want %q", typ, TypeVPJWT)
 	}
 
 	payloadBytes, err := jose.DecodeSegment(payloadEncoded)
@@ -192,8 +190,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 		return nil, fmt.Errorf("failed to decode payload: %w", err)
 	}
 
-	var payloadMap map[string]interface{}
-	err = json.Unmarshal(payloadBytes, &payloadMap)
+	payloadMap, err := jwtutil.DecodeJSONObject(payloadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
@@ -251,8 +248,7 @@ const typeVerifiablePresentation = "VerifiablePresentation"
 // function routes would have its kind decided by its own payload. Adding one
 // means adding it there.
 func isJOSEPresentationTyp(typ string) bool {
-	h := jws.Header{"typ": typ}
-	return h.TypIs(TypeVPJWT)
+	return jws.Header{"typ": typ}.TypIs(TypeVPJWT)
 }
 
 // requireJOSEPresentation checks the payload really is the VC 2.0 presentation
@@ -267,7 +263,7 @@ func isJOSEPresentationTyp(typ string) bool {
 // counterpart.
 func requireJOSEPresentation(m PresentationData) error {
 	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
-		return fmt.Errorf("%s payload must name %q first in @context, got %q",
+		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
 			TypeVPJWT, vcdm.ContextV2, first)
 	}
 	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
@@ -311,25 +307,8 @@ func requireEnvelopedCredentials(m PresentationData) error {
 				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
 				i, vc.TypeEnvelopedVC, TypeVPJWT)
 		}
-
-		// VCDM 2.0 §4.13: the envelope MUST carry the v2 @context.
-		if !vcdm.HasType(entry["@context"], vcdm.ContextV2) {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential @context must include %s",
-				i, vcdm.ContextV2)
-		}
-
-		// VCDM 2.0 §4.13: id MUST be a data: URL whose media type names a
-		// secured credential scheme (application/vc+jwt or application/vc+sd-jwt).
-		id, _ := entry["id"].(string)
-		_, envToken, ok := vcdm.CutEnvelopedDataURL(id)
-		if !ok {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential id must be a data: URL "+
-					"with media type application/vc+jwt or application/vc+sd-jwt", i)
-		}
-		if envToken == "" {
-			return fmt.Errorf("credential at index %d: enveloped credential id is a data: URL with no token", i)
+		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+			return fmt.Errorf("credential at index %d: %w", i, err)
 		}
 	}
 
@@ -385,26 +364,10 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return err
 	}
 
-	// A parsed token has no verification method: refuse before building a
-	// signer for its empty alg.
-	if err := j.signingKey.RequireBound(); err != nil {
-		return err
-	}
-
-	// Sign through jose/jws: the adapter wraps the SignerProvider (which
-	// signs a digest) as a jws.Signer (which signs the signing input).
-	jwsSigner, err := joseadapter.NewSigner(j.signingKey.Alg, signerProvider)
-	if err != nil {
-		return fmt.Errorf("failed to create JWS signer: %w", err)
-	}
-	raw, err := jwsSigner.Sign(context.Background(), []byte(signingInput))
-	if err != nil {
-		return fmt.Errorf("failed to sign signing input: %w", err)
-	}
-	// Accept checks the 64-byte r||s shape and verifies the signature
-	// against the key the header names, so a signer that does not hold that
-	// key fails here instead of at the verifier.
-	signature, err := j.signingKey.Accept(signingInput, raw)
+	// Sign checks the 64-byte r||s shape and verifies the signature against
+	// the key the header names, so a signer that does not hold that key fails
+	// here instead of at the verifier.
+	signature, err := j.signingKey.Sign(signingInput, signerProvider)
 	if err != nil {
 		return err
 	}
@@ -431,6 +394,9 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 // Challenge and domain cannot be applied here: the signature already covers the
 // signing input, so rewriting the payload would invalidate it. Pass them to
 // NewJOSEPresentation before GetSigningInput.
+//
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
@@ -542,8 +508,8 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 				return fmt.Errorf("verify proof: %w", err)
 			}
 			// exp and nbf bound the signature, not the presentation, so they
-			// belong to this check and not to the optional expiry check on
-			// validFrom/validUntil.
+			// belong to this check and not to the optional expiry check on the
+			// document's dates (vcdm.CheckValidity).
 			if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
@@ -606,7 +572,7 @@ func (j *JOSEPresentation) checkChallengeAndDomain(options *presentationOptions)
 	if options.expectedChallenge != "" {
 		nonce, _ := j.payloadData["nonce"].(string)
 		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %q does not match expected challenge %q", nonce, options.expectedChallenge)
+			return fmt.Errorf("nonce %.64q does not match expected challenge %q", nonce, options.expectedChallenge)
 		}
 	}
 	return checkAudience(j.payloadData["aud"], options)

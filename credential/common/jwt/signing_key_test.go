@@ -54,6 +54,16 @@ func TestSigningKeyAccept(t *testing.T) {
 		s.FillBytes(out[32:])
 		return out
 	}
+	// highS returns sig with s replaced by n-s when it is low, so the case
+	// below always hands Accept the high-S form (#99 item 14).
+	highS := func(sig []byte, n *big.Int) []byte {
+		out := append([]byte{}, sig...)
+		s := new(big.Int).SetBytes(out[32:64])
+		if s.Cmp(new(big.Int).Rsh(n, 1)) <= 0 {
+			new(big.Int).Sub(n, s).FillBytes(out[32:64])
+		}
+		return out
+	}
 	secp65, err := crypto.Sign(secpDigest[:], secp) // r||s||v
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +80,7 @@ func TestSigningKeyAccept(t *testing.T) {
 		wantErr string // empty: accepted
 	}{
 		{"right key", p256SigningKey, p256Input, rs(p256Key, p256Input), ""},
+		{"right key, high-S", p256SigningKey, p256Input, highS(rs(p256Key, p256Input), elliptic.P256().Params().N), ""},
 		{"secp256k1 r||s||v is trimmed", secpSigningKey, secpInput, secp65, ""},
 		{"another key", p256SigningKey, p256Input, rs(other, p256Input), "does not verify against verification method"},
 		{"right key over other data", p256SigningKey, p256Input, rs(p256Key, p256Input+"x"), "does not verify against verification method"},
@@ -100,9 +111,19 @@ func TestSigningKeyAccept(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Accept: %v", err)
 			}
+			// The token keeps r and carries the low one of s and n-s (#99 item 14).
 			raw, err := base64.RawURLEncoding.DecodeString(got)
-			if err != nil || len(raw) != 64 || !bytes.Equal(raw, tc.sig[:64]) {
-				t.Fatalf("encoded signature = %q, want base64url of the first 64 bytes", got)
+			if err != nil || len(raw) != 64 || !bytes.Equal(raw[:32], tc.sig[:32]) {
+				t.Fatalf("encoded signature = %q, want r of the first 64 bytes", got)
+			}
+			n := tc.key.PublicKey.Curve.Params().N
+			s, gotS := new(big.Int).SetBytes(tc.sig[32:64]), new(big.Int).SetBytes(raw[32:])
+			want := s
+			if s.Cmp(new(big.Int).Rsh(n, 1)) > 0 {
+				want = new(big.Int).Sub(n, s)
+			}
+			if gotS.Cmp(want) != 0 {
+				t.Fatalf("s = %s, want %s", gotS, want)
 			}
 			digest := p256Digest
 			if tc.key.Alg == AlgES256K {
