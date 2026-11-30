@@ -55,12 +55,18 @@ func refuseNonObjectCredentials(m PresentationData) error {
 	for i, entry := range list {
 		if _, isObject := entry.(map[string]interface{}); !isObject {
 			return fmt.Errorf("%w: credential at index %d is a %T, not an object; "+
-				"a JSON presentation carries a vc+jwt or vc+sd-jwt only as the envelope "+
-				"NewJSONPresentation builds from a vc.JOSECredential, and a VC 1.1 JWT goes in NewJWTPresentation",
+				"a JSON presentation carries a vc+jwt or vc+sd-jwt only as an EnvelopedVerifiableCredential "+
+				"(NewJSONPresentation builds one from a vc.JOSECredential), and a VC 1.1 JWT goes in NewJWTPresentation",
 				ErrCredentialNotObject, i, entry)
 		}
 	}
-	return requireV2ForEnvelopes(m)
+	if err := requireV2ForEnvelopes(m); err != nil {
+		return err
+	}
+	// The envelope rules ParseJSONPresentation reads by (VCDM 2.0 §4.13): an
+	// envelope a caller's own credential serializes to was built and signed
+	// though the SDK refused it when read back.
+	return openEnvelopedEntries(m)
 }
 
 // requireV2ForEnvelopes holds a JSON presentation that carries an enveloped

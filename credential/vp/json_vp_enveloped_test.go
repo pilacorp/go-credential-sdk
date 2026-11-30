@@ -393,3 +393,52 @@ func TestJSONPresentation_RefusesACallersEnvelopeUnderV1(t *testing.T) {
 		t.Fatalf("err = %v, want ErrCredentialNotObject naming the v2 context", err)
 	}
 }
+
+// badEnvelopeCredential serializes to an envelope that breaks VCDM 2.0
+// §4.13: its data: URL names vc+sd-jwt over a token typed vc+jwt.
+type badEnvelopeCredential struct{ vc.Credential }
+
+func (badEnvelopeCredential) Serialize() (interface{}, error) {
+	return map[string]interface{}{
+		"@context": "https://www.w3.org/ns/credentials/v2",
+		"type":     "EnvelopedVerifiableCredential",
+		"id":       "data:application/vc+sd-jwt,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.e30.c2ln",
+	}, nil
+}
+
+// A presentation is built and signed by the envelope rules it is read by: one
+// the SDK would refuse when read back is refused when built.
+func TestJSONPresentation_BuildsByTheEnvelopeRulesItReadsBy(t *testing.T) {
+	if _, err := vp.NewJSONPresentation(envelopedVPContents(badEnvelopeCredential{})); err == nil {
+		t.Fatal("built a presentation whose envelope it refuses on reading")
+	}
+}
+
+// Reading checks the @context before it opens any envelope, so a malformed
+// envelope under a v1 context is refused for the context; and a single
+// envelope object, not in a list, is held to the rule too.
+func TestJSONPresentation_ReadingChecksTheContextFirst(t *testing.T) {
+	malformed := map[string]interface{}{
+		"@context": "https://www.w3.org/ns/credentials/v2",
+		"type":     "EnvelopedVerifiableCredential",
+		"id":       "data:application/jwt,eyJhbGciOiJFUzI1NiJ9.e30.c2ln",
+	}
+	good, _ := envelopeCredential{}.Serialize()
+	for name, vcs := range map[string]interface{}{
+		"malformed envelope in a list": []interface{}{malformed},
+		"single envelope object":       good,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := map[string]interface{}{
+				"@context":             "https://www.w3.org/2018/credentials/v1",
+				"type":                 []interface{}{"VerifiablePresentation"},
+				"holder":               envelopeDID,
+				"verifiableCredential": vcs,
+			}
+			_, err := vp.ParseJSONPresentation(mustMarshal(t, doc))
+			if !errors.Is(err, vp.ErrCredentialNotObject) {
+				t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+			}
+		})
+	}
+}
