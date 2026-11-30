@@ -2,17 +2,21 @@ package jwt
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
+
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
 
 // signingInputFor builds a valid base64url(header).base64url(payload) string
@@ -134,5 +138,32 @@ func TestSigningKeyAccept(t *testing.T) {
 				t.Fatal("the standard library rejects a signature Accept took")
 			}
 		})
+	}
+}
+
+// The signing path holds the chosen key to the verifier's JWK rules, so it
+// does not sign with a secp256k1 key the verifier refuses (RFC 8812 §3.2: use
+// other than sig). The same key with use sig signs.
+func TestResolveSigningKey_RefusesAJWKTheVerifierRefuses(t *testing.T) {
+	const did = "did:example:sign"
+	priv, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := crypto.FromECDSAPub(&priv.PublicKey) // 0x04 || x || y
+	x := base64.RawURLEncoding.EncodeToString(point[1:33])
+	y := base64.RawURLEncoding.EncodeToString(point[33:])
+	for use, ok := range map[string]bool{"sig": true, "enc": false} {
+		var jwk verificationmethod.JWK
+		raw := fmt.Sprintf(`{"kty":"EC","crv":"secp256k1","x":%q,"y":%q,"use":%q}`, x, y, use)
+		if err := json.Unmarshal([]byte(raw), &jwk); err != nil {
+			t.Fatal(err)
+		}
+		vm := verificationmethod.VerificationMethodEntry{ID: did + "#key-1", Type: "JsonWebKey2020", Controller: did, PublicKeyJwk: &jwk}
+		doc := verificationmethod.NewDIDDocument(did, vm)
+		_, err := ResolveSigningKey(context.Background(), did, "assertionMethod", "key-1", verificationmethod.NewStaticResolver(doc))
+		if (err == nil) != ok {
+			t.Errorf("use %s: err = %v, want signing allowed = %v", use, err, ok)
+		}
 	}
 }

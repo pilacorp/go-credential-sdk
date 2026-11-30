@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
 
 // JWK represents a JSON Web Key. It supports EC (secp256k1, P-256, P-384) and
@@ -27,8 +30,8 @@ type JWK struct {
 	// string keeps JWK comparable.
 	others string
 	// hasPrivate records that the decoded JWK carried a member of the JWK
-	// private information class, so the key parsers refuse it (CID 1.0
-	// §2.2.3). The values are never kept; others holds an empty d in their
+	// private information class (jose/jwk.IsPrivateMember), so the key
+	// parsers refuse it (CID 1.0 §2.2.3). The values are never kept; others holds an empty d in their
 	// place, so a JWK written back is still refused.
 	hasPrivate bool
 }
@@ -37,11 +40,6 @@ type JWK struct {
 // matches them regardless of case, so a member that differs only in case is
 // the one the field holds or one it dropped, and is not kept apart.
 var typedMembers = jsonNames(reflect.TypeOf(JWK{}))
-
-// privateMembers is the private information class of the IANA JSON Web Key
-// Parameters registry: the members CID 1.0 §2.2.3 forbids in publicKeyJwk.
-// They are matched regardless of case, as the typed members are.
-var privateMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"}
 
 // MarshalJSON encodes the typed members followed by the others the decoded
 // JWK carried.
@@ -80,7 +78,9 @@ func (j *JWK) UnmarshalJSON(b []byte) error {
 		switch {
 		case slices.ContainsFunc(typedMembers, is):
 			delete(members, name)
-		case slices.ContainsFunc(privateMembers, is): // a null value counts too
+		// CID 1.0 §2.2.3 forbids the private class in publicKeyJwk; jose
+		// names it, as written (RFC 7517 §8.1.1), so both paths read one list.
+		case josejwk.IsPrivateMember(name): // a null value counts too
 			hasPrivate = true
 			delete(members, name)
 		}
@@ -98,6 +98,21 @@ func (j *JWK) UnmarshalJSON(b []byte) error {
 		j.others = string(others)
 	}
 	return nil
+}
+
+// members is the JWK as the JSON object jose reads: its typed members and
+// the others it was decoded with.
+func (j *JWK) members() map[string]any {
+	m := map[string]any{}
+	if j.others != "" {
+		_ = json.Unmarshal([]byte(j.others), &m) // JSON this type wrote
+	}
+	for name, v := range map[string]string{"kty": j.Kty, "crv": j.Crv, "x": j.X, "y": j.Y, "n": j.N, "e": j.E} {
+		if v != "" {
+			m[name] = v
+		}
+	}
+	return m
 }
 
 // marshalUnescaped is json.Marshal without HTML escaping, which writes
@@ -124,8 +139,9 @@ func marshalUnescaped(v any) ([]byte, error) {
 //
 // A document whose method is not conforming does not decode (CID 1.0 §1.3,
 // §3.3 raise an error for the whole document): a revoked or expires value
-// that is not an RFC 3339 date-time, null included, or a controller that is
-// not a string.
+// that is not an XML Schema dateTimeStamp (CID 1.0 §2.2), null included, or a
+// controller that is not a string. HTTPResolver also holds the document to
+// didresolver.CheckDocument.
 type VerificationMethodEntry struct {
 	ID                 string     `json:"id"`
 	Type               string     `json:"type"`
@@ -139,7 +155,7 @@ type VerificationMethodEntry struct {
 }
 
 // UnmarshalJSON decodes a verification method and refuses a revoked or
-// expires value that is not an RFC 3339 date-time, null included: CID 1.0
+// expires value that is not a dateTimeStamp string, null included: CID 1.0
 // §2.2 says each "MUST be an [XMLSCHEMA11-2] dateTimeStamp string".
 func (vm *VerificationMethodEntry) UnmarshalJSON(b []byte) error {
 	type plain VerificationMethodEntry
@@ -161,14 +177,19 @@ func (vm *VerificationMethodEntry) UnmarshalJSON(b []byte) error {
 }
 
 // dateTimeStamp reads an optional date-time member: nil when absent, an error
-// when present but not an RFC 3339 date-time.
+// when present but not a dateTimeStamp string as didresolver.ParseDateTimeStamp
+// reads one, so both paths read one time the same way.
 func dateTimeStamp(name string, raw json.RawMessage) (*time.Time, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	var t time.Time
-	if string(raw) == "null" || json.Unmarshal(raw, &t) != nil {
-		return nil, fmt.Errorf("verification method %s is not an RFC 3339 date-time (CID 1.0 §2.2)", name)
+	var s string
+	if string(raw) == "null" || json.Unmarshal(raw, &s) != nil {
+		return nil, fmt.Errorf("verification method %s is not a dateTimeStamp string (CID 1.0 §2.2)", name)
+	}
+	t, err := didresolver.ParseDateTimeStamp(s)
+	if err != nil {
+		return nil, fmt.Errorf("verification method %s is %v", name, err)
 	}
 	return &t, nil
 }

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pilacorp/go-credential-sdk/jose"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
 // ErrDIDNotFound is returned by a ResolverProvider when the DID does not
@@ -28,10 +28,12 @@ var ErrDIDNotFound = errors.New("verificationmethod: DID not found or deactivate
 var ErrDIDNotSupported = errors.New("verificationmethod: the DID resolver does not resolve this DID")
 
 // ErrInvalidDocument is returned by a ResolverProvider when the response was
-// received but its body cannot be read as a DID document: JSON the reader
-// refuses, a verification method without id, type or controller as a string
-// or with a member it reads given as null, or a body that does not decode as
-// a DIDDocument. Callers can distinguish this from a transport failure.
+// received but its body is not a DID document this SDK reads: JSON
+// didresolver.ReadResolution refuses, or a document didresolver.CheckDocument
+// refuses (CID 1.0 §2.2, §2.3; a method with no material is not refused),
+// or one that does not decode as a DIDDocument (a single-string
+// @context, an embedded method). Callers can distinguish this from a
+// transport failure.
 var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 
 // ResolverProvider resolves a DID Document by DID.
@@ -91,7 +93,9 @@ func NewHTTPResolver(baseURL string, opts ...Option) *HTTPResolver {
 // ResolveDocument fetches and parses the DID Document for the given DID.
 // Status 404 or 410, a deactivated DID and NOT_FOUND are ErrDIDNotFound; 400,
 // 501 and the error types DID Resolution §9.1 gives them are
-// ErrDIDNotSupported; a body it cannot read as a DID document is
+// ErrDIDNotSupported. A body didresolver.ReadResolution or
+// didresolver.CheckDocument refuses, or one that does not decode as a
+// DIDDocument (a single-string @context, an embedded method), is
 // ErrInvalidDocument. An empty did, a failed request, any other status or
 // error type, and a body over 1 MiB are other errors.
 func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
@@ -111,7 +115,7 @@ func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDoc
 	}
 	defer resp.Body.Close()
 
-	if err := statusAnswer(resp.StatusCode, http.StatusText(resp.StatusCode)); err != nil {
+	if err := answerError(didresolver.StatusAnswer(resp.StatusCode), http.StatusText(resp.StatusCode)); err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -129,60 +133,85 @@ func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDoc
 		// resolver said nothing about the DID.
 		return nil, fmt.Errorf("DID resolver response is over %d bytes", maxDocumentBytes)
 	}
-	return decodeResolution(body)
+	return decodeResolution(body, did)
 }
 
 // maxDocumentBytes bounds a DID resolver response.
 const maxDocumentBytes = 1 << 20
 
-// decodeResolution reads a DID document, or the DID Resolution Result of DID
-// Resolution §7 that a §9.1 resolver may send instead, told by its
-// didDocument member, as digitalcredential's didresolver reads one:
-//   - didDocumentMetadata.deactivated true (§4.4) is ErrDIDNotFound;
-//   - a didResolutionMetadata error is read by the §9.1 table: NOT_FOUND is
-//     ErrDIDNotFound, the types of 400 and 501 are ErrDIDNotSupported, and any
-//     other type is a failed retrieval, not a document;
-//   - a body that does not decode, or that readDocumentJSON refuses, is
-//     ErrInvalidDocument.
+// decodeResolution reads body by the functions digitalcredential's
+// didresolver reads a resolver's answer with, so one body means one thing
+// on the VC path and the DC path:
+//   - didresolver.ReadResolution reads a DID Resolution Result (DID
+//     Resolution §7) or a document alone by the table of §9.1: deactivated
+//     (§4.3) and NOT_FOUND are ErrDIDNotFound, the error types of 400 and 501
+//     ErrDIDNotSupported, any other a failed retrieval, and a body it refuses
+//     (invalid UTF-8, a name given twice, more than one value, a metadata or
+//     didDocument that is not an object) ErrInvalidDocument;
+//   - didresolver.CheckDocument checks the document's structure and each
+//     verification method (CID 1.0 §2.2, §2.3, §1.3, §3.3);
+//   - a member whose name differs only in case from one DIDDocument,
+//     VerificationMethodEntry or JWK reads is dropped, as didresolver, which
+//     reads names as written, ignores it (RFC 7517 §4 for a JWK);
+//     encoding/json would otherwise read it in place of the member.
 //
-// Error texts quote nothing of the body.
-func decodeResolution(body []byte) (*DIDDocument, error) {
-	if err := readDocumentJSON(body); err != nil {
+// RFC 8259 §4 says only that names SHOULD be unique, so refusing a name given
+// twice is stricter than it; for a JWK it is one of the two parser behaviours
+// RFC 7517 §4 allows. The document is then decoded into DIDDocument. Error
+// texts quote nothing of the body.
+func decodeResolution(body []byte, did string) (*DIDDocument, error) {
+	res, err := didresolver.ReadResolution(body)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the response: %v", ErrInvalidDocument, err)
+	}
+	if res.Answer != didresolver.AnswerDocument {
+		said := res.ErrorType
+		if said == "" {
+			switch res.Answer {
+			case didresolver.AnswerDeactivated:
+				said = "deactivated"
+			case didresolver.AnswerNotFound:
+				said = "not found"
+			default:
+				said = "an unknown error"
+			}
+		}
+		if err := answerError(res.Answer, said); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("DID resolver returned %s", said)
+	}
+	doc := res.Document
+	if err := didresolver.CheckDocument(doc, did); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
 	}
-	var result resolutionResult
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("%w: the response is not a JSON object", ErrInvalidDocument)
-	}
-	if result.DIDDocumentMetadata["deactivated"] == true {
-		return nil, fmt.Errorf("%w: the DID is deactivated", ErrDIDNotFound)
-	}
-	if e, ok := result.DIDResolutionMetadata["error"]; ok && e != nil {
-		return nil, resolutionError(e)
-	}
-	if len(result.DIDDocument) > 0 {
-		body = result.DIDDocument
-	}
-	var doc DIDDocument
-	if err := json.Unmarshal(body, &doc); err != nil {
+	dropCaseVariants(doc)
+	b, err := marshalUnescaped(doc)
+	if err != nil {
 		return nil, fmt.Errorf("%w: the response does not decode as a DID document", ErrInvalidDocument)
 	}
-	return &doc, nil
+	var out DIDDocument
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, fmt.Errorf("%w: the response does not decode as a DID document", ErrInvalidDocument)
+	}
+	return &out, nil
 }
 
-// resolutionResult is what decodeResolution reads of a DID Resolution
-// Result (DID Resolution §7).
-type resolutionResult struct {
-	DIDDocument           json.RawMessage        `json:"didDocument"`
-	DIDDocumentMetadata   map[string]interface{} `json:"didDocumentMetadata"`
-	DIDResolutionMetadata map[string]interface{} `json:"didResolutionMetadata"`
+// answerError is the error of an answer of a resolver that says something of
+// the DID: not found or deactivated, or refused. Any other answer gives nil.
+func answerError(a didresolver.Answer, said string) error {
+	switch a {
+	case didresolver.AnswerNotFound, didresolver.AnswerDeactivated:
+		return fmt.Errorf("%w (%s)", ErrDIDNotFound, said)
+	case didresolver.AnswerRefused:
+		return fmt.Errorf("%w (%s)", ErrDIDNotSupported, said)
+	}
+	return nil
 }
 
-// The member names encoding/json matches into each type that decodes a
-// resolution, read from the types so a field added later is covered:
-// readDocumentJSON holds them to their exact spelling.
+// The member names encoding/json matches into each type a document is
+// decoded into, read from the types so a field added later is covered.
 var (
-	resultMembers   = jsonNames(reflect.TypeOf(resolutionResult{}))
 	documentMembers = jsonNames(reflect.TypeOf(DIDDocument{}))
 	methodMembers   = jsonNames(reflect.TypeOf(VerificationMethodEntry{}))
 )
@@ -214,152 +243,31 @@ func jsonNames(t reflect.Type) []string {
 	return names
 }
 
-// readDocumentJSON refuses what encoding/json would read otherwise than
-// digitalcredential's didresolver, which reads the same response, so one
-// document gives both readers the same keys:
-//   - JSON that jose.DecodeJSONObject refuses: invalid UTF-8 (RFC 8259 §8.1),
-//     a name given twice in one object, or more than one value;
-//   - a member whose name differs only in case from one the decoding types
-//     read, since encoding/json matches names regardless of case;
-//   - a verification method without id, type or controller as a string, or
-//     with a member this SDK reads given as null (CID 1.0 §2.2), as
-//     didresolver refuses a document that does not conform (CID 1.0 §1.3,
-//     §3.3); a member it does not read is not checked;
-//   - a DID Resolution Result whose didDocument is not an object, null
-//     included, unless it says the DID is deactivated or has an error.
-//
-// RFC 8259 §4 says only that names SHOULD be unique, so refusing a name
-// given twice is stricter than it; for a JWK it is one of the two parser
-// behaviours RFC 7517 §4 allows. It is refused because the two readers would
-// otherwise keep different values.
-// The texts name only this package's own member names.
-func readDocumentJSON(body []byte) error {
-	top, err := jose.DecodeJSONObject(body)
-	if err != nil {
-		return errors.New("the response is not a single JSON object in valid UTF-8 with unique member names")
-	}
-	// The result members are read at the top of both forms, as didresolver
-	// reads them; a deactivated DID or a resolution error needs no document.
-	if err := exactNames(top, resultMembers); err != nil {
-		return err
-	}
-	if meta, _ := top["didDocumentMetadata"].(map[string]any); meta["deactivated"] == true {
-		return nil
-	}
-	if meta, _ := top["didResolutionMetadata"].(map[string]any); meta["error"] != nil {
-		return nil
-	}
-	doc := top
-	if v, ok := top["didDocument"]; ok {
-		if doc, _ = v.(map[string]any); doc == nil {
-			return errors.New("the DID Resolution Result has no DID document")
-		}
-	}
-	if err := exactNames(doc, documentMembers); err != nil {
-		return err
-	}
+// dropCaseVariants removes from doc, from each of its verification methods
+// and from each method's publicKeyJwk the members whose name differs only in
+// case from one the decoding type reads.
+func dropCaseVariants(doc map[string]any) {
+	dropVariants(doc, documentMembers)
 	methods, _ := doc["verificationMethod"].([]any)
 	for _, e := range methods {
 		vm, _ := e.(map[string]any)
-		if vm == nil {
-			continue // the typed decode refuses it
-		}
-		if err := conformingMethod(vm); err != nil {
-			return err
+		dropVariants(vm, methodMembers)
+		if jwk, ok := vm["publicKeyJwk"].(map[string]any); ok {
+			dropVariants(jwk, typedMembers)
 		}
 	}
-	return nil
 }
 
-// conformingMethod holds one verification method to CID 1.0 §2.2 where the
-// typed decode would not: id, type and controller present as strings, no
-// member this SDK reads given as null, and the JWK's typed members spelled
-// exactly and not null.
-func conformingMethod(vm map[string]any) error {
-	if err := exactNames(vm, methodMembers); err != nil {
-		return err
-	}
-	for _, name := range []string{"id", "type", "controller"} {
-		if _, ok := vm[name].(string); !ok {
-			return fmt.Errorf("a verification method has no %s string (CID 1.0 §2.2)", name)
-		}
-	}
-	for _, name := range methodMembers {
-		if v, present := vm[name]; present && v == nil {
-			return fmt.Errorf("a verification method gives %s as null (CID 1.0 §2.2)", name)
-		}
-	}
-	if jwk, ok := vm["publicKeyJwk"].(map[string]any); ok {
-		if err := exactNames(jwk, typedMembers); err != nil {
-			return err
-		}
-		for _, name := range typedMembers {
-			if v, present := jwk[name]; present && v == nil {
-				return fmt.Errorf("a publicKeyJwk gives %s as null (RFC 7517 §4)", name)
-			}
-		}
-	}
-	return nil
-}
-
-// exactNames refuses a member of obj whose name equals one of names in
-// another case.
-func exactNames(obj map[string]any, names []string) error {
+func dropVariants(obj map[string]any, names []string) {
 	for name := range obj {
 		if slices.Contains(names, name) {
 			continue
 		}
 		for _, want := range names {
 			if strings.EqualFold(name, want) {
-				return fmt.Errorf("a member name differs only in case from %s", want)
+				delete(obj, name)
+				break
 			}
 		}
 	}
-	return nil
-}
-
-// statusOf is the table of DID Resolution §9.1: the HTTP status of each error
-// type of §8. digitalcredential's didresolver reads results by the same table,
-// so a resolver's answer means the same on both paths.
-var statusOf = map[string]int{
-	"INVALID_DID":                  http.StatusBadRequest,
-	"INVALID_DID_URL":              http.StatusBadRequest,
-	"INVALID_OPTIONS":              http.StatusBadRequest,
-	"NOT_FOUND":                    http.StatusNotFound,
-	"REPRESENTATION_NOT_SUPPORTED": http.StatusNotAcceptable,
-	"INVALID_DID_DOCUMENT":         http.StatusInternalServerError,
-	"METHOD_NOT_SUPPORTED":         http.StatusNotImplemented,
-	"FEATURE_NOT_SUPPORTED":        http.StatusNotImplemented,
-	"INTERNAL_ERROR":               http.StatusInternalServerError,
-}
-
-// statusAnswer is what a §9.1 status says: 400 and 501 refuse the DID, 404 and
-// 410 say it does not exist or is deactivated. Any other status is no answer
-// and gives nil.
-func statusAnswer(status int, said string) error {
-	switch status {
-	case http.StatusBadRequest, http.StatusNotImplemented:
-		return fmt.Errorf("%w (%s)", ErrDIDNotSupported, said)
-	case http.StatusNotFound, http.StatusGone:
-		return fmt.Errorf("%w (%s)", ErrDIDNotFound, said)
-	}
-	return nil
-}
-
-// resolutionError is the error of a result whose didResolutionMetadata holds
-// error: an object whose type is a §8 URL. A type outside that namespace, or
-// an error in another form, is an unknown error. The text names a §8 type or
-// none, never text of the resolver.
-func resolutionError(e interface{}) error {
-	obj, _ := e.(map[string]interface{})
-	typ, _ := obj["type"].(string)
-	name, inNamespace := strings.CutPrefix(typ, "https://www.w3.org/ns/did#")
-	status, known := statusOf[name]
-	if !inNamespace || !known {
-		return errors.New("DID resolver returned an unknown error")
-	}
-	if err := statusAnswer(status, name); err != nil {
-		return err
-	}
-	return fmt.Errorf("DID resolver returned %s", name)
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
 
 // stripHexPrefix drops a leading "0x" or "0X"; hex.DecodeString accepts neither.
@@ -56,6 +57,14 @@ func ECPubFromJWK(jwk *JWK) (*ecdsa.PublicKey, error) {
 	curve, size, err := ecCurveForJWK(jwk.Crv)
 	if err != nil {
 		return nil, err
+	}
+	// RFC 8812 §3.2 as module jose holds a secp256k1 JWK to it, so the key
+	// verifies on the VC path only where it does on the DC path. hasPrivate
+	// already covers the private members CheckMembers also checks.
+	if jwk.Crv == "secp256k1" {
+		if err := josejwk.CheckMembers(jwk.members()); err != nil {
+			return nil, err
+		}
 	}
 
 	xBytes, err := base64.RawURLEncoding.DecodeString(jwk.X)

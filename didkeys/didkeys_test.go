@@ -161,6 +161,13 @@ func TestKeys_MapsProviderErrors(t *testing.T) {
 			if errors.Is(err, issuerkey.ErrNoUsableKey) != tc.noKey {
 				t.Fatalf("err = %v, want ErrNoUsableKey %v", err, tc.noKey)
 			}
+			// The provider's sentinel stays in the chain, so a caller can tell
+			// a missing DID from an invalid document.
+			for _, sentinel := range []error{verificationmethod.ErrDIDNotFound, verificationmethod.ErrDIDNotSupported, verificationmethod.ErrInvalidDocument} {
+				if errors.Is(tc.err, sentinel) && !errors.Is(err, sentinel) {
+					t.Fatalf("err = %v, want %v kept", err, sentinel)
+				}
+			}
 			if tc.name == "refused by the resolver" {
 				if !errors.Is(err, issuerkey.ErrIssuerNotSupported) {
 					t.Fatalf("err = %v, want ErrIssuerNotSupported", err)
@@ -220,9 +227,9 @@ func (nilDocResolver) ResolveDocument(context.Context, string) (*verificationmet
 	return nil, nil
 }
 
-// Through HTTPResolver: a key whose JWK carries d, a published private key, is
-// refused as didresolver refuses it, and one carrying p, which didresolver
-// accepts, as CID 1.0 §2.2.3 says; the mark survives the adapter's re-encoding.
+// Through HTTPResolver: a key whose JWK carries d or p, members of the
+// private class, is refused as didresolver refuses it; the mark survives the
+// adapter's re-encoding.
 func TestKeys_RefusesAKeyWithAPrivatePart(t *testing.T) {
 	vm := p256VM(testDID, "key-1")
 	for _, member := range []string{"d", "p"} {

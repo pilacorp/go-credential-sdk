@@ -142,12 +142,14 @@ func TestHTTPResolver_RefusesAnOversizedOrBrokenBody(t *testing.T) {
 }
 
 // A method that is not conforming makes the document not decode (CID 1.0
-// §1.3, §3.3): a revoked or expires value that is not an RFC 3339 date-time,
-// null included, or a controller that is not a string. A well-formed document
-// decodes and keeps its times through a JSON round trip.
+// §1.3, §3.3): a revoked or expires value that is not an XML Schema
+// dateTimeStamp (CID 1.0 §2.2), null included, or a controller that is not a
+// string. A well-formed document decodes and keeps its times through a JSON
+// round trip.
 func TestVerificationMethodEntry_NonConformingMethodFailsTheDocument(t *testing.T) {
 	for name, vm := range map[string]string{
 		"date without time": `{"id":"did:example:abc#k1","controller":"did:example:abc","expires":"2027-01-01"}`,
+		"zone past +14:00":  `{"id":"did:example:abc#k1","controller":"did:example:abc","expires":"2027-01-01T00:00:00+14:30"}`,
 		"null revoked":      `{"id":"did:example:abc#k1","controller":"did:example:abc","revoked":null}`,
 		"numeric revoked":   `{"id":"did:example:abc#k1","controller":"did:example:abc","revoked":12345}`,
 		"array controller":  `{"id":"did:example:abc#k1","controller":["did:example:abc"]}`,
@@ -184,7 +186,7 @@ func TestJWK_RoundTripKeepsMembersAndThePrivateMark(t *testing.T) {
 		"RSA p":                {`"p":"c2VjcmV0"`, true},
 		"oct k":                {`"k":"c2VjcmV0"`, true},
 		"null d":               {`"d":null`, true},
-		"upper-case D":         {`"D":"c2VjcmV0"`, true},
+		"upper-case D":         {`"D":"AA"`, false}, // names are case-sensitive (RFC 7517 §4)
 	} {
 		t.Run(name, func(t *testing.T) {
 			var vm VerificationMethodEntry
@@ -200,7 +202,7 @@ func TestJWK_RoundTripKeepsMembersAndThePrivateMark(t *testing.T) {
 			if err := json.Unmarshal(b, &again); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(b), "c2VjcmV0") || again.PublicKeyJwk.hasPrivate != tc.wantPrivate {
+			if (tc.wantPrivate && strings.Contains(string(b), "c2VjcmV0")) || again.PublicKeyJwk.hasPrivate != tc.wantPrivate {
 				t.Fatalf("written %s; private mark = %v, want %v", b, again.PublicKeyJwk.hasPrivate, tc.wantPrivate)
 			}
 			if !tc.wantPrivate && !strings.Contains(string(b), tc.members) {
@@ -246,9 +248,6 @@ func TestHTTPResolver_ReadsTheJSONAsDidresolverDoes(t *testing.T) {
 		"a name twice":        vm(good + `,"controller":"did:example:other"`),
 		"invalid UTF-8":       vm(good + ",\"note\":\"k\xff\""),
 		"method ID":           vm(strings.Replace(good, `"id"`, `"ID"`, 1)),
-		"document Controller": `{"id":"` + did + `","Controller":"` + did + `"}`,
-		"result DIDDocument":  `{"DIDDocument":{"id":"` + did + `"}}`,
-		"JWK KTY":             vm(strings.Replace(good, `"kty"`, `"KTY"`, 1)),
 		"method without type": vm(strings.Replace(good, `"type":"JsonWebKey2020",`, ``, 1)),
 		"controller null":     vm(strings.Replace(good, `"controller":"`+did+`"`, `"controller":null`, 1)),
 		"publicKeyJwk null":   vm(`"id":"` + did + `#k1","type":"JsonWebKey2020","controller":"` + did + `","publicKeyJwk":null`),
@@ -258,6 +257,23 @@ func TestHTTPResolver_ReadsTheJSONAsDidresolverDoes(t *testing.T) {
 		if _, err := serve(t, body).ResolveDocument(context.Background(), did); !errors.Is(err, ErrInvalidDocument) {
 			t.Errorf("%s: err = %v, want ErrInvalidDocument", name, err)
 		}
+	}
+}
+
+// A member whose name differs only in case from one the SDK reads is
+// ignored, as didresolver ignores it (RFC 7517 §4 for a JWK), where
+// encoding/json alone would read it in place of the member.
+func TestHTTPResolver_IgnoresCaseVariantNames(t *testing.T) {
+	const did = "did:example:abc"
+	body := `{"id":"` + did + `","Controller":"did:example:other","verificationMethod":[{"id":"` + did + `#k1","type":"JsonWebKey2020","controller":"` + did + `",` +
+		`"publicKeyJwk":{"kty":"EC","crv":"P-256","x":"AA","y":"AA","KTY":"RSA"},"ID":"did:example:other#k"}],"assertionMethod":["` + did + `#k1"]}`
+	doc, err := serve(t, body).ResolveDocument(context.Background(), did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := doc.VerificationMethod[0]
+	if doc.Controller != nil || vm.ID != did+"#k1" || vm.PublicKeyJwk.Kty != "EC" {
+		t.Fatalf("controller %v, method id %q, kty %q: a case variant was read", doc.Controller, vm.ID, vm.PublicKeyJwk.Kty)
 	}
 }
 

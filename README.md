@@ -621,7 +621,19 @@ if errors.Is(err, credentialstatus.ErrStatusRetrieval) {
 
 #### **vc.WithBaseURL(url)**
 
-Sets a custom DID resolver base URL for proof verification.
+Sets a custom DID resolver base URL for proof verification. Unless
+`vc.WithResolver` sets another, the resolver is `verificationmethod.HTTPResolver`,
+which reads the HTTP(S) binding of DID Resolution §9.1:
+
+- 404, 410, a deactivated DID and `NOT_FOUND` are `ErrDIDNotFound`; 400, 501 and
+  their error types are `ErrDIDNotSupported`; any other status or error type,
+  and a body over 1 MiB, are a failed retrieval.
+- A body that breaks the rule of `didresolver.CheckDocument` (CID 1.0 §2.2,
+  §2.3: each method with `id`, `type` and `controller` strings, `revoked` and
+  `expires` as XML Schema dateTimeStamps, at most one material; lists given as
+  arrays, not null; no two different methods of one id within one list) is
+  `ErrInvalidDocument`, and no VC of that DID verifies.
+- A key past its `expires` time does not verify.
 
 ```go
 // Use custom DID resolver
@@ -1332,7 +1344,8 @@ err := presentation.AddCustomProof(proof, vp.WithVerifyProof(), vp.WithResolver(
 
 #### **vp.WithBaseURL(url)**
 
-Sets a custom DID resolver base URL for proof verification.
+Sets a custom DID resolver base URL for proof verification. It reads the resolver's answers as
+`vc.WithBaseURL` describes.
 
 ```go
 // Verify presentation using custom resolver

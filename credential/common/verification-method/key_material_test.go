@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -435,5 +436,25 @@ func TestP256KeyWithoutPointIsRefused(t *testing.T) {
 	}
 	if _, err := PubToMultikeyBytes(noPoint); err == nil {
 		t.Error("PubToMultikeyBytes accepted a key with no point")
+	}
+}
+
+// RFC 8812 §3.2, as module jose holds a secp256k1 JWK to it: the VC path
+// refuses a key its JWK says is not for verifying signatures.
+func TestECPubFromJWK_Secp256k1MemberChecks(t *testing.T) {
+	priv, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y := coordinates(t, &priv.PublicKey)
+	for members, ok := range map[string]bool{`"use":"sig"`: true, `"use":"enc"`: false, `"alg":"ES256"`: false, `"key_ops":["sign"]`: false} {
+		var jwk JWK
+		in := `{"kty":"EC","crv":"secp256k1","x":"` + base64.RawURLEncoding.EncodeToString(x) + `","y":"` + base64.RawURLEncoding.EncodeToString(y) + `",` + members + `}`
+		if err := json.Unmarshal([]byte(in), &jwk); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ECPubFromJWK(&jwk); (err == nil) != ok {
+			t.Errorf("%s: err = %v, want accepted %v", members, err, ok)
+		}
 	}
 }
