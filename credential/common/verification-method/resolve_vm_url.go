@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // ResolveVerificationMethodURLForKey is like ResolveVerificationMethodURL but
@@ -66,8 +68,8 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 		return nil, "", err
 	}
 	if vm.Revoked != nil {
-		return nil, "", fmt.Errorf("verification method '%s' was revoked at %s",
-			vm.ID, vm.Revoked.UTC().Format(time.RFC3339))
+		return nil, "", fmt.Errorf("verification method %q was revoked at %s",
+			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
 	}
 	if err := EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose); err != nil {
 		return nil, "", err

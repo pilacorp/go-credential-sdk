@@ -14,6 +14,7 @@ import (
 	"github.com/mr-tron/base58"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // stripHexPrefix drops a leading "0x" or "0X"; hex.DecodeString accepts neither.
@@ -156,7 +157,7 @@ func ECPubFromVM(vm *VerificationMethodEntry) (*ecdsa.PublicKey, error) {
 	case vm.PublicKeyMultibase != "":
 		return ECPubFromMultibase(vm.PublicKeyMultibase)
 	}
-	return nil, fmt.Errorf("verification method '%s' has no public key material", vm.ID)
+	return nil, fmt.Errorf("verification method %q has no public key material", errtext.Clip(vm.ID))
 }
 
 // Secp256k1PubFromHex parses a secp256k1 public key from hex, compressed

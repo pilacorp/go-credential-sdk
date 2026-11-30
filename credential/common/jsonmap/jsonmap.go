@@ -1029,14 +1029,14 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 	}
 
 	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
-		return fmt.Errorf("verification method '%s' revoked with hard reason '%s'", vm.ID, vm.RevocationReason)
+		return fmt.Errorf("verification method %q revoked with hard reason '%s'", errtext.Clip(vm.ID), vm.RevocationReason)
 	}
 
 	// DI 1.0 §2.1: a present created must be an XML Schema dateTimeStamp
 	// string. A revoked key needs created to show the proof came first.
 	if proofCreated == "" && vm.Revoked != nil {
-		return fmt.Errorf("verification method '%s' was revoked at %s; the proof has no created to show it was made earlier",
-			vm.ID, vm.Revoked.UTC().Format(time.RFC3339))
+		return fmt.Errorf("verification method %q was revoked at %s; the proof has no created to show it was made earlier",
+			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
 	}
 	var created time.Time
 	if proofCreated != "" {
@@ -1050,8 +1050,8 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 
 	if vm.Revoked != nil {
 		if !created.Before(*vm.Revoked) {
-			return fmt.Errorf("verification method '%s' was revoked at %s; proof.created %s is not earlier",
-				vm.ID, vm.Revoked.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339))
+			return fmt.Errorf("verification method %q was revoked at %s; proof.created %s is not earlier",
+				errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339))
 		}
 	}
 
