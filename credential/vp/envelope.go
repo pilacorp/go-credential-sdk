@@ -16,6 +16,14 @@ func envelopeJOSECredential(i int, cred *vc.JOSECredential) (map[string]interfac
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
 	}
+
+	return envelopeToken(i, serialized)
+}
+
+// envelopeToken builds the envelope of a credential already serialized: a
+// JSON presentation has the token in hand, so serializing again cost a second
+// pass per credential.
+func envelopeToken(i int, serialized interface{}) (map[string]interface{}, error) {
 	// The assertion cannot be skipped here: signingInput and signature
 	// belong to vc.JOSECredential and are not reachable from this package.
 	// Swallowing a failed assertion left credStr empty, and the error then
@@ -46,17 +54,20 @@ func envelopeForJSONPresentation(m PresentationData, creds []vc.Credential) erro
 		return nil
 	}
 	for i, cred := range creds {
-		switch c := cred.(type) {
+		switch cred.(type) {
 		case *vc.JOSECredential:
-			// EnvelopedVerifiableCredential is a VCDM 2.0 term. Under a v1
-			// @context JSON-LD leaves it undefined, so the proof would not
-			// cover the envelope.
+			// SDK policy, as for vp+jwt: an envelope sits in a VCDM 2.0
+			// presentation. The envelope carries its own v2 @context, but
+			// beside a v1 presentation @context the two redefine protected
+			// terms and the proof cannot be made at all.
 			if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
 				return fmt.Errorf("%w: credential at index %d is a vc+jwt or vc+sd-jwt credential, "+
 					"which needs the presentation's @context to start with %s",
 					ErrCredentialNotObject, i, vcdm.ContextV2)
 			}
-			envelope, err := envelopeJOSECredential(i, c)
+			// list[i] is the token serializePresentationContents already
+			// wrote for this credential.
+			envelope, err := envelopeToken(i, list[i])
 			if err != nil {
 				return err
 			}

@@ -54,7 +54,8 @@ func refuseNonObjectCredentials(m PresentationData) error {
 	for i, entry := range list {
 		if _, isObject := entry.(map[string]interface{}); !isObject {
 			return fmt.Errorf("%w: credential at index %d is a %T; "+
-				"present JWT credentials with NewJWTPresentation or NewJOSEPresentation",
+				"build the presentation with NewJSONPresentation, which envelopes a vc+jwt or vc+sd-jwt, "+
+				"or present a JWT credential with NewJWTPresentation or NewJOSEPresentation",
 				ErrCredentialNotObject, i, entry)
 		}
 	}

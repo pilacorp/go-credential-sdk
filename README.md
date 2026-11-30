@@ -1247,8 +1247,12 @@ To create a Verifiable Presentation, you need:
 2. Create or obtain Verifiable Credentials to include
 3. Define presentation contents using `vp.PresentationContents`
 4. Create the presentation using `vp.NewJSONPresentation()` or `vp.NewJWTPresentation()`.
-   A credential that cannot go in a JSON presentation (a VC 1.1 JWT, or a
-   vc+jwt/vc+sd-jwt under a v1 context) is refused with `vp.ErrCredentialNotObject`.
+   `vp.NewJSONPresentation()` carries a signed vc+jwt or vc+sd-jwt (`vc.JOSECredential`)
+   as a VCDM 2.0 §4.13 `EnvelopedVerifiableCredential`, a `data:application/vc+jwt,…` or
+   `data:application/vc+sd-jwt,…` URL that the presentation's proof covers; the presentation's
+   `@context` must start with the v2 context. A credential that cannot go in a JSON
+   presentation (a VC 1.1 JWT, or a vc+jwt/vc+sd-jwt under another context) is refused with
+   `vp.ErrCredentialNotObject`.
    Present VC 1.1 JWT credentials with `vp.NewJWTPresentation()`.
 5. Add a cryptographic proof using `AddProofByProvider()` with a signer provider
 6. Serialize and verify the presentation

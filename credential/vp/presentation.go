@@ -75,8 +75,10 @@ var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomai
 
 // ErrCredentialNotObject is returned when a JSON presentation is built or
 // signed with a credential that cannot go in a JSON presentation: a
-// vc+jwt/vc+sd-jwt under a v1 @context (the envelope is a VCDM 2.0 term), or
-// a VC 1.1 JWT (which must go through NewJWTPresentation).
+// vc+jwt/vc+sd-jwt under a presentation @context that does not start with the
+// v2 context (SDK policy: beside a v1 context the envelope's v2 context
+// redefines protected terms and no proof can be made), or a VC 1.1 JWT
+// (which must go through NewJWTPresentation).
 var ErrCredentialNotObject = errors.New("credential cannot go in a JSON presentation")
 
 // PresentationOpt configures presentation processing options.

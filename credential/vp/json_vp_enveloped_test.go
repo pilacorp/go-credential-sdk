@@ -1,6 +1,7 @@
 package vp_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -150,11 +151,54 @@ func TestJSONPresentation_ProofCoversTheEnvelope(t *testing.T) {
 // does not define it, so the proof could not cover the envelope.
 func TestJSONPresentation_EnvelopeNeedsV2Context(t *testing.T) {
 	resolver, prov := joseVPFixture(t, envelopeDID)
-	contents := envelopedVPContents(signedJOSECredential(t, resolver, prov, "urn:uuid:enveloped-v1"))
-	contents.Context = []interface{}{"https://www.w3.org/2018/credentials/v1"}
-	_, err := vp.NewJSONPresentation(contents)
-	if !errors.Is(err, vp.ErrCredentialNotObject) || !strings.Contains(err.Error(), "credentials/v2") {
-		t.Fatalf("err = %v, want ErrCredentialNotObject naming the v2 context", err)
+	cred := signedJOSECredential(t, resolver, prov, "urn:uuid:enveloped-v1")
+	for name, context := range map[string][]interface{}{
+		"v1": {"https://www.w3.org/2018/credentials/v1"},
+		// v2 present but not first: the rule is "starts with", as for vp+jwt
+		// (review of #220, F4).
+		"v2 second": {map[string]interface{}{"ex": "https://example.org/"}, "https://www.w3.org/ns/credentials/v2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			contents := envelopedVPContents(cred)
+			contents.Context = context
+			_, err := vp.NewJSONPresentation(contents)
+			if !errors.Is(err, vp.ErrCredentialNotObject) || !strings.Contains(err.Error(), "credentials/v2") {
+				t.Fatalf("err = %v, want ErrCredentialNotObject naming the v2 context", err)
+			}
+		})
+	}
+}
+
+// countingResolver counts the documents asked for, by DID.
+type countingResolver struct {
+	vmpkg.ResolverProvider
+	asked map[string]int
+}
+
+func (c *countingResolver) ResolveDocument(ctx context.Context, did string) (*vmpkg.DIDDocument, error) {
+	c.asked[did]++
+	return c.ResolverProvider.ResolveDocument(ctx, did)
+}
+
+// Verifying N credentials from one issuer resolved that issuer N times, a
+// network request each with an HTTP resolver (review of #220, F2). The
+// presentation's resolver now answers each DID once per verification; the
+// holder's proof is checked separately, once.
+func TestJSONPresentation_ResolvesAnIssuerOncePerVerification(t *testing.T) {
+	resolver, prov := joseVPFixture(t, envelopeDID)
+	doc := signedJSONVP(t, resolver, prov, envelopedVPContents(
+		signedJOSECredential(t, resolver, prov, "urn:uuid:once-1"),
+		signedJOSECredential(t, resolver, prov, "urn:uuid:once-2"),
+		signedJOSECredential(t, resolver, prov, "urn:uuid:once-3"),
+	))
+
+	counting := &countingResolver{ResolverProvider: resolver, asked: map[string]int{}}
+	if _, err := vp.ParsePresentation(mustMarshal(t, doc), vp.WithResolver(counting), vp.WithVerifyProof(),
+		vp.WithVCValidation()); err != nil {
+		t.Fatal(err)
+	}
+	if got := counting.asked[envelopeDID]; got != 2 {
+		t.Fatalf("resolved %s %d times for a holder proof and 3 credentials, want 2", envelopeDID, got)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
@@ -54,7 +55,9 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	}
 
 	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
-	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
+	// One answer per issuer for the whole list: N credentials from one issuer
+	// resolved it N times, a network request each with an HTTP resolver.
+	vcOpts = append(vcOpts, vc.WithResolver(verificationmethod.Memoize(options.resolver)), vc.WithLeeway(options.leeway))
 	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
 	vcOpts = append(vcOpts, options.vcOpts...)
 
