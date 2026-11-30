@@ -369,3 +369,27 @@ func TestJSONPresentation_RefusesAStringCredentialAtBuild(t *testing.T) {
 		t.Fatalf("err = %v, want ErrCredentialNotObject", err)
 	}
 }
+
+// envelopeCredential is a caller's own vc.Credential that serializes to an
+// enveloped credential object: the SDK does not envelope it, so only the
+// presentation-wide check sees it.
+type envelopeCredential struct{ vc.Credential }
+
+func (envelopeCredential) Serialize() (interface{}, error) {
+	return map[string]interface{}{
+		"@context": "https://www.w3.org/ns/credentials/v2",
+		"type":     "EnvelopedVerifiableCredential",
+		"id":       "data:application/vc+jwt,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.e30.c2ln",
+	}, nil
+}
+
+// The v2-first rule holds for any envelope a presentation is built with, not
+// only for the ones the SDK builds from a vc.JOSECredential.
+func TestJSONPresentation_RefusesACallersEnvelopeUnderV1(t *testing.T) {
+	contents := envelopedVPContents(envelopeCredential{})
+	contents.Context = []interface{}{"https://www.w3.org/2018/credentials/v1"}
+	_, err := vp.NewJSONPresentation(contents)
+	if !errors.Is(err, vp.ErrCredentialNotObject) || !strings.Contains(err.Error(), "credentials/v2") {
+		t.Fatalf("err = %v, want ErrCredentialNotObject naming the v2 context", err)
+	}
+}

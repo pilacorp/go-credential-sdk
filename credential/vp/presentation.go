@@ -73,8 +73,8 @@ type PresentationContents struct {
 // proof.domain on JSON-LD.
 var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomain")
 
-// ErrCredentialNotObject is returned when a JSON presentation is built or
-// signed with a credential that cannot go in a JSON presentation: a
+// ErrCredentialNotObject is returned when a JSON presentation is built, read
+// or signed with a credential that cannot go in a JSON presentation: a
 // vc+jwt/vc+sd-jwt under a presentation @context that does not start with the
 // v2 context (SDK policy: beside a v1 context the envelope's v2 context
 // redefines protected terms and no proof can be made), or a VC 1.1 JWT

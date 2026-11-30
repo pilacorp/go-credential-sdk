@@ -56,15 +56,8 @@ func envelopeForJSONPresentation(m PresentationData, creds []vc.Credential) erro
 	for i, cred := range creds {
 		switch cred.(type) {
 		case *vc.JOSECredential:
-			// SDK policy, as for vp+jwt: an envelope sits in a VCDM 2.0
-			// presentation. The envelope carries its own v2 @context, but
-			// beside a v1 presentation @context the two redefine protected
-			// terms and the proof cannot be made at all.
-			if !vcdm.StartsWithV2(m["@context"]) {
-				return fmt.Errorf("%w: credential at index %d is a vc+jwt or vc+sd-jwt credential, "+
-					"which needs the presentation's @context to start with %s",
-					ErrCredentialNotObject, i, vcdm.ContextV2)
-			}
+			// The presentation's @context is held to v2 first by
+			// requireV2ForEnvelopes, which NewJSONPresentation runs next.
 			// list[i] is the token serializePresentationContents already
 			// wrote for this credential.
 			envelope, err := envelopeToken(i, list[i])
