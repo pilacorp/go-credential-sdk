@@ -154,8 +154,7 @@ func TestJSONPresentation_EnvelopeNeedsV2Context(t *testing.T) {
 	cred := signedJOSECredential(t, resolver, prov, "urn:uuid:enveloped-v1")
 	for name, context := range map[string][]interface{}{
 		"v1": {"https://www.w3.org/2018/credentials/v1"},
-		// v2 present but not first: the rule is "starts with", as for vp+jwt
-		// (review of #220, F4).
+		// v2 present but not first: the rule is "starts with", as for vp+jwt.
 		"v2 second": {map[string]interface{}{"ex": "https://example.org/"}, "https://www.w3.org/ns/credentials/v2"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -181,7 +180,7 @@ func (c *countingResolver) ResolveDocument(ctx context.Context, did string) (*vm
 }
 
 // Verifying N credentials from one issuer resolved that issuer N times, a
-// network request each with an HTTP resolver (review of #220, F2). The
+// network request each with an HTTP resolver. The
 // presentation's resolver now answers each DID once per verification; the
 // holder's proof is checked separately, once.
 func TestJSONPresentation_ResolvesAnIssuerOncePerVerification(t *testing.T) {
@@ -199,6 +198,20 @@ func TestJSONPresentation_ResolvesAnIssuerOncePerVerification(t *testing.T) {
 	}
 	if got := counting.asked[envelopeDID]; got != 2 {
 		t.Fatalf("resolved %s %d times for a holder proof and 3 credentials, want 2", envelopeDID, got)
+	}
+
+	// The resolver a caller passes for the credentials, as the README shows,
+	// is the one the credentials use, and it is asked once too: wrapping only
+	// the presentation's resolver left it asked 3 times. The
+	// holder's proof uses the presentation's resolver, which
+	// may be another one, so it is not shared with the credentials.
+	forCredentials := &countingResolver{ResolverProvider: resolver, asked: map[string]int{}}
+	if _, err := vp.ParsePresentation(mustMarshal(t, doc), vp.WithResolver(resolver), vp.WithVerifyProof(),
+		vp.WithVCValidation(vc.WithResolver(forCredentials))); err != nil {
+		t.Fatal(err)
+	}
+	if got := forCredentials.asked[envelopeDID]; got != 1 {
+		t.Fatalf("the caller's credential resolver was asked %d times for 3 credentials, want 1", got)
 	}
 }
 

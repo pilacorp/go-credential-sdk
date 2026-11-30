@@ -119,7 +119,8 @@ presentation with an embedded credential now signs that credential as its own na
 graph, so one signed by an earlier release does not verify here, and one signed here does
 not verify on an earlier release: re-sign stored presentations, and move the holders and
 verifiers of one flow in the same release. A credential that cannot go in a JSON presentation
-(a VC 1.1 JWT, or a vc+jwt/vc+sd-jwt under a v1 context) is refused with `vp.ErrCredentialNotObject`.
+(a VC 1.1 JWT, or a vc+jwt/vc+sd-jwt in a presentation whose `@context` does not start with the v2
+context) is refused with `vp.ErrCredentialNotObject`.
 
 ---
 
@@ -1251,7 +1252,8 @@ To create a Verifiable Presentation, you need:
    as a VCDM 2.0 §4.13 `EnvelopedVerifiableCredential`, a `data:application/vc+jwt,…` or
    `data:application/vc+sd-jwt,…` URL that the presentation's proof covers; the presentation's
    `@context` must start with the v2 context. A credential that cannot go in a JSON
-   presentation (a VC 1.1 JWT, or a vc+jwt/vc+sd-jwt under another context) is refused with
+   presentation (a VC 1.1 JWT, or a vc+jwt/vc+sd-jwt in a presentation whose `@context` does not
+   start with the v2 context) is refused with
    `vp.ErrCredentialNotObject`.
    Present VC 1.1 JWT credentials with `vp.NewJWTPresentation()`.
 5. Add a cryptographic proof using `AddProofByProvider()` with a signer provider

@@ -245,9 +245,9 @@ func isJOSEPresentationTyp(typ string) bool {
 // The credential side has had requireJOSECredential all along; this is its
 // counterpart.
 func requireJOSEPresentation(m PresentationData) error {
-	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
+	if !vcdm.StartsWithV2(m["@context"]) {
 		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
-			TypeVPJWT, vcdm.ContextV2, first)
+			TypeVPJWT, vcdm.ContextV2, vcdm.FirstContext(m["@context"]))
 	}
 	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
 		return fmt.Errorf("%s payload must have type %s", TypeVPJWT, typeVerifiablePresentation)

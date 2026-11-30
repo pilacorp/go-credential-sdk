@@ -23,6 +23,13 @@ func TestRequireEnvelopedCredentials_AppliesTheEnvelopeMUSTs(t *testing.T) {
 		{name: "id not a data: URL", entry: map[string]interface{}{
 			"@context": "https://www.w3.org/ns/credentials/v2", "type": "EnvelopedVerifiableCredential",
 			"id": "https://example.com/credential"}, wants: "data: URL"},
+		// Spec E4's other two rows, on the vp+jwt route.
+		{name: "v1 @context", entry: map[string]interface{}{
+			"@context": "https://www.w3.org/2018/credentials/v1", "type": "EnvelopedVerifiableCredential",
+			"id": "data:application/vc+jwt," + token}, wants: "@context"},
+		{name: "media type jwt", entry: map[string]interface{}{
+			"@context": "https://www.w3.org/ns/credentials/v2", "type": "EnvelopedVerifiableCredential",
+			"id": "data:application/jwt," + token}, wants: "data: URL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := requireEnvelopedCredentials(PresentationData{"verifiableCredential": []interface{}{tc.entry}})

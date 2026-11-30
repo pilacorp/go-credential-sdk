@@ -40,7 +40,7 @@ func envelopeToken(i int, serialized interface{}) (map[string]interface{}, error
 	return map[string]interface{}{
 		"@context": []interface{}{vcdm.ContextV2},
 		"type":     []interface{}{vc.TypeEnvelopedVC},
-		"id":       fmt.Sprintf("data:application/%s,%s", mediaType, credStr),
+		"id":       vcdm.EnvelopedDataURL(mediaType, credStr),
 	}, nil
 }
 
@@ -60,7 +60,7 @@ func envelopeForJSONPresentation(m PresentationData, creds []vc.Credential) erro
 			// presentation. The envelope carries its own v2 @context, but
 			// beside a v1 presentation @context the two redefine protected
 			// terms and the proof cannot be made at all.
-			if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
+			if !vcdm.StartsWithV2(m["@context"]) {
 				return fmt.Errorf("%w: credential at index %d is a vc+jwt or vc+sd-jwt credential, "+
 					"which needs the presentation's @context to start with %s",
 					ErrCredentialNotObject, i, vcdm.ContextV2)

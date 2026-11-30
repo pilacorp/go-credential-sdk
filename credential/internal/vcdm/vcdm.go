@@ -46,6 +46,13 @@ func HasType(v interface{}, want string) bool {
 	return false
 }
 
+// StartsWithV2 reports whether an @context value names the VCDM 2.0 context
+// first: the rule for a VCDM 2.0 credential or presentation, and the one place
+// both presentation formats check it.
+func StartsWithV2(v interface{}) bool {
+	return FirstContext(v) == ContextV2
+}
+
 // FirstContext returns the first entry of an @context property, which is the one
 // the data model pins. A bare string counts as its own first entry; anything
 // else yields "" and the caller reports it.
