@@ -1,6 +1,7 @@
 package didresolver
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -66,10 +67,6 @@ func TestAcceptKeyIsGivenWhatTheDocumentSays(t *testing.T) {
 			multikeyVM("revoked", past.Format(time.RFC3339), "revocationReason", "superseded"),
 			KeyInfo{ID: vmID, Revoked: past, RevocationReason: "superseded", At: now},
 		},
-		"a reason that is not a string": {
-			multikeyVM("revoked", past.Format(time.RFC3339), "revocationReason", 5),
-			KeyInfo{ID: vmID, Revoked: past, At: now},
-		},
 		"expired": {
 			multikeyVM("expires", past.Format(time.RFC3339)),
 			KeyInfo{ID: vmID, Expires: past, At: now},
@@ -112,7 +109,6 @@ func TestKeysUsesDefaultAcceptKeyWithoutAcceptKey(t *testing.T) {
 		"revoked other reason": {multikeyVM("revoked", past, "revocationReason", "cessationOfOperation"), 1},
 		"revoked compromised":  {multikeyVM("revoked", past, "revocationReason", "keyCompromise"), 0},
 		"revoked, no reason":   {multikeyVM("revoked", past), 0},
-		"reason not a string":  {multikeyVM("revoked", past, "revocationReason", 5), 0},
 		"expired":              {multikeyVM("expires", past), 0},
 		"revoked at year one":  {multikeyVM("revoked", "0001-01-01T00:00:00Z"), 0},
 		"expires at year one":  {multikeyVM("expires", "0001-01-01T00:00:00Z"), 0},
@@ -126,19 +122,14 @@ func TestKeysUsesDefaultAcceptKeyWithoutAcceptKey(t *testing.T) {
 // A method Keys cannot use never reaches AcceptKey, so it cannot bring back a
 // key the document does not offer.
 func TestAcceptKeyIsNotCalledForAKeyKeysCannotUse(t *testing.T) {
-	past := now.Add(-time.Hour).Format(time.RFC3339)
 	other := "did:example:999"
 	for name, doc := range map[string]map[string]any{
-		"revoked not a time":       document([]any{multikeyVM("revoked", "soon")}, []any{vmID}),
-		"revoked null":             document([]any{multikeyVM("revoked", nil)}, []any{vmID}),
-		"revoked, expires garbled": document([]any{multikeyVM("revoked", past, "expires", "soon")}, []any{vmID}),
-		"expires not a string":     document([]any{multikeyVM("expires", 1)}, []any{vmID}),
-		"revoked at year one":      document([]any{multikeyVM("revoked", "0001-01-01T00:00:00Z")}, []any{vmID}),
-		"expires at year one":      document([]any{multikeyVM("expires", "0001-01-01T00:00:00Z")}, []any{vmID}),
-		"another controller":       document([]any{multikeyVM("controller", other)}, []any{vmID}),
-		"another document":         document([]any{multikeyVM("id", other+"#k")}, []any{other + "#k"}),
-		"not in assertionMethod":   document([]any{multikeyVM()}, nil),
-		"no key it can read":       document([]any{multikeyVM("publicKeyMultibase", "zBAD")}, []any{vmID}),
+		"revoked at year one":    document([]any{multikeyVM("revoked", "0001-01-01T00:00:00Z")}, []any{vmID}),
+		"expires at year one":    document([]any{multikeyVM("expires", "0001-01-01T00:00:00Z")}, []any{vmID}),
+		"another controller":     document([]any{multikeyVM("controller", other)}, []any{vmID}),
+		"another document":       document([]any{multikeyVM("id", other+"#k")}, []any{other + "#k"}),
+		"not in assertionMethod": document([]any{multikeyVM()}, nil),
+		"no key it can read":     document([]any{multikeyVM("publicKeyMultibase", "zBAD")}, []any{vmID}),
 	} {
 		calls := 0
 		keys, err := keysWith(t, doc, func(KeyInfo) bool { calls++; return true })
@@ -178,6 +169,91 @@ func TestAcceptKeyIsCalledOncePerMethod(t *testing.T) {
 		})
 		if err != nil || calls != 1 || (len(keys) == 1) != accept {
 			t.Errorf("accept %v: calls = %d, keys = %d, err = %v; want 1 call", accept, calls, len(keys), err)
+		}
+	}
+}
+
+// CID 1.0 §1.3 and §3.3: a method whose members are not in the form §2.2 sets
+// makes the document non-conforming, so no key of it verifies, and AcceptKey
+// is never asked. A good method beside it does not save the document.
+func TestKeysRefusesADocumentWithANonConformingMethod(t *testing.T) {
+	past := now.Add(-time.Hour).Format(time.RFC3339)
+	for name, bad := range map[string]map[string]any{
+		"revoked not a time":       multikeyVM("id", "#bad", "revoked", "soon"),
+		"revoked empty":            multikeyVM("id", "#bad", "revoked", ""),
+		"revoked null":             multikeyVM("id", "#bad", "revoked", nil),
+		"revoked, expires garbled": multikeyVM("id", "#bad", "revoked", past, "expires", "soon"),
+		"expires not a string":     multikeyVM("id", "#bad", "expires", 1),
+		"controller null":          multikeyVM("id", "#bad", "controller", nil),
+		"no type":                  without(multikeyVM("id", "#bad"), "type"),
+		"no controller":            without(multikeyVM("id", "#bad"), "controller"),
+		"controller an array":      multikeyVM("id", "#bad", "controller", []any{testDID}),
+		"type not a string":        multikeyVM("id", "#bad", "type", 1),
+		"reason not a string":      multikeyVM("id", "#bad", "revoked", past, "revocationReason", 5),
+		"JWK not a map":            multikeyVM("id", "#bad", "publicKeyMultibase", nil, "publicKeyJwk", "x"),
+		"JWK kty not a string":     multikeyVM("id", "#bad", "publicKeyMultibase", nil, "publicKeyJwk", map[string]any{"kty": 1}),
+		"two materials":            multikeyVM("id", "#bad", "publicKeyHex", "02aa"),
+		"Multikey and JWK":         multikeyVM("id", "#bad", "publicKeyJwk", map[string]any{"kty": "EC"}),
+		"expires one-digit hour":   multikeyVM("id", "#bad", "expires", "2099-01-01T0:00:00Z"),
+		"expires comma fraction":   multikeyVM("id", "#bad", "expires", "2099-01-01T00:00:00,5Z"),
+		"expires zone +15:00":      multikeyVM("id", "#bad", "expires", "2099-01-01T00:00:00+15:00"),
+		"expires lower-case t":     multikeyVM("id", "#bad", "expires", "2099-01-01t00:00:00Z"),
+	} {
+		for where, doc := range map[string]map[string]any{
+			"listed":   document([]any{bad, multikeyVM()}, []any{vmID}),
+			"embedded": document([]any{multikeyVM()}, []any{bad, vmID}),
+		} {
+			calls := 0
+			keys, err := keysWith(t, doc, func(KeyInfo) bool { calls++; return true })
+			if !errors.Is(err, issuerkey.ErrNoUsableKey) || calls != 0 || len(keys) != 0 {
+				t.Errorf("%s, %s: calls = %d, keys = %d, err = %v; want ErrNoUsableKey", name, where, calls, len(keys), err)
+			}
+		}
+	}
+}
+
+func without(vm map[string]any, name string) map[string]any {
+	delete(vm, name)
+	return vm
+}
+
+// CID 1.0 §2.2 and §2.3 make each list a set, and DID Resolution §4 makes
+// each metadata a structure: null or another type refuses the response.
+func TestKeysRefusesNullSetsAndNonObjectMetadata(t *testing.T) {
+	for name, doc := range map[string]map[string]any{
+		"verificationMethod null":     {"id": testDID, "verificationMethod": nil, "assertionMethod": []any{vmID}},
+		"assertionMethod null":        {"id": testDID, "verificationMethod": []any{multikeyVM()}, "assertionMethod": nil},
+		"authentication null":         {"id": testDID, "verificationMethod": []any{multikeyVM()}, "assertionMethod": []any{vmID}, "authentication": nil},
+		"didDocumentMetadata string":  {"id": testDID, "verificationMethod": []any{multikeyVM()}, "assertionMethod": []any{vmID}, "didDocumentMetadata": "x"},
+		"didResolutionMetadata array": {"didDocument": document([]any{multikeyVM()}, []any{vmID}), "didResolutionMetadata": []any{}},
+	} {
+		if keys, err := keysWith(t, doc, nil); !errors.Is(err, issuerkey.ErrNoUsableKey) || len(keys) != 0 {
+			t.Errorf("%s: keys = %d, err = %v; want ErrNoUsableKey", name, len(keys), err)
+		}
+	}
+}
+
+// Within one list, a reference and an embedded method of one id, or two
+// embedded ones, must be the same method; an equal copy, its id relative or
+// absolute, is no conflict.
+func TestKeysRefusesTwoMethodsOfOneIdInOneList(t *testing.T) {
+	revoked := multikeyVM("revoked", "2020-01-01T00:00:00Z", "revocationReason", "keyCompromise")
+	for name, doc := range map[string]map[string]any{
+		"reference and different copy":    document([]any{revoked}, []any{vmID, multikeyVM()}),
+		"different copy and reference":    document([]any{revoked}, []any{multikeyVM(), vmID}),
+		"two different embedded":          document(nil, []any{multikeyVM(), revoked}),
+		"two different in authentication": {"id": testDID, "verificationMethod": []any{revoked}, "authentication": []any{vmID, multikeyVM()}, "assertionMethod": []any{vmID}},
+	} {
+		if keys, err := keysWith(t, doc, nil); !errors.Is(err, issuerkey.ErrNoUsableKey) || len(keys) != 0 {
+			t.Errorf("%s: keys = %d, err = %v; want ErrNoUsableKey", name, len(keys), err)
+		}
+	}
+	for name, same := range map[string]map[string]any{
+		"an equal embedded copy":     document([]any{multikeyVM()}, []any{vmID, multikeyVM()}),
+		"an equal copy, relative id": document([]any{multikeyVM("id", "#k")}, []any{vmID, multikeyVM()}),
+	} {
+		if keys, err := keysWith(t, same, nil); err != nil || len(keys) != 1 {
+			t.Errorf("%s: keys = %d, err = %v; want the key", name, len(keys), err)
 		}
 	}
 }

@@ -1,6 +1,8 @@
 // Reading a DID Resolution Result or DID document: DID Resolution §4, §7, §8,
 // the status table of §9.1, and W3C Controlled Identifiers v1.0 (CID) §2.2,
-// §2.3.2, §3.3.
+// §2.3, §3.3. ReadResolution, StatusAnswer, CheckDocument and CheckMethod are
+// exported so the root module's verification-method package reads a DID
+// document by the same rules.
 
 package didresolver
 
@@ -9,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,45 +19,58 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
-// parseResolution returns the DID document of did held in body, a resolution
-// result or a document alone. §9.1 lets a resolver send either, and a result
-// is told by its didDocument member, not by Content-Type, so a DIDResolver of
-// any transport is read the same way. A document has its id at the top level
-// and must match did, so reading one as the other finds no document.
-//
-// didDocumentMetadata is read at the top level of both forms: a result has it
-// there (§7), and some resolvers embed it in the document they return.
-func parseResolution(body []byte, did string) (map[string]any, error) {
-	top, err := jose.DecodeJSONObject(body)
-	if err != nil {
-		// No %w: the decoder's text can quote bytes of the body.
-		return nil, fault("invalid resolver response: not a valid JSON object")
+// Answer is what a DID resolver's response says of the DID, by the status
+// table of DID Resolution §9.1, however the response came.
+type Answer int
+
+const (
+	// AnswerDocument: the response holds the DID document.
+	AnswerDocument Answer = iota
+	// AnswerNotFound: the DID does not exist (404, error type NOT_FOUND).
+	AnswerNotFound
+	// AnswerDeactivated: the DID is deactivated (410, or didDocumentMetadata
+	// deactivated true, DID Resolution §4.3).
+	AnswerDeactivated
+	// AnswerRefused: the resolver refuses this DID (400 and 501, and the
+	// error types §9.1 gives those statuses).
+	AnswerRefused
+	// AnswerNone: any other status or error type, or an error type outside
+	// the namespace of §8. It says nothing of the DID: a failed retrieval.
+	AnswerNone
+)
+
+// StatusAnswer is what an HTTP status of a DID resolver says by the table of
+// DID Resolution §9.1: 200 a document, 404 not found, 410 deactivated, 400
+// and 501 refused, any other none.
+func StatusAnswer(status int) Answer {
+	switch status {
+	case http.StatusOK:
+		return AnswerDocument
+	case http.StatusNotFound:
+		return AnswerNotFound
+	case http.StatusGone:
+		return AnswerDeactivated
+	case http.StatusBadRequest, http.StatusNotImplemented:
+		return AnswerRefused
 	}
-	// deactivated first (DID Resolution §4.3): §9.1 has its 410 override any
-	// other status, so a result read here means what it would over HTTP.
-	if meta, _ := top["didDocumentMetadata"].(map[string]any); meta["deactivated"] == true {
-		return nil, answer(http.StatusGone, "")
-	}
-	if meta, _ := top["didResolutionMetadata"].(map[string]any); meta["error"] != nil {
-		return nil, resolutionError(meta["error"])
-	}
-	doc := top
-	if v, ok := top["didDocument"]; ok {
-		if doc, _ = v.(map[string]any); doc == nil {
-			return nil, fault("invalid resolver response: no DID document")
-		}
-	}
-	// DID Resolution §4: id string equal to the DID resolved.
-	if id, _ := doc["id"].(string); id != did {
-		return nil, fault("invalid DID document: id does not match the DID")
-	}
-	return doc, nil
+	return AnswerNone
+}
+
+// Resolution is a DID resolver's response as ReadResolution reads it.
+type Resolution struct {
+	Answer Answer
+	// ErrorType is the §8 error type the response gave, such as NOT_FOUND,
+	// or "" when it gave none or one outside the namespace of §8.
+	ErrorType string
+	// Document is the DID document, set when Answer is AnswerDocument. It is
+	// as jose.DecodeJSONObject decodes it; CheckDocument checks it.
+	Document map[string]any
 }
 
 // statusOf is the table of DID Resolution §9.1: the HTTP status of each
-// error type of §8. A result read from any transport goes through answer, as
-// the HTTP binding does, so one answer of a resolver means the same however
-// it came.
+// error type of §8. A result read from any transport goes through it, as the
+// HTTP binding does, so one answer of a resolver means the same however it
+// came.
 var statusOf = map[string]int{
 	"INVALID_DID":                  http.StatusBadRequest,
 	"INVALID_DID_URL":              http.StatusBadRequest,
@@ -67,138 +83,357 @@ var statusOf = map[string]int{
 	"INTERNAL_ERROR":               http.StatusInternalServerError,
 }
 
-// answer is the outcome of issuerkey.Resolver a status of §9.1 gives: 400 and
-// 501 refuse the DID, 404 and 410 say it has no key. Any other status is not
-// an answer, and answer returns nil: the caller reports a failed retrieval,
-// so an outage never reads as a missing key. said names what the resolver
-// sent, for the text.
-func answer(status int, said string) error {
-	switch status {
-	case http.StatusBadRequest, http.StatusNotImplemented:
-		return fmt.Errorf("%w: didresolver: resolver refused this DID (%s)", issuerkey.ErrIssuerNotSupported, said)
-	case http.StatusNotFound:
-		return fault("DID not found")
-	case http.StatusGone:
-		return fault("DID is deactivated")
+// ReadResolution reads body, the JSON of a DID Resolution Result (DID
+// Resolution §7) or of a DID document alone: §9.1 lets a resolver send
+// either, and a result is told by its didDocument member, not by
+// Content-Type. didDocumentMetadata is read at the top level of both forms,
+// as a result has it there and some resolvers embed it in the document.
+//
+// deactivated is read first (§4.3), then a didResolutionMetadata error by
+// the table of §9.1, then the document. The body must be one JSON object as
+// jose.DecodeJSONObject reads it, each metadata member an object when given
+// and not null, and a result's didDocument an object when the result gives no
+// answer before it. Its errors name no text of the body. It does not check
+// the document: see CheckDocument, and that its id is the DID (§4).
+func ReadResolution(body []byte) (Resolution, error) {
+	top, err := jose.DecodeJSONObject(body)
+	if err != nil {
+		return Resolution{}, errors.New("not one JSON object in valid UTF-8 with unique member names, within the nesting limit")
 	}
-	return nil
+	var meta [2]map[string]any
+	for i, name := range []string{"didDocumentMetadata", "didResolutionMetadata"} {
+		if v, present := top[name]; present && v != nil {
+			if meta[i], _ = v.(map[string]any); meta[i] == nil {
+				return Resolution{}, fmt.Errorf("%s is not a JSON object", name)
+			}
+		}
+	}
+	if meta[0]["deactivated"] == true {
+		return Resolution{Answer: AnswerDeactivated}, nil
+	}
+	if e := meta[1]["error"]; e != nil {
+		obj, _ := e.(map[string]any)
+		typ, _ := obj["type"].(string)
+		name, ok := strings.CutPrefix(typ, "https://www.w3.org/ns/did#")
+		status, known := statusOf[name]
+		if !ok || !known {
+			return Resolution{Answer: AnswerNone}, nil
+		}
+		a := StatusAnswer(status)
+		if a == AnswerDocument {
+			a = AnswerNone // no error type of §8 has status 200
+		}
+		return Resolution{Answer: a, ErrorType: name}, nil
+	}
+	doc := top
+	if v, ok := top["didDocument"]; ok {
+		if doc, _ = v.(map[string]any); doc == nil {
+			return Resolution{}, errors.New("didDocument is not a JSON object")
+		}
+	}
+	return Resolution{Answer: AnswerDocument, Document: doc}, nil
 }
 
-// resolutionError is the error of a result whose didResolutionMetadata holds
-// error, an object whose type is a URL (§8). The text names a type of §8, or
-// none, never text of the resolver.
-func resolutionError(e any) error {
-	obj, _ := e.(map[string]any)
-	typ, _ := obj["type"].(string)
-	name, ok := strings.CutPrefix(typ, "https://www.w3.org/ns/did#")
-	status, known := statusOf[name]
-	if !ok || !known {
-		return errors.New("didresolver: resolver returned an unknown error")
+// parseResolution returns the DID document of did held in body, reading it
+// as ReadResolution does and requiring its id to be did (DID Resolution §4).
+// A document has its id at the top level, so reading a result as a document
+// finds no document.
+func parseResolution(body []byte, did string) (map[string]any, error) {
+	r, err := ReadResolution(body)
+	if err != nil {
+		// The text is this package's own: it quotes nothing of the body.
+		return nil, fault("invalid resolver response: %v", err)
 	}
-	if err := answer(status, name); err != nil {
-		return err
+	if r.Answer != AnswerDocument {
+		said := r.ErrorType
+		if said == "" && r.Answer == AnswerNone {
+			return nil, errors.New("didresolver: resolver returned an unknown error")
+		}
+		return nil, answerError(r.Answer, said)
 	}
-	return fmt.Errorf("didresolver: resolver returned %s", name)
+	if id, _ := r.Document["id"].(string); id != did {
+		return nil, fault("invalid DID document: id does not match the DID")
+	}
+	return r.Document, nil
+}
+
+// answerError is the error of issuerkey.Resolver for an answer other than a
+// document: a refused DID is ErrIssuerNotSupported, a missing or deactivated
+// one ErrNoUsableKey, and no answer a failed retrieval, so an outage never
+// reads as a missing key. said names what the resolver sent, for the text.
+func answerError(a Answer, said string) error {
+	switch a {
+	case AnswerRefused:
+		return fmt.Errorf("%w: didresolver: resolver refused this DID (%s)", issuerkey.ErrIssuerNotSupported, said)
+	case AnswerNotFound:
+		return fault("DID not found")
+	case AnswerDeactivated:
+		return fault("DID is deactivated")
+	}
+	return fmt.Errorf("didresolver: resolver returned %s", said)
 }
 
 // assertionKeys walks assertionMethod in its order. As RFC 7517 §5 does for a
 // JWK, a method this SDK cannot use is skipped so the others still verify,
 // and a document whose structure is wrong is not used at all.
 func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptKeyFunc) ([]issuerkey.PublicKey, error) {
-	methods, err := methodsByID(doc, did)
+	refs, err := index(doc, did)
 	if err != nil {
-		return nil, err
+		return nil, fault("invalid DID document: %v", err)
 	}
 	keys := []issuerkey.PublicKey{}
-	v, ok := doc["assertionMethod"]
-	if !ok {
-		return keys, nil
-	}
-	refs, ok := v.([]any)
-	if !ok {
-		// CID §2.3.2: a set of verification methods.
-		return nil, fault("invalid DID document: assertionMethod is not an array")
-	}
-	seen := make(map[string]map[string]any, len(refs))
-	for _, ref := range refs {
-		var id string
-		var vm map[string]any
-		switch e := ref.(type) {
-		case string:
-			id = absoluteID(e, did)
-			vm = methods[id]
-		case map[string]any:
-			// CID §2.2.4: an embedded method is read directly, so what
-			// verificationMethod holds for this id does not count.
-			id, _ = e["id"].(string)
-			id = absoluteID(id, did)
-			vm = e
-		default:
-			return nil, fault("invalid DID document: assertionMethod has an entry that is neither a string nor an object")
-		}
-		// A method is judged once, and only one this SDK can use reaches
-		// accept, so Config.AcceptKey is asked once and only about a key it
-		// could accept.
-		if vm == nil {
+	// A method is judged once, and only one this SDK can use reaches accept,
+	// so Config.AcceptKey is asked once and only about a key it could accept.
+	judged := make(map[string]bool, len(refs))
+	for _, r := range refs {
+		if judged[r.id] {
 			continue
 		}
-		_, judged := seen[id]
-		if err := define(seen, id, vm); err != nil {
-			return nil, err
-		}
-		if judged {
+		judged[r.id] = true
+		if !belongs(r.vm, r.id, did) {
 			continue
 		}
-		if !belongs(vm, id, did) {
-			continue
-		}
-		pub := publicKey(vm)
+		pub := publicKey(r.vm)
 		if pub == nil {
 			continue
 		}
-		if info, ok := keyInfo(vm, id, now); ok && accept(info) {
-			keys = append(keys, issuerkey.PublicKey{KID: id, Public: pub})
+		if info, ok := keyInfo(r.vm, r.id, now); ok && accept(info) {
+			keys = append(keys, issuerkey.PublicKey{KID: r.id, Public: pub})
 		}
 	}
 	return keys, nil
 }
 
-// methodsByID indexes verificationMethod by absolute id (CID §2.2).
-func methodsByID(doc map[string]any, did string) (map[string]map[string]any, error) {
+// CheckDocument reports, with an error naming the member, whether doc, a DID
+// document of did as jose.DecodeJSONObject decodes it, has the structure this
+// SDK reads: verificationMethod, authentication and assertionMethod arrays
+// when given (CID 1.0 §2.2, §2.3), each method listed or embedded conforming
+// (CheckMethod), and no two different methods of one id within one of
+// those lists, a reference standing for the method verificationMethod lists.
+// CID forbids a repeated id for a service, not for a verification method, so
+// the last is stricter than the text: two definitions of one id in one list
+// leave a reference with no single meaning. An equal copy is no conflict. A
+// method embedded in a relationship is read as written (CID §2.2.4), so it
+// does not conflict with a different method of its id in another list. Keys refuses a document
+// CheckDocument refuses; the root module's verification-method package calls
+// it too, so both readers hold a document to one rule.
+func CheckDocument(doc map[string]any, did string) error {
+	_, err := index(doc, did)
+	return err
+}
+
+type assertionRef struct {
+	id string
+	vm map[string]any
+}
+
+// index checks doc as CheckDocument says and returns assertionMethod's
+// methods in order, each with its absolute id; a reference to no method is
+// left out.
+func index(doc map[string]any, did string) ([]assertionRef, error) {
 	methods := map[string]map[string]any{}
-	v, ok := doc["verificationMethod"]
-	if !ok {
-		return methods, nil
-	}
-	list, ok := v.([]any)
-	if !ok {
-		return nil, fault("invalid DID document: verificationMethod is not an array")
+	list, err := arrayOrAbsent(doc, "verificationMethod")
+	if err != nil {
+		return nil, err
 	}
 	for _, e := range list {
 		vm, ok := e.(map[string]any)
 		if !ok {
-			return nil, fault("invalid DID document: verificationMethod has an entry that is not an object")
+			return nil, errors.New("verificationMethod has an entry that is not an object")
 		}
 		id, _ := vm["id"].(string)
 		if err := define(methods, absoluteID(id, did), vm); err != nil {
 			return nil, err
 		}
 	}
-	return methods, nil
+	if _, err := relationship(doc, "authentication", did, methods); err != nil {
+		return nil, err
+	}
+	return relationship(doc, "assertionMethod", did, methods)
 }
 
-// define adds vm under id, within verificationMethod or within
-// assertionMethod. CID forbids a repeated id for a service, not for a
-// verification method, so this is stricter than the text: two different
-// definitions of one id leave a reference with no single meaning, and a clean
-// copy could bring back a key the other revokes, so the document is refused
-// rather than one chosen. An equal copy changes neither, so it is no conflict.
+// relationship reads the verification relationship name (CID 1.0 §2.3) as
+// index says: a reference stands for the method listed under its id, and an
+// embedded method is checked and read as written. A repeated reference is
+// looked up and not compared again, so it costs the same whatever the size of
+// the method it names.
+func relationship(doc map[string]any, name, did string, methods map[string]map[string]any) ([]assertionRef, error) {
+	list, err := arrayOrAbsent(doc, name)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]assertionRef, 0, len(list))
+	set := make(map[string]map[string]any, len(list))
+	referenced := map[string]bool{}
+	for _, e := range list {
+		var r assertionRef
+		switch e := e.(type) {
+		case string:
+			r.id = absoluteID(e, did)
+			if r.vm = methods[r.id]; r.vm == nil {
+				continue
+			}
+			if !referenced[r.id] {
+				referenced[r.id] = true
+				if err := file(set, r.id, r.vm); err != nil {
+					return nil, err
+				}
+			}
+		case map[string]any:
+			id, _ := e["id"].(string)
+			r.id = absoluteID(id, did)
+			r.vm = e
+			if err := define(set, r.id, e); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("%s has an entry that is neither a string nor an object", name)
+		}
+		refs = append(refs, r)
+	}
+	return refs, nil
+}
+
+// arrayOrAbsent returns doc[name] as an array: CID 1.0 §2.2 and §2.3 make each
+// a set, so a value that is not an array, null included, is refused.
+func arrayOrAbsent(doc map[string]any, name string) ([]any, error) {
+	v, present := doc[name]
+	if !present {
+		return nil, nil
+	}
+	list, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s is not an array", name)
+	}
+	return list, nil
+}
+
+// define adds vm under id after CheckMethod, as file does.
 func define(methods map[string]map[string]any, id string, vm map[string]any) error {
-	if prev, dup := methods[id]; dup && id != "" && !reflect.DeepEqual(prev, vm) {
-		return fault("invalid DID document: two keys have the same id")
+	if err := CheckMethod(vm); err != nil {
+		return err
+	}
+	return file(methods, id, vm)
+}
+
+// file adds vm under id, refusing a different method already under id (see
+// CheckDocument).
+func file(methods map[string]map[string]any, id string, vm map[string]any) error {
+	if prev, dup := methods[id]; dup && id != "" && !sameMethod(prev, vm) {
+		return errors.New("two keys have the same id")
 	}
 	methods[id] = vm
 	return nil
+}
+
+// CheckMethod reports, with an error naming the member, whether vm, a
+// verification method decoded as jose.DecodeJSONObject decodes JSON, is in
+// the form CID 1.0 §2.2 sets for what this SDK reads: id, type and
+// controller present as strings; revoked and expires, when present,
+// dateTimeStamp strings (ParseDateTimeStamp); at most one verification
+// material (§2.2.1); publicKeyJwk, when present, a JWK object whose kty,
+// crv, x, y, n and e are strings when present (RFC 7517 §4, RFC 7518 §6);
+// publicKeyHex, publicKeyMultibase and the revocationReason extension
+// strings when present. A member given as null is not in that form; members
+// this SDK does not read are not checked.
+//
+// CID §1.3 and §3.3 raise an error for a document that does not conform, so
+// Keys refuses a whole document with such a method. The root module's
+// verification-method package calls CheckMethod too, so both readers of a
+// DID document hold a method to this one rule.
+func CheckMethod(vm map[string]any) error {
+	for _, name := range []string{"id", "type", "controller"} {
+		if _, ok := vm[name].(string); !ok {
+			return fmt.Errorf("verification method %s is missing or not a string", name)
+		}
+	}
+	if err := stringsOrAbsent(vm, "verification method", "publicKeyHex", "publicKeyMultibase", "revocationReason"); err != nil {
+		return err
+	}
+	for _, name := range []string{"revoked", "expires"} {
+		if v, present := vm[name]; present {
+			s, _ := v.(string)
+			if _, err := ParseDateTimeStamp(s); err != nil {
+				return fmt.Errorf("verification method %s is %v", name, err)
+			}
+		}
+	}
+	// CID 1.0 §2.2.1: one verification material per method. An empty string
+	// counts as absent, as publicKey reads it.
+	materials := 0
+	if _, present := vm["publicKeyJwk"]; present {
+		materials++
+	}
+	for _, name := range []string{"publicKeyMultibase", "publicKeyHex"} {
+		if v, _ := vm[name].(string); v != "" {
+			materials++
+		}
+	}
+	if materials > 1 {
+		return errors.New("verification method has more than one verification material")
+	}
+	if v, present := vm["publicKeyJwk"]; present {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return errors.New("verification method publicKeyJwk is not a JSON object")
+		}
+		if err := stringsOrAbsent(m, "publicKeyJwk", "kty", "crv", "x", "y", "n", "e"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dateTimeStampForm is the lexical space of an XML Schema 1.1 dateTimeStamp
+// (XSD 1.1 Part 2 §3.4.28): a dateTime (§3.3.7) whose time zone is required.
+var dateTimeStampForm = regexp.MustCompile(`^-?([1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|24:00:00(\.0+)?)(Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))$`)
+
+// ParseDateTimeStamp parses s as an XML Schema 1.1 dateTimeStamp, the form
+// CID 1.0 §2.2 sets for revoked and expires. It also refuses the values of
+// that form time.Time cannot hold as the instant they name: a year past 9999,
+// a negative year, 24:00:00, and a day the month does not have.
+func ParseDateTimeStamp(s string) (time.Time, error) {
+	if !dateTimeStampForm.MatchString(s) {
+		return time.Time{}, errors.New("not an XML Schema dateTimeStamp (CID 1.0 §2.2)")
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, errors.New("a dateTimeStamp this SDK does not read: a year past 9999, a negative year, 24:00:00, or no such day")
+	}
+	return t, nil
+}
+
+// stringsOrAbsent returns an error for the first of names that is in m and
+// not a string.
+func stringsOrAbsent(m map[string]any, of string, names ...string) error {
+	for _, name := range names {
+		if v, present := m[name]; present {
+			if _, ok := v.(string); !ok {
+				return fmt.Errorf("%s %s is not a string", of, name)
+			}
+		}
+	}
+	return nil
+}
+
+// sameMethod reports whether a and b, two methods filed under one absolute
+// id, are one method. Their id members name that id already, relative or
+// absolute, so only the other members are compared, one by one: a small copy
+// of a large method costs the size of the small one.
+func sameMethod(a, b map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, va := range a {
+		if name == "id" {
+			continue
+		}
+		vb, ok := b[name]
+		if !ok || !reflect.DeepEqual(va, vb) {
+			return false
+		}
+	}
+	return true
 }
 
 // absoluteID resolves a relative DID URL "#fragment" against the document
@@ -220,11 +455,11 @@ func belongs(vm map[string]any, id, did string) bool {
 	return ok && fragment != "" && controller == did
 }
 
-// keyInfo reads what vm says of its key's lifetime (CID §2.2). revoked and
-// expires MUST be a dateTimeStamp, so one this reader cannot read might mean
-// the key is gone: ok is false and the key is dropped before any AcceptKeyFunc
-// sees it. So is the zero time, which KeyInfo would show as no time at all and
-// turn a key revoked long ago into one in force.
+// keyInfo reads what vm says of its key's lifetime (CID §2.2). CheckMethod
+// has refused a revoked or expires that is not a dateTimeStamp; the zero time
+// is one, but KeyInfo would show it as no time at all and turn a key revoked
+// long ago into one in force, so ok is false and the key is dropped before
+// any AcceptKeyFunc sees it.
 func keyInfo(vm map[string]any, id string, now time.Time) (info KeyInfo, ok bool) {
 	info = KeyInfo{ID: id, At: now}
 	for _, f := range []struct {
@@ -236,7 +471,7 @@ func keyInfo(vm map[string]any, id string, now time.Time) (info KeyInfo, ok bool
 			continue
 		}
 		s, _ := v.(string)
-		t, err := time.Parse(time.RFC3339, s)
+		t, err := ParseDateTimeStamp(s)
 		if err != nil || t.IsZero() {
 			return KeyInfo{}, false
 		}

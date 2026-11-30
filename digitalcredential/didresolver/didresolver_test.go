@@ -285,7 +285,7 @@ func TestKeysRefusesAnUnusableResolution(t *testing.T) {
 // A result without a document names that, not a mismatch of ids.
 func TestKeysSaysAResultHoldsNoDocument(t *testing.T) {
 	_, err := keysOf(t, map[string]any{"didDocument": nil}, now)
-	if err == nil || !strings.Contains(err.Error(), "no DID document") {
+	if !errors.Is(err, issuerkey.ErrNoUsableKey) || !strings.Contains(err.Error(), "didDocument is not a JSON object") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -309,19 +309,13 @@ func TestKeysReturnsOnlyAssertionMethods(t *testing.T) {
 		"embedded elsewhere":    {document(nil, []any{multikeyVM("id", other+"#k")}), nil},
 		"no fragment":           {document(nil, []any{multikeyVM("id", testDID+"#")}), nil},
 		"another controller":    {document([]any{multikeyVM("controller", other)}, []any{vmID}), nil},
-		"no controller":         {document([]any{multikeyVM("controller", nil)}, []any{vmID}), nil},
 		"revoked":               {document([]any{multikeyVM("revoked", past)}, []any{vmID}), nil},
 		"revoked now":           {document([]any{multikeyVM("revoked", now.Format(time.RFC3339))}, []any{vmID}), nil},
 		"revoked later":         {document([]any{multikeyVM("revoked", future)}, []any{vmID}), []string{vmID}},
 		"expired":               {document([]any{multikeyVM("expires", past)}, []any{vmID}), nil},
 		"expires now":           {document([]any{multikeyVM("expires", now.Format(time.RFC3339))}, []any{vmID}), nil},
 		"expires later":         {document([]any{multikeyVM("expires", future)}, []any{vmID}), []string{vmID}},
-		"revoked not a time":    {document([]any{multikeyVM("revoked", "soon")}, []any{vmID}), nil},
-		"revoked empty":         {document([]any{multikeyVM("revoked", "")}, []any{vmID}), nil},
-		"expires not a string":  {document([]any{multikeyVM("expires", 1)}, []any{vmID}), nil},
 		"no material":           {document([]any{multikeyVM("publicKeyMultibase", "")}, []any{vmID}), nil},
-		"two materials":         {document([]any{multikeyVM("publicKeyHex", hexReal, "type", hexType)}, []any{vmID}), nil},
-		"multikey and JWK":      {document([]any{multikeyVM("publicKeyJwk", map[string]any{"kty": "EC"})}, []any{vmID}), nil},
 		"bad key beside a good": {document([]any{multikeyVM("id", "#bad", "publicKeyMultibase", "x"), multikeyVM()}, []any{"#bad", "#k"}), []string{vmID}},
 	} {
 		keys, err := keysOf(t, tc.doc, now)
@@ -368,7 +362,6 @@ func TestKeysReadsKeyMaterial(t *testing.T) {
 		"JWK with d": {vm("type", "JsonWebKey", "publicKeyJwk", map[string]any{
 			"kty": "EC", "crv": "P-256", "x": p256["x"], "y": p256["y"], "d": "AAAA"}), nil, "", ""},
 		"JWK P-384":      {vm("type", "JsonWebKey", "publicKeyJwk", jwkOf("P-384", "AA", "AA")), nil, "", ""},
-		"JWK not a map":  {vm("type", "JsonWebKey", "publicKeyJwk", "x"), nil, "", ""},
 		"Ed25519 header": {vm("publicKeyMultibase", "z6MkmM42vxfqZQsv4ehtTjFFxQ4sQKS2w6WR7emozFAn5cxu"), nil, "", ""},
 		"not base58btc":  {vm("publicKeyMultibase", "u"+multikeyCID[1:]), nil, "", ""},
 		"bad character":  {vm("publicKeyMultibase", "z0"+multikeyCID[2:]), nil, "", ""},
@@ -385,9 +378,8 @@ func TestKeysReadsKeyMaterial(t *testing.T) {
 		// 2^280 + the key of multikeyCID: its low 35 bytes are a valid Multikey.
 		"one bit over": {vm("publicKeyMultibase", "zfL7X2vkRH5HMzrbrKNYrkddfVa1phBcWNSXPt9R39ZJbGHAS"), nil, "", ""},
 		// Read with "0" as digit -1, this is a point on the curve.
-		"bad last character":    {vm("publicKeyMultibase", "zDnaeQRy3dcKsKa1zmKtVKsTy3m2HYoQnFnfKuxD6HfSTQgd0"), nil, "", ""},
-		"hex odd length":        {vm("type", hexType, "publicKeyHex", compressedG+"a"), nil, "", ""},
-		"JWK beside a Multikey": {vm("type", "JsonWebKey", "publicKeyJwk", p256, "publicKeyMultibase", multikeyCID), nil, "", ""},
+		"bad last character": {vm("publicKeyMultibase", "zDnaeQRy3dcKsKa1zmKtVKsTy3m2HYoQnFnfKuxD6HfSTQgd0"), nil, "", ""},
+		"hex odd length":     {vm("type", hexType, "publicKeyHex", compressedG+"a"), nil, "", ""},
 	} {
 		keys, err := keysOf(t, document([]any{tc.vm}, []any{vmID}), now)
 		if err != nil {
@@ -641,20 +633,23 @@ func TestKeysRefusesAnIDDefinedTwice(t *testing.T) {
 	}
 }
 
-// assertionMethod alone says which keys assert: an embedded method is used as
-// written, whatever verificationMethod holds, and an equal copy is no conflict.
+// An embedded method is used as written (CID 1.0 §2.2.4), so what
+// verificationMethod holds for its id does not count (lead decision, #172);
+// two methods of one id in one list are refused
+// (TestKeysRefusesTwoMethodsOfOneIdInOneList).
 func TestKeysReadsEmbeddedMethodAsWritten(t *testing.T) {
 	past := now.Add(-time.Hour).Format(time.RFC3339)
 	for name, tt := range map[string]struct {
 		doc  map[string]any
 		want int
 	}{
-		"same copy in both sets":              {document([]any{multikeyVM()}, []any{multikeyVM()}), 1},
-		"same copy embedded twice":            {document(nil, []any{multikeyVM(), multikeyVM()}), 1},
-		"same copy twice, one reference":      {document([]any{multikeyVM(), multikeyVM()}, []any{vmID}), 1},
-		"reference and same copy":             {document([]any{multikeyVM()}, []any{vmID, multikeyVM()}), 1},
-		"clean embedded, revoked in the list": {document([]any{multikeyVM("revoked", past)}, []any{multikeyVM()}), 1},
-		"revoked embedded, clean in the list": {document([]any{multikeyVM()}, []any{multikeyVM("revoked", past)}), 0},
+		"same copy in both sets":         {document([]any{multikeyVM()}, []any{multikeyVM()}), 1},
+		"same copy embedded twice":       {document(nil, []any{multikeyVM(), multikeyVM()}), 1},
+		"same copy twice, one reference": {document([]any{multikeyVM(), multikeyVM()}, []any{vmID}), 1},
+		"reference and same copy":        {document([]any{multikeyVM()}, []any{vmID, multikeyVM()}), 1},
+		"clean embedded, revoked listed": {document([]any{multikeyVM("revoked", past)}, []any{multikeyVM()}), 1},
+		"revoked embedded, clean listed": {document([]any{multikeyVM()}, []any{multikeyVM("revoked", past)}), 0},
+		"revoked embedded only":          {document(nil, []any{multikeyVM("revoked", past)}), 0},
 	} {
 		keys, err := keysOf(t, tt.doc, now)
 		if err != nil || len(keys) != tt.want {

@@ -12,7 +12,8 @@
 // §4), not deactivated (DID Resolution §4.3), and only the verification
 // methods its assertionMethod lists (W3C Controlled Identifiers v1.0, CID,
 // §2.3.2), each belonging to this document (CID §3.3) and accepted by
-// DefaultAcceptKey or Config.AcceptKey.
+// DefaultAcceptKey or Config.AcceptKey. A document with a method whose members
+// are not in the form CID §2.2 sets is not used at all (CID §1.3, §3.3).
 //
 // Every Keys makes one Resolve: nothing is cached, so a revocation is seen on
 // the next call. A deployment that wants a cache puts it in a DIDResolver of
@@ -60,9 +61,10 @@ type Config struct {
 	// AcceptKey decides which keys of the document verify tokens, in place of
 	// DefaultAcceptKey; nil uses DefaultAcceptKey. It is called once for each
 	// method of assertionMethod that belongs to this document and holds a
-	// key this SDK reads. A method whose revoked or expires time cannot be
-	// read is dropped without a call. It is trusted code, called from several
-	// goroutines at once.
+	// key this SDK reads. A document with a method whose revoked or expires
+	// is not a dateTimeStamp has no key, so no call is made; a method whose
+	// time is the zero time is dropped without a call. It is trusted code,
+	// called from several goroutines at once.
 	AcceptKey AcceptKeyFunc
 }
 
