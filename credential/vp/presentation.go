@@ -1,7 +1,6 @@
 package vp
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,9 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -47,6 +48,10 @@ type Presentation interface {
 type PresentationData jsonmap.JSONMap
 
 // PresentationContents represents the structured contents of a Presentation.
+//
+// Context is kept in the order given. When some term is defined by no context,
+// VCDM 2.0 §5.2 requires undefined-terms/v2 as the last entry: put it last, and
+// a context the SDK adds while signing goes before it.
 type PresentationContents struct {
 	Context               []interface{}   `json:"context,omitempty"`
 	ID                    string          `json:"id,omitempty"`
@@ -115,6 +120,8 @@ type presentationOptions struct {
 	replaceProof bool
 	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
 	maxProofs int
+	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
+	jsonldLimits processor.JSONLDLimits
 }
 
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
@@ -147,9 +154,9 @@ func WithProofVerificationMethod(vm string) PresentationOpt {
 }
 
 // WithMaxProofs makes Verify refuse a JSON-LD presentation that carries more
-// than n proofs, before the DIDs of those proofs are resolved. Embedded
-// credentials are verified first, under their own options: pass
-// vc.WithMaxProofs through WithVCValidation to cap their proofs. A JWT
+// than n proofs, before its embedded credentials are verified and before any
+// DID is resolved. Embedded credentials are verified under their own options:
+// pass vc.WithMaxProofs through WithVCValidation to cap their proofs. A JWT
 // presentation holds one signature, so the option does not change it.
 // n <= 0 leaves the proof set unbounded, which is the default.
 func WithMaxProofs(n int) PresentationOpt {
@@ -362,6 +369,20 @@ func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt 
 	}
 }
 
+// WithJSONLDLimits bounds the JSON-LD work verifying the presentation can
+// cause, as vc.WithJSONLDLimits does for a credential, and is passed on to each
+// embedded credential when WithVCValidation is set. A document over a limit is
+// refused with processor.ErrTooManyValues or
+// processor.ErrTooManyScopedContextUses.
+//
+// No limit is set by default; signing calls ignore it. Limits passed in
+// WithVCValidation's own options are applied after these and win.
+func WithJSONLDLimits(limits processor.JSONLDLimits) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.jsonldLimits = limits
+	}
+}
+
 // signingOptions returns opts for a signing call, minus proof verification:
 // there is no signature to verify before signing, and the signing paths check
 // the fresh signature against the verification method's key. The other
@@ -396,6 +417,16 @@ func getOptions(opts ...PresentationOpt) *presentationOptions {
 
 // ParsePresentation parses a presentation into a Presentation.
 func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
+	p, err := parsePresentation(rawPresentation, opts...)
+	if err != nil {
+		// The parsers return concrete pointer types; a nil one must not reach
+		// the caller as a non-nil Presentation.
+		return nil, err
+	}
+	return p, nil
+}
+
+func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
 	if len(rawPresentation) == 0 {
 		return nil, fmt.Errorf("presentation is empty")
 	}
@@ -408,15 +439,14 @@ func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 	if isJWTPresentation(valStr) {
 		parts := strings.Split(valStr, ".")
 		if len(parts) >= 2 {
-			if headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0]); err == nil {
-				var header map[string]interface{}
-				if err := json.Unmarshal(headerBytes, &header); err == nil {
-					if typ, ok := header["typ"].(string); ok {
-						if isJOSEPresentationTyp(typ) {
-							return ParseJOSEPresentation(valStr, opts...)
-						}
-					}
-				}
+			// The header decides the parser, so it is read by the rules every
+			// parser reads it with.
+			header, err := jwtutil.DecodeHeaderSegment(parts[0])
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse presentation: invalid JWT header: %w", err)
+			}
+			if typ, ok := header["typ"].(string); ok && isJOSEPresentationTyp(typ) {
+				return ParseJOSEPresentation(valStr, opts...)
 			}
 		}
 		return ParseJWTPresentation(valStr, opts...)
