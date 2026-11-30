@@ -40,7 +40,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 
 - **Verifiable Credential (VC) Package**: Create, sign, serialize, and verify W3C Verifiable Credentials in Go.
 - **Verifiable Presentation (VP) Package**: Create, sign, serialize, and verify W3C Verifiable Presentations containing one or more VCs.
-- **DIDComm Package**: Cryptographic utilities for key derivation, message encryption, and decryption using DIDComm and JWE standards.
+- **DIDComm Package**: Key agreement between secp256k1 keys and message encryption and decryption as JWE (RFC 7516, `dir` with `A256GCM`).
 - **On-Chain VC Verification (vccontract) Package**: Read-only client to verify that a VC hash is anchored on-chain in the Credential Registry smart contract (no private key, no gas).
 
 ## Prerequisites
@@ -1514,9 +1514,16 @@ func main() {
 
 ## <a name="didcomm-features"></a>Features
 
-- Key derivation from sender public and recipient private keys
-- Encryption of messages using a shared secret
-- Decryption of JWE messages
+- Key agreement between two secp256k1 keys: ECDH, then the Concat KDF of RFC 7518 §4.6.2 with the sender and the recipient named in their roles, so each direction has its own key
+- Encryption to a flattened JWE JSON serialization (RFC 7516 §7.2.2) with `{"alg":"dir","enc":"A256GCM"}`
+- Decryption that checks the protected header and authenticates it as AAD (RFC 7516 §5.2)
+
+Messages are readable by any JOSE library that supports `dir` with `A256GCM`, given the key. Both key pairs
+are static, so the key is the same for every message from one sender to one recipient, and only those two can
+derive it. The key for the other direction is different: a message sent back to its sender does not decrypt as
+if the recipient had sent it. RFC 7518 §8.4 allows at most 2^32 messages under one AES-GCM key, so rotate a key
+pair before reaching that. A plaintext is at most `MaxPlaintextBytes` (1 MiB), and `DecryptJWE` reads at most
+`MaxJWEBytes` (2 MiB). This is not DIDComm v2 encryption (ECDH-ES+A256KW / ECDH-1PU+A256KW with recipients).
 
 ## <a name="didcomm-usage"></a>Usage Example
 
@@ -1544,24 +1551,27 @@ func main() {
 		log.Fatalf("Failed to generate recipient key: %v", err)
 	}
 
-	// Each side derives the same shared secret from its own private key and the
-	// other side's public key (ECDH).
-	senderSecret, err := didcomm.GetFromKeys(
+	// Each side derives the key for this direction (sender to recipient) from
+	// its own private key and the other side's public key.
+	senderSecret, err := didcomm.SenderKey(
 		hex.EncodeToString(recipientKey.PubKey().SerializeCompressed()),
 		hex.EncodeToString(senderKey.Serialize()))
 	if err != nil {
-		log.Fatalf("Failed to derive sender secret: %v", err)
+		log.Fatalf("Failed to derive sender key: %v", err)
 	}
-	recipientSecret, err := didcomm.GetFromKeys(
+	recipientSecret, err := didcomm.RecipientKey(
 		hex.EncodeToString(senderKey.PubKey().SerializeCompressed()),
 		hex.EncodeToString(recipientKey.Serialize()))
 	if err != nil {
-		log.Fatalf("Failed to derive recipient secret: %v", err)
+		log.Fatalf("Failed to derive recipient key: %v", err)
 	}
 
 	message := `{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiableCredential"]}`
 
-	jweOutput := didcomm.Encrypt(senderSecret, message)
+	jweOutput, err := didcomm.Encrypt(senderSecret, message)
+	if err != nil {
+		log.Fatalf("Failed to encrypt: %v", err)
+	}
 	fmt.Printf("JWE Output: %s\n", jweOutput)
 
 	plaintext, err := didcomm.DecryptJWE(jweOutput, recipientSecret)
@@ -1574,13 +1584,12 @@ func main() {
 
 ## <a name="didcomm-api"></a>API
 
-- `GetFromKeys(senderPubHex, receiverPrivHex string) ([]byte, error)`: Derives a shared secret (secp256k1 ECDH) from the other side's public key and your own private key, both hex-encoded.
-- `Encrypt(sharedSecret []byte, message string) string`: Encrypts a message using the shared secret and returns a JWE string.
-- `DecryptJWE(jwe string, sharedSecret []byte) (string, error)`: Decrypts a JWE string using the shared secret and returns the plaintext message.
+- `SenderKey(recipientPubHex, senderPrivHex string) ([]byte, error)`: Returns the 32-byte key a sender encrypts with for one recipient. The public key is hex in any SEC 1 form (compressed, uncompressed or hybrid), the private key 32 bytes of hex in [1, n-1].
+- `RecipientKey(senderPubHex, recipientPrivHex string) ([]byte, error)`: Returns the same key on the recipient's side, from the sender's public key and the recipient's private key.
+- `Encrypt(key []byte, plaintext string) (string, error)`: Encrypts plaintext (at most `MaxPlaintextBytes`) under a 32-byte key and returns the JWE JSON.
+- `DecryptJWE(jwe string, key []byte) (string, error)`: Decrypts a JWE (at most `MaxJWEBytes`) written by `Encrypt` or by any JOSE library with `dir` and `A256GCM`. It refuses any other `alg` or `enc`, a `crit` or `zip` header parameter, the `encrypted_key`, `aad`, `unprotected`, `header` and `recipients` members, and a tag that is not 128 bits.
 
-**Notes:**
-
-- The package assumes you are familiar with DIDComm and JWE standards.
+**Note:** messages written by earlier versions (header `"alg":"ECDH-ES"`) do not decrypt, and `GetFromKeys` is replaced by `SenderKey` and `RecipientKey`: its one key for both directions let a message be reflected back to its sender.
 
 ---
 

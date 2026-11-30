@@ -9,7 +9,7 @@ import (
 // mustJWE builds a JWE JSON string with the given raw base64url field values.
 func mustJWE(iv, ciphertext, tag string) string {
 	j := JWE{
-		Protected:  "eyJhbGciOiJFQ0RILUVTIn0", // {"alg":"ECDH-ES"}
+		Protected:  "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0", // {"alg":"dir","enc":"A256GCM"}
 		IV:         iv,
 		Ciphertext: ciphertext,
 		Tag:        tag,
@@ -41,18 +41,20 @@ func TestDecryptJWE_MalformedInput(t *testing.T) {
 			errSub: "unmarshal",
 		},
 		{
-			name:   "invalid base64 in IV",
-			jwe:    mustJWE("!!bad!!", "AAAA", "AAAA"),
+			name: "invalid base64 in IV",
+			// Right length, so the base64url decoding is what refuses it.
+			jwe:    mustJWE("!!!!!!!!!!!!!!!!", "AAAA", "AAAAAAAAAAAAAAAAAAAAAA"),
 			errSub: "iv",
 		},
 		{
-			name:   "invalid base64 in ciphertext",
-			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "!!bad!!", "AAAA"),
+			name: "invalid base64 in ciphertext",
+			// A 16-byte tag: the tag is checked before the ciphertext is decoded.
+			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "!!bad!!", "AAAAAAAAAAAAAAAAAAAAAA"),
 			errSub: "ciphertext",
 		},
 		{
 			name:   "invalid base64 in tag",
-			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "AAAA", "!!bad!!"),
+			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "AAAA", "!!!!!!!!!!!!!!!!!!!!!!"),
 			errSub: "tag",
 		},
 		{
@@ -100,7 +102,10 @@ func TestDecryptJWE_RoundTrip(t *testing.T) {
 	}
 
 	original := `{"hello":"world"}`
-	jweStr := Encrypt(key, original)
+	jweStr, err := Encrypt(key, original)
+	if err != nil {
+		t.Fatalf("Encrypt failed: %v", err)
+	}
 
 	got, err := DecryptJWE(jweStr, key)
 	if err != nil {
