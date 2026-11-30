@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 type JSONPresentation struct {
@@ -25,6 +26,9 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 	m, err := serializePresentationContents(&vpc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
+	}
+	if err := envelopeForJSONPresentation(m, vpc.VerifiableCredentials); err != nil {
+		return nil, err
 	}
 	if err := refuseNonObjectCredentials(m); err != nil {
 		return nil, err
@@ -50,9 +54,44 @@ func refuseNonObjectCredentials(m PresentationData) error {
 	}
 	for i, entry := range list {
 		if _, isObject := entry.(map[string]interface{}); !isObject {
-			return fmt.Errorf("%w: credential at index %d is a %T; "+
-				"present JWT credentials with NewJWTPresentation or NewJOSEPresentation",
+			return fmt.Errorf("%w: credential at index %d is a %T, not an object; "+
+				"a JSON presentation carries a vc+jwt or vc+sd-jwt only as an EnvelopedVerifiableCredential "+
+				"(NewJSONPresentation builds one from a vc.JOSECredential), and a VC 1.1 JWT goes in NewJWTPresentation",
 				ErrCredentialNotObject, i, entry)
+		}
+	}
+	if err := requireV2ForEnvelopes(m); err != nil {
+		return err
+	}
+	// The envelope rules ParseJSONPresentation reads by (VCDM 2.0 §4.13): an
+	// envelope a caller's own credential serializes to was built and signed
+	// though the SDK refused it when read back.
+	return openEnvelopedEntries(m)
+}
+
+// requireV2ForEnvelopes holds a JSON presentation that carries an enveloped
+// credential to a @context starting with the v2 context. SDK policy for a
+// JSON-LD presentation: its Data Integrity proof canonicalizes the document,
+// and beside a v1 presentation context the envelope's v2 context redefines
+// protected terms, so the proof cannot be made (vp+jwt holds its whole
+// payload to v2 first anyway, in requireJOSEPresentation). A VC 1.1 JWT
+// presentation is signed over its bytes, not canonicalized, and is not held
+// to it. One check for build, read and every signing path: applied at build
+// only, a presentation NewJSONPresentation refuses was read, signed and
+// verified when it came from elsewhere.
+func requireV2ForEnvelopes(m PresentationData) error {
+	if vcdm.StartsWithV2(m["@context"]) {
+		return nil
+	}
+	list, isList := m["verifiableCredential"].([]interface{})
+	if !isList {
+		list = []interface{}{m["verifiableCredential"]}
+	}
+	for i, entry := range list {
+		if obj, ok := entry.(map[string]interface{}); ok && vcdm.IsEnvelope(obj) {
+			return fmt.Errorf("%w: credential at index %d is enveloped, "+
+				"which needs the presentation's @context to start with %s",
+				ErrCredentialNotObject, i, vcdm.ContextV2)
 		}
 	}
 	return nil
@@ -70,6 +109,11 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	var m PresentationData
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
+	}
+	// The @context first: it costs nothing, and opening each envelope
+	// decodes its header.
+	if err := requireV2ForEnvelopes(m); err != nil {
+		return nil, err
 	}
 	if err := openEnvelopedEntries(m); err != nil {
 		return nil, err

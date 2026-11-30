@@ -118,8 +118,9 @@ JSON presentations under the `credentials/v2` context change in both directions.
 presentation with an embedded credential now signs that credential as its own named
 graph, so one signed by an earlier release does not verify here, and one signed here does
 not verify on an earlier release: re-sign stored presentations, and move the holders and
-verifiers of one flow in the same release. A JSON presentation that holds a JWT credential
-no longer verifies, and building or signing one is refused with `vp.ErrCredentialNotObject`.
+verifiers of one flow in the same release. A credential that cannot go in a JSON presentation
+(a VC 1.1 JWT, a vc+jwt/vc+sd-jwt in a presentation whose `@context` does not start with the v2
+context, or any credential that serializes to a non-object) is refused with `vp.ErrCredentialNotObject`.
 
 ---
 
@@ -1247,9 +1248,14 @@ To create a Verifiable Presentation, you need:
 2. Create or obtain Verifiable Credentials to include
 3. Define presentation contents using `vp.PresentationContents`
 4. Create the presentation using `vp.NewJSONPresentation()` or `vp.NewJWTPresentation()`.
-   A JSON presentation embeds JSON credentials only (VCDM 2.0 §4.13), so
-   `NewJSONPresentation` and signing refuse a JWT credential with `vp.ErrCredentialNotObject`.
-   Present JWT credentials with `vp.NewJWTPresentation()` or `vp.NewJOSEPresentation()`.
+   `vp.NewJSONPresentation()` carries a signed vc+jwt or vc+sd-jwt (`vc.JOSECredential`)
+   as a VCDM 2.0 §4.13 `EnvelopedVerifiableCredential`, a `data:application/vc+jwt,…` or
+   `data:application/vc+sd-jwt,…` URL that the presentation's proof covers; the presentation's
+   `@context` must start with the v2 context. A credential that cannot go in a JSON
+   presentation (a VC 1.1 JWT, a vc+jwt/vc+sd-jwt in a presentation whose `@context` does not
+   start with the v2 context, or any credential that serializes to a non-object) is refused with
+   `vp.ErrCredentialNotObject`.
+   Present VC 1.1 JWT credentials with `vp.NewJWTPresentation()`.
 5. Add a cryptographic proof using `AddProofByProvider()` with a signer provider
 6. Serialize and verify the presentation
 

@@ -73,11 +73,15 @@ type PresentationContents struct {
 // proof.domain on JSON-LD.
 var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomain")
 
-// ErrCredentialNotObject is returned when a JSON presentation is built or
-// signed with a credential that is not a JSON object, such as a JWT. VCDM 2.0
-// §4.13 allows only objects there, and a Data Integrity proof cannot cover
-// anything else.
-var ErrCredentialNotObject = errors.New("a JSON presentation holds JSON credentials only")
+// ErrCredentialNotObject is returned when a JSON presentation is built, read
+// or signed with a credential that cannot go in a JSON presentation: a
+// vc+jwt/vc+sd-jwt under a presentation @context that does not start with the
+// v2 context (SDK policy: beside a v1 context the envelope's v2 context
+// redefines protected terms and no proof can be made), a VC 1.1 JWT
+// (which must go through NewJWTPresentation), or any credential that
+// serializes to a non-object, which verifiableCredential may not hold
+// (VCDM 2.0 §4.13).
+var ErrCredentialNotObject = errors.New("credential cannot go in a JSON presentation")
 
 // PresentationOpt configures presentation processing options.
 //

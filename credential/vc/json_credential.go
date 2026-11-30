@@ -76,7 +76,7 @@ func requireCredentialProperties(m CredentialData) error {
 // credentialsV2Context is the @context VC Data Model 2.0 §4.3 requires first on
 // every credential. vc-jose-cose is defined against 2.0 only, so the JOSE paths
 // hold documents to it; the VC 1.1 paths do not, and keep their own context.
-const credentialsV2Context = "https://www.w3.org/ns/credentials/v2"
+const credentialsV2Context = vcdm.ContextV2
 
 // requireJOSECredential checks a payload really is the VC 2.0 credential its
 // vc+jwt media type claims: the properties every credential carries, the v2
@@ -250,17 +250,8 @@ func carriesSDMachinery(value interface{}) bool {
 // model asks for an ordered set, but a lone string means the same thing and is
 // accepted rather than turned into a second way to fail.
 func requireV2Context(v interface{}) error {
-	var first string
-	switch t := v.(type) {
-	case string:
-		first = t
-	case []interface{}:
-		if len(t) > 0 {
-			first, _ = t[0].(string)
-		}
-	}
-	if first != credentialsV2Context {
-		return fmt.Errorf("credential must name %q first in @context, got %.64q", credentialsV2Context, first)
+	if !vcdm.StartsWithV2(v) {
+		return fmt.Errorf("credential must name %q first in @context, got %.64q", credentialsV2Context, vcdm.FirstContext(v))
 	}
 	return nil
 }

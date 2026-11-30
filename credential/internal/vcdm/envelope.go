@@ -21,6 +21,13 @@ const (
 // TypeEnvelopedVC is the type VCDM 2.0 §4.13 gives an enveloped credential.
 const TypeEnvelopedVC = "EnvelopedVerifiableCredential"
 
+// EnvelopedDataURL is the id of an enveloped credential: the token in a data:
+// URL whose media type is mediaType (MediaTypeVCJWT or MediaTypeVCSDJWT). It
+// is the form CutEnvelopedDataURL reads back, so the rule has one place.
+func EnvelopedDataURL(mediaType, token string) string {
+	return "data:application/" + mediaType + "," + token
+}
+
 // CutEnvelopedDataURL splits the id of an enveloped credential,
 // data:application/vc+jwt,<token> or data:application/vc+sd-jwt,<token>, into
 // its media type and token. The scheme (RFC 3986 §3.1) and the media type
@@ -29,7 +36,7 @@ const TypeEnvelopedVC = "EnvelopedVerifiableCredential"
 // never needs: ";base64", media type parameters and a percent-encoded token.
 func CutEnvelopedDataURL(id string) (mediaType, token string, ok bool) {
 	for _, mt := range []string{MediaTypeVCJWT, MediaTypeVCSDJWT} {
-		prefix := "data:application/" + mt + ","
+		prefix := EnvelopedDataURL(mt, "")
 		if len(id) >= len(prefix) && strings.EqualFold(id[:len(prefix)], prefix) {
 			return mt, id[len(prefix):], true
 		}
