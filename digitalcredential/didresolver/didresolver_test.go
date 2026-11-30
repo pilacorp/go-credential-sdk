@@ -361,7 +361,9 @@ func TestKeysReadsKeyMaterial(t *testing.T) {
 		"hex on another type": {vm("type", "Multikey", "publicKeyHex", compressedG), nil, "", ""},
 		"JWK with d": {vm("type", "JsonWebKey", "publicKeyJwk", map[string]any{
 			"kty": "EC", "crv": "P-256", "x": p256["x"], "y": p256["y"], "d": "AAAA"}), nil, "", ""},
-		"JWK P-384":      {vm("type", "JsonWebKey", "publicKeyJwk", jwkOf("P-384", "AA", "AA")), nil, "", ""},
+		"JWK P-384": {vm("type", "JsonWebKey", "publicKeyJwk", jwkOf("P-384", "AA", "AA")), nil, "", ""},
+		// CID 1.0 §2.2.3: no member of the private class, not only d.
+		"JWK with p":     {vm("type", "JsonWebKey", "publicKeyJwk", map[string]any{"kty": "EC", "crv": "P-256", "x": p256["x"], "y": p256["y"], "p": "AA"}), nil, "", ""},
 		"Ed25519 header": {vm("publicKeyMultibase", "z6MkmM42vxfqZQsv4ehtTjFFxQ4sQKS2w6WR7emozFAn5cxu"), nil, "", ""},
 		"not base58btc":  {vm("publicKeyMultibase", "u"+multikeyCID[1:]), nil, "", ""},
 		"bad character":  {vm("publicKeyMultibase", "z0"+multikeyCID[2:]), nil, "", ""},
