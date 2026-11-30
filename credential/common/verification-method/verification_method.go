@@ -2,6 +2,8 @@ package verificationmethod
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"time"
 )
 
@@ -98,9 +100,9 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 	d.Controller = raw.Controller
 	d.DIDDocumentMetadata = raw.DIDDocumentMetadata
 
-	vmIndex := make(map[string]bool, len(d.VerificationMethod))
-	for _, vm := range d.VerificationMethod {
-		vmIndex[vm.ID] = true
+	vmIndex := make(map[string]int, len(d.VerificationMethod))
+	for i, vm := range d.VerificationMethod {
+		vmIndex[vm.ID] = i
 	}
 
 	unmarshalRelationship := func(elems []json.RawMessage) ([]string, error) {
@@ -117,11 +119,22 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 			if err := json.Unmarshal(elem, &vm); err != nil {
 				return nil, err
 			}
-			ids = append(ids, vm.ID)
-			if !vmIndex[vm.ID] {
-				d.VerificationMethod = append(d.VerificationMethod, vm)
-				vmIndex[vm.ID] = true
+			// CID 1.0 §2.2: a verification method has an id. One id stands
+			// for one method: a second, different method under the same id
+			// is refused rather than one of the two picked, since another
+			// reader (didresolver) takes the embedded one.
+			if vm.ID == "" {
+				return nil, fmt.Errorf("embedded verification method has no id")
 			}
+			if i, seen := vmIndex[vm.ID]; seen {
+				if !reflect.DeepEqual(d.VerificationMethod[i], vm) {
+					return nil, fmt.Errorf("verification method %.64q is defined twice with different contents", vm.ID)
+				}
+			} else {
+				vmIndex[vm.ID] = len(d.VerificationMethod)
+				d.VerificationMethod = append(d.VerificationMethod, vm)
+			}
+			ids = append(ids, vm.ID)
 		}
 		return ids, nil
 	}

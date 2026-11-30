@@ -118,3 +118,37 @@ func TestDIDDocument_MarshalRelationships(t *testing.T) {
 		t.Errorf("assertionMethod[0] = %v, want did:example:rt#k1", arr[0])
 	}
 }
+
+// An embedded method must name its id (CID 1.0 §2.2), and one id stands for
+// one method: an embedded method that differs from the top-level method, or
+// from another embedded method, with the same id is refused rather than one
+// of them picked. didresolver reads the embedded one; picking the top-level
+// one here would let the two paths take different keys from one document.
+func TestDIDDocument_UnmarshalEmbeddedVMRefusesAmbiguity(t *testing.T) {
+	const k1 = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}`
+	const k1Other = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"zzz","y":"yyy"}}`
+	const noID = `{"type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}`
+	for _, tc := range []struct {
+		name, vms, assertion, authentication string
+		ok                                   bool
+	}{
+		{"embedded differs from top-level", "[" + k1 + "]", "[" + k1Other + "]", "[]", false},
+		{"two embedded differ", "[]", "[" + k1 + "]", "[" + k1Other + "]", false},
+		{"embedded without id", "[]", "[" + noID + "]", "[]", false},
+		{"same method embedded twice", "[]", "[" + k1 + "]", "[" + k1 + "]", true},
+		{"embedded equal to top-level", "[" + k1 + "]", "[" + k1 + "]", "[]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := `{"id":"did:example:emb","verificationMethod":` + tc.vms +
+				`,"assertionMethod":` + tc.assertion + `,"authentication":` + tc.authentication + `}`
+			var d DIDDocument
+			err := json.Unmarshal([]byte(doc), &d)
+			if tc.ok && err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatalf("accepted, VerificationMethod = %+v", d.VerificationMethod)
+			}
+		})
+	}
+}
