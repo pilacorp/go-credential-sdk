@@ -41,8 +41,9 @@ func TestDecryptJWE_MalformedInput(t *testing.T) {
 			errSub: "unmarshal",
 		},
 		{
-			name:   "invalid base64 in IV",
-			jwe:    mustJWE("!!bad!!", "AAAA", "AAAA"),
+			name: "invalid base64 in IV",
+			// Right length, so the base64url decoding is what refuses it.
+			jwe:    mustJWE("!!!!!!!!!!!!!!!!", "AAAA", "AAAAAAAAAAAAAAAAAAAAAA"),
 			errSub: "iv",
 		},
 		{
@@ -53,7 +54,7 @@ func TestDecryptJWE_MalformedInput(t *testing.T) {
 		},
 		{
 			name:   "invalid base64 in tag",
-			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "AAAA", "!!bad!!"),
+			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "AAAA", "!!!!!!!!!!!!!!!!!!!!!!"),
 			errSub: "tag",
 		},
 		{

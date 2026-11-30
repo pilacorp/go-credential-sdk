@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -481,5 +483,85 @@ func TestDecryptJWE_NotAJSONObject(t *testing.T) {
 		if _, err := DecryptJWE(s, testKey()); err == nil {
 			t.Fatalf("%s: expected an error", s)
 		}
+	}
+}
+
+// The protected header was bounded only by MaxJWEBytes, and decoded and parsed
+// before the IV and tag were looked at: 1.5 MB of padding with a 1-byte tag
+// cost 23 ms and 35 MB first (review of #225, F2). Now the encoded lengths of
+// the protected header, the IV and the tag are checked before anything is
+// decoded.
+func TestDecryptJWE_ChecksEncodedLengthsBeforeDecoding(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	padded := parseMembers(t, out)
+	padded["protected"] = b64([]byte(`{"alg":"dir","enc":"A256GCM","x":"` + strings.Repeat("a", 1_000_000) + `"}`))
+	padded["tag"] = b64([]byte{1})
+	_, err = DecryptJWE(marshal(t, padded), key)
+	wantErr(t, err, `"protected" is`)
+
+	// Not base64url at all, but of the wrong length: refused for the length.
+	for _, member := range []string{"iv", "tag"} {
+		m := parseMembers(t, out)
+		m[member] = strings.Repeat("!", 1<<20)
+		_, err = DecryptJWE(marshal(t, m), key)
+		wantErr(t, err, "size")
+	}
+}
+
+// RFC 7516 §7.2.1 has unknown members ignored. They are now read past rather
+// than kept: unmarshaling the object into a map cost 15 times its size before
+// any refusal (review of #225, F3).
+func TestDecryptJWE_DoesNotKeepUnknownMembers(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var b strings.Builder
+	b.WriteString(strings.TrimSuffix(strings.TrimSpace(out), "}"))
+	for i := 0; b.Len() < MaxJWEBytes-64; i++ {
+		fmt.Fprintf(&b, `,"m%d":0`, i)
+	}
+	b.WriteString("}")
+	msg := b.String()
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got, err := DecryptJWE(msg, key)
+	runtime.ReadMemStats(&after)
+
+	if err != nil || got != "hi" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 16*uint64(len(msg)) {
+		t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(msg))
+	}
+}
+
+// "ciphertext":null read as "", a second spelling of the empty ciphertext;
+// every member RFC 7516 §7.2.1 defines as a string must be one (review of
+// #225, F5).
+func TestDecryptJWE_ANullMemberIsNotAString(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecryptJWE(out, key); err != nil {
+		t.Fatalf("the empty plaintext did not decrypt: %v", err)
+	}
+
+	for _, member := range []string{"protected", "iv", "ciphertext", "tag"} {
+		m := parseMembers(t, out)
+		m[member] = nil
+		_, err := DecryptJWE(marshal(t, m), key)
+		wantErr(t, err, "not a string")
 	}
 }
