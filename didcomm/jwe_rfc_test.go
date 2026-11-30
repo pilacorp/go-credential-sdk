@@ -305,50 +305,149 @@ func pubHex(t *testing.T, privHex string) string {
 	return hex.EncodeToString(secp256k1PubFromPriv(priv))
 }
 
-// Both parties derive the same 32-byte key, and it is the KDF output, not the
-// raw ECDH X coordinate.
-func TestGetFromKeys_BothSidesAgree(t *testing.T) {
-	aliceSide, err := GetFromKeys(pubHex(t, bobPriv), alicePriv)
+// The sender and the recipient derive the same 32-byte key for one direction,
+// and it is the KDF output over both parties in their roles, not the raw ECDH
+// X coordinate.
+func TestSenderAndRecipientAgree(t *testing.T) {
+	aliceSends, err := SenderKey(pubHex(t, bobPriv), alicePriv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bobSide, err := GetFromKeys(pubHex(t, alicePriv), bobPriv)
+	bobReceives, err := RecipientKey(pubHex(t, alicePriv), bobPriv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(aliceSide) != 32 || hex.EncodeToString(aliceSide) != hex.EncodeToString(bobSide) {
-		t.Fatalf("keys differ: %x vs %x", aliceSide, bobSide)
+	if len(aliceSends) != 32 || hex.EncodeToString(aliceSends) != hex.EncodeToString(bobReceives) {
+		t.Fatalf("keys differ: %x vs %x", aliceSends, bobReceives)
 	}
+
 	z := rawSharedX(t, pubHex(t, bobPriv), alicePriv)
-	if hex.EncodeToString(aliceSide) == hex.EncodeToString(z) {
+	if hex.EncodeToString(aliceSends) == hex.EncodeToString(z) {
 		t.Fatal("key is the raw ECDH output")
 	}
-	if hex.EncodeToString(aliceSide) != hex.EncodeToString(concatKDF(z, "A256GCM", nil, nil, 256)) {
-		t.Fatal("key is not Concat KDF(Z) with AlgorithmID A256GCM")
+	alicePub, _ := hex.DecodeString(pubHex(t, alicePriv))
+	bobPub, _ := hex.DecodeString(pubHex(t, bobPriv))
+	if hex.EncodeToString(aliceSends) != hex.EncodeToString(concatKDF(z, "A256GCM", alicePub, bobPub, 256)) {
+		t.Fatal("key is not Concat KDF(Z) with AlgorithmID A256GCM, PartyUInfo the sender, PartyVInfo the recipient")
 	}
-	out, err := Encrypt(aliceSide, "hi bob")
+
+	out, err := Encrypt(aliceSends, "hi bob")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := DecryptJWE(out, bobSide)
+	got, err := DecryptJWE(out, bobReceives)
 	if err != nil || got != "hi bob" {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }
 
-func TestGetFromKeys_RefusesBadPrivateKey(t *testing.T) {
+// With one key for both directions, a message Alice sent Bob, sent back to
+// Alice, decrypted as if Bob had sent it (review of #225, F1). Each direction
+// now has its own key.
+func TestAReflectedMessageDoesNotDecrypt(t *testing.T) {
+	aliceSends, err := SenderKey(pubHex(t, bobPriv), alicePriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Encrypt(aliceSends, "from alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	aliceReceives, err := RecipientKey(pubHex(t, bobPriv), alicePriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DecryptJWE(out, aliceReceives); err == nil {
+		t.Fatalf("Alice read her own message back as Bob's: %q", got)
+	}
+
+	bobSends, err := SenderKey(pubHex(t, alicePriv), bobPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hex.EncodeToString(bobSends) == hex.EncodeToString(aliceSends) {
+		t.Fatal("both directions share one key")
+	}
+}
+
+// Every SEC 1 form of one public key names the same party, so it derives the
+// same key: PartyUInfo and PartyVInfo carry the compressed form whatever was
+// passed in.
+func TestEveryFormOfAPublicKeyDerivesOneKey(t *testing.T) {
+	priv, _ := hex.DecodeString(bobPriv)
+	pub := secp256k1.PrivKeyFromBytes(priv).PubKey()
+	uncompressed := pub.SerializeUncompressed()
+	hybrid := append([]byte{0x06 | uncompressed[64]&1}, uncompressed[1:]...)
+
+	want, err := SenderKey(hex.EncodeToString(pub.SerializeCompressed()), alicePriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, form := range map[string][]byte{"uncompressed": uncompressed, "hybrid": hybrid} {
+		got, err := SenderKey(hex.EncodeToString(form), alicePriv)
+		if err != nil || hex.EncodeToString(got) != hex.EncodeToString(want) {
+			t.Fatalf("%s: %x, %v", name, got, err)
+		}
+	}
+}
+
+func TestDerivingAKeyRefusesABadPrivateKey(t *testing.T) {
 	peer := pubHex(t, bobPriv)
 	for name, priv := range map[string]string{
 		"31 bytes": alicePriv[2:],
 		"33 bytes": alicePriv + "00",
 		"zero":     strings.Repeat("00", 32),
 		"order N":  "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+		// Above n, reduced mod n it would be the key 1: the overflow check,
+		// not the zero check, refuses it (review of #225, F3).
+		"order N + 1": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := GetFromKeys(peer, priv)
+			_, err := SenderKey(peer, priv)
+			wantErr(t, err, "private key")
+			_, err = RecipientKey(peer, priv)
 			wantErr(t, err, "private key")
 		})
 	}
+}
+
+// A message is bounded before it is parsed, and a wrong tag is refused before
+// the ciphertext is decoded: a 64 MiB message with a 1-byte tag cost 113 ms
+// and 252 MB before it was refused (review of #225, F2). Every message Encrypt writes is
+// still one DecryptJWE reads.
+func TestMessageSizeIsBoundedOnBothSides(t *testing.T) {
+	key := testKey()
+
+	if _, err := Encrypt(key, strings.Repeat("a", MaxPlaintextBytes+1)); err == nil {
+		t.Fatal("encrypted a plaintext over the limit")
+	}
+
+	largest, err := Encrypt(key, strings.Repeat("a", MaxPlaintextBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DecryptJWE(largest, key); err != nil || len(got) != MaxPlaintextBytes {
+		t.Fatalf("the largest message Encrypt writes did not decrypt: %d bytes, %v", len(got), err)
+	}
+
+	_, err = DecryptJWE(strings.Repeat(" ", MaxJWEBytes+1), key)
+	wantErr(t, err, "at most")
+
+	// Under MaxJWEBytes a ciphertext can still be longer than any plaintext
+	// Encrypt takes; it is refused before it is decrypted.
+	over := parseMembers(t, largest)
+	over["ciphertext"] = b64(make([]byte, MaxPlaintextBytes+1))
+	_, err = DecryptJWE(marshal(t, over), key)
+	wantErr(t, err, "at most")
+
+	// The ciphertext is not even base64url here: refused for the tag means it
+	// was never decoded.
+	m := parseMembers(t, largest)
+	m["tag"] = b64([]byte{1})
+	m["ciphertext"] = "!" + m["ciphertext"].(string)
+	_, err = DecryptJWE(marshal(t, m), key)
+	wantErr(t, err, "tag size")
 }
 
 func secp256k1PubFromPriv(priv []byte) []byte {

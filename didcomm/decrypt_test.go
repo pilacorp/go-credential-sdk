@@ -46,8 +46,9 @@ func TestDecryptJWE_MalformedInput(t *testing.T) {
 			errSub: "iv",
 		},
 		{
-			name:   "invalid base64 in ciphertext",
-			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "!!bad!!", "AAAA"),
+			name: "invalid base64 in ciphertext",
+			// A 16-byte tag: the tag is checked before the ciphertext is decoded.
+			jwe:    mustJWE("AAAAAAAAAAAAAAAA", "!!bad!!", "AAAAAAAAAAAAAAAAAAAAAA"),
 			errSub: "ciphertext",
 		},
 		{

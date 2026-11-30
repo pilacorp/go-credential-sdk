@@ -21,20 +21,38 @@ const (
 	keySize = 32
 	// tagSize is the A256GCM authentication tag length (RFC 7518 §5.3).
 	tagSize = 16
+
+	// MaxPlaintextBytes is the largest plaintext Encrypt takes, and so the
+	// largest DecryptJWE returns: A256GCM ciphertext is as long as its
+	// plaintext.
+	MaxPlaintextBytes = 1 << 20
+	// MaxJWEBytes is the largest message DecryptJWE reads. Every message
+	// Encrypt writes fits: base64url of MaxPlaintextBytes is about 1.34 MiB,
+	// and the other members add under 200 bytes. A larger one is refused
+	// before it is parsed; unbounded, a 64 MiB message with a 1-byte tag cost
+	// 113 ms and 252 MB before the tag was checked.
+	MaxJWEBytes = 2 << 20
 )
 
-// unsupportedMembers are JWE JSON members this package does not implement.
-// Each would change the key or the AAD (RFC 7516 §5.2 steps 8 and 14), so a
-// message carrying one is refused rather than read without it. With "dir"
-// the encrypted key is empty, and RFC 7516 §7.2.1 then requires
+// unsupportedMembers are JWE JSON members this package does not implement,
+// so a message carrying one is refused rather than read without it.
+// "unprotected" and "header" join the protected header into the one header
+// RFC 7516 §5.2 step 4 reads alg and enc from; "aad" is part of the AAD
+// (step 15); "recipients" is the general serialization. With "dir" the
+// encrypted key is empty (steps 9-10), and RFC 7516 §7.2.1 then requires
 // encrypted_key to be absent.
 var unsupportedMembers = []string{"encrypted_key", "aad", "unprotected", "header", "recipients"}
 
 // DecryptJWE decrypts a message Encrypt wrote, following RFC 7516 §5.2: a
 // flattened JWE JSON serialization whose protected header has "alg" "dir"
-// and "enc" "A256GCM", no "crit" and no "zip". sharedKey must be the 32
-// bytes GetFromKeys returns.
+// and "enc" "A256GCM", no "crit" and no "zip", at most MaxJWEBytes long.
+// sharedKey must be the 32 bytes RecipientKey returns for the message's
+// sender; the key for the other direction does not open it.
 func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
+	if len(jweStr) > MaxJWEBytes {
+		return "", fmt.Errorf("message is %d bytes; at most %d are read", len(jweStr), MaxJWEBytes)
+	}
+
 	// Into a map: member names are case-sensitive, and encoding/json would
 	// fill a struct field from "Tag" or "TAG" too.
 	var members map[string]json.RawMessage
@@ -67,6 +85,8 @@ func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 		return "", fmt.Errorf("aes new gcm error: %w", err)
 	}
 
+	// The small members first: a wrong IV or tag is refused before the
+	// ciphertext is decoded.
 	iv, err := decodeMember(members, "iv")
 	if err != nil {
 		return "", err
@@ -74,16 +94,19 @@ func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 	if len(iv) != gcm.NonceSize() {
 		return "", fmt.Errorf("invalid nonce size: got %d, want %d", len(iv), gcm.NonceSize())
 	}
-	ciphertext, err := decodeMember(members, "ciphertext")
-	if err != nil {
-		return "", err
-	}
 	tag, err := decodeMember(members, "tag")
 	if err != nil {
 		return "", err
 	}
 	if len(tag) != tagSize {
 		return "", fmt.Errorf("invalid tag size: got %d bytes, want %d", len(tag), tagSize)
+	}
+	ciphertext, err := decodeMember(members, "ciphertext")
+	if err != nil {
+		return "", err
+	}
+	if len(ciphertext) > MaxPlaintextBytes {
+		return "", fmt.Errorf("ciphertext is %d bytes; at most %d are decrypted", len(ciphertext), MaxPlaintextBytes)
 	}
 
 	sealed := make([]byte, 0, len(ciphertext)+len(tag))
