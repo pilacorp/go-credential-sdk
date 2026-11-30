@@ -41,8 +41,8 @@ func TestValidateCredential_UnknownSchemaTypeSkipped(t *testing.T) {
 }
 
 // TC-B03 / AC-B04: when ALL schemas have unknown types, validation succeeds.
-// VC-JOSE-COSE §5.4: "If the extension mechanism type is not understood, this
-// property MUST be ignored." — there is nothing to reject.
+// Skipping a type the SDK does not implement is SDK policy (validateCredential
+// godoc), so there is nothing to reject.
 func TestValidateCredential_AllUnknownSchemaTypesSucceeds(t *testing.T) {
 	c := CredentialData{
 		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},

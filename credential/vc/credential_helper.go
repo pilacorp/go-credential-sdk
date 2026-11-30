@@ -550,10 +550,12 @@ func knownSchemaType(t interface{}) bool {
 }
 
 // validateCredential validates the Credential against its schema.
-// Only schema entries with a known type are validated; unknown types are
-// silently skipped (VC-JOSE-COSE §5.4: "If the extension mechanism type is
-// not understood, this property MUST be ignored"). If every entry has an
-// unknown type, validation succeeds — there is nothing to reject.
+// Only schema entries with a type the SDK implements (JsonSchema,
+// JsonSchemaValidator2018) are validated. VC Data Model 2.0 §4.11 leaves the
+// evaluation to the type's definition and the verifier, and does not say what
+// a verifier does with a type it does not implement; skipping it is SDK
+// policy, the same one checkRevocation applies to a credentialStatus type it
+// does not read. If every entry has such a type, validation succeeds.
 func validateCredential(m CredentialData, opts *credentialOptions) error {
 	copyMap := util.ShallowCopyObj(m)
 
