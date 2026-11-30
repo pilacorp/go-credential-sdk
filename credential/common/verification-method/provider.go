@@ -228,8 +228,16 @@ func jsonNames(t reflect.Type) []string {
 			continue
 		}
 		name, _, _ := strings.Cut(tag, ",")
-		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
-			names = append(names, jsonNames(f.Type)...)
+		// encoding/json reads the fields of an untagged embedded struct, or
+		// pointer to one, as the outer type's. A name it leaves out because
+		// two embedded fields give it is still listed: listing a name it does
+		// not read only drops a case variant it would ignore anyway.
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if f.Anonymous && name == "" && ft.Kind() == reflect.Struct {
+			names = append(names, jsonNames(ft)...)
 			continue
 		}
 		if !f.IsExported() {

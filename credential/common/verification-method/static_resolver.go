@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // StaticResolver is an in-memory ResolverProvider backed by a fixed set of DID
@@ -51,7 +52,7 @@ func (r *StaticResolver) ResolveDocument(_ context.Context, did string) (*DIDDoc
 	if ok {
 		return doc, nil
 	}
-	return nil, fmt.Errorf("static resolver: unknown did %q", did)
+	return nil, fmt.Errorf("static resolver: unknown did %q", errtext.Clip(did))
 }
 
 // NewDIDDocument builds a DID document exposing vms, listing every VM under

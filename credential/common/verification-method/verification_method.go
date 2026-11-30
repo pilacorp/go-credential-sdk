@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
@@ -31,8 +32,8 @@ type JWK struct {
 	others string
 	// hasPrivate records that the decoded JWK carried a member of the JWK
 	// private information class (jose/jwk.IsPrivateMember), so the key
-	// parsers refuse it (CID 1.0 §2.2.3). The values are never kept; others holds an empty d in their
-	// place, so a JWK written back is still refused.
+	// parsers refuse it (CID 1.0 §2.2.3). The values are never kept; others
+	// holds an empty d in their place, so a JWK written back is still refused.
 	hasPrivate bool
 }
 
@@ -49,10 +50,8 @@ func (j JWK) MarshalJSON() ([]byte, error) {
 	if err != nil || j.others == "" {
 		return b, err
 	}
-	// Two JSON objects whose names differ: join their members.
-	if len(b) == 2 {
-		return []byte(j.others), nil
-	}
+	// Two JSON objects whose names differ: join their members. b always holds
+	// kty, which has no omitempty.
 	return append(append(b[:len(b)-1], ','), j.others[1:]...), nil
 }
 
@@ -101,18 +100,24 @@ func (j *JWK) UnmarshalJSON(b []byte) error {
 }
 
 // members is the JWK as the JSON object jose reads: its typed members and
-// the others it was decoded with.
-func (j *JWK) members() map[string]any {
+// the others it was decoded with. Numbers are read as json.Number, as
+// UnmarshalJSON kept them, so a member like 1e1000 that no float64 holds is
+// read and ignored, not an error (RFC 7517 §4).
+func (j *JWK) members() (map[string]any, error) {
 	m := map[string]any{}
 	if j.others != "" {
-		_ = json.Unmarshal([]byte(j.others), &m) // JSON this type wrote
+		dec := json.NewDecoder(strings.NewReader(j.others))
+		dec.UseNumber()
+		if err := dec.Decode(&m); err != nil {
+			return nil, fmt.Errorf("jwk: read its other members: %w", err)
+		}
 	}
 	for name, v := range map[string]string{"kty": j.Kty, "crv": j.Crv, "x": j.X, "y": j.Y, "n": j.N, "e": j.E} {
 		if v != "" {
 			m[name] = v
 		}
 	}
-	return m
+	return m, nil
 }
 
 // marshalUnescaped is json.Marshal without HTML escaping, which writes
@@ -206,7 +211,7 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 	if !vm.ExpiredAt(t) {
 		return nil
 	}
-	return fmt.Errorf("verification method %.64q expired at %s", vm.ID, vm.Expires.UTC().Format(time.RFC3339))
+	return fmt.Errorf("verification method %q expired at %s", errtext.Clip(vm.ID), vm.Expires.UTC().Format(time.RFC3339))
 }
 
 // DIDDocument represents the structure of a resolved DID Document. Only

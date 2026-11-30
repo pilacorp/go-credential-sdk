@@ -95,7 +95,7 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 
 	doc, derr := v.docResolver.ResolveDocument(context.Background(), issuer)
 	if derr != nil {
-		return fmt.Errorf("failed to resolve DID document for issuer %.64q: %w", issuer, derr)
+		return fmt.Errorf("failed to resolve DID document for issuer %q: %w", errtext.Clip(issuer), derr)
 	}
 	vm, verr := verificationmethod.FindVerificationMethod(doc, kid)
 	if verr != nil {
@@ -319,7 +319,7 @@ func jwtSigner(body map[string]interface{}, purpose string) (string, error) {
 	iss, _ := body["iss"].(string)
 	switch {
 	case iss != "" && claimed != "" && iss != claimed:
-		return "", fmt.Errorf("JWT iss %.64q does not match %s %.64q", iss, field, claimed)
+		return "", fmt.Errorf("JWT iss %q does not match %s %q", errtext.Clip(iss), field, errtext.Clip(claimed))
 	case iss != "":
 		return iss, nil
 	case claimed != "":

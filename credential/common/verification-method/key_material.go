@@ -62,7 +62,11 @@ func ECPubFromJWK(jwk *JWK) (*ecdsa.PublicKey, error) {
 	// verifies on the VC path only where it does on the DC path. hasPrivate
 	// already covers the private members CheckMembers also checks.
 	if jwk.Crv == "secp256k1" {
-		if err := josejwk.CheckMembers(jwk.members()); err != nil {
+		members, err := jwk.members()
+		if err != nil {
+			return nil, err
+		}
+		if err := josejwk.CheckMembers(members); err != nil {
 			return nil, err
 		}
 	}
@@ -125,19 +129,30 @@ func RSAPubKeyFromJWK(jwk *JWK) (*rsa.PublicKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode e: %w", err)
 	}
-	pub := &rsa.PublicKey{
-		N: new(big.Int).SetBytes(nBytes),
-		E: int(new(big.Int).SetBytes(eBytes).Int64()),
+	n := new(big.Int).SetBytes(nBytes)
+	// JsonWebSignature2020 §3.1 lists RSA keys as "RSA 2048+". Verifying costs
+	// the square of the modulus size, so a modulus a DID document can hold
+	// would take minutes; maxRSABits bounds it.
+	if bits := n.BitLen(); bits < minRSABits {
+		return nil, fmt.Errorf("RSA jwk modulus is %d bits; at least %d are required", bits, minRSABits)
+	} else if bits > maxRSABits {
+		return nil, fmt.Errorf("RSA jwk modulus is %d bits; at most %d are accepted", bits, maxRSABits)
 	}
-	// JsonWebSignature2020 §3.1 lists RSA keys as "RSA 2048+".
-	if pub.N.BitLen() < minRSABits {
-		return nil, fmt.Errorf("RSA jwk modulus is %d bits; at least %d are required", pub.N.BitLen(), minRSABits)
+	// crypto/rsa takes an exponent that fits in 32 bits; a larger one would
+	// otherwise be cut to its low bits and name another key.
+	e := new(big.Int).SetBytes(eBytes)
+	if e.BitLen() > 31 {
+		return nil, fmt.Errorf("RSA jwk exponent is %d bits; at most 31 are accepted", e.BitLen())
 	}
-	return pub, nil
+	return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 }
 
-// minRSABits is the smallest RSA modulus accepted.
-const minRSABits = 2048
+// minRSABits and maxRSABits bound an RSA modulus. 8192 is the bound crypto/tls
+// sets on a peer's RSA key for the same cost.
+const (
+	minRSABits = 2048
+	maxRSABits = 8192
+)
 
 // errPrivateJWK refuses a verification method JWK that carries the private key.
 var errPrivateJWK = fmt.Errorf("publicKeyJwk must not contain private key members such as d (CID 1.0 §2.2.3)")

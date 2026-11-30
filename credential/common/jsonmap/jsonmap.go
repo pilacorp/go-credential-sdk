@@ -260,7 +260,7 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if vmPub := options.vmPub; vmPub != nil {
 		if !crypto.VerifyECDSA(vmPub, signDigest[:], signature) {
-			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", verificationMethod)
+			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", errtext.Clip(verificationMethod))
 		}
 	}
 	// Section 3.2.1 step 6: proofValue is multibase base58btc over r||s.
@@ -316,7 +316,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 		return fmt.Errorf("jsonmap: document resolver is required")
 	}
 	if err := rejectPreviousProof(proof.ToMap()); err != nil {
-		return fmt.Errorf("jsonmap: proof (%s): %w", proof.VerificationMethod, err)
+		return fmt.Errorf("jsonmap: proof (%s): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 
 	if proof.Type != DataIntegrityProof || proof.Cryptosuite != ECDSARDFC2019 {
@@ -332,12 +332,12 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	cfg := proofVerifyConfigFrom(opts)
 	ok, err := m.verifyOneProof(resolver, proof, cfg.expectedPurpose, &digestCache{limits: cfg.jsonldLimits})
 	if err != nil {
-		return fmt.Errorf("jsonmap: proof (%s): %w", proof.VerificationMethod, err)
+		return fmt.Errorf("jsonmap: proof (%s): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 	if !ok {
 		return fmt.Errorf(
 			"jsonmap: the proof does not verify against verification method %q; it was signed by another key or over data other than this document",
-			proof.VerificationMethod)
+			errtext.Clip(proof.VerificationMethod))
 	}
 
 	return nil
@@ -441,7 +441,7 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	}
 	doc, err := resolver.ResolveDocument(context.Background(), signerDID)
 	if err != nil {
-		return false, fmt.Errorf("failed to resolve DID document for '%s': %w", signerDID, err)
+		return false, fmt.Errorf("failed to resolve DID document for '%s': %w", errtext.Clip(signerDID), err)
 	}
 
 	switch {
@@ -498,7 +498,7 @@ func (m *JSONMap) didForProof(proof *dto.Proof) (string, error) {
 	}
 	return "", fmt.Errorf(
 		"proof verificationMethod %q is not a DID URL; it must name a key in the signer's DID document",
-		proof.VerificationMethod)
+		errtext.Clip(proof.VerificationMethod))
 }
 
 // didFromVMURL extracts the DID prefix from a verification method URL
@@ -524,7 +524,7 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *dig
 		if pub.Curve != elliptic.P256() {
 			return false, fmt.Errorf(
 				"ecdsa-rdfc-2019: verification method %q uses curve %q, but this SDK supports P-256 only",
-				proof.VerificationMethod, pub.Curve.Params().Name)
+				errtext.Clip(proof.VerificationMethod), pub.Curve.Params().Name)
 		}
 		return m.verifyECDSASpecConformant(pub, proof, cache)
 	}
@@ -677,8 +677,8 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 			}
 			if normKid != normVM {
 				return false, fmt.Errorf(
-					"JWT kid %.64q does not match proof.verificationMethod %.64q: %w",
-					kid, proof.VerificationMethod, crypto.ErrJwtProofBinding)
+					"JWT kid %q does not match proof.verificationMethod %q: %w",
+					errtext.Clip(kid), errtext.Clip(proof.VerificationMethod), crypto.ErrJwtProofBinding)
 			}
 		}
 	}
@@ -1070,7 +1070,7 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 	}
 	if !idInArray(vm.ID, doc.ID, arr) {
 		return fmt.Errorf("verification method '%s' is not granted purpose '%s' on DID '%s'",
-			vm.ID, proofPurpose, doc.ID)
+			errtext.Clip(vm.ID), proofPurpose, errtext.Clip(doc.ID))
 	}
 	return nil
 }

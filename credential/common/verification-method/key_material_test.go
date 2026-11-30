@@ -440,14 +440,15 @@ func TestP256KeyWithoutPointIsRefused(t *testing.T) {
 }
 
 // RFC 8812 §3.2, as module jose holds a secp256k1 JWK to it: the VC path
-// refuses a key its JWK says is not for verifying signatures.
+// refuses a key its JWK says is not for verifying signatures, and ignores a
+// member it does not know, even a number no float64 holds (RFC 7517 §4).
 func TestECPubFromJWK_Secp256k1MemberChecks(t *testing.T) {
 	priv, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	x, y := coordinates(t, &priv.PublicKey)
-	for members, ok := range map[string]bool{`"use":"sig"`: true, `"use":"enc"`: false, `"alg":"ES256"`: false, `"key_ops":["sign"]`: false} {
+	for members, ok := range map[string]bool{`"use":"sig"`: true, `"use":"enc"`: false, `"alg":"ES256"`: false, `"key_ops":["sign"]`: false, `"https://example.org/n":1e1000`: true} {
 		var jwk JWK
 		in := `{"kty":"EC","crv":"secp256k1","x":"` + base64.RawURLEncoding.EncodeToString(x) + `","y":"` + base64.RawURLEncoding.EncodeToString(y) + `",` + members + `}`
 		if err := json.Unmarshal([]byte(in), &jwk); err != nil {
@@ -455,6 +456,31 @@ func TestECPubFromJWK_Secp256k1MemberChecks(t *testing.T) {
 		}
 		if _, err := ECPubFromJWK(&jwk); (err == nil) != ok {
 			t.Errorf("%s: err = %v, want accepted %v", members, err, ok)
+		}
+	}
+}
+
+// An RSA modulus is read from 2048 to 8192 bits: verifying costs the square
+// of its size. An exponent wider than crypto/rsa takes is refused, not cut.
+func TestRSAPubKeyFromJWK_Bounds(t *testing.T) {
+	modulus := func(bits int) string {
+		b := bytes.Repeat([]byte{0xff}, bits/8)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	e65537 := base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1})
+	eWide := base64.RawURLEncoding.EncodeToString([]byte{1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1})
+	for name, tc := range map[string]struct {
+		n, e string
+		ok   bool
+	}{
+		"2048 bits":       {modulus(2048), e65537, true},
+		"8192 bits":       {modulus(8192), e65537, true},
+		"8200 bits":       {modulus(8200), e65537, false},
+		"64-bit exponent": {modulus(2048), eWide, false},
+	} {
+		_, err := RSAPubKeyFromJWK(&JWK{Kty: "RSA", N: tc.n, E: tc.e})
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want accepted = %v", name, err, tc.ok)
 		}
 	}
 }

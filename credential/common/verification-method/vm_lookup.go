@@ -58,10 +58,10 @@ func RequireController(doc *DIDDocument, vm *VerificationMethodEntry) error {
 		return err
 	}
 	if doc.ID != did {
-		return fmt.Errorf("DID document id %.64q is not the DID %.64q that verification method %.64q belongs to", doc.ID, did, vm.ID)
+		return fmt.Errorf("DID document id %q is not the DID %q that verification method %q belongs to", errtext.Clip(doc.ID), errtext.Clip(did), errtext.Clip(vm.ID))
 	}
 	if vm.Controller != did {
-		return fmt.Errorf("verification method %.64q controller %.64q is not the DID %.64q it belongs to", vm.ID, vm.Controller, did)
+		return fmt.Errorf("verification method %q controller %q is not the DID %q it belongs to", errtext.Clip(vm.ID), errtext.Clip(vm.Controller), errtext.Clip(did))
 	}
 	return nil
 }

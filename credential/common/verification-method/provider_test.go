@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +276,30 @@ func TestHTTPResolver_IgnoresCaseVariantNames(t *testing.T) {
 	vm := doc.VerificationMethod[0]
 	if doc.Controller != nil || vm.ID != did+"#k1" || vm.PublicKeyJwk.Kty != "EC" {
 		t.Fatalf("controller %v, method id %q, kty %q: a case variant was read", doc.Controller, vm.ID, vm.PublicKeyJwk.Kty)
+	}
+	// A result names its document didDocument, as written (DID Resolution
+	// §7): under DIDDocument it is not the document.
+	doc, err = serve(t, `{"DIDDocument":{"id":"`+did+`"}}`).ResolveDocument(context.Background(), did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ID != "" {
+		t.Fatalf("id %q: a DIDDocument member was read as the result's document", doc.ID)
+	}
+}
+
+// jsonNames lists the members of an embedded struct, or pointer to one, as
+// encoding/json reads them.
+func TestJSONNames_Embedded(t *testing.T) {
+	type inner struct {
+		A string `json:"a"`
+	}
+	type outer struct {
+		*inner
+		B string `json:"b"`
+	}
+	if got := jsonNames(reflect.TypeOf(outer{})); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("names = %v, want [a b]", got)
 	}
 }
 
