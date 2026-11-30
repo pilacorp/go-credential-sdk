@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -77,11 +78,6 @@ func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, name := range unsupportedMembers {
-		if _, ok := members[name]; ok {
-			return "", fmt.Errorf("unsupported JWE member %q", name)
-		}
-	}
 
 	// Bounded as written, before it is unquoted: base64url needs no escapes,
 	// so the quoted form of a header within the bound is 2 bytes longer.
@@ -143,9 +139,10 @@ func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 		return "", fmt.Errorf("aes new gcm error: %w", err)
 	}
 
-	sealed := make([]byte, 0, len(ciphertext)+len(tag))
-	sealed = append(append(sealed, ciphertext...), tag...)
-	plaintext, err := gcm.Open(nil, iv, sealed, []byte(protected))
+	// Open writes the plaintext over sealed: no copy beyond the one that joins
+	// the tag to the ciphertext.
+	sealed := append(ciphertext, tag...)
+	plaintext, err := gcm.Open(sealed[:0], iv, sealed, []byte(protected))
 	if err != nil {
 		return "", fmt.Errorf("decryption failed: %w", err)
 	}
@@ -158,18 +155,19 @@ func encodedLen(n int) int {
 	return base64.RawURLEncoding.EncodedLen(n)
 }
 
-// knownMembers are the JWE JSON members DecryptJWE reads or refuses. Any other
-// member is ignored (RFC 7516 §7.2.1) without being kept.
-var knownMembers = map[string]struct{}{
+// memberNames are the JWE JSON members DecryptJWE reads. A member of
+// unsupportedMembers is refused as soon as its name is read, before its value
+// is; any other member is ignored (RFC 7516 §7.2.1) without being kept.
+var memberNames = map[string]struct{}{
 	"protected": {}, "iv": {}, "ciphertext": {}, "tag": {},
-	"encrypted_key": {}, "aad": {}, "unprotected": {}, "header": {}, "recipients": {},
 }
 
 // readMembers reads the top-level members of a JWE JSON object, keeping only
-// knownMembers, the last of a repeated one as encoding/json would. Unmarshaling
-// the whole object into a map cost 15 times its size for one made of unknown
-// members, all of it before any refusal. Member names
-// are case-sensitive: encoding/json would fill a struct field from "Tag" too.
+// the ones DecryptJWE reads; a known member named twice is refused, and so is
+// an unsupported one. Unmarshaling the whole object into a map cost 15 times
+// its size for one made of unknown members, all of it before any refusal.
+// Member names are case-sensitive: encoding/json would fill a struct field
+// from "Tag" too.
 func readMembers(jweStr string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(strings.NewReader(jweStr))
 
@@ -177,7 +175,7 @@ func readMembers(jweStr string) (map[string]json.RawMessage, error) {
 		return nil, errors.New("unmarshal error: a JWE is a JSON object")
 	}
 
-	members := make(map[string]json.RawMessage, len(knownMembers))
+	members := make(map[string]json.RawMessage, len(memberNames))
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
@@ -185,7 +183,10 @@ func readMembers(jweStr string) (map[string]json.RawMessage, error) {
 		}
 		name, _ := tok.(string)
 
-		if _, known := knownMembers[name]; known {
+		if slices.Contains(unsupportedMembers, name) {
+			return nil, fmt.Errorf("unsupported JWE member %q", name)
+		}
+		if _, known := memberNames[name]; known {
 			// Refused, as jose refuses a repeated name: keeping the last
 			// would read a message another way than a parser keeping the
 			// first, and each copy cost a decode.

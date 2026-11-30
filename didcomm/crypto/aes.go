@@ -10,8 +10,9 @@ import (
 
 // EncryptAESGCM seals plaintext with AES-GCM under key, authenticating aad
 // too, and returns the random 96-bit nonce, the ciphertext and the 128-bit
-// tag separately, as JWE carries them (RFC 7518 §5.3). The tag has its own
-// backing array, so appending to the ciphertext cannot overwrite it.
+// tag separately, as JWE carries them (RFC 7518 §5.3). The ciphertext's
+// capacity ends where the tag begins, so appending to it reallocates and
+// cannot overwrite the tag.
 func EncryptAESGCM(key, plaintext, aad []byte) (nonce, ciphertext, tag []byte, err error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {

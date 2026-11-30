@@ -552,8 +552,7 @@ func TestDecryptJWE_DoesNotKeepUnknownMembers(t *testing.T) {
 }
 
 // "ciphertext":null read as "", a second spelling of the empty ciphertext;
-// every member RFC 7516 §7.2.1 defines as a string must be one (review of
-// #225, F5).
+// every member RFC 7516 §7.2.1 defines as a string must be one .
 func TestDecryptJWE_ANullMemberIsNotAString(t *testing.T) {
 	key := testKey()
 	out, err := Encrypt(key, "")
@@ -607,5 +606,28 @@ func TestDecryptJWE_RefusesInvalidUTF8AndTrailingData(t *testing.T) {
 
 	if _, err := DecryptJWE(out+"\n", key); err != nil {
 		t.Fatalf("trailing whitespace refused: %v", err)
+	}
+}
+
+// An unsupported member is refused when its name is read, before its value:
+// a 2 MB "header" was decoded whole first.
+func TestDecryptJWE_RefusesAnUnsupportedMemberByItsName(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
+	msg := body + `,"header":[` + strings.Repeat("0,", 900_000) + `0]}`
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = DecryptJWE(msg, key)
+	runtime.ReadMemStats(&after)
+
+	wantErr(t, err, `unsupported JWE member "header"`)
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(len(msg))/2 {
+		t.Fatalf("allocated %d bytes refusing a %d-byte message", alloc, len(msg))
 	}
 }
