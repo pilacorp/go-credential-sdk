@@ -544,9 +544,9 @@ func TestDecryptJWE_DoesNotKeepUnknownMembers(t *testing.T) {
 	if err != nil || got != "hi" {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	// Unmarshaling the object into a map cost about 14 times its size; one
-	// pass over it costs about 4, a json.Number per number read past.
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 6*uint64(len(msg)) {
+	// Unmarshaling the object into a map cost about 14 times its size, and a
+	// token pass up to 8; json.Valid and a byte walk cost one copy.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2*uint64(len(msg)) {
 		t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(msg))
 	}
 }
@@ -602,7 +602,7 @@ func TestDecryptJWE_RefusesInvalidUTF8AndTrailingData(t *testing.T) {
 	wantErr(t, err, "UTF-8")
 
 	_, err = DecryptJWE(out+"{}", key)
-	wantErr(t, err, "after the JWE object")
+	wantErr(t, err, "not a single JSON value")
 
 	if _, err := DecryptJWE(out+"\n", key); err != nil {
 		t.Fatalf("trailing whitespace refused: %v", err)
@@ -619,10 +619,20 @@ func TestDecryptJWE_RefusesAnUnsupportedMemberByItsName(t *testing.T) {
 	}
 	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
 
-	// The value is not even JSON: refused for the name means it was never
-	// read, neither decoded nor skipped.
-	_, err = DecryptJWE(body+`,"header":]]]}`, key)
+	msg := body + `,"header":[` + strings.Repeat("0,", 600_000) + `0]}`
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = DecryptJWE(msg, key)
+	runtime.ReadMemStats(&after)
+
 	wantErr(t, err, `unsupported JWE member "header"`)
+	// One copy of the message for json.Valid and the walk; the value itself
+	// is passed over, not decoded.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2*uint64(len(msg)) {
+		t.Fatalf("allocated %d bytes refusing a %d-byte message", alloc, len(msg))
+	}
 }
 
 // RFC 7516 §7.2.1: an unknown member is ignored, whatever JSON it holds. A
@@ -641,4 +651,63 @@ func TestDecryptJWE_IgnoresAnyNumberInAnUnknownMember(t *testing.T) {
 			t.Fatalf("%s: %q, %v", n, got, err)
 		}
 	}
+}
+
+// The worst shape for a token pass, an unknown member holding an array of
+// numbers, costs the byte walk no more than any other.
+func TestDecryptJWE_AnArrayOfNumbersInAnUnknownMemberCostsOneCopy(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
+	msg := body + `,"x":[` + strings.Repeat("0,", (MaxJWEBytes-len(body))/2-16) + `0]}`
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got, err := DecryptJWE(msg, key)
+	runtime.ReadMemStats(&after)
+
+	if err != nil || got != "hi" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2*uint64(len(msg)) {
+		t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(msg))
+	}
+}
+
+// The byte walk passes over any JSON an unknown member holds, wherever it
+// sits: brackets and escaped quotes inside strings, nesting, every scalar;
+// and it reads a member name written with escapes as the name it spells.
+func TestDecryptJWE_WalksPastAnyUnknownMember(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parseMembers(t, out)
+	inner := strings.TrimPrefix(strings.TrimSpace(marshal(t, m)), "{")
+	tricky := `"x":{"a":"]}\"{[\\","b":[1,-2.5e3,true,false,null,{"c":"}"}],"tag":"not this one"}, "y" : [ ] , `
+
+	for name, msg := range map[string]string{
+		"unknown first": "{" + tricky + inner,
+		"unknown last":  strings.TrimSuffix(strings.TrimSpace(marshal(t, m)), "}") + "," + strings.TrimSuffix(tricky, ", ") + "}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := DecryptJWE(msg, key)
+			if err != nil || got != "hi" {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
+	}
+
+	escaped := strings.Replace(marshal(t, m), `"tag":`, `"\u0074ag":`, 1)
+	if got, err := DecryptJWE(escaped, key); err != nil || got != "hi" {
+		t.Fatalf("escaped name: %q, %v", got, err)
+	}
+	twice := strings.Replace(marshal(t, m), `"tag":`, `"\u0074ag":"`+m["tag"].(string)+`","tag":`, 1)
+	_, err = DecryptJWE(twice, key)
+	wantErr(t, err, "twice")
 }

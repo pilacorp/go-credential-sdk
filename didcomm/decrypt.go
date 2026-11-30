@@ -1,15 +1,14 @@
 package didcomm
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/pilacorp/go-credential-sdk/didcomm/jwe"
@@ -59,13 +58,13 @@ var unsupportedMembers = []string{"encrypted_key", "aad", "unprotected", "header
 // sharedKey must be the 32 bytes RecipientKey returns for the message's
 // sender; the key for the other direction does not open it.
 //
-// Order of work: the message length; UTF-8; one pass over the members,
-// keeping only the ones this package reads, as strings; the encoded lengths
-// of the protected header, IV, tag and ciphertext; the key length; then the
-// protected header is decoded and checked; and only then are the IV, tag and
-// ciphertext decoded. Unknown members cost
-// their one pass, up to about 35 ms for a message of MaxJWEBytes made of
-// them; that bound is SDK policy, as MaxJWEBytes is.
+// Order of work: the message length; UTF-8; json.Valid; one pass over the
+// members, keeping only the ones this package reads, as strings, with the
+// protected header bounded before it is unquoted; the encoded lengths of the
+// IV, tag and ciphertext; the key length; then the protected header is
+// decoded and checked; and only then are the IV, tag and ciphertext decoded.
+// Unknown members cost json.Valid and the pass, a few milliseconds and no
+// allocation per member at MaxJWEBytes.
 func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 	if len(jweStr) > MaxJWEBytes {
 		return "", fmt.Errorf("message is %d bytes; at most %d are read", len(jweStr), MaxJWEBytes)
@@ -84,9 +83,7 @@ func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(protected) > maxProtectedBytes {
-		return "", fmt.Errorf(`"protected" is %d bytes; at most %d are read`, len(protected), maxProtectedBytes)
-	}
+
 	encIV, err := stringMember(members, "iv")
 	if err != nil {
 		return "", err
@@ -162,86 +159,146 @@ var memberNames = map[string]struct{}{
 }
 
 // readMembers reads the top-level members of a JWE JSON object, keeping only
-// the ones DecryptJWE reads; a known member named twice is refused, and so is
-// an unsupported one. Unmarshaling the whole object into a map cost 15 times
-// its size for one made of unknown members, all of it before any refusal.
-// Member names are case-sensitive: encoding/json would fill a struct field
-// from "Tag" too.
+// the ones DecryptJWE reads, as strings; a known member named twice is
+// refused, and so is an unsupported one. Member names are case-sensitive:
+// encoding/json would fill a struct field from "Tag" too.
+//
+// The object is checked once with json.Valid, which allocates nothing, and
+// then walked byte by byte: an unknown member is passed over without being
+// decoded, whatever JSON it holds (RFC 7516 §7.2.1). Unmarshaling the object
+// into a map cost 14 times its size, and reading it token by token up to 8,
+// a json.Number per number passed over.
 func readMembers(jweStr string) (map[string]string, error) {
-	dec := json.NewDecoder(strings.NewReader(jweStr))
-	// A number in an unknown member is read past, not converted: as float64,
-	// 1e309 failed and refused a valid message.
-	dec.UseNumber()
-
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, errors.New("unmarshal error: a JWE is a JSON object")
+	b := []byte(jweStr)
+	if !json.Valid(b) {
+		return nil, errors.New("unmarshal error: not a single JSON value")
 	}
 
-	members := make(map[string]string, len(memberNames))
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, fmt.Errorf("unmarshal error: %w", err)
-		}
-		name, _ := tok.(string)
+	pos := skipSpace(b, 0)
+	if b[pos] != '{' {
+		return nil, errors.New("unmarshal error: a JWE is a JSON object")
+	}
+	pos = skipSpace(b, pos+1)
 
+	members := make(map[string]string, len(memberNames))
+	for b[pos] != '}' {
+		keyEnd := stringEnd(b, pos)
+		name, err := watchedName(b[pos:keyEnd])
+		if err != nil {
+			return nil, err
+		}
+		pos = skipSpace(b, skipSpace(b, keyEnd)+1) // past the ':'
+		end := valueEnd(b, pos)
+		raw := b[pos:end]
+		pos = skipSpace(b, end)
+		if b[pos] == ',' {
+			pos = skipSpace(b, pos+1)
+		}
+
+		if name == "" {
+			continue // a member this package neither reads nor refuses
+		}
 		if slices.Contains(unsupportedMembers, name) {
 			return nil, fmt.Errorf("unsupported JWE member %q", name)
 		}
-		if _, known := memberNames[name]; known {
-			// Refused, as jose refuses a repeated name: keeping the last
-			// would read a message another way than a parser keeping the
-			// first, and each copy cost a decode.
-			if _, seen := members[name]; seen {
-				return nil, fmt.Errorf("JWE member %q appears twice", name)
-			}
-			// Read as the string RFC 7516 §7.2.1 defines it to be, straight
-			// from the token: null, a number or a structure is refused.
-			tok, err := dec.Token()
-			if err != nil {
-				return nil, fmt.Errorf("unmarshal error: %w", err)
-			}
-			v, isString := tok.(string)
-			if !isString {
-				return nil, fmt.Errorf("JWE member %q is not a string", name)
-			}
-			members[name] = v
-
-			continue
+		if _, seen := members[name]; seen {
+			return nil, fmt.Errorf("JWE member %q appears twice", name)
 		}
-		if err := skipValue(dec); err != nil {
-			return nil, err
+		if raw[0] != '"' {
+			return nil, fmt.Errorf("JWE member %q is not a string", name)
 		}
-	}
-
-	if _, err := dec.Token(); err != nil {
-		return nil, fmt.Errorf("unmarshal error: %w", err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("unmarshal error: data after the JWE object")
+		// Bounded as written, before it is unquoted: base64url needs no
+		// escapes, so a header within the bound is 2 bytes longer quoted.
+		if name == "protected" && len(raw) > maxProtectedBytes+2 {
+			return nil, fmt.Errorf(`"protected" is over %d bytes; at most %d are read`, maxProtectedBytes, maxProtectedBytes)
+		}
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, fmt.Errorf("JWE member %q is not a string", name)
+		}
+		members[name] = v
 	}
 
 	return members, nil
 }
 
-// skipValue reads past one JSON value without keeping it.
-func skipValue(dec *json.Decoder) error {
-	depth := 0
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return fmt.Errorf("unmarshal error: %w", err)
+// watched maps the name of every member readMembers reads or refuses to
+// itself. Looking a name up in it allocates nothing, so an object of many
+// unknown members costs no string per member.
+var watched = func() map[string]string {
+	m := map[string]string{}
+	for name := range memberNames {
+		m[name] = name
+	}
+	for _, name := range unsupportedMembers {
+		m[name] = name
+	}
+	return m
+}()
+
+// watchedName is the name a JSON string token spells if readMembers reads or
+// refuses that member, and "" otherwise.
+func watchedName(raw []byte) (string, error) {
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return watched[string(raw[1:len(raw)-1])], nil
+	}
+	var name string
+	if err := json.Unmarshal(raw, &name); err != nil {
+		return "", fmt.Errorf("unmarshal error: %w", err)
+	}
+	return watched[name], nil
+}
+
+func skipSpace(b []byte, pos int) int {
+	for pos < len(b) && (b[pos] == ' ' || b[pos] == '\t' || b[pos] == '\n' || b[pos] == '\r') {
+		pos++
+	}
+	return pos
+}
+
+// valueEnd returns the index just past the JSON value starting at pos. b has
+// passed json.Valid, so every string is closed and every bracket matched.
+func valueEnd(b []byte, pos int) int {
+	switch b[pos] {
+	case '"':
+		return stringEnd(b, pos)
+	case '{', '[':
+		depth := 0
+		for pos < len(b) {
+			switch b[pos] {
+			case '"':
+				pos = stringEnd(b, pos)
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return pos + 1
+				}
+			}
+			pos++
 		}
-		switch tok {
-		case json.Delim('{'), json.Delim('['):
-			depth++
-		case json.Delim('}'), json.Delim(']'):
-			depth--
+		return pos
+	default: // a number, true, false or null
+		for pos < len(b) && bytes.IndexByte([]byte(",}] \t\n\r"), b[pos]) < 0 {
+			pos++
 		}
-		if depth == 0 {
-			return nil
+		return pos
+	}
+}
+
+// stringEnd returns the index just past the JSON string starting at pos.
+func stringEnd(b []byte, pos int) int {
+	for pos++; pos < len(b); pos++ {
+		switch b[pos] {
+		case '\\':
+			pos++
+		case '"':
+			return pos + 1
 		}
 	}
+	return pos
 }
 
 // checkProtectedHeader decodes the protected header and refuses any header
