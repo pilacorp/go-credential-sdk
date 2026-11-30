@@ -1,7 +1,6 @@
 package vp
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,9 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -47,15 +48,21 @@ type Presentation interface {
 type PresentationData jsonmap.JSONMap
 
 // PresentationContents represents the structured contents of a Presentation.
+//
+// Context is kept in the order given. When some term is defined by no context,
+// VCDM 2.0 §5.2 requires undefined-terms/v2 as the last entry: put it last, and
+// a context the SDK adds while signing goes before it.
 type PresentationContents struct {
-	Context               []interface{}          `json:"context,omitempty"`
-	ID                    string                 `json:"id,omitempty"`
-	Types                 []string               `json:"type,omitempty"`
-	Holder                string                 `json:"holder,omitempty"`
-	ValidFrom             time.Time              `json:"validFrom,omitempty"`  // Issuance date
-	ValidUntil            time.Time              `json:"validUntil,omitempty"` // Expiration date
-	VerifiableCredentials []vc.Credential        `json:"verifiableCredential,omitempty"`
-	CustomFields          map[string]interface{} `json:"customFields,omitempty"` // Additional VP-level claims
+	Context               []interface{}   `json:"context,omitempty"`
+	ID                    string          `json:"id,omitempty"`
+	Types                 []string        `json:"type,omitempty"`
+	Holder                string          `json:"holder,omitempty"`
+	ValidFrom             time.Time       `json:"validFrom,omitempty"`  // validFrom; zero when absent
+	ValidUntil            time.Time       `json:"validUntil,omitempty"` // validUntil; zero when absent
+	VerifiableCredentials []vc.Credential `json:"verifiableCredential,omitempty"`
+	// CustomFields are additional presentation-level claims. A key that names
+	// a property the SDK writes from the fields above is refused.
+	CustomFields map[string]interface{} `json:"customFields,omitempty"`
 }
 
 // ErrAudienceUnbound is returned by Verify when WithRequireAudience is set
@@ -114,10 +121,13 @@ type presentationOptions struct {
 	requireAudience bool
 	// Signing: allow a signing call to replace a signature already present.
 	replaceProof bool
+	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
+	maxProofs int
+	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
+	jsonldLimits processor.JSONLDLimits
 	// SD-JWT options (vp+sd-jwt): paths that become selectively disclosable.
 	sdSelectivePaths []string
 	sdAlg            string
-	sdShuffle        bool
 	// KB-JWT verification (RFC 9901 §7.3): when requireKB is true, a
 	// Key Binding JWT is required and verified; audience and nonce must be
 	// non-empty.
@@ -126,8 +136,6 @@ type presentationOptions struct {
 	kbNonce     string
 	kbMaxAge    time.Duration
 	kbClockSkew time.Duration
-	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
-	maxProofs int
 }
 
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
@@ -160,9 +168,9 @@ func WithProofVerificationMethod(vm string) PresentationOpt {
 }
 
 // WithMaxProofs makes Verify refuse a JSON-LD presentation that carries more
-// than n proofs, before the DIDs of those proofs are resolved. Embedded
-// credentials are verified first, under their own options: pass
-// vc.WithMaxProofs through WithVCValidation to cap their proofs. A JWT
+// than n proofs, before its embedded credentials are verified and before any
+// DID is resolved. Embedded credentials are verified under their own options:
+// pass vc.WithMaxProofs through WithVCValidation to cap their proofs. A JWT
 // presentation holds one signature, so the option does not change it.
 // n <= 0 leaves the proof set unbounded, which is the default.
 func WithMaxProofs(n int) PresentationOpt {
@@ -226,7 +234,13 @@ func WithVerifyProof() PresentationOpt {
 	}
 }
 
-// WithCheckExpiration enables expiration check during presentation parsing.
+// WithCheckExpiration refuses a presentation outside the validity period it
+// states, at the current time widened by WithLeeway: validFrom/validUntil and
+// issuanceDate/expirationDate, each when present (VCDM 1.1 §4.10 defines no
+// date for a presentation; did-jwt-vc writes the second pair). A date member
+// that is there but is not a date-time string is an error; one without a time
+// zone is read as UTC. For a JWT presentation, and for the JWT of a
+// JwtProof2020 proof, it also enforces nbf and exp (RFC 7519 §4.1.4, §4.1.5).
 func WithCheckExpiration() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isCheckExpiration = true
@@ -234,7 +248,8 @@ func WithCheckExpiration() PresentationOpt {
 }
 
 // WithLeeway tolerates clock skew between holder and verifier: every time check
-// against the current time — validFrom/validUntil and the JWT nbf/exp claims —
+// against the current time — validFrom/validUntil, issuanceDate/expirationDate
+// and the nbf/exp of the JWT or of a JwtProof2020 proof's JWT —
 // is widened by d on both sides. It turns no check on by itself. Zero, the
 // default, compares exactly; a negative d counts as zero. With
 // WithVCValidation the same leeway reaches the embedded credentials, unless a
@@ -368,10 +383,23 @@ func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt 
 	}
 }
 
+// WithJSONLDLimits bounds the JSON-LD work verifying the presentation can
+// cause, as vc.WithJSONLDLimits does for a credential, and is passed on to each
+// embedded credential when WithVCValidation is set. A document over a limit is
+// refused with processor.ErrTooManyValues or
+// processor.ErrTooManyScopedContextUses.
+//
+// No limit is set by default; signing calls ignore it. Limits passed in
+// WithVCValidation's own options are applied after these and win.
+func WithJSONLDLimits(limits processor.JSONLDLimits) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.jsonldLimits = limits
+	}
+}
+
 // WithSDSelectivePaths (issuing, vp+sd-jwt) makes the named fields selectively
-// disclosable in a vp+sd-jwt presentation. Only claims that a verifier does NOT
-// need to decide on are eligible: @context, type, holder, verifiableCredential
-// and the structural properties are never disclosable.
+// disclosable in a vp+sd-jwt presentation. A path into a claim a verifier
+// decides on (vpSecuredClaims) is refused.
 func WithSDSelectivePaths(paths []string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.sdSelectivePaths = paths
@@ -379,7 +407,7 @@ func WithSDSelectivePaths(paths []string) PresentationOpt {
 }
 
 // WithSDHashAlgorithm (issuing, vp+sd-jwt) selects the hash algorithm for
-// SD-JWT digests. Defaults to sha-256 (RFC 9901 §4.1.1).
+// SD-JWT digests: sha-256 (the default, RFC 9901 §4.1.1), sha-384 or sha-512.
 func WithSDHashAlgorithm(alg string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.sdAlg = alg
@@ -387,11 +415,13 @@ func WithSDHashAlgorithm(alg string) PresentationOpt {
 }
 
 // WithKBJWT (verifying) requires a Key Binding JWT (RFC 9901 §7.3) on a
-// vp+sd-jwt presentation. The audience is this verifier's identifier, the nonce
-// was given to the holder for this transaction. Without this option a KB-JWT
-// is accepted but ignored, as RFC 9901 §7.3 requires: "Whether to require Key
-// Binding is up to the Verifier's policy and MUST NOT be based on whether or
-// not a Key Binding JWT is provided in the presentation."
+// vp+sd-jwt presentation. The audience is this verifier's identifier, the
+// nonce was given to the holder for this transaction. Pass it to
+// ParseJOSEPresentation with the token. Without it the caller expects an SD-JWT,
+// so a token that carries a KB-JWT is refused, at parse too
+// (RFC 9901 §4: "A Verifier that expects an SD-JWT MUST verify that the final
+// tilde-separated component is empty"); whether Key Binding is required is the
+// verifier's choice, never the token's (RFC 9901 §7.3 step 1).
 //
 // Implies WithVerifyProof.
 func WithKBJWT(audience, nonce string) PresentationOpt {
@@ -453,42 +483,39 @@ func getOptions(opts ...PresentationOpt) *presentationOptions {
 
 // ParsePresentation parses a presentation into a Presentation.
 func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
+	p, err := parsePresentation(rawPresentation, opts...)
+	if err != nil {
+		// The parsers return concrete pointer types; a nil one must not reach
+		// the caller as a non-nil Presentation.
+		return nil, err
+	}
+	return p, nil
+}
+
+func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
 	if len(rawPresentation) == 0 {
 		return nil, fmt.Errorf("presentation is empty")
 	}
 
 	if isJSONPresentation(rawPresentation) {
-		p, err := ParseJSONPresentation(rawPresentation, opts...)
-		if err != nil {
-			return nil, err
-		}
-		return p, nil
+		return ParseJSONPresentation(rawPresentation, opts...)
 	}
 
 	valStr := strings.TrimSpace(strings.Trim(string(rawPresentation), "\""))
 	if isJWTPresentation(valStr) {
 		parts := strings.Split(valStr, ".")
 		if len(parts) >= 2 {
-			if headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0]); err == nil {
-				var header map[string]interface{}
-				if err := json.Unmarshal(headerBytes, &header); err == nil {
-					if typ, ok := header["typ"].(string); ok {
-						if isJOSEPresentationTyp(typ) {
-							p, err := ParseJOSEPresentation(valStr, opts...)
-							if err != nil {
-								return nil, err
-							}
-							return p, nil
-						}
-					}
-				}
+			// The header decides the parser, so it is read by the rules every
+			// parser reads it with.
+			header, err := jwtutil.DecodeHeaderSegment(parts[0])
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse presentation: invalid JWT header: %w", err)
+			}
+			if typ, ok := header["typ"].(string); ok && isJOSEPresentationTyp(typ) {
+				return ParseJOSEPresentation(valStr, opts...)
 			}
 		}
-		p, err := ParseJWTPresentation(valStr, opts...)
-		if err != nil {
-			return nil, err
-		}
-		return p, nil
+		return ParseJWTPresentation(valStr, opts...)
 	}
 
 	if isSDJWTShaped(valStr) {

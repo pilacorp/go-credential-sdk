@@ -231,6 +231,7 @@ func TestVPSDJWT_SecuredPropertiesRefused(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "selective disclosure") &&
 				!strings.Contains(err.Error(), "selectively disclosable") &&
+				!strings.Contains(err.Error(), "selectively disclosed") &&
 				!strings.Contains(err.Error(), "_sd") {
 				t.Fatalf("error for %q should mention selective disclosure: %v", path, err)
 			}
@@ -357,7 +358,9 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 	}
 	contents, _ := parsed.GetContents()
 	var payload map[string]interface{}
-	json.Unmarshal(contents, &payload)
+	if err := json.Unmarshal(contents, &payload); err != nil {
+		t.Fatalf("contents: %v", err)
+	}
 	if payload["termsOfAgreement"] != "I agree to the terms" {
 		t.Fatalf("termsOfAgreement = %v, want 'I agree to the terms'", payload["termsOfAgreement"])
 	}
@@ -377,7 +380,9 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 	}
 	wContents, _ := wParsed.GetContents()
 	var wPayload map[string]interface{}
-	json.Unmarshal(wContents, &wPayload)
+	if err := json.Unmarshal(wContents, &wPayload); err != nil {
+		t.Fatalf("contents (withheld): %v", err)
+	}
 	if _, found := wPayload["termsOfAgreement"]; found {
 		t.Fatal("termsOfAgreement should be withheld when no disclosures are presented")
 	}
@@ -393,7 +398,8 @@ func TestVPSDJWT_SecuredPropertyPathRefused(t *testing.T) {
 
 	for _, path := range []string{
 		"holder",
-		"verifiableCredential",
+		"nonce", // written from WithChallenge
+		"aud",   // written from WithDomain
 		"@context",
 		"type",
 	} {
@@ -406,6 +412,8 @@ func TestVPSDJWT_SecuredPropertyPathRefused(t *testing.T) {
 			}
 			_, err := vp.NewJOSEPresentation(vpContents,
 				vp.WithSDSelectivePaths([]string{path}),
+				vp.WithChallenge("challenge-1"),
+				vp.WithDomain("verifier.example"),
 				vp.WithVerificationMethodKey("key-1"),
 				vp.WithResolver(resolver),
 			)
@@ -414,6 +422,7 @@ func TestVPSDJWT_SecuredPropertyPathRefused(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "selectively disclosable") &&
 				!strings.Contains(err.Error(), "selective disclosure") &&
+				!strings.Contains(err.Error(), "selectively disclosed") &&
 				!strings.Contains(err.Error(), "_sd") {
 				t.Fatalf("error for %q should mention selective disclosure: %v", path, err)
 			}

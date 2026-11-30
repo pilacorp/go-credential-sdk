@@ -32,31 +32,10 @@ func extractFieldFromMap(m PresentationData, path string) interface{} {
 	return current
 }
 
-// parseStringField extracts a string field from PresentationData.
-func parseStringField(obj PresentationData, fieldName string) (string, error) {
-	if value, ok := obj[fieldName]; ok {
-		if str, ok := value.(string); ok {
-			return str, nil
-		}
-		return "", fmt.Errorf("field %q must be a string, got %T", fieldName, value)
-	}
-
-	return "", nil
-}
-
-// checkExpiration checks that the presentation is inside its validFrom/validUntil
-// window, widened by leeway on both sides to absorb clock skew.
-func checkExpiration(p PresentationData, leeway time.Duration) error {
-	validFrom, err := parseStringField(p, "validFrom")
-	if err != nil {
-		return fmt.Errorf("failed to parse validFrom: %w", err)
-	}
-	validUntil, err := parseStringField(p, "validUntil")
-	if err != nil {
-		return fmt.Errorf("failed to parse validUntil: %w", err)
-	}
-
-	return vcdm.CheckValidityPeriod("presentation", validFrom, validUntil, leeway)
+// checkExpiration checks the validity period the presentation states (vcdm.CheckValidity),
+// widened by leeway on both sides to absorb clock skew.
+func checkExpiration(c PresentationData, leeway time.Duration) error {
+	return vcdm.CheckValidity("presentation", c, leeway)
 }
 
 // verifyCredentials verifies every embedded credential's proof, plus whatever
@@ -74,8 +53,9 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 		return fmt.Errorf("credential input is nil")
 	}
 
-	vcOpts := make([]vc.CredentialOpt, 0, 2+len(options.vcOpts))
+	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
+	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
 	vcOpts = append(vcOpts, options.vcOpts...)
 
 	for i, v := range vcs {
@@ -221,7 +201,7 @@ func parseHolder(vp PresentationData, contents *PresentationContents) error {
 // parseDates extracts validFrom and validUntil fields from a Presentation.
 func parseDates(vp PresentationData, contents *PresentationContents) error {
 	if validFrom, ok := vp["validFrom"].(string); ok {
-		t, err := time.Parse(time.RFC3339, validFrom)
+		t, err := vcdm.ParseDateTime(validFrom)
 		if err != nil {
 			return fmt.Errorf("failed to parse validFrom: %w", err)
 		}
@@ -229,7 +209,7 @@ func parseDates(vp PresentationData, contents *PresentationContents) error {
 	}
 
 	if validUntil, ok := vp["validUntil"].(string); ok {
-		t, err := time.Parse(time.RFC3339, validUntil)
+		t, err := vcdm.ParseDateTime(validUntil)
 		if err != nil {
 			return fmt.Errorf("failed to parse validUntil: %w", err)
 		}
@@ -310,6 +290,29 @@ func parsePresentationContents(vp PresentationData) (PresentationContents, error
 		}
 	}
 	return contents, nil
+}
+
+// openEnvelopedEntries holds every entry of a JSON-LD or VC 1.1 JWT
+// presentation that claims to be an enveloped credential (vcdm.IsEnvelope) to
+// vcdm.OpenEnvelope when the presentation is parsed, as the vp+jwt route does,
+// so the same envelope gets the same answer on every route whether or not
+// WithVCValidation opens it later. Bare credentials stay allowed on these
+// routes.
+func openEnvelopedEntries(m PresentationData) error {
+	list, isList := m["verifiableCredential"].([]interface{})
+	if !isList {
+		list = []interface{}{m["verifiableCredential"]}
+	}
+	for i, item := range list {
+		entry, ok := item.(map[string]interface{})
+		if !ok || !vcdm.IsEnvelope(entry) {
+			continue
+		}
+		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+			return fmt.Errorf("credential at index %d: %w", i, err)
+		}
+	}
+	return nil
 }
 
 // vpReservedKeys are the VCDM 2.0 and JWT structural properties that

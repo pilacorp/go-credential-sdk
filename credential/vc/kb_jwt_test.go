@@ -120,16 +120,9 @@ func TestKBJWT_RoundTrip(t *testing.T) {
 	}
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, err := vc.ParseJOSECredential(token)
-	if err != nil {
-		t.Fatalf("ParseJOSECredential: %v", err)
-	}
-	err = parsed.Verify(
-		vc.WithResolver(resolver),
-		vc.WithKBJWT("verifier-1", "abc"),
-	)
-	if err != nil {
-		t.Fatalf("Verify with KB-JWT: %v", err)
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	if _, err := vc.ParseJOSECredential(token, vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc")); err != nil {
+		t.Fatalf("ParseJOSECredential with KB-JWT: %v", err)
 	}
 }
 
@@ -159,8 +152,7 @@ func TestKBJWT_WrongAudience(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(token,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-2", "abc"),
 	)
@@ -196,8 +188,7 @@ func TestKBJWT_MissingKBJWT(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(token,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", "nonce-1"),
 	)
@@ -209,9 +200,11 @@ func TestKBJWT_MissingKBJWT(t *testing.T) {
 	}
 }
 
-// TC-C04: vc+sd-jwt with KB-JWT, verify WITHOUT WithKBJWT -- passes (KB-JWT
-// ignored).
-func TestKBJWT_IgnoredWithoutOption(t *testing.T) {
+// TC-C04: vc+sd-jwt with KB-JWT, parsed WITHOUT WithKBJWT -- refused. A
+// verifier that expects an SD-JWT MUST verify that the final component is
+// empty (RFC 9901 §4), and the decision is the verifier's, not the token's
+// (§7.3 step 1).
+func TestKBJWT_RefusedWithoutOption(t *testing.T) {
 	issuerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("gen issuer key: %v", err)
@@ -234,12 +227,10 @@ func TestKBJWT_IgnoredWithoutOption(t *testing.T) {
 	serialized, _ := presented.Serialize()
 	token := serialized.(string)
 
-	// Verify WITHOUT WithKBJWT -- KB-JWT should be ignored.
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(vc.WithResolver(resolver))
-	if err != nil {
-		t.Fatalf("expected no error when KB-JWT is not required: %v", err)
+	_, err = vc.ParseJOSECredential(token, vc.WithResolver(resolver), vc.WithVerifyProof())
+	if err == nil || !strings.Contains(err.Error(), "key binding JWT") {
+		t.Fatalf("err = %v, want the key binding JWT refused without WithKBJWT", err)
 	}
 }
 
@@ -268,8 +259,7 @@ func TestKBJWT_WrongNonce(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(token,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", "wrong-nonce"),
 	)
@@ -305,8 +295,7 @@ func TestKBJWT_WrongSigningKey(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(token,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", "nonce-1"),
 	)
@@ -361,8 +350,7 @@ func TestKBJWT_WrongTyp(t *testing.T) {
 	tamperedToken := sdPart + strings.Join(kbParts, ".")
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(tamperedToken)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(tamperedToken,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", "nonce-1"),
 	)
@@ -411,8 +399,7 @@ func TestKBJWT_SDHashReuse(t *testing.T) {
 	frankenToken := sdPartNone + kbFromAll
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(frankenToken)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(frankenToken,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", "nonce-all"),
 	)
@@ -424,38 +411,51 @@ func TestKBJWT_SDHashReuse(t *testing.T) {
 	}
 }
 
-// N1: WithConfirmationKey + non-sha-256 _sd_alg must be rejected at issuance.
-func TestKBJWT_RefuseNonSHA256AtIssuance(t *testing.T) {
-	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	const issuerDID = "did:example:kb-refuse-alg"
-	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-
-	contents := vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
-		ID:        "urn:uuid:kb-refuse-alg",
-		Types:     []string{"VerifiableCredential"},
-		Issuer:    issuerDID,
-		ValidFrom: time.Now().Add(-time.Hour),
-		Subject: []vc.Subject{{
-			ID:           "did:example:holder",
-			CustomFields: map[string]interface{}{"name": "Alice"},
-		}},
-	}
-
-	_, err := vc.NewJOSECredential(contents,
-		vc.WithSDSelectivePaths([]string{"credentialSubject.name"}),
-		vc.WithSDHashAlgorithm("sha-384"),
-		vc.WithConfirmationKey(&holderPriv.PublicKey),
-		vc.WithVerificationMethodKey("key-1"),
-		vc.WithResolver(resolver),
-	)
-	if err == nil {
-		t.Fatal("expected error for WithConfirmationKey + sha-384")
-	}
-	if !strings.Contains(err.Error(), "sha-256") {
-		t.Fatalf("error should mention sha-256: %v", err)
+// RFC 9901 §4.3.1: sd_hash uses the hash _sd_alg names, so a credential
+// issued with sha-384 or sha-512 carries a KB-JWT that verifies.
+func TestKBJWT_RoundTripOtherHashes(t *testing.T) {
+	for _, alg := range []string{"sha-384", "sha-512"} {
+		t.Run(alg, func(t *testing.T) {
+			issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			const issuerDID = "did:example:kb-other-hash"
+			resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+			contents := vc.CredentialContents{
+				Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				ID:        "urn:uuid:kb-other-hash",
+				Types:     []string{"VerifiableCredential"},
+				Issuer:    issuerDID,
+				ValidFrom: time.Now().Add(-time.Hour),
+				Subject: []vc.Subject{{
+					ID:           "did:example:holder",
+					CustomFields: map[string]interface{}{"name": "Alice"},
+				}},
+			}
+			cred, err := vc.NewJOSECredential(contents,
+				vc.WithSDSelectivePaths([]string{"credentialSubject.name"}),
+				vc.WithSDHashAlgorithm(alg),
+				vc.WithConfirmationKey(&holderPriv.PublicKey),
+				vc.WithVerificationMethodKey("key-1"),
+				vc.WithResolver(resolver),
+			)
+			if err != nil {
+				t.Fatalf("NewJOSECredential: %v", err)
+			}
+			if err := cred.AddProofByProvider(kbIssuerProvider(t, issuerPriv), vc.WithResolver(resolver)); err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+			presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner,
+				&holderPriv.PublicKey, "verifier-1", "nonce-1")
+			if err != nil {
+				t.Fatalf("PresentWithKBJWT: %v", err)
+			}
+			serialized, _ := presented.Serialize()
+			if _, err := vc.ParseJOSECredential(serialized.(string),
+				vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "nonce-1")); err != nil {
+				t.Fatalf("verify %s KB-JWT: %v", alg, err)
+			}
+		})
 	}
 }
 
@@ -478,8 +478,7 @@ func TestKBJWT_EmptyAudienceRefused(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(token,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("", "abc"),
 	)
@@ -509,8 +508,7 @@ func TestKBJWT_EmptyNonceRefused(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(token,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", ""),
 	)
@@ -541,59 +539,11 @@ func TestKBJWT_EmptyAudienceDoesNotSkipRequirement(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	parsed, _ := vc.ParseJOSECredential(token)
-	err = parsed.Verify(
+	_, err = vc.ParseJOSECredential(token,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("", "nonce-1"),
 	)
 	if err == nil {
 		t.Fatal("expected error: WithKBJWT(\"\", \"nonce\") must not silently verify without KB-JWT")
-	}
-}
-
-// N1: PresentWithKBJWT must refuse a credential whose _sd_alg is not sha-256.
-func TestKBJWT_RefuseNonSHA256AtPresent(t *testing.T) {
-	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	const issuerDID = "did:example:kb-refuse-present"
-	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-
-	// Issue with sha-384 (no cnf, so issuance succeeds).
-	contents := vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
-		ID:        "urn:uuid:kb-refuse-present",
-		Types:     []string{"VerifiableCredential"},
-		Issuer:    issuerDID,
-		ValidFrom: time.Now().Add(-time.Hour),
-		Subject: []vc.Subject{{
-			ID:           "did:example:holder",
-			CustomFields: map[string]interface{}{"name": "Alice"},
-		}},
-	}
-	cred, err := vc.NewJOSECredential(contents,
-		vc.WithSDSelectivePaths([]string{"credentialSubject.name"}),
-		vc.WithSDHashAlgorithm("sha-384"),
-		vc.WithVerificationMethodKey("key-1"),
-		vc.WithResolver(resolver),
-	)
-	if err != nil {
-		t.Fatalf("NewJOSECredential: %v", err)
-	}
-	prov := kbIssuerProvider(t, issuerPriv)
-	if err := cred.AddProofByProvider(prov, vc.WithResolver(resolver)); err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-
-	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	_, err = cred.PresentWithKBJWT(
-		context.Background(), nil, holderSigner, &holderPriv.PublicKey,
-		"verifier-1", "nonce-1",
-	)
-	if err == nil {
-		t.Fatal("expected error for PresentWithKBJWT on sha-384 credential")
-	}
-	if !strings.Contains(err.Error(), "sha-256") {
-		t.Fatalf("error should mention sha-256: %v", err)
 	}
 }

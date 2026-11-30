@@ -15,9 +15,9 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/joseadapter"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -122,39 +122,23 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	// against, and would have to guess one from validFrom — a different fact.
 	jwtutil.SetIssuedAt(payloadData, time.Now())
 
-	// Selective disclosure: when SD options are present, replace named fields
-	// with digests and collect disclosures. The structural properties a
-	// verifier needs (@context, type, holder, verifiableCredential, …) are
-	// not disclosable — refuse any path whose first segment names one before
-	// BuildDisclosures runs, and requireVPDisclosableAtTopLevel catches
-	// anything else after.
-	vpMap := map[string]interface{}(payloadData)
+	// Selective disclosure (vp+sd-jwt): the named fields become digests and
+	// their values disclosures. Which claims may be concealed is the parser's
+	// rule (vpSecuredClaims), applied below by parsing the finished token back
+	// before anything is signed.
 	var disclosures []string
-	disclosable := false
-	if len(options.sdSelectivePaths) > 0 {
-		for _, p := range options.sdSelectivePaths {
-			first := strings.SplitN(p, ".", 2)[0]
-			if vpSecuredProperties[first] {
-				return nil, fmt.Errorf("%q cannot be selectively disclosable in a vp+sd-jwt", p)
-			}
-		}
+	disclosable := len(options.sdSelectivePaths) > 0
+	if disclosable {
 		result, bErr := sdjwt.BuildDisclosures(sdjwt.BuildDisclosuresInput{
-			VC:             vpMap,
+			VC:             payloadData,
 			SelectivePaths: options.sdSelectivePaths,
 			HashAlgorithm:  options.sdAlg,
-			Shuffle:        options.sdShuffle,
 		})
 		if bErr != nil {
 			return nil, fmt.Errorf("failed to build SD-JWT disclosures: %w", bErr)
 		}
-		vpMap = result.ProcessedVC
+		payloadData = PresentationData(result.ProcessedVC)
 		disclosures = result.Disclosures
-		disclosable = true
-		payloadData = PresentationData(vpMap)
-
-		if err := requireVPDisclosableAtTopLevel(vpMap); err != nil {
-			return nil, err
-		}
 	}
 
 	// Resolve the verification method the header will name, and keep it: every
@@ -167,8 +151,7 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		return nil, err
 	}
 
-	// Per W3C vc-jose-cose Section 3.1.2: typ MUST/SHOULD be "vp+jwt".
-	// When the presentation carries selective disclosures, the typ is vp+sd-jwt.
+	// Per W3C vc-jose-cose Section 3.1.2: typ MUST/SHOULD be "vp+jwt"
 	header := map[string]interface{}{
 		"typ": TypeVPJWT,
 		"alg": signingKey.Alg,
@@ -178,17 +161,18 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		header["typ"] = TypeVPSDJWT
 	}
 
-	headerJSON, err := json.Marshal(header)
+	headerEncoded, err := jwtutil.EncodeSegment(header)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal header: %w", err)
 	}
-	headerEncoded := base64.RawURLEncoding.EncodeToString(headerJSON)
+	if err := jwtutil.CheckHeaderToSign(headerEncoded, signingKey.ID); err != nil {
+		return nil, err
+	}
 
-	payloadJSON, err := json.Marshal(vpMap)
+	payloadEncoded, err := jwtutil.EncodeSegment(payloadData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal payload: %w", err)
 	}
-	payloadEncoded := base64.RawURLEncoding.EncodeToString(payloadJSON)
 
 	signingInput := headerEncoded + "." + payloadEncoded
 
@@ -200,6 +184,20 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		disclosures:  disclosures,
 		disclosable:  disclosable,
 	}
+	// The SDK never signs what it cannot parse back: the parser's SD-JWT
+	// rules and jose/sdjwt.Split's caps run on the finished token, with a
+	// placeholder signature of the final length.
+	if disclosable {
+		probe := *e
+		probe.signature = jwtutil.PlaceholderSignature()
+		token, err := probe.Serialize()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := ParseJOSEPresentation(token.(string)); err != nil {
+			return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
+		}
+	}
 
 	return e, e.executeOptions(opts...)
 }
@@ -208,20 +206,19 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
 
-	// Split SD-JWT combined format when present. For plain JWS the split
-	// gives issuerJWT = rawJWT, no disclosures, no parsedKBJWT.
+	// A tilde means disclosures follow the signature (RFC 9901 §4).
+	// jose/sdjwt.Split reads the combined form, a trailing KB-JWT included,
+	// which executeOptions refuses unless WithKBJWT asks for it.
 	var issuerJWT string
 	var disclosures []string
 	var parsedKBJWT string
-	if sdjwt.IsSDJWT(rawJWT) {
+	combinedSD := strings.Contains(rawJWT, "~")
+	if combinedSD {
 		var sErr error
 		issuerJWT, disclosures, parsedKBJWT, sErr = josesdjwt.Split(rawJWT)
 		if sErr != nil {
-			return nil, fmt.Errorf("failed to split SD-JWT presentation: %w", sErr)
+			return nil, fmt.Errorf("failed to parse SD-JWT presentation: %w", sErr)
 		}
-		// RFC 9901 §7.3 step 1: acceptance MUST NOT be based on whether or not
-		// a Key Binding JWT is provided. The KB-JWT is stored and verified only
-		// when the verifier's policy requires it (WithKBJWT).
 	} else {
 		if !isJWTPresentation(rawJWT) {
 			return nil, fmt.Errorf("invalid JWT format")
@@ -237,18 +234,27 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 		signature = parts[2]
 	}
 
-	headerBytes, err := jose.DecodeSegment(headerEncoded)
+	// Read by module jose's rules: over 64 KiB, a duplicate key, invalid
+	// UTF-8 or trailing data is refused, as jose/jws.Verify refuses it.
+	headerMap, err := jwtutil.DecodeHeaderSegment(headerEncoded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode header: %w", err)
 	}
-	var headerMap map[string]interface{}
-	if err := json.Unmarshal(headerBytes, &headerMap); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal header: %w", err)
-	}
 	typ, _ := headerMap["typ"].(string)
 	if !isJOSEPresentationTyp(typ) {
-		return nil, fmt.Errorf("invalid typ header for JOSEPresentation: got %q, want %q or %q",
+		return nil, fmt.Errorf("invalid typ header for JOSEPresentation: got %.64q, want %q or %q",
 			typ, TypeVPJWT, TypeVPSDJWT)
+	}
+	// The media type says how the token was secured. A vp+jwt is a plain JWS
+	// (vc-jose-cose §3.1.2), so _sd or _sd_alg in its payload are claims like
+	// any other (RFC 7519 §4); only disclosures after the signature contradict
+	// it. A vp+sd-jwt ends in "~" (RFC 9901 §4).
+	declaredSD := (jws.Header{"typ": typ}).TypIs(TypeVPSDJWT)
+	if !declaredSD && combinedSD {
+		return nil, fmt.Errorf("typ %.64q does not match the SD-JWT format", typ)
+	}
+	if declaredSD && !combinedSD {
+		return nil, fmt.Errorf("failed to parse SD-JWT presentation: %w: a %s token ends in \"~\" (RFC 9901 §4)", jose.ErrMalformed, TypeVPSDJWT)
 	}
 
 	payloadBytes, err := jose.DecodeSegment(payloadEncoded)
@@ -256,8 +262,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 		return nil, fmt.Errorf("failed to decode payload: %w", err)
 	}
 
-	var payloadMap map[string]interface{}
-	err = json.Unmarshal(payloadBytes, &payloadMap)
+	payloadMap, err := jwtutil.DecodeJSONObject(payloadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
@@ -271,55 +276,29 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 		return nil, fmt.Errorf("invalid vc-jose-cose: 'vp' claim MUST NOT be present in payload")
 	}
 
-	// Determine whether this token is an SD-JWT from both header and format.
-	// RFC 7515 §4.1.9: typ is case-insensitive and "application/" is implied
-	// when there is no "/". Use jws.Header.TypIs, as isJOSEPresentationTyp
-	// already does, so VP+SD-JWT and application/vp+sd-jwt are accepted.
-	_, hasSDAlg := payloadMap["_sd_alg"]
-	declaredSD := (jws.Header{"typ": typ}).TypIs(TypeVPSDJWT)
-	combinedSD := sdjwt.IsSDJWT(rawJWT)
-
-	if !declaredSD && (combinedSD || hasSDAlg) {
-		return nil, fmt.Errorf("typ %q does not match the SD-JWT format", typ)
-	}
-
-	// Properties needed to verify must not be selectively disclosable.
-	if declaredSD || combinedSD || hasSDAlg {
-		if err := requireVPDisclosableAtTopLevel(payloadMap); err != nil {
-			return nil, err
-		}
-	}
-
-	// Reconstruct SD-JWT payload: fold disclosures back in and strip _sd/_sd_alg.
-	// RecreatePayload applies the same rules as the VC path: every disclosure goes
-	// through jose/sdjwt.ParseDisclosure (refusing reserved names _sd, ...,
-	// _sd_alg and non-strict base64url), sha-256 uses jose/sdjwt.Recreate,
-	// sha-384/512 use Reconstruct — all remove undisclosed array elements.
+	// A vp+sd-jwt is read through the same SD-JWT rules as a vc+sd-jwt: no
+	// claim a verifier decides on may hold concealed parts or come from a
+	// disclosure (sdclaims), and the disclosures are put back by
+	// sdjwt.Reconstruct (RFC 9901 §7.1).
 	vpMap := payloadMap
-	disclosable := declaredSD || combinedSD || hasSDAlg
-	if disclosable || len(disclosures) > 0 {
-		recreated, rErr := sdjwt.RecreatePayload(payloadMap, disclosures)
+	if declaredSD {
+		if err := sdclaims.RequireNotConcealed(payloadMap, vpSecuredClaims); err != nil {
+			return nil, fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
+		}
+		recreated, rErr := sdjwt.Reconstruct(payloadMap, disclosures, true)
 		if rErr != nil {
 			return nil, fmt.Errorf("failed to reconstruct SD-JWT payload: %w", rErr)
 		}
-
-		// A secured property must come from the signed payload, not from a
-		// disclosure. If it appears in the recreated map but was absent from
-		// the signed payloadMap, an attacker injected it via a disclosure.
-		for name := range vpSecuredProperties {
-			if _, inRecreated := recreated[name]; !inRecreated {
-				continue
-			}
-			if _, inSigned := payloadMap[name]; !inSigned {
-				return nil, fmt.Errorf("%q cannot be selectively disclosable in a vp+sd-jwt", name)
-			}
+		if err := sdclaims.RequireSigned(payloadMap, recreated, vpSecuredClaims); err != nil {
+			return nil, fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
 		}
-
 		vpMap = recreated
 	}
 
-	// Structural checks run against the reconstructed payload so a disclosed
-	// property is seen.
+	// Both checks run unconditionally. They decide whether this payload is a
+	// well-formed vp+jwt at all, which is not something to gate behind
+	// WithVCValidation — that option asks for the embedded credentials to be
+	// verified, a different and far more expensive question.
 	if err := requireJOSEPresentation(PresentationData(vpMap)); err != nil {
 		return nil, err
 	}
@@ -334,7 +313,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 		payloadData:  PresentationData(vpMap),
 		signature:    signature,
 		disclosures:  disclosures,
-		disclosable:  disclosable,
+		disclosable:  declaredSD,
 		kbJWT:        parsedKBJWT,
 	}
 
@@ -346,10 +325,25 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 // and is accepted when reading.
 const TypeVPJWT = "vp+jwt"
 
-// TypeVPSDJWT is the media type for a presentation secured with SD-JWT,
-// allowing selective disclosure of custom VP-level claims while keeping the
-// properties a verifier needs to decide on (§3.1.2) signed and undisclosable.
+// TypeVPSDJWT is the media type vc-jose-cose gives a presentation secured
+// with SD-JWT, named by the typ header.
 const TypeVPSDJWT = "vp+sd-jwt"
+
+// vpSecuredClaims are the presentation properties a verifier decides on,
+// which a vp+sd-jwt may not conceal or carry in a disclosure. vc-jose-cose
+// asks, for presentations secured with SD-JWT, that "properties necessary for
+// the validation and verification" not be selectively disclosable and names
+// @context, type, credentialStatus, credentialSchema and relatedResource;
+// RFC 9901 §9.7 adds iss, aud, exp, nbf and cnf. holder,
+// verifiableCredential, nonce (the challenge) and the validity window are
+// what this SDK's checks read. The sources ask this of issuers; refusing it
+// is this SDK's policy as a verifier.
+var vpSecuredClaims = []string{
+	"@context", "type", "holder", "verifiableCredential",
+	"credentialStatus", "credentialSchema", "relatedResource",
+	"iss", "aud", "exp", "nbf", "cnf", "nonce",
+	"validFrom", "validUntil",
+}
 
 // TypeJOSE is what GetType reports for a presentation secured with
 // vc-jose-cose. Exported for the same reason as its credential counterpart:
@@ -384,7 +378,7 @@ func isJOSEPresentationTyp(typ string) bool {
 // counterpart.
 func requireJOSEPresentation(m PresentationData) error {
 	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
-		return fmt.Errorf("%s payload must name %q first in @context, got %q",
+		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
 			TypeVPJWT, vcdm.ContextV2, first)
 	}
 	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
@@ -428,85 +422,12 @@ func requireEnvelopedCredentials(m PresentationData) error {
 				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
 				i, vc.TypeEnvelopedVC, TypeVPJWT)
 		}
-
-		// VCDM 2.0 §4.13: the envelope MUST carry the v2 @context.
-		if !vcdm.HasType(entry["@context"], vcdm.ContextV2) {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential @context must include %s",
-				i, vcdm.ContextV2)
-		}
-
-		// VCDM 2.0 §4.13: id MUST be a data: URL whose media type names a
-		// secured credential scheme (application/vc+jwt or application/vc+sd-jwt).
-		id, _ := entry["id"].(string)
-		_, envToken, ok := vcdm.CutEnvelopedDataURL(id)
-		if !ok {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential id must be a data: URL "+
-					"with media type application/vc+jwt or application/vc+sd-jwt", i)
-		}
-		if envToken == "" {
-			return fmt.Errorf("credential at index %d: enveloped credential id is a data: URL with no token", i)
+		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+			return fmt.Errorf("credential at index %d: %w", i, err)
 		}
 	}
 
 	return nil
-}
-
-// vpSecuredProperties lists the VP-level properties a verifier needs to decide
-// on. None of them may be selectively disclosable.
-var vpSecuredProperties = map[string]bool{
-	"@context":             true,
-	"type":                 true,
-	"holder":               true,
-	"verifiableCredential": true,
-	"nonce":                true,
-	"aud":                  true,
-	"iat":                  true,
-}
-
-// requireVPDisclosableAtTopLevel ensures that the structural properties a
-// verifier needs to decide on are never selectively disclosable. Root _sd is
-// permitted (top-level custom claims go there); _sd_alg at the root is
-// permitted (the hash algorithm for the digests). Only the secured properties
-// and the _sd_alg value itself are checked for nested SD machinery.
-func requireVPDisclosableAtTopLevel(m map[string]interface{}) error {
-	for name, value := range m {
-		if !vpSecuredProperties[name] && name != "_sd_alg" {
-			continue
-		}
-		if vpCarriesSDMachinery(value) {
-			return fmt.Errorf("selective disclosure is not permitted in %q; "+
-				"only custom claims may be withheld in a vp+sd-jwt", name)
-		}
-	}
-	return nil
-}
-
-func vpCarriesSDMachinery(value interface{}) bool {
-	switch v := value.(type) {
-	case map[string]interface{}:
-		if _, ok := v["_sd"]; ok {
-			return true
-		}
-		for _, child := range v {
-			if vpCarriesSDMachinery(child) {
-				return true
-			}
-		}
-	case []interface{}:
-		for _, child := range v {
-			if elem, ok := child.(map[string]interface{}); ok && len(elem) == 1 {
-				if _, ok := elem["..."]; ok {
-					return true
-				}
-			}
-			if vpCarriesSDMachinery(child) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // envelopeMediaType names the scheme that secured a token, for the data: URL an
@@ -558,26 +479,10 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return err
 	}
 
-	// A parsed token has no verification method: refuse before building a
-	// signer for its empty alg.
-	if err := j.signingKey.RequireBound(); err != nil {
-		return err
-	}
-
-	// Sign through jose/jws: the adapter wraps the SignerProvider (which
-	// signs a digest) as a jws.Signer (which signs the signing input).
-	jwsSigner, err := joseadapter.NewSigner(j.signingKey.Alg, signerProvider)
-	if err != nil {
-		return fmt.Errorf("failed to create JWS signer: %w", err)
-	}
-	raw, err := jwsSigner.Sign(context.Background(), []byte(signingInput))
-	if err != nil {
-		return fmt.Errorf("failed to sign signing input: %w", err)
-	}
-	// Accept checks the 64-byte r||s shape and verifies the signature
-	// against the key the header names, so a signer that does not hold that
-	// key fails here instead of at the verifier.
-	signature, err := j.signingKey.Accept(signingInput, raw)
+	// Sign checks the 64-byte r||s shape and verifies the signature against
+	// the key the header names, so a signer that does not hold that key fails
+	// here instead of at the verifier.
+	signature, err := j.signingKey.Sign(signingInput, signerProvider)
 	if err != nil {
 		return err
 	}
@@ -604,6 +509,9 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 // Challenge and domain cannot be applied here: the signature already covers the
 // signing input, so rewriting the payload would invalidate it. Pass them to
 // NewJOSEPresentation before GetSigningInput.
+//
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
@@ -631,26 +539,6 @@ func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	return nil
 }
 
-// DecodedDisclosures reports which fields this token still discloses, decoded
-// from the salted arrays that travel after the signature.
-func (j *JOSEPresentation) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error) {
-	return sdjwt.DecodeDisclosures(j.disclosures)
-}
-
-// Present returns the same presentation carrying only selectedDisclosures,
-// which is how a holder reveals a subset. The signed JWT is untouched.
-func (j *JOSEPresentation) Present(selectedDisclosures []string) (*JOSEPresentation, error) {
-	if j.signature == "" {
-		return nil, fmt.Errorf("cannot present an unsigned presentation")
-	}
-	if !j.disclosable {
-		return nil, fmt.Errorf("presentation carries no disclosures; nothing to present selectively")
-	}
-	issuerJWT := j.signingInput + "." + j.signature
-	token := sdjwt.BuildSDJWTPresentation(issuerJWT, selectedDisclosures)
-	return ParseJOSEPresentation(token)
-}
-
 // GetSigningInput returns the bytes a signature must cover: base64url(header) +
 // "." + base64url(payload). Pair it with AddCustomProof to sign outside the SDK,
 // where the key cannot leave an HSM or a wallet. Not deprecated — this is the
@@ -670,14 +558,29 @@ func (j *JOSEPresentation) Serialize() (any, error) {
 	}
 	token := j.signingInput + "." + j.signature
 	if j.disclosable {
-		token = sdjwt.BuildSDJWTPresentation(token, j.disclosures)
-		// A Key Binding JWT goes after the trailing ~, turning the combined form
-		// into <issuerJWT>~<D.1>~…~<D.N>~<KB-JWT> (RFC 9901 §4).
-		if j.kbJWT != "" {
-			token += j.kbJWT
-		}
+		// <issuerJWT>~<D.1>~…~<D.N>~, then the KB-JWT if any (RFC 9901 §4).
+		token = sdjwt.BuildSDJWTPresentation(token, j.disclosures) + j.kbJWT
 	}
 	return token, nil
+}
+
+// DecodedDisclosures reports which fields this token still discloses, decoded
+// from the salted arrays that travel after the signature.
+func (j *JOSEPresentation) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error) {
+	return sdjwt.DecodeDisclosures(j.disclosures)
+}
+
+// Present returns the same presentation carrying only selectedDisclosures,
+// which is how a holder reveals a subset. The signed JWT is untouched.
+func (j *JOSEPresentation) Present(selectedDisclosures []string) (*JOSEPresentation, error) {
+	if j.signature == "" {
+		return nil, fmt.Errorf("cannot present an unsigned presentation")
+	}
+	if !j.disclosable {
+		return nil, fmt.Errorf("presentation carries no disclosures; nothing to present selectively")
+	}
+	token := sdjwt.BuildSDJWTPresentation(j.signingInput+"."+j.signature, selectedDisclosures)
+	return ParseJOSEPresentation(token)
 }
 
 func (j *JOSEPresentation) Hash() (string, error) {
@@ -717,6 +620,19 @@ func (j *JOSEPresentation) ExtractField(path string) any {
 func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
+	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
+	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
+	// the caller expects an SD-JWT: a verifier MUST then find the final
+	// component empty (§4), and a holder that receives an SD-JWT+KB MUST
+	// reject it (§7.2). Parsing is both paths, so the policy goes with the
+	// parse.
+	if j.kbJWT != "" && !options.requireKB {
+		return fmt.Errorf("presentation verification failed: the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present without it")
+	}
+	if options.requireKB && (options.kbAudience == "" || options.kbNonce == "") {
+		return fmt.Errorf("presentation verification failed: WithKBJWT needs a non-empty audience and nonce")
+	}
+
 	g := &errgroup.Group{}
 
 	if options.isValidateVC {
@@ -744,8 +660,8 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 				return fmt.Errorf("verify proof: %w", err)
 			}
 			// exp and nbf bound the signature, not the presentation, so they
-			// belong to this check and not to the optional expiry check on
-			// validFrom/validUntil.
+			// belong to this check and not to the optional expiry check on the
+			// document's dates (vcdm.CheckValidity).
 			if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
@@ -760,14 +676,15 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		return fmt.Errorf("presentation verification failed: %w", err)
 	}
 
-	// KB-JWT verification, after the issuer JWT is verified, as RFC 9901 §7.3
-	// step 5 specifies. When WithKBJWT is set, a KB-JWT is required; when not
-	// set, a KB-JWT is accepted but ignored.
+	// KB-JWT verification, after the presentation's JWT is verified, as RFC
+	// 9901 §7.3 step 5 specifies.
 	if options.requireKB {
-		if options.kbAudience == "" || options.kbNonce == "" {
-			return fmt.Errorf("presentation verification failed: WithKBJWT needs a non-empty audience and nonce")
-		}
-		if err := j.verifyKBJWT(options); err != nil {
+		if err := kbjwt.Verify("presentation", j.signingInput, j.signature, j.disclosures, j.kbJWT, kbjwt.Params{
+			Audience:  options.kbAudience,
+			Nonce:     options.kbNonce,
+			MaxAge:    options.kbMaxAge,
+			ClockSkew: options.kbClockSkew,
+		}); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 	}
@@ -779,18 +696,6 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	}
 
 	return nil
-}
-
-// verifyKBJWT verifies the Key Binding JWT of this presentation against the
-// holder's key (cnf.jwk in the payload) and the verifier's expectations.
-func (j *JOSEPresentation) verifyKBJWT(options *presentationOptions) error {
-	return kbjwt.Verify("presentation", j.payloadData, j.signingInput, j.signature,
-		j.disclosures, j.kbJWT, kbjwt.Params{
-			Audience:  options.kbAudience,
-			Nonce:     options.kbNonce,
-			MaxAge:    options.kbMaxAge,
-			ClockSkew: options.kbClockSkew,
-		})
 }
 
 // pendingChallengeDomain returns the payload and signing input that this call's
@@ -832,7 +737,7 @@ func (j *JOSEPresentation) checkChallengeAndDomain(options *presentationOptions)
 	if options.expectedChallenge != "" {
 		nonce, _ := j.payloadData["nonce"].(string)
 		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %q does not match expected challenge %q", nonce, options.expectedChallenge)
+			return fmt.Errorf("nonce %.64q does not match expected challenge %q", nonce, options.expectedChallenge)
 		}
 	}
 	return checkAudience(j.payloadData["aud"], options)

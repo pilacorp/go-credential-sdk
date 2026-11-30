@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose/jwk"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 	josesdjwt "github.com/pilacorp/go-credential-sdk/jose/sdjwt"
 )
@@ -139,30 +139,22 @@ func vpKBJWTFixture(t *testing.T, audience, nonce string) (token string, resolve
 
 func testECPublicKeyToJWK(t *testing.T, pub *ecdsa.PublicKey) map[string]interface{} {
 	t.Helper()
-	xb := make([]byte, 32)
-	yb := make([]byte, 32)
-	pub.X.FillBytes(xb)
-	pub.Y.FillBytes(yb)
-	return map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   base64.RawURLEncoding.EncodeToString(xb),
-		"y":   base64.RawURLEncoding.EncodeToString(yb),
+	m, err := jwk.FromPublicKey(pub)
+	if err != nil {
+		t.Fatalf("jwk.FromPublicKey: %v", err)
 	}
+	return m
 }
 
-// F2a: VP with KB-JWT and no policy → accepted (KB-JWT ignored).
-func TestVPKBJWT_AcceptedWithoutPolicy(t *testing.T) {
+// F2a: VP with KB-JWT, parsed without the policy → refused. A verifier that
+// expects an SD-JWT MUST verify that the final component is empty (RFC 9901
+// §4).
+func TestVPKBJWT_RefusedWithoutPolicy(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation should accept KB-JWT without policy: %v", err)
-	}
-	// Verify WITHOUT WithKBJWT — KB-JWT should be ignored.
-	err = parsed.Verify(vp.WithResolver(resolver))
-	if err != nil {
-		t.Fatalf("Verify should pass without KB-JWT policy: %v", err)
+	_, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver))
+	if err == nil || !strings.Contains(err.Error(), "key binding JWT") {
+		t.Fatalf("err = %v, want the key binding JWT refused without WithKBJWT", err)
 	}
 }
 
@@ -170,11 +162,8 @@ func TestVPKBJWT_AcceptedWithoutPolicy(t *testing.T) {
 func TestVPKBJWT_ValidWithPolicy(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation: %v", err)
-	}
-	err = parsed.Verify(
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("verifier-1", "nonce-1"),
 	)
@@ -187,11 +176,8 @@ func TestVPKBJWT_ValidWithPolicy(t *testing.T) {
 func TestVPKBJWT_WrongNonce(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "correct-nonce")
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation: %v", err)
-	}
-	err = parsed.Verify(
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("verifier-1", "wrong-nonce"),
 	)
@@ -207,11 +193,8 @@ func TestVPKBJWT_WrongNonce(t *testing.T) {
 func TestVPKBJWT_WrongAudience(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation: %v", err)
-	}
-	err = parsed.Verify(
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("verifier-2", "nonce-1"),
 	)
@@ -228,11 +211,8 @@ func TestVPKBJWT_MissingKBJWT(t *testing.T) {
 	// vpSDJWTFixture creates a VP without KB-JWT.
 	token, _, resolver := vpSDJWTFixture(t)
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation: %v", err)
-	}
-	err = parsed.Verify(
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("verifier-1", "nonce-1"),
 	)
@@ -270,12 +250,7 @@ func TestVPKBJWT_WrongSDHash(t *testing.T) {
 	tamperedSD := sdPart[:firstDiscIdx+1] + sdPart[firstDiscIdx+1+secondDiscIdx+1:]
 	tamperedToken := tamperedSD + kbPart
 
-	parsed, err := vp.ParseJOSEPresentation(tamperedToken)
-	if err != nil {
-		// Parse failure is also acceptable.
-		return
-	}
-	err = parsed.Verify(
+	_, err := vp.ParseJOSEPresentation(tamperedToken,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("verifier-1", "nonce-1"),
 	)
@@ -292,11 +267,8 @@ func TestVPKBJWT_WrongSDHash(t *testing.T) {
 func TestVPKBJWT_EmptyAudienceRefused(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation: %v", err)
-	}
-	err = parsed.Verify(
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("", "nonce-1"),
 	)
@@ -312,11 +284,8 @@ func TestVPKBJWT_EmptyAudienceRefused(t *testing.T) {
 func TestVPKBJWT_EmptyNonceRefused(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation: %v", err)
-	}
-	err = parsed.Verify(
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("verifier-1", ""),
 	)
@@ -333,11 +302,8 @@ func TestVPKBJWT_EmptyNonceRefused(t *testing.T) {
 func TestVPKBJWT_EmptyAudienceDoesNotSkipRequirement(t *testing.T) {
 	token, _, resolver := vpSDJWTFixture(t)
 
-	parsed, err := vp.ParseJOSEPresentation(token)
-	if err != nil {
-		t.Fatalf("ParseJOSEPresentation: %v", err)
-	}
-	err = parsed.Verify(
+	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
+	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
 		vp.WithKBJWT("", "nonce-1"),
 	)
