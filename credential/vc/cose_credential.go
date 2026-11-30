@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -134,7 +135,7 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 
 // isCOSECredentialTyp reports whether typ names a COSE-secured credential.
 func isCOSECredentialTyp(typ string) bool {
-	return typ == "application/"+TypeVCCOSE || typ == TypeVCCOSE
+	return vcdm.TypIs(typ, TypeVCCOSE)
 }
 
 // AddProof signs the credential with a private key hex string.
@@ -186,7 +187,7 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 			return nil, err
 		}
 		sig := jwtutil.TrimRecoveryByte(raw)
-		return jwtutil.NormalizeLowS(c.signingKey.Alg, sig), nil
+		return signer.LowSSignature(c.signingKey.PublicKey.Curve, sig), nil
 	}
 
 	coseBytes, err := coseinternal.Sign1(prot, c.payloadJSON, signFn)
@@ -299,7 +300,7 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 	// an unsigned or forged credential must not trigger a GET to the
 	// statusListCredential URL the attacker chose.
 	if options.isCheckRevocation {
-		if err := checkRevocation(c.payloadData, options.resolver, options.acceptLegacyStatusList); err != nil {
+		if err := checkRevocation(c.payloadData, options); err != nil {
 			return fmt.Errorf("credential verification failed: check revocation: %w", err)
 		}
 	}
@@ -334,7 +335,7 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 		return fmt.Errorf("invalid payload JSON: %w", err)
 	}
 
-	issuer := vcdm.DidFromPayload(body, "issuer")
+	issuer, _ := jsonmap.DIDFromField(body["issuer"])
 	if issuer == "" {
 		return fmt.Errorf("COSE credential has no issuer")
 	}

@@ -2,11 +2,13 @@ package jwtutil
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 func TestSetIssuedAt(t *testing.T) {
@@ -107,50 +109,6 @@ func TestCheckTimeClaims(t *testing.T) {
 	}
 }
 
-func TestNormalizeLowS(t *testing.T) {
-	for _, alg := range []string{"ES256", "ES256K"} {
-		n := curveOrder(alg)
-		halfN := new(big.Int).Rsh(n, 1)
-		sig := func(s *big.Int) []byte {
-			out := make([]byte, 64)
-			out[31] = 7 // r
-			s.FillBytes(out[32:])
-			return out
-		}
-		sOf := func(b []byte) *big.Int { return new(big.Int).SetBytes(b[32:]) }
-
-		t.Run(alg, func(t *testing.T) {
-			// s = n/2 is already low-S and is kept.
-			if got := sOf(NormalizeLowS(alg, sig(halfN))); got.Cmp(halfN) != 0 {
-				t.Fatalf("s = n/2 changed to %v", got)
-			}
-			// s = n/2 + 1 becomes n - s, which is n/2 (n is odd).
-			high := new(big.Int).Add(halfN, big.NewInt(1))
-			in := sig(high)
-			out := NormalizeLowS(alg, in)
-			if want := new(big.Int).Sub(n, high); sOf(out).Cmp(want) != 0 {
-				t.Fatalf("s = n/2+1 normalized to %v, want %v", sOf(out), want)
-			}
-			if out[31] != 7 {
-				t.Fatal("r changed")
-			}
-			if sOf(in).Cmp(high) != 0 {
-				t.Fatal("the input slice was modified")
-			}
-		})
-	}
-	// Anything it cannot judge is returned unchanged.
-	odd := []byte{1, 2, 3}
-	if got := NormalizeLowS("ES256", odd); len(got) != 3 {
-		t.Fatalf("non-64-byte input changed: %v", got)
-	}
-	in := make([]byte, 64)
-	in[63] = 0xff
-	if got := NormalizeLowS("RS256", in); got[63] != 0xff {
-		t.Fatal("unknown alg changed the signature")
-	}
-}
-
 // An nbf too far ahead for time.Time is refused, not wrapped into the past
 // and accepted (RFC 7519 §4.1.5).
 func TestCheckTimeClaimsRefusesFarFutureNbf(t *testing.T) {
@@ -199,5 +157,52 @@ func TestNumericClaim(t *testing.T) {
 				t.Fatalf("NumericClaim(%v) = %d, %v, %v, want %d", tc.value, got, ok, err, tc.want)
 			}
 		})
+	}
+}
+
+// FloatNumbersExact keeps an integer literal float64 cannot hold (past
+// ±2^53, 2^53 = 9007199254740992), converts the rest, and refuses what no
+// float64 holds, as FloatNumbers does.
+func TestFloatNumbersExact(t *testing.T) {
+	for lit, kept := range map[string]bool{
+		"9007199254740992":    false,
+		"9007199254740993":    true,
+		"-9007199254740992":   false,
+		"-9007199254740993":   true,
+		"9223372036854775808": true,
+		"9007199254740993.0":  false,
+		"1e3":                 false,
+		"-0":                  false,
+	} {
+		got, err := FloatNumbersExact(json.Number(lit))
+		if err != nil {
+			t.Fatalf("%s: %v", lit, err)
+		}
+		if _, isNumber := got.(json.Number); isNumber != kept {
+			t.Errorf("%s: got %T, kept = %v", lit, got, kept)
+		}
+	}
+	if _, err := FloatNumbersExact(json.Number("1" + strings.Repeat("0", 400))); err == nil {
+		t.Error("a 401-digit integer was kept; want it refused like FloatNumbers does")
+	}
+}
+
+// A number no float64 holds is malformed input when read, and a caller
+// mistake when building, so callers can classify it with errors.Is.
+func TestFloatNumbers_RangeErrorSentinel(t *testing.T) {
+	if _, err := FloatNumbers(json.Number("1e400")); !errors.Is(err, jose.ErrMalformed) {
+		t.Errorf("read: %v, want jose.ErrMalformed", err)
+	}
+	if _, err := FloatNumbersExact(json.Number("1e400")); !errors.Is(err, jose.ErrInvalidArgument) {
+		t.Errorf("build: %v, want jose.ErrInvalidArgument", err)
+	}
+}
+
+// A number no float64 holds is named by a bounded prefix only: the text does
+// not grow with the literal an attacker sends.
+func TestNumberErrorTextBounded(t *testing.T) {
+	_, err := DecodeJSONObject([]byte(`{"n":1` + strings.Repeat("0", 1<<20) + `}`))
+	if !errors.Is(err, jose.ErrMalformed) || len(err.Error()) > 200 {
+		t.Fatalf("err (%d bytes) = %.200v, want a bounded malformed error", len(err.Error()), err)
 	}
 }

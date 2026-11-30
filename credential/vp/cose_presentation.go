@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -162,7 +163,7 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 	if err := requireCOSEPresentation(PresentationData(payloadMap)); err != nil {
 		return nil, err
 	}
-	if err := requireEnvelopedCredentialsCOSE(PresentationData(payloadMap)); err != nil {
+	if err := requireEnvelopedCredentials(PresentationData(payloadMap), TypeVPCOSE); err != nil {
 		return nil, err
 	}
 
@@ -177,7 +178,7 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 }
 
 func isCOSEPresentationTyp(typ string) bool {
-	return typ == "application/"+TypeVPCOSE || typ == TypeVPCOSE
+	return vcdm.TypIs(typ, TypeVPCOSE)
 }
 
 // requireCOSEPresentation checks the payload is a VC 2.0 presentation.
@@ -189,47 +190,6 @@ func requireCOSEPresentation(m PresentationData) error {
 	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
 		return fmt.Errorf("%s payload must have type %s", TypeVPCOSE, typeVerifiablePresentation)
 	}
-	return nil
-}
-
-// requireEnvelopedCredentialsCOSE checks credentials in a vp+cose are
-// enveloped, allowing both JOSE and COSE envelope formats.
-func requireEnvelopedCredentialsCOSE(m PresentationData) error {
-	var items []interface{}
-	switch v := m["verifiableCredential"].(type) {
-	case nil:
-		return nil
-	case []interface{}:
-		items = v
-	default:
-		items = []interface{}{v}
-	}
-
-	for i, item := range items {
-		entry, ok := item.(map[string]interface{})
-		if !ok || !vcdm.HasType(entry["type"], vc.TypeEnvelopedVC) {
-			return fmt.Errorf(
-				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
-				i, vc.TypeEnvelopedVC, TypeVPCOSE)
-		}
-
-		// VCDM 2.0 §4.13: the envelope's @context must include the v2 context;
-		// "v2 first" is the rule for credentials and presentations, not for the
-		// envelope object.
-		if !vcdm.HasType(entry["@context"], vcdm.ContextV2) {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential @context must include %s",
-				i, vcdm.ContextV2)
-		}
-
-		id, _ := entry["id"].(string)
-		if _, _, ok := vcdm.CutEnvelopedDataURL(id); !ok {
-			return fmt.Errorf(
-				"credential at index %d: enveloped credential id must be a data: URL "+
-					"with media type application/vc+jwt, application/vc+sd-jwt or application/vc+cose", i)
-		}
-	}
-
 	return nil
 }
 
@@ -275,7 +235,7 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 			return nil, err
 		}
 		sig := jwtutil.TrimRecoveryByte(raw)
-		return jwtutil.NormalizeLowS(p.signingKey.Alg, sig), nil
+		return signer.LowSSignature(p.signingKey.PublicKey.Curve, sig), nil
 	}
 
 	coseBytes, err := cose.Sign1(prot, p.payloadJSON, signFn)
@@ -399,7 +359,7 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 		return fmt.Errorf("invalid payload JSON: %w", err)
 	}
 
-	holder := vcdm.DidFromPayload(body, "holder")
+	holder, _ := jsonmap.DIDFromField(body["holder"])
 	if holder == "" {
 		return fmt.Errorf("COSE presentation has no holder")
 	}

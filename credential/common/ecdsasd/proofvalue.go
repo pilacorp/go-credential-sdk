@@ -2,6 +2,7 @@ package ecdsasd
 
 import (
 	"bytes"
+	"crypto/elliptic"
 	"encoding/base64"
 	"fmt"
 	"sort"
@@ -9,6 +10,9 @@ import (
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Spec-conformant ecdsa-sd-2023 proof value serialization (W3C vc-di-ecdsa).
@@ -159,11 +163,14 @@ func compressLabelMap(labelMap map[string]string) (map[uint64][]byte, error) {
 		v := labelMap[k]
 		num, err := strconv.ParseUint(strings.TrimPrefix(k, "c14n"), 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("ecdsasd: label map key %q: %w", k, err)
+			return nil, fmt.Errorf("ecdsasd: label map key %.64q: %w", k, err)
 		}
-		b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(v, "u"))
+		if !strings.HasPrefix(v, "u") {
+			return nil, fmt.Errorf("ecdsasd: label map value %.64q is not base64url-no-pad multibase ('u')", v)
+		}
+		b, err := jose.DecodeSegment(v[1:])
 		if err != nil {
-			return nil, fmt.Errorf("ecdsasd: label map value %q: %w", v, err)
+			return nil, fmt.Errorf("ecdsasd: label map value %.64q: %w", v, err)
 		}
 		out[num] = b
 	}
@@ -192,7 +199,9 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 	if len(proofValue) == 0 || proofValue[0] != 'u' {
 		return nil, fmt.Errorf("ecdsasd: proof value must be base64url-no-pad multibase ('u')")
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(proofValue[1:])
+	// One spelling per proof value, as for JWS segments: no CR/LF, no set pad
+	// bits (RFC 4648 §3.5), which the stdlib decoder lets through.
+	raw, err := jose.DecodeSegment(proofValue[1:])
 	if err != nil {
 		return nil, fmt.Errorf("ecdsasd: decode proof value: %w", err)
 	}
@@ -200,4 +209,49 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ecdsasd: proof value has wrong header")
 	}
 	return raw[len(header):], nil
+}
+
+// LowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
+// value, with its ECDSA signatures folded to low-S (signer.LowSSignature), so
+// a proof attached from outside the SDK has one form and one Hash(). The
+// per-statement signatures are made with a P-256 ephemeral key, so they are
+// always folded on P-256. The base signature is folded only when baseCurve, the
+// curve of the issuer's key, is given: a 64-byte base signature may be P-256 or
+// secp256k1, and folding with the wrong order breaks it. A value it cannot read,
+// or that is already low-S, is returned as given.
+func LowSProofValue(proofValue string, baseCurve elliptic.Curve) string {
+	foldAll := func(base []byte, sigs [][]byte) ([]byte, bool) {
+		changed := false
+		if baseCurve != nil {
+			if low := signer.LowSSignature(baseCurve, base); !bytes.Equal(low, base) {
+				base, changed = low, true
+			}
+		}
+		for i, sig := range sigs {
+			if low := signer.LowSSignature(elliptic.P256(), sig); !bytes.Equal(low, sig) {
+				sigs[i], changed = low, true
+			}
+		}
+		return base, changed
+	}
+	if bp, err := parseBaseProofValue(proofValue); err == nil {
+		var changed bool
+		if bp.BaseSignature, changed = foldAll(bp.BaseSignature, bp.Signatures); !changed {
+			return proofValue
+		}
+		if out, err := serializeBaseProofValue(bp); err == nil {
+			return out
+		}
+		return proofValue
+	}
+	if dp, err := parseDisclosureProofValue(proofValue); err == nil {
+		var changed bool
+		if dp.BaseSignature, changed = foldAll(dp.BaseSignature, dp.Signatures); !changed {
+			return proofValue
+		}
+		if out, err := serializeDisclosureProofValue(dp); err == nil {
+			return out
+		}
+	}
+	return proofValue
 }
