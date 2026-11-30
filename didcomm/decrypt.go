@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/pilacorp/go-credential-sdk/didcomm/jwe"
@@ -64,7 +65,7 @@ var unsupportedMembers = []string{"encrypted_key", "aad", "unprotected", "header
 // IV, tag and ciphertext; the key length; then the protected header is
 // decoded and checked; and only then are the IV, tag and ciphertext decoded.
 // Unknown members cost json.Valid and the pass, a few milliseconds and no
-// allocation per member at MaxJWEBytes.
+// allocation per member at MaxJWEBytes, names written with escapes included.
 func DecryptJWE(jweStr string, sharedKey []byte) (string, error) {
 	if len(jweStr) > MaxJWEBytes {
 		return "", fmt.Errorf("message is %d bytes; at most %d are read", len(jweStr), MaxJWEBytes)
@@ -183,10 +184,7 @@ func readMembers(jweStr string) (map[string]string, error) {
 	members := make(map[string]string, len(memberNames))
 	for b[pos] != '}' {
 		keyEnd := stringEnd(b, pos)
-		name, err := watchedName(b[pos:keyEnd])
-		if err != nil {
-			return nil, err
-		}
+		name := watchedName(b[pos:keyEnd])
 		pos = skipSpace(b, skipSpace(b, keyEnd)+1) // past the ':'
 		end := valueEnd(b, pos)
 		raw := b[pos:end]
@@ -222,6 +220,9 @@ func readMembers(jweStr string) (map[string]string, error) {
 	return members, nil
 }
 
+// maxWatchedName is the length of the longest watched name, encrypted_key.
+const maxWatchedName = len("encrypted_key")
+
 // watched maps the name of every member readMembers reads or refuses to
 // itself. Looking a name up in it allocates nothing, so an object of many
 // unknown members costs no string per member.
@@ -237,16 +238,51 @@ var watched = func() map[string]string {
 }()
 
 // watchedName is the name a JSON string token spells if readMembers reads or
-// refuses that member, and "" otherwise.
-func watchedName(raw []byte) (string, error) {
-	if bytes.IndexByte(raw, '\\') < 0 {
-		return watched[string(raw[1:len(raw)-1])], nil
+// refuses that member, and "" otherwise. Every watched name is ASCII and at
+// most maxWatchedName bytes, so a name is unescaped into a fixed buffer and
+// given up on as soon as it cannot be one of them: a name written with
+// escapes costs no allocation either, where unmarshaling each one cost
+// 600,000 allocations for a message of them.
+func watchedName(raw []byte) string {
+	var buf [maxWatchedName]byte
+	n := 0
+	inner := raw[1 : len(raw)-1]
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c == '\\' {
+			i++
+			switch inner[i] {
+			case '"', '\\', '/':
+				c = inner[i]
+			case 'b':
+				c = '\b'
+			case 'f':
+				c = '\f'
+			case 'n':
+				c = '\n'
+			case 'r':
+				c = '\r'
+			case 't':
+				c = '\t'
+			case 'u':
+				// json.Valid has checked the four hex digits.
+				r, err := strconv.ParseUint(string(inner[i+1:i+5]), 16, 16)
+				if err != nil || r >= 0x80 {
+					return "" // not ASCII, so not a watched name
+				}
+				c = byte(r)
+				i += 4
+			}
+		} else if c >= 0x80 {
+			return ""
+		}
+		if n == len(buf) {
+			return ""
+		}
+		buf[n] = c
+		n++
 	}
-	var name string
-	if err := json.Unmarshal(raw, &name); err != nil {
-		return "", fmt.Errorf("unmarshal error: %w", err)
-	}
-	return watched[name], nil
+	return watched[string(buf[:n])]
 }
 
 func skipSpace(b []byte, pos int) int {

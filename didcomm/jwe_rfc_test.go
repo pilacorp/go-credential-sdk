@@ -711,3 +711,63 @@ func TestDecryptJWE_WalksPastAnyUnknownMember(t *testing.T) {
 	_, err = DecryptJWE(twice, key)
 	wantErr(t, err, "twice")
 }
+
+// Member names written with escapes are read without allocating: unmarshaling
+// each one cost 600,000 allocations and 4x the message for a message of them.
+func TestDecryptJWE_EscapedUnknownNamesCostOneCopy(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
+	for _, member := range []string{`,"a\u0041":0`, `,"\"":0`, `,"\\":0`, `,"a\/":0`} {
+		var b strings.Builder
+		b.WriteString(body)
+		for b.Len() < MaxJWEBytes-len(member)-1 {
+			b.WriteString(member)
+		}
+		b.WriteString("}")
+		msg := b.String()
+
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		got, err := DecryptJWE(msg, key)
+		runtime.ReadMemStats(&after)
+
+		if err != nil || got != "hi" {
+			t.Fatalf("%s: %q, %v", member, got, err)
+		}
+		if mallocs := after.Mallocs - before.Mallocs; mallocs > 1000 {
+			t.Fatalf("%s: %d allocations", member, mallocs)
+		}
+	}
+}
+
+// The protected header is bounded as written, before it is unquoted: at 4096
+// encoded bytes it is read, at 4097 refused, and one written with escapes is
+// refused for its quoted length though it would unquote within the bound.
+func TestDecryptJWE_BoundsTheProtectedHeaderAsWritten(t *testing.T) {
+	key := testKey()
+	out, err := Encrypt(key, "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parseMembers(t, out)
+
+	m["protected"] = strings.Repeat("A", maxProtectedBytes)
+	_, err = DecryptJWE(marshal(t, m), key)
+	if err == nil || strings.Contains(err.Error(), `"protected" is over`) {
+		t.Fatalf("a header of %d bytes was refused for its length: %v", maxProtectedBytes, err)
+	}
+
+	m["protected"] = strings.Repeat("A", maxProtectedBytes+1)
+	_, err = DecryptJWE(marshal(t, m), key)
+	wantErr(t, err, `"protected" is over`)
+
+	escaped := strings.Replace(marshal(t, parseMembers(t, out)), `"protected":"`,
+		`"protected":"`+strings.Repeat(`\u0041`, 700), 1)
+	_, err = DecryptJWE(escaped, key)
+	wantErr(t, err, `"protected" is over`)
+}
