@@ -1,12 +1,17 @@
 package jsonmap
 
 import (
+	"bytes"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/fxamacker/cbor/v2"
 	"math"
+	"math/big"
 	"reflect"
 	"sort"
 	"strings"
@@ -149,7 +154,7 @@ func TestJSONMap_AddECDSAProof_RoundTripsThroughSpecConformantBranch(t *testing.
 		t.Fatalf("proofValue is not multibase base58btc: %s", proof.ProofValue)
 	}
 
-	ok, err := m.verifyECDSA(pub, &proof)
+	ok, err := m.verifyECDSA(pub, &proof, nil)
 	if err != nil {
 		t.Fatalf("verifyECDSA error: %v", err)
 	}
@@ -188,7 +193,7 @@ func TestJSONMap_VerifyECDSA_RejectsTamperedProofOptions(t *testing.T) {
 				proof.Type = "SomeOtherProof"
 			}
 
-			ok, err := m.verifyECDSA(pub, &proof)
+			ok, err := m.verifyECDSA(pub, &proof, nil)
 			if err == nil && ok {
 				t.Fatalf("tampered %s verified successfully", field)
 			}
@@ -210,7 +215,7 @@ func TestJSONMap_VerifyECDSA_RejectsTamperedBody(t *testing.T) {
 	}
 	m["credentialSubject"].(map[string]interface{})["name"] = "Mallory"
 
-	ok, err := m.verifyECDSA(pub, &proof)
+	ok, err := m.verifyECDSA(pub, &proof, nil)
 	if err == nil && ok {
 		t.Fatalf("tampered body verified successfully")
 	}
@@ -302,7 +307,7 @@ _:c14n0 <https://w3id.org/security#verificationMethod> <did:example:issuer#key-1
 		ProofPurpose:       "assertionMethod",
 	}
 
-	hashData, err := m.ecdsaHashData(proof)
+	hashData, err := m.ecdsaHashData(proof, nil)
 	if err != nil {
 		t.Fatalf("ecdsaHashData: %v", err)
 	}
@@ -358,7 +363,7 @@ func TestJSONMap_VerifyECDSA_RejectsMalformedMultibaseProofValue(t *testing.T) {
 				ProofValue:         proofValue,
 			}
 
-			if _, err := m.verifyECDSA(pub, proof); err == nil {
+			if _, err := m.verifyECDSA(pub, proof, nil); err == nil {
 				t.Fatalf("expected an error for proofValue %q", proofValue)
 			}
 		})
@@ -1394,23 +1399,23 @@ func TestJSONMap_AddECDSAProof_SignsChallengeAndDomain(t *testing.T) {
 	if proof.Challenge != "nonce-123" || !reflect.DeepEqual(proof.Domain, dto.StringOrStrings{"verifier.example"}) {
 		t.Fatalf("ParseRawToProof dropped challenge/domain: %+v", proof)
 	}
-	if ok, err := m.verifyECDSA(pub, &proof); err != nil || !ok {
+	if ok, err := m.verifyECDSA(pub, &proof, nil); err != nil || !ok {
 		t.Fatalf("untampered proof failed: ok=%v err=%v", ok, err)
 	}
 
 	tampered := proof
 	tampered.Challenge = "nonce-456"
-	if ok, err := m.verifyECDSA(pub, &tampered); err == nil && ok {
+	if ok, err := m.verifyECDSA(pub, &tampered, nil); err == nil && ok {
 		t.Fatal("changed challenge verified successfully")
 	}
 	tampered = proof
 	tampered.Domain = dto.StringOrStrings{"attacker.example"}
-	if ok, err := m.verifyECDSA(pub, &tampered); err == nil && ok {
+	if ok, err := m.verifyECDSA(pub, &tampered, nil); err == nil && ok {
 		t.Fatal("changed domain verified successfully")
 	}
 	tampered = proof
 	tampered.Challenge, tampered.Domain = "", nil
-	if ok, err := m.verifyECDSA(pub, &tampered); err == nil && ok {
+	if ok, err := m.verifyECDSA(pub, &tampered, nil); err == nil && ok {
 		t.Fatal("stripped challenge/domain verified successfully")
 	}
 }
@@ -1440,7 +1445,7 @@ func signProofObject(t *testing.T, m *JSONMap, sp signer.SignerProvider, proofOb
 	t.Helper()
 	m.ensureDataIntegrityContext()
 	proof := dto.ProofFromMap(proofObj)
-	hashData, err := m.ecdsaHashData(&proof)
+	hashData, err := m.ecdsaHashData(&proof, nil)
 	if err != nil {
 		t.Fatalf("ecdsaHashData: %v", err)
 	}
@@ -1478,18 +1483,18 @@ func TestJSONMap_VerifyECDSA_SignsStandardOptionalProperties(t *testing.T) {
 	if proof.Expires == "" || proof.Nonce == "" || proof.Id == "" || len(proof.PreviousProof) != 1 {
 		t.Fatalf("ParseRawToProof dropped standard properties: %+v", proof)
 	}
-	if ok, err := m.verifyECDSA(pub, &proof); err != nil || !ok {
+	if ok, err := m.verifyECDSA(pub, &proof, nil); err != nil || !ok {
 		t.Fatalf("untampered proof failed: ok=%v err=%v", ok, err)
 	}
 
 	tampered := proof
 	tampered.Expires = "2099-01-01T00:00:00Z"
-	if ok, err := m.verifyECDSA(pub, &tampered); err == nil && ok {
+	if ok, err := m.verifyECDSA(pub, &tampered, nil); err == nil && ok {
 		t.Fatal("changed expires verified successfully")
 	}
 	tampered = proof
 	tampered.Nonce = ""
-	if ok, err := m.verifyECDSA(pub, &tampered); err == nil && ok {
+	if ok, err := m.verifyECDSA(pub, &tampered, nil); err == nil && ok {
 		t.Fatal("stripped nonce verified successfully")
 	}
 }
@@ -1519,7 +1524,7 @@ func TestJSONMap_VerifyECDSA_SignsExtraProofProperty(t *testing.T) {
 	if proof.Extra["customTerm"] != "custom-value" {
 		t.Fatalf("ParseRawToProof dropped customTerm: %+v", proof)
 	}
-	if ok, err := m.verifyECDSA(pub, &proof); err != nil || !ok {
+	if ok, err := m.verifyECDSA(pub, &proof, nil); err != nil || !ok {
 		t.Fatalf("untampered proof failed: ok=%v err=%v", ok, err)
 	}
 
@@ -1532,12 +1537,12 @@ func TestJSONMap_VerifyECDSA_SignsExtraProofProperty(t *testing.T) {
 
 	tampered := proof
 	tampered.Extra = map[string]interface{}{"customTerm": "other"}
-	if ok, err := m.verifyECDSA(pub, &tampered); err == nil && ok {
+	if ok, err := m.verifyECDSA(pub, &tampered, nil); err == nil && ok {
 		t.Fatal("changed extra property verified successfully")
 	}
 	tampered = proof
 	tampered.Extra = nil
-	if ok, err := m.verifyECDSA(pub, &tampered); err == nil && ok {
+	if ok, err := m.verifyECDSA(pub, &tampered, nil); err == nil && ok {
 		t.Fatal("stripped extra property verified successfully")
 	}
 }
@@ -1562,7 +1567,7 @@ func TestJSONMap_VerifyECDSA_RejectsUndefinedProofTerm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse proof: %v", err)
 	}
-	if _, err := m.verifyECDSA(pub, &proof); err == nil {
+	if _, err := m.verifyECDSA(pub, &proof, nil); err == nil {
 		t.Fatal("expected an error for a proof term the @context does not define")
 	}
 }
@@ -1587,13 +1592,13 @@ func TestJSONMap_VerifyECDSA_P256OnlyAppliesToMultibaseProofs(t *testing.T) {
 	}
 	pub := &secp.PublicKey
 
-	if _, err := m.verifyECDSA(pub, &proof); err == nil || !strings.Contains(err.Error(), "supports P-256 only") {
+	if _, err := m.verifyECDSA(pub, &proof, nil); err == nil || !strings.Contains(err.Error(), "supports P-256 only") {
 		t.Fatalf("z proof with secp256k1 key: want P-256-only error, got %v", err)
 	}
 
 	legacy := proof
 	legacy.ProofValue = strings.Repeat("00", 64) // hex, not multibase
-	if _, err := m.verifyECDSA(pub, &legacy); err != nil && strings.Contains(err.Error(), "supports P-256 only") {
+	if _, err := m.verifyECDSA(pub, &legacy, nil); err != nil && strings.Contains(err.Error(), "supports P-256 only") {
 		t.Fatalf("hex proof must not hit the P-256-only check, got %v", err)
 	}
 }
@@ -1610,6 +1615,53 @@ func TestJSONMap_HasMultibaseProof(t *testing.T) {
 	}
 	if (&JSONMap{}).HasMultibaseProof() {
 		t.Error("no proof: HasMultibaseProof must be false")
+	}
+}
+
+// When undefined-terms/v2 is the last @context entry, the data-integrity
+// context must be inserted before it (VCDM 2.0 §5.2).
+func TestEnsureDataIntegrityContext_InsertsBeforeUndefinedTerms(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  interface{}
+		want []interface{}
+	}{
+		{
+			name: "undefined-terms/v2 last: DI context inserted before it",
+			ctx: []interface{}{
+				"https://example.org/v1",
+				undefinedTermsV2Context,
+			},
+			want: []interface{}{
+				"https://example.org/v1",
+				dataIntegrityV2Context,
+				undefinedTermsV2Context,
+			},
+		},
+		{
+			name: "undefined-terms/v2 not last: DI context appended",
+			ctx: []interface{}{
+				"https://example.org/v1",
+				undefinedTermsV2Context,
+				"https://example.org/extra",
+			},
+			want: []interface{}{
+				"https://example.org/v1",
+				undefinedTermsV2Context,
+				"https://example.org/extra",
+				dataIntegrityV2Context,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := JSONMap{"id": "urn:uuid:di-undefined-terms"}
+			m["@context"] = tc.ctx
+			(&m).ensureDataIntegrityContext()
+			got, _ := m["@context"].([]interface{})
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("@context = %#v, want %#v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1743,7 +1795,7 @@ func TestVerifyProof_RefusesDocIDMismatchingVMURL(t *testing.T) {
 func attachSignedECDSAProof(t *testing.T, m *JSONMap, sp signer.SignerProvider, proof *dto.Proof) {
 	t.Helper()
 	m.ensureDataIntegrityContext()
-	hashData, err := m.ecdsaHashData(proof)
+	hashData, err := m.ecdsaHashData(proof, nil)
 	if err != nil {
 		t.Fatalf("hash data: %v", err)
 	}
@@ -1765,4 +1817,277 @@ func issuerResolver(t *testing.T, pub *ecdsa.PublicKey) verificationmethod.Resol
 		t.Fatalf("vm: %v", err)
 	}
 	return verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument("did:example:issuer", vm))
+}
+
+// Only a document whose proofs are all JwtProof2020 is reported as not signing
+// its canonical form; one other proof alongside is enough to report it does.
+func TestSignsCanonicalForm(t *testing.T) {
+	jwtProof := map[string]interface{}{"type": "JwtProof2020", "jwt": "a.b.c"}
+	diProof := map[string]interface{}{"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019"}
+	for _, tc := range []struct {
+		name  string
+		proof interface{}
+		want  bool
+	}{
+		{"JwtProof2020 only", jwtProof, false},
+		{"Data Integrity only", diProof, true},
+		{"JwtProof2020 and Data Integrity", []interface{}{jwtProof, diProof}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := JSONMap{"proof": tc.proof}
+			got, err := m.SignsCanonicalForm()
+			if err != nil {
+				t.Fatalf("SignsCanonicalForm: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("SignsCanonicalForm = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// highSP256Signer returns one fixed P-256 signature with the highest s there is
+// (r = 1, s = n-1), as a Vault or KMS signer that does not normalize may.
+type highSP256Signer struct{}
+
+func (highSP256Signer) Algorithm() string { return "ES256" }
+
+func (highSP256Signer) Sign([]byte) ([]byte, error) {
+	sig := make([]byte, 64)
+	sig[31] = 1
+	new(big.Int).Sub(elliptic.P256().Params().N, big.NewInt(1)).FillBytes(sig[32:])
+	return sig, nil
+}
+
+// #99 item 14: a high-S signature and its low-S twin both verify, so a proof
+// that kept the signer's high-S form would give the credential a second
+// Hash(). Every Data Integrity suite writes s = n-(n-1) = 1.
+func TestDataIntegrityP256_WritesLowSWhateverTheSigner(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sign func(m *JSONMap) error
+		sig  func(t *testing.T, proof map[string]interface{}) []byte
+	}{
+		{
+			name: "ecdsa-rdfc-2019",
+			sign: func(m *JSONMap) error {
+				return m.AddECDSAProof(highSP256Signer{}, "did:example:issuer#key-1", "assertionMethod")
+			},
+			sig: func(t *testing.T, proof map[string]interface{}) []byte {
+				raw, err := verificationmethod.DecodeMultibaseKey(proof["proofValue"].(string))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			},
+		},
+		{
+			name: "JsonWebSignature2020 ES256",
+			sign: func(m *JSONMap) error {
+				return m.AddJWSProof(highSP256Signer{}, "did:example:issuer#key-1", "assertionMethod")
+			},
+			sig: func(t *testing.T, proof map[string]interface{}) []byte {
+				parts := strings.Split(proof["jws"].(string), ".")
+				raw, err := base64.RawURLEncoding.DecodeString(parts[2])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testCredential()
+			if err := tc.sign(&m); err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			sig := tc.sig(t, proofObject(t, m))
+			if s := new(big.Int).SetBytes(sig[32:]); s.Cmp(big.NewInt(1)) != 0 {
+				t.Fatalf("s = %s, want 1", s)
+			}
+		})
+	}
+}
+
+// The same rule for a proof signed outside the SDK and attached with
+// AddCustomProof: the high-S signature (s = n-1) is attached as s = 1.
+func TestAddCustomProof_AttachesLowS(t *testing.T) {
+	highS := func(n *big.Int) []byte {
+		sig := make([]byte, 64)
+		sig[31] = 1
+		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[32:])
+		return sig
+	}
+	jwsWith := func(alg string, sig []byte) string {
+		hdr, err := encodeDetachedJWSHeader(alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hdr + ".." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+	p256N, k1N := elliptic.P256().Params().N, ethcrypto.S256().Params().N
+	for _, tc := range []struct {
+		name  string
+		proof dto.Proof
+		sig   func(p map[string]interface{}) []byte
+	}{
+		{
+			name:  "ecdsa-rdfc-2019",
+			proof: dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(highS(p256N))},
+			sig: func(p map[string]interface{}) []byte {
+				raw, _ := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+				return raw
+			},
+		},
+		{
+			name:  "JsonWebSignature2020 ES256",
+			proof: dto.Proof{Type: JsonWebSignature2020, JWS: jwsWith("ES256", highS(p256N))},
+			sig:   jwsSig,
+		},
+		{
+			name:  "EcdsaSecp256k1Signature2019 ES256K",
+			proof: dto.Proof{Type: EcdsaSecp256k1Signature2019, JWS: jwsWith("ES256K", highS(k1N))},
+			sig:   jwsSig,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testCredential()
+			if err := (&m).AddCustomProof(&tc.proof); err != nil {
+				t.Fatal(err)
+			}
+			sig := tc.sig(proofObject(t, m))
+			if len(sig) != 64 {
+				t.Fatalf("signature is %d bytes", len(sig))
+			}
+			if s := new(big.Int).SetBytes(sig[32:]); s.Cmp(big.NewInt(1)) != 0 {
+				t.Fatalf("s = %s, want 1", s)
+			}
+		})
+	}
+
+}
+
+func jwsSig(p map[string]interface{}) []byte {
+	parts := strings.Split(p["jws"].(string), ".")
+	raw, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	return raw
+}
+
+// The other custom proof forms: ecdsa-rdfc-2019 on P-384, an ecdsa-sd-2023
+// base proof value, and JwtProof2020 in both of its algorithms. For ES256K-R
+// the recovery id flips with s, so the folded signature still recovers the
+// signer's key.
+func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
+	seg := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+	attach := func(t *testing.T, p dto.Proof) map[string]interface{} {
+		t.Helper()
+		m := testCredential()
+		if err := (&m).AddCustomProof(&p); err != nil {
+			t.Fatal(err)
+		}
+		return proofObject(t, m)
+	}
+	lowHalf := func(t *testing.T, n *big.Int, s []byte) {
+		t.Helper()
+		if new(big.Int).SetBytes(s).Cmp(new(big.Int).Rsh(n, 1)) > 0 {
+			t.Fatalf("s is high: %x", s)
+		}
+	}
+
+	t.Run("ecdsa-rdfc-2019 P-384", func(t *testing.T) {
+		n := elliptic.P384().Params().N
+		sig := make([]byte, 96)
+		sig[47] = 1
+		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[48:])
+		p := attach(t, dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(sig)})
+		raw, err := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+		if err != nil || len(raw) != 96 {
+			t.Fatalf("proofValue: %d bytes, %v", len(raw), err)
+		}
+		lowHalf(t, n, raw[48:])
+	})
+
+	t.Run("ecdsa-sd-2023 base proof", func(t *testing.T) {
+		n := elliptic.P256().Params().N
+		sig := make([]byte, 64)
+		sig[31] = 1
+		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[32:])
+		enc, err := cbor.Marshal([]interface{}{sig, []byte{1}, []byte{2}, [][]byte{sig}, []string{"/issuer"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pv := "u" + seg(append([]byte{0xd9, 0x5d, 0x00}, enc...))
+		p := attach(t, dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSASD2023, ProofValue: pv})
+		raw, err := base64.RawURLEncoding.DecodeString(p["proofValue"].(string)[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var arr []cbor.RawMessage
+		if err := cbor.Unmarshal(raw[3:], &arr); err != nil {
+			t.Fatal(err)
+		}
+		// The issuer key, and so the base signature's curve, is unknown here:
+		// the base signature is kept, the P-256 ephemeral one is folded.
+		var base []byte
+		var stmt [][]byte
+		if err := cbor.Unmarshal(arr[0], &base); err != nil {
+			t.Fatal(err)
+		}
+		if err := cbor.Unmarshal(arr[3], &stmt); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(base, sig) {
+			t.Fatal("the base signature changed without its curve being known")
+		}
+		lowHalf(t, n, stmt[0][32:])
+	})
+
+	key, err := ethcrypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k1N := ethcrypto.S256().Params().N
+	for _, alg := range []string{"ES256K", "ES256K 65-byte", "ES256K-R"} {
+		t.Run("JwtProof2020 "+alg, func(t *testing.T) {
+			hdrAlg := strings.TrimSuffix(alg, " 65-byte")
+			input := seg([]byte(`{"alg":"`+hdrAlg+`","typ":"JWT"}`)) + "." + seg([]byte(`{"iss":"did:example:issuer"}`))
+			digest := sha256.Sum256([]byte(input))
+			sig, err := ethcrypto.Sign(digest[:], key) // low-S r||s||v
+			if err != nil {
+				t.Fatal(err)
+			}
+			new(big.Int).Sub(k1N, new(big.Int).SetBytes(sig[32:64])).FillBytes(sig[32:64])
+			sig[64] ^= 1 // the high-S twin, still recovering the same key
+			if alg == "ES256K" {
+				sig = sig[:64]
+			}
+			p := attach(t, dto.Proof{Type: JwtProof2020, Extra: map[string]interface{}{"jwt": input + "." + seg(sig)}})
+			parts := strings.Split(p["jwt"].(string), ".")
+			got, err := base64.RawURLEncoding.DecodeString(parts[2])
+			if err != nil || len(got) != len(sig) {
+				t.Fatalf("signature: %d bytes, %v", len(got), err)
+			}
+			lowHalf(t, k1N, got[32:64])
+			if len(got) == 65 {
+				pub, err := ethcrypto.SigToPub(digest[:], got)
+				if err != nil || !pub.Equal(&key.PublicKey) {
+					t.Fatalf("folded signature recovers another key: %v", err)
+				}
+			}
+		})
+	}
+
+	// A v outside 0-3 is no recovery id the fold knows: left as given.
+	t.Run("JwtProof2020 v=27", func(t *testing.T) {
+		input := seg([]byte(`{"alg":"ES256K-R","typ":"JWT"}`)) + "." + seg([]byte(`{"iss":"did:example:issuer"}`))
+		sig := make([]byte, 65)
+		sig[31] = 1
+		new(big.Int).Sub(k1N, big.NewInt(1)).FillBytes(sig[32:64])
+		sig[64] = 27
+		jwt := input + "." + seg(sig)
+		p := attach(t, dto.Proof{Type: JwtProof2020, Extra: map[string]interface{}{"jwt": jwt}})
+		if p["jwt"] != jwt {
+			t.Fatal("a signature with v = 27 was rewritten")
+		}
+	})
 }

@@ -5,10 +5,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +17,10 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // JSONMap represents a JSON object as a map.
@@ -74,6 +77,10 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 // to verify those proofs, never to issue new ones — ecdsaHashData is the Data
 // Integrity replacement.
 func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
+	return m.legacyHexCanonicalize(processor.JSONLDLimits{})
+}
+
+func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits) ([]byte, error) {
 	mCopy := make(JSONMap)
 	for k, v := range *m {
 		if k != proofField {
@@ -91,7 +98,7 @@ func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
 		return nil, fmt.Errorf("failed to unmarshal JSONMap copy: %w", err)
 	}
 
-	canonicalDoc, err := processor.CanonicalizeDocument(doc)
+	canonicalDoc, err := processor.CanonicalizeDocument(doc, limits)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
@@ -219,7 +226,7 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 		Domain:             domainValue(options.domain),
 	}
 
-	hashData, err := m.ecdsaHashData(proof)
+	hashData, err := m.ecdsaHashData(proof, nil)
 	if err != nil {
 		return fmt.Errorf("jsonmap: failed to build hash data: %w", err)
 	}
@@ -249,6 +256,7 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	if l := len(signature); l != 64 {
 		return fmt.Errorf("jsonmap: ecdsa-rdfc-2019 expects a 64-byte P-256 signature (r||s) but the signer returned %d bytes; the signer does not match the verification method — pin the right VM with WithVerificationMethodKey", l)
 	}
+	signature = signer.LowSSignature(elliptic.P256(), signature)
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if vmPub := options.vmPub; vmPub != nil {
 		if !crypto.VerifyECDSA(vmPub, signDigest[:], signature) {
@@ -262,7 +270,8 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	return nil
 }
 
-// AddCustomProof adds custom proof to the JSONMap.
+// AddCustomProof attaches a proof signed outside the SDK, with a high-S ECDSA
+// signature folded to low-S (lowSProof).
 func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 	if m == nil {
 		return fmt.Errorf("JSONMap is nil")
@@ -270,7 +279,7 @@ func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 	if proof == nil {
 		return fmt.Errorf("proof is nil")
 	}
-	m.appendProof(*proof)
+	m.appendProof(lowSProof(*proof))
 
 	return nil
 }
@@ -320,7 +329,8 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 			suite, DataIntegrityProof, ECDSARDFC2019)
 	}
 
-	ok, err := m.verifyOneProof(resolver, proof, proofVerifyConfigFrom(opts).expectedPurpose)
+	cfg := proofVerifyConfigFrom(opts)
+	ok, err := m.verifyOneProof(resolver, proof, cfg.expectedPurpose, &digestCache{limits: cfg.jsonldLimits})
 	if err != nil {
 		return fmt.Errorf("jsonmap: proof (%s): %w", proof.VerificationMethod, err)
 	}
@@ -352,6 +362,10 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 	if resolver == nil {
 		return false, fmt.Errorf("document resolver is required")
 	}
+	cfg := proofVerifyConfigFrom(opts)
+	if err := m.CheckProofCount(cfg.maxProofs); err != nil {
+		return false, err
+	}
 
 	proofs, err := m.Proofs()
 	if err != nil {
@@ -361,7 +375,8 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		return false, fmt.Errorf("credential has no proof")
 	}
 	raw := m.rawProofList()
-	expectedPurpose := proofVerifyConfigFrom(opts).expectedPurpose
+	expectedPurpose := cfg.expectedPurpose
+	cache := &digestCache{limits: cfg.jsonldLimits}
 
 	// Verify a single, caller-selected proof.
 	if targetVM != "" {
@@ -370,7 +385,7 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 				if err := rejectPreviousProof(raw[i]); err != nil {
 					return false, fmt.Errorf("proof (%s): %w", targetVM, err)
 				}
-				ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose)
+				ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
 				if err != nil {
 					return false, fmt.Errorf("proof (%s): %w", targetVM, err)
 				}
@@ -381,14 +396,23 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 	}
 
 	// W3C proof set: every proof must verify, each against its own
-	// verification method.
+	// verification method. The body is the same for all proofs, so the
+	// document digest is computed once per distinct canonical form and reused.
+	return m.verifyProofSet(resolver, proofs, expectedPurpose, raw, cache)
+}
+
+// verifyProofSet verifies every proof in proofs against the JSONMap, using
+// cache for canonicalization and resolving each DID once. Tests call this
+// directly with their own cache so they can inspect cache.misses in parallel.
+func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, proofs []dto.Proof, expectedPurpose string, raw []interface{}, cache *digestCache) (bool, error) {
+	resolver = &didMemo{inner: resolver}
 	for i := range proofs {
 		if err := rejectPreviousProof(raw[i]); err != nil {
-			return false, fmt.Errorf("proof %d (%s): %w", i, proofs[i].VerificationMethod, err)
+			return false, fmt.Errorf("proof %d (%s): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
-		ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose)
+		ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
 		if err != nil {
-			return false, fmt.Errorf("proof %d (%s): %w", i, proofs[i].VerificationMethod, err)
+			return false, fmt.Errorf("proof %d (%s): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
 		if !ok {
 			return false, nil
@@ -398,8 +422,10 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 }
 
 // verifyOneProof verifies a single proof against the DID document resolved from
-// that proof's own verification method.
-func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, expectedPurpose string) (bool, error) {
+// that proof's own verification method. cache shares canonicalization results
+// across the proofs of one call and carries its JSON-LD limits; a nil cache
+// computes them fresh with no limits.
+func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, expectedPurpose string, cache *digestCache) (bool, error) {
 	if err := proofPurposeDisagrees(proof, expectedPurpose); err != nil {
 		return false, err
 	}
@@ -431,19 +457,19 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	// it moved onto this SDK; those documents are rejected now, deliberately,
 	// because a key taken from the proof cannot tell them apart from a forgery.
 	case proof.Type == EcdsaSecp256k1Signature2019:
-		return m.verifyEcdsaSecp256k1Proof(doc, proof)
+		return m.verifyEcdsaSecp256k1Proof(doc, proof, cache)
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSARDFC2019:
-		return m.verifyDataIntegrityProof(doc, proof)
+		return m.verifyDataIntegrityProof(doc, proof, cache)
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSASD2023:
-		return m.verifyECDSASDProof(doc, proof)
+		return m.verifyECDSASDProof(doc, proof, cache)
 
 	case proof.Type == JsonWebSignature2020:
-		return m.verifyJWSProof(doc, proof)
+		return m.verifyJWSProof(doc, proof, cache)
 
 	default:
-		return false, fmt.Errorf("unsupported proof type: %s", proof.Type)
+		return false, fmt.Errorf("unsupported proof type: %s", errtext.Clip(proof.Type))
 	}
 }
 
@@ -490,7 +516,7 @@ func didFromVMURL(vm string) string {
 // verifyECDSA verifies an ECDSA-signed JSONMap. A "z" prefix selects the
 // spec-conformant path, anything else the legacy hex path (secp256k1 proofs
 // issued by SDK <= v1.7.0, which also carry cryptosuite ecdsa-rdfc-2019).
-func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof) (bool, error) {
+func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache) (bool, error) {
 	if strings.HasPrefix(proof.ProofValue, MultibaseBase58BTCPrefix) {
 		// Only the P-256 profile of ecdsa-rdfc-2019 is implemented; reject
 		// other curves up front so a P-384 key gets a clear error, not a
@@ -500,7 +526,7 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof) (bool, err
 				"ecdsa-rdfc-2019: verification method %q uses curve %q, but this SDK supports P-256 only",
 				proof.VerificationMethod, pub.Curve.Params().Name)
 		}
-		return m.verifyECDSASpecConformant(pub, proof)
+		return m.verifyECDSASpecConformant(pub, proof, cache)
 	}
 
 	// Legacy hex proofs (SDK <= v1.7.0) sign the body only, so challenge and
@@ -508,7 +534,7 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof) (bool, err
 	// themselves. TODO(after the 14-day grace period): reject hex proofs that
 	// carry challenge or domain.
 
-	doc, err := m.LegacyHexCanonicalize()
+	doc, err := cache.legacyHexCanonicalize(m)
 	if err != nil {
 		return false, fmt.Errorf("failed to canonicalize JSONMap: %w", err)
 	}
@@ -521,7 +547,7 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof) (bool, err
 // signatureField names the proof property that carries the signature for a
 // proof type, and so the one property the proof configuration leaves out.
 func signatureField(proofType string) string {
-	if proofType == EcdsaSecp256k1Signature2019 {
+	if proofType == EcdsaSecp256k1Signature2019 || proofType == JsonWebSignature2020 {
 		return "jws"
 	}
 
@@ -529,10 +555,13 @@ func signatureField(proofType string) string {
 }
 
 // ecdsaProofConfig builds the proof configuration of section 3.2.5: a copy of
-// the whole proof object with proofValue removed (Data Integrity § 4.4), plus
-// the document's @context. No property is filtered here — every option the
-// signer put on the proof, including ones this SDK does not model, is part of
-// the hash; the document's @context decides which terms are meaningful.
+// the whole proof object with proofValue removed, plus the document's
+// @context (VC DI ECDSA v1.0 §3.2.5 step 4, §3.6.4 step 4). Verify takes the
+// proof without proofValue in §3.2.2 step 2 (ecdsa-rdfc-2019) and hashes the
+// proof options in §3.5.9 step 1 (ecdsa-sd-2023).
+// No property is filtered here — every option the signer put on the proof,
+// including ones this SDK does not model, is part of the hash; the document's
+// @context decides which terms are meaningful.
 func (m *JSONMap) ecdsaProofConfig(proof *dto.Proof) (map[string]interface{}, error) {
 	if proof == nil {
 		return nil, fmt.Errorf("proof is nil")
@@ -579,23 +608,25 @@ func concatHashData(proofConfigHash, transformedDocumentHash [sha256.Size]byte) 
 
 // ecdsaHashData builds the 64-byte hashData of section 3.2.4,
 // proofConfigHash || transformedDocumentHash, for both signing and verifying.
-func (m *JSONMap) ecdsaHashData(proof *dto.Proof) ([]byte, error) {
-	docHash, err := m.DocumentDigest()
+// When cache is non-nil, the DocumentDigest is fetched from (or stored in) the
+// cache instead of being recomputed.
+func (m *JSONMap) ecdsaHashData(proof *dto.Proof, cache *digestCache) ([]byte, error) {
+	docHash, err := cache.documentDigest(m)
 	if err != nil {
 		return nil, fmt.Errorf("failed to hash document: %w", err)
 	}
-	return m.ProofHashData(docHash, proof)
+	return m.proofHashData(docHash, proof, cache.jsonldLimits())
 }
 
 // verifyECDSASpecConformant verifies a multibase base58btc proofValue,
 // rebuilding hashData exactly as the signer did.
-func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Proof) (bool, error) {
+func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache) (bool, error) {
 	signature, err := verificationmethod.DecodeMultibaseKey(proof.ProofValue)
 	if err != nil {
 		return false, fmt.Errorf("failed to decode multibase proofValue: %w", err)
 	}
 
-	hashData, err := m.ecdsaHashData(proof)
+	hashData, err := m.ecdsaHashData(proof, cache)
 	if err != nil {
 		return false, fmt.Errorf("failed to build hash data: %w", err)
 	}
@@ -611,10 +642,46 @@ func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Pro
 }
 
 func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto.Proof) (bool, error) {
-	vmURL, err := jwtVerificationMethodURL((*m))
-	if err != nil {
+	// Extract the JWT from THIS proof, not from the document, so proof sets
+	// verify each proof against its own JWT.
+	jwtStr, _ := proof.Extra["jwt"].(string)
+	if jwtStr == "" {
+		return false, fmt.Errorf("JwtProof2020 proof is missing jwt")
+	}
+	// The header first: a malformed one is reported as such, not as a
+	// missing or mismatched kid.
+	if err := jwtproof.CheckHeader(jwtStr); err != nil {
 		return false, err
 	}
+
+	// Resolve the VM from the proof's own verificationMethod, with kid fallback.
+	vmURL := proof.VerificationMethod
+	if kid, hasKid := crypto.JwtKid(jwtStr); hasKid {
+		if vmURL == "" {
+			vmURL = kid
+		} else {
+			// Both kid (signed header) and proof.verificationMethod (unsigned)
+			// are present — they must name the same VM. Normalise a relative
+			// "#fragment" kid against the DID document ID before comparing.
+			normKid := kid
+			if strings.HasPrefix(kid, "#") && doc != nil {
+				normKid = doc.ID + kid
+			}
+			normVM := proof.VerificationMethod
+			if strings.HasPrefix(normVM, "#") && doc != nil {
+				normVM = doc.ID + normVM
+			}
+			if normKid != normVM {
+				return false, fmt.Errorf(
+					"JWT kid %.64q does not match proof.verificationMethod %.64q: %w",
+					kid, proof.VerificationMethod, crypto.ErrJwtProofBinding)
+			}
+		}
+	}
+	if vmURL == "" {
+		return false, fmt.Errorf("token is missing verification method id (kid/verificationMethod)")
+	}
+
 	vm, err := verificationmethod.FindVerificationMethod(doc, vmURL)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
@@ -624,17 +691,41 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 		return false, err
 	}
 
-	ok, err := crypto.VerifyJwtProof((*map[string]interface{})(m), pub)
-	if err != nil || !ok {
-		return ok, err
+	signedAt, err := crypto.VerifyJwtProofToken((map[string]interface{})(*m), jwtStr, pub)
+	if err != nil {
+		return false, err
 	}
-	if err := strictPurposeCheck(doc, vm, "assertionMethod", proof.Created); err != nil {
+
+	// The signed time from the JWT (iat, else nbf) is the trustworthy
+	// creation timestamp. proof.created sits in the unsigned proof object;
+	// if present it must agree with the signed time, to the second.
+	signedAtStr := ""
+	if !signedAt.IsZero() {
+		signedAtStr = signedAt.UTC().Format(time.RFC3339)
+		if proof.Created != "" {
+			created, err := parseCreated(proof.Created)
+			if err != nil {
+				return false, err
+			}
+			if created.Unix() != signedAt.Unix() {
+				return false, fmt.Errorf(
+					"proof.created %s differs from JWT signed time %s: %w",
+					proof.Created, signedAtStr, crypto.ErrJwtProofBinding)
+			}
+		}
+	}
+
+	purpose := "assertionMethod"
+	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
+		purpose = "authentication"
+	}
+	if err := strictPurposeCheck(doc, vm, purpose, signedAtStr); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof) (bool, error) {
+func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
 	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
@@ -646,7 +737,7 @@ func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, 
 	if err != nil {
 		return false, err
 	}
-	ok, err := m.verifyECDSA(pub, proof)
+	ok, err := m.verifyECDSA(pub, proof, cache)
 	if err != nil || !ok {
 		return ok, err
 	}
@@ -684,6 +775,65 @@ func (m *JSONMap) Proofs() ([]dto.Proof, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// CheckProofCount returns an error wrapping ErrTooManyProofs when the
+// document carries more than n proofs; n <= 0 accepts any number. It parses
+// no proof, so a caller runs it before costlier steps, as VerifyProof does
+// for WithMaxProofs.
+func (m *JSONMap) CheckProofCount(n int) error {
+	if m == nil || n <= 0 {
+		return nil
+	}
+	if count := len(m.rawProofList()); count > n {
+		return fmt.Errorf("%w: the document carries %d and this verifier accepts at most %d; send at most %d, or raise WithMaxProofs", ErrTooManyProofs, count, n, n)
+	}
+	return nil
+}
+
+// CheckJwtProofTimes checks the nbf and exp of the JWT of each JwtProof2020
+// proof at the current time, widened by leeway, as the JWT path does
+// (jwtutil.CheckTimeClaims). Such a document is a VC-JWT or VP-JWT in JSON
+// form and its validity is in those claims (VCDM 1.1 §6.3.1 moves
+// issuanceDate to nbf and expirationDate to exp). Proofs are read with
+// Proofs, as VerifyProof reads them, so both see the same set.
+func (m *JSONMap) CheckJwtProofTimes(leeway time.Duration) error {
+	proofs, err := m.Proofs()
+	if err != nil {
+		return err
+	}
+	for i := range proofs {
+		if proofs[i].Type != JwtProof2020 {
+			continue
+		}
+		jwtStr, _ := proofs[i].Extra["jwt"].(string)
+		claims, err := jwtutil.DecodePayload(jwtStr)
+		if err != nil {
+			return fmt.Errorf("JwtProof2020 proof: %w", err)
+		}
+		if err := jwtutil.CheckTimeClaims(claims, leeway); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SignsCanonicalForm reports whether any proof on the document signs its
+// JSON-LD canonical form. Every suite but JwtProof2020 does. A JwtProof2020
+// proof signs the JWT, whose claims the document must repeat key by key, so
+// its JSON is already bound by name and not through JSON-LD. Proofs are read
+// with Proofs, as VerifyProof reads them.
+func (m *JSONMap) SignsCanonicalForm() (bool, error) {
+	proofs, err := m.Proofs()
+	if err != nil {
+		return false, err
+	}
+	for i := range proofs {
+		if proofs[i].Type != JwtProof2020 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // rawProofList normalizes the proof field into a slice of raw proof entries,
@@ -758,6 +908,10 @@ type proofVerifyConfig struct {
 	// Empty means the caller did not say, and the purpose written in the
 	// proof is the one that is checked.
 	expectedPurpose string
+	// maxProofs caps the proofs a document may carry; 0 means no cap.
+	maxProofs int
+	// jsonldLimits bounds the JSON-LD work of canonicalizing the document.
+	jsonldLimits processor.JSONLDLimits
 }
 
 func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
@@ -780,6 +934,36 @@ func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 			return
 		}
 		cfg.expectedPurpose = purpose
+	}
+}
+
+// ErrTooManyProofs is returned, wrapped with the counts, when a document
+// carries more proofs than WithMaxProofs allows.
+var ErrTooManyProofs = errors.New("too many proofs")
+
+// WithMaxProofs refuses a document that carries more than n proofs, before any
+// proof is parsed or DID resolved. Each proof costs a signature check and a
+// canonicalization of its own configuration; proofs from one DID share one
+// resolution. An ecdsa-sd-2023 derived proof also costs one signature check
+// per non-mandatory revealed statement, so the cap bounds the number of
+// proofs, not the cost of each. A verifier that serves untrusted callers sets
+// the most proofs its documents carry. The count is of the whole document,
+// also when VerifyProof checks only the proof of one targetVM. n <= 0 leaves
+// the set unbounded, which is the default.
+func WithMaxProofs(n int) ProofVerifyOpt {
+	return func(cfg *proofVerifyConfig) {
+		cfg.maxProofs = max(n, 0)
+	}
+}
+
+// WithJSONLDLimits bounds the JSON-LD work of canonicalizing the document for
+// its proofs: json-gold refuses an operation that applies scoped contexts more
+// times than limits.MaxScopedContextUses, with
+// processor.ErrTooManyScopedContextUses, and the body or a proof configuration
+// that holds more values than limits.MaxValues, with processor.ErrTooManyValues.
+func WithJSONLDLimits(limits processor.JSONLDLimits) ProofVerifyOpt {
+	return func(cfg *proofVerifyConfig) {
+		cfg.jsonldLimits = limits
 	}
 }
 
@@ -809,30 +993,18 @@ func proofPurposeDisagrees(proof *dto.Proof, expected string) error {
 	}
 	return fmt.Errorf(
 		"proof.proofPurpose %q does not match the proof purpose %q this verifier expects",
-		proof.ProofPurpose, expected)
+		errtext.Clip(proof.ProofPurpose), expected)
 }
 
-// XML Schema 1.1 Part 2 §3.3.7.2 with the time zone required (dateTimeStamp,
-// §3.4.28). Years outside 0000-9999 match but cannot be compared as time.Time.
-var dateTimeStamp = regexp.MustCompile(
-	`^-?([1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
-		`T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|24:00:00(\.0+)?)` +
-		`(Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))$`)
-
+// parseCreated reads proof.created, a dateTimeStamp.
 func parseCreated(s string) (time.Time, error) {
-	if !dateTimeStamp.MatchString(s) {
-		return time.Time{}, fmt.Errorf("invalid proof.created timestamp %q: want a date-time with a time zone, such as 2026-01-01T00:00:00Z", s)
-	}
-	endOfDay := strings.Contains(s, "T24:00:00")
-	if endOfDay {
-		s = strings.Replace(s, "T24:00:00", "T00:00:00", 1)
-	}
-	t, err := time.Parse(time.RFC3339Nano, s)
+	t, err := vcdm.ParseDateTimeStamp(s)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid proof.created timestamp %q: %w", s, err)
-	}
-	if endOfDay {
-		t = t.AddDate(0, 0, 1)
+		shown := s
+		if len(shown) > 64 {
+			shown = shown[:64] + "..."
+		}
+		return time.Time{}, fmt.Errorf("invalid proof.created timestamp %q: %w", shown, err)
 	}
 	return t, nil
 }
@@ -936,18 +1108,13 @@ func jwsKid(jws string) (string, bool) {
 	if dot <= 0 {
 		return "", false
 	}
-	headerB64 := jws[:dot]
-	headerBytes, err := base64.RawURLEncoding.DecodeString(headerB64)
+	hdr, err := decodeJWSHeader(jws[:dot])
 	if err != nil {
 		return "", false
 	}
-	var hdr struct {
-		Kid string `json:"kid"`
-	}
-	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
-		return "", false
-	}
-	return hdr.Kid, hdr.Kid != ""
+	// The exact member: encoding/json into a struct also matched "KID".
+	kid, _ := hdr["kid"].(string)
+	return kid, kid != ""
 }
 
 // DocumentDigest returns the SHA-256 digest of the canonicalized document body.
@@ -968,6 +1135,12 @@ func (m *JSONMap) DocumentDigest() ([]byte, error) {
 // already computed document digest (GetSigningInput) and the proof options.
 // The signer must sign SHA-256(hashData), not hashData itself.
 func (m *JSONMap) ProofHashData(docHash []byte, proof *dto.Proof) ([]byte, error) {
+	return m.proofHashData(docHash, proof, processor.JSONLDLimits{})
+}
+
+// proofHashData is ProofHashData with limits on canonicalizing the proof
+// configuration, which carries every member of the proof.
+func (m *JSONMap) proofHashData(docHash []byte, proof *dto.Proof, limits processor.JSONLDLimits) ([]byte, error) {
 	if len(docHash) != sha256.Size {
 		return nil, fmt.Errorf("document digest must be %d bytes, got %d", sha256.Size, len(docHash))
 	}
@@ -975,7 +1148,7 @@ func (m *JSONMap) ProofHashData(docHash []byte, proof *dto.Proof) ([]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
-	cfgCanonical, err := processor.Canonicalize(cfg)
+	cfgCanonical, err := processor.Canonicalize(cfg, limits)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize proof configuration: %w", err)
 	}
