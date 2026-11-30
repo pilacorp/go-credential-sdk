@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"math/big"
 	"strings"
 	"testing"
 
@@ -324,14 +323,11 @@ func w3cP256PubKey(t *testing.T) *ecdsa.PublicKey {
 		t.Fatalf("decode y: %v", err)
 	}
 
-	x := new(big.Int).SetBytes(xBytes)
-	y := new(big.Int).SetBytes(yBytes)
-
-	return &ecdsa.PublicKey{
-		Curve: elliptic.P256(),
-		X:     x,
-		Y:     y,
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, xBytes...), yBytes...))
+	if err != nil {
+		t.Fatalf("parse P-256 key: %v", err)
 	}
+	return pub
 }
 
 func TestW3CTestVector_BadMediaType(t *testing.T) {
