@@ -259,6 +259,17 @@ func TestJOSECredential_RejectsNonCredentialPayload(t *testing.T) {
 			wantErr: `must name "https://www.w3.org/ns/credentials/v2" first in @context`,
 		},
 		{
+			// v2 present but not first: VCDM 2.0 §4.3 orders the set.
+			name: "v2 after another context",
+			payload: map[string]interface{}{
+				"@context":          []interface{}{"https://example.org/ctx", "https://www.w3.org/ns/credentials/v2"},
+				"type":              []interface{}{"VerifiableCredential"},
+				"issuer":            "did:example:123",
+				"credentialSubject": subject,
+			},
+			wantErr: `must name "https://www.w3.org/ns/credentials/v2" first in @context`,
+		},
+		{
 			name: "no @context at all",
 			payload: map[string]interface{}{
 				"type":              []interface{}{"VerifiableCredential"},

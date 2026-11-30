@@ -23,6 +23,16 @@ func TestRequireEnvelopedCredentials_AppliesTheEnvelopeMUSTs(t *testing.T) {
 		{name: "id not a data: URL", entry: map[string]interface{}{
 			"@context": "https://www.w3.org/ns/credentials/v2", "type": "EnvelopedVerifiableCredential",
 			"id": "https://example.com/credential"}, wants: "data: URL"},
+		// Spec E4's accepted forms, on the vp+jwt route as on the JSON one.
+		{name: "prefix in another case", entry: map[string]interface{}{
+			"@context": "https://www.w3.org/ns/credentials/v2", "type": "EnvelopedVerifiableCredential",
+			"id": "DATA:Application/VC+JWT," + token}},
+		{name: "v2 after another context", entry: map[string]interface{}{
+			"@context": []interface{}{"https://example.org/ctx", "https://www.w3.org/ns/credentials/v2"},
+			"type":     "EnvelopedVerifiableCredential", "id": "data:application/vc+jwt," + token}},
+		{name: "empty token", entry: map[string]interface{}{
+			"@context": "https://www.w3.org/ns/credentials/v2", "type": "EnvelopedVerifiableCredential",
+			"id": "data:application/vc+jwt,"}, wants: "data: URL"},
 		// Spec E4's other two rows, on the vp+jwt route.
 		{name: "v1 @context", entry: map[string]interface{}{
 			"@context": "https://www.w3.org/2018/credentials/v1", "type": "EnvelopedVerifiableCredential",

@@ -321,3 +321,51 @@ func TestJSONPresentation_EnvelopeMUSTs(t *testing.T) {
 		})
 	}
 }
+
+// The v2-first rule held only at build: a presentation NewJSONPresentation
+// refuses was read, signed and verified when it came from elsewhere. Reading
+// it is refused too, as vp+jwt refuses it.
+func TestJSONPresentation_ReadingAnEnvelopeNeedsV2First(t *testing.T) {
+	resolver, prov := joseVPFixture(t, envelopeDID)
+	token, err := signedJOSECredential(t, resolver, prov, "urn:uuid:read-v2-first").Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := map[string]interface{}{
+		"@context": "https://www.w3.org/ns/credentials/v2",
+		"type":     "EnvelopedVerifiableCredential",
+		"id":       "data:application/vc+jwt," + token.(string),
+	}
+	for name, context := range map[string]interface{}{
+		"v2 second": []interface{}{map[string]interface{}{"ex": "https://example.org/"}, "https://www.w3.org/ns/credentials/v2"},
+		"v1":        "https://www.w3.org/2018/credentials/v1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := map[string]interface{}{
+				"@context":             context,
+				"type":                 []interface{}{"VerifiablePresentation"},
+				"holder":               envelopeDID,
+				"verifiableCredential": []interface{}{envelope},
+			}
+			_, err := vp.ParseJSONPresentation(mustMarshal(t, doc), vp.WithResolver(resolver))
+			if !errors.Is(err, vp.ErrCredentialNotObject) {
+				t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+			}
+		})
+	}
+}
+
+// stringCredential is a caller's own vc.Credential that serializes to a token
+// string: neither a JSON credential nor one the SDK knows to envelope.
+type stringCredential struct{ vc.Credential }
+
+func (stringCredential) Serialize() (interface{}, error) { return "a.b.c", nil }
+
+// A string under verifiableCredential is still refused at build (spec E5),
+// for a credential type the SDK does not envelope.
+func TestJSONPresentation_RefusesAStringCredentialAtBuild(t *testing.T) {
+	_, err := vp.NewJSONPresentation(envelopedVPContents(stringCredential{}))
+	if !errors.Is(err, vp.ErrCredentialNotObject) {
+		t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+	}
+}

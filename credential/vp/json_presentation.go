@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 type JSONPresentation struct {
@@ -59,6 +60,29 @@ func refuseNonObjectCredentials(m PresentationData) error {
 				ErrCredentialNotObject, i, entry)
 		}
 	}
+	return requireV2ForEnvelopes(m)
+}
+
+// requireV2ForEnvelopes holds a JSON presentation that carries an enveloped
+// credential to a @context starting with the v2 context, the rule
+// NewJSONPresentation builds by and vp+jwt reads by (VCDM 2.0 §4.3). Checked
+// only at build, a presentation NewJSONPresentation refuses was read, signed
+// and verified when it came from elsewhere.
+func requireV2ForEnvelopes(m PresentationData) error {
+	if vcdm.StartsWithV2(m["@context"]) {
+		return nil
+	}
+	list, isList := m["verifiableCredential"].([]interface{})
+	if !isList {
+		list = []interface{}{m["verifiableCredential"]}
+	}
+	for i, entry := range list {
+		if obj, ok := entry.(map[string]interface{}); ok && vcdm.IsEnvelope(obj) {
+			return fmt.Errorf("%w: credential at index %d is enveloped, "+
+				"which needs the presentation's @context to start with %s",
+				ErrCredentialNotObject, i, vcdm.ContextV2)
+		}
+	}
 	return nil
 }
 
@@ -76,6 +100,9 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
 	}
 	if err := openEnvelopedEntries(m); err != nil {
+		return nil, err
+	}
+	if err := requireV2ForEnvelopes(m); err != nil {
 		return nil, err
 	}
 
