@@ -79,10 +79,11 @@ Canonicalization now follows JSON-LD 1.1 and RDFC-1.0, so the canonical N-Quads,
 them signatures and `Hash()`, change for documents that hold the values listed below.
 
 The list names two paths. The multibase path is the signature of an `ecdsa-rdfc-2019`,
-`ecdsa-sd-2023` or `EcdsaSecp256k1Signature2019` proof, and the `Hash()` of a credential
-whose first proof has a multibase `proofValue`. The legacy hex path is the signature of a
-hex proof from SDK v1.7.0 or earlier or of a `JsonWebSignature2020` proof, and the `Hash()`
-of a credential whose first proof is any other, `EcdsaSecp256k1Signature2019` included. A
+`ecdsa-sd-2023`, `EcdsaSecp256k1Signature2019` or `JsonWebSignature2020` proof, and the
+`Hash()` of a credential whose first proof has a multibase `proofValue`. The legacy hex path
+is the signature of a hex proof from SDK v1.7.0 or earlier, and the `Hash()`
+of a credential whose first proof is any other, `EcdsaSecp256k1Signature2019` and
+`JsonWebSignature2020` included. A
 case that names no path applies to both.
 
 - a string with a control character other than tab, line feed and carriage return, or DEL,
@@ -217,7 +218,7 @@ To create a Verifiable Credential, you need:
 1. Initialize the VC package with a DID resolver endpoint
 2. Define credential contents using `vc.CredentialContents`
 3. Create the credential using `vc.NewJSONCredential()` or `vc.NewJWTCredential()`
-4. Add a cryptographic proof using `AddProof()` with a signer provider
+4. Add a cryptographic proof using `AddProofByProvider()` with a signer provider
 5. Serialize and verify the credential
 
 ### Terms of Use
@@ -257,18 +258,20 @@ are illustrative.
 
 #### Declaring your policy type
 
-Your policy type **must** be declared in `@context` — either through an `@vocab` mapping or
-by using an absolute IRI as the type. The base context
+Your policy type **must** be declared in `@context`: by a context you publish that defines
+it, by an absolute IRI as the type, or, when no context defines it, by ending `@context` with
+`https://www.w3.org/ns/credentials/undefined-terms/v2` (VCDM 2.0 §5.2). The base context
 `https://www.w3.org/ns/credentials/v2` defines the `termsOfUse` *property*, but it defines
 no policy types and carries **no `@vocab`**, so an undeclared type has nothing to resolve
-against:
+against. Do not add an inline `@vocab` of your own: §5.2 says a document SHOULD NOT use
+`@vocab` in production.
 
 ```
 // @context: ["https://www.w3.org/ns/credentials/v2"]
 // signing refuses the type; the legacy hex path drops it from the canonical form
 
-// @context: [..., {"@vocab": "https://ndadid.vn/ns#"}]
-_:c14n0 <...#type> <https://ndadid.vn/ns#PresentationRequiredPolicy> .
+// @context: ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"]
+_:c14n1 <...#type> <https://www.w3.org/ns/credentials/undefined-term#PresentationRequiredPolicy> .
 ```
 
 This is **mandatory** for the `ecdsa-rdfc-2019` and `ecdsa-sd-2023` proof suites, which sign
@@ -377,8 +380,8 @@ P-384 is **not supported yet**: the ECDSA cryptosuites spec also defines a P-384
 profile (SHA-384, 96-byte signature), and the key-material helpers already parse
 P-384 JWKs and Multikeys, but signing and verification are wired for P-256
 (SHA-256, 64-byte signature) only — a P-384 verification method is reported as
-an unrecognized key type. RSA / `JsonWebSignature2020` is **verify-only**
-(see below).
+an unrecognized key type. `JsonWebSignature2020` is signed only through the
+low-level `jsonmap` layer (see below).
 
 Built-in providers: `NewDefaultProvider(hex)` (secp256k1);
 `NewP256Provider` / `NewP256ProviderFromHex` / `NewP256Func` (P-256);
@@ -439,13 +442,22 @@ triples, so this does not change the statements being signed.
 > issue in the old format. Because an older SDK will reject the new format,
 > **upgrade every verifying component before any issuing component.**
 
-#### JsonWebSignature2020 (RSA) — verify-only
+#### JsonWebSignature2020
 
 `JSONCredential` / `JSONPresentation` **verify** `JsonWebSignature2020` proofs
-(detached JWS, `b64:false`, RS256/384/512 and PS256/384/512) issued by other
-systems: the signer DID must expose a `JsonWebKey2020` verification method with
-an RSA `publicKeyJwk`, and `Verify` checks the JWS against it like any other
-proof in the set.
+(W3C CCG, CG-FINAL 2022-07-21): a detached JWS (`b64:false`, RFC 7797) over the
+Linked Data Proofs input, SHA-256 of the canonical proof options followed by
+SHA-256 of the canonical document, so `proofPurpose`, `created`, `challenge`
+and `domain` are signed. The algorithm is ES256 or PS256, the two of the
+suite's table this SDK implements; RS256/384/512 and PS384/512 are refused. The
+signer DID must expose a `JsonWebKey2020` verification method with a P-256 or
+RSA (2048 bits or more) `publicKeyJwk` that carries no `d`.
+
+> **Breaking change.** Before this, the SDK signed only the document hash, and
+> defaulted to RS256. A `JsonWebSignature2020` proof made by an older SDK does
+> not verify now, and one made now does not verify on an older SDK. Re-issue
+> such proofs with ES256 or PS256. A PS256 signature whose salt is not 32 bytes
+> (RFC 7518 §3.5) is refused.
 
 The public signing API does **not** issue them: `AddProofByProvider` on a JSON
 credential/presentation binds to a P-256 or secp256k1 VM and returns
@@ -456,7 +468,7 @@ produce a JWS proof (e.g. test fixtures for interop), go through the low-level
 ```go
 var m jsonmap.JSONMap
 _ = json.Unmarshal(rawJSON, &m)
-rsaProvider, _ := signer.NewRSAProvider(rsaPrivateKey, "PS256") // alg defaults to RS256
+rsaProvider, _ := signer.NewRSAProvider(rsaPrivateKey) // PS256; refuses another alg or a key under 2048 bits
 err := m.AddJWSProof(rsaProvider, "did:example:issuer#key-2", "assertionMethod")
 signed, _ := json.Marshal(m)
 cred, _ := vc.ParseJSONCredential(signed) // verifies like any other proof
@@ -489,9 +501,14 @@ A proof set may also mix in a `JsonWebSignature2020` proof produced through
 `jsonmap.AddJWSProof` (see above); `Verify` handles each proof by its own type.
 
 On `Verify`, **every** proof must pass (AND), each checked against the DID
-document resolved from its own `verificationMethod`. (Note: `ecdsa-sd-2023`
-rewrites the document body and is always a single proof — it cannot be combined
-into a proof set.)
+document resolved from its own `verificationMethod`. A derived `ecdsa-sd-2023`
+document carries only its derived proof (VC DI ECDSA v1.0 §3.6.6 step 4), and
+`AddECDSASDBaseProof` refuses a document that already has a proof. A proof
+added after derivation, over the revealed document, forms a proof set with the
+derived proof (Data Integrity 1.0 §4.3); `Verify` checks every member (§4.5).
+
+A proof set has no size limit by default. A verifier that serves untrusted
+callers bounds it with `vc.WithMaxProofs` / `vp.WithMaxProofs` (below).
 
 ### Available Options
 
@@ -538,6 +555,68 @@ Import: `verificationmethod "github.com/pilacorp/go-credential-sdk/credential/co
 
 Costs one DID resolution and one canonicalization, and only when you pass the option — without it the proof is attached unchecked, as before. Only `ecdsa-rdfc-2019` can be checked this way (the suite the external signing flow produces); with the option set, another suite is refused rather than checked against bytes nobody signed — attach it without the option and call `Verify()`. The signing calls that make their own signature (`AddProof`, `AddProofByProvider`) already check it against the verification method, so the option changes nothing there.
 
+#### **vc.WithMaxProofs(n)**
+
+Refuses a JSON-LD credential that carries more than `n` proofs, before any DID
+is resolved; the error wraps `jsonmap.ErrTooManyProofs`. With
+`vc.WithCheckRevocation()` the same cap applies to each status list credential
+`Verify` fetches. `n <= 0` leaves the proof set unbounded, which is the default.
+
+```go
+err := credential.Verify(vc.WithResolver(resolver), vc.WithMaxProofs(2))
+if errors.Is(err, jsonmap.ErrTooManyProofs) {
+    // the credential carries more than 2 proofs
+}
+```
+
+Each proof costs one DID resolution (shared by proofs from one DID) and one
+signature check; an `ecdsa-sd-2023` derived proof costs one signature check per
+non-mandatory revealed statement plus the base signature, so its cost grows with the credential, not with the count.
+
+#### **vc.WithMaxStatusLists(n)**
+
+With `vc.WithCheckRevocation()`, refuses a credential whose `credentialStatus`
+names more than `n` status lists, before any list is fetched; the error wraps
+`vc.ErrTooManyStatusLists`. Lists are counted by URL: entries on one list
+share one fetch, whatever `statusPurpose` each names (Bitstring Status List
+v1.0 §2.2, §3.2 step 5; example in Appendix A.4). A `refresh` entry is not counted and its list is not
+read, since §2.1 says a refresh status "does not invalidate the verifiable
+credential". Each list costs a fetch of up to 16 MiB and a proof check.
+`n <= 0` leaves the number unbounded, which is the default.
+
+```go
+err := credential.Verify(vc.WithResolver(resolver), vc.WithCheckRevocation(),
+    vc.WithMaxStatusLists(2), vc.WithMaxProofs(2))
+```
+
+#### **vc.WithStatusListIssuers(credentialIssuer, listIssuers...)** and **vc.WithStatusListHTTPClient(client)**
+
+With `vc.WithCheckRevocation()`, a status list must be issued by the
+credential's issuer. `WithStatusListIssuers(credentialIssuer, listIssuers...)`
+also trusts, for that issuer's credentials only, lists issued by the DIDs
+given: Bitstring Status List v1.0 §2.2 lets the two issuers differ and leaves
+that trust to the verifier. `WithStatusListHTTPClient` sets the client lists
+are fetched with; §3.2 says verifiers SHOULD cache lists and SHOULD use
+proxies, which a caching or proxying transport does. Start from
+`credentialstatus.NewPublicOnlyHTTPClient()` and wrap its `Transport`, so the
+client still refuses non-public addresses.
+
+Status errors wrap the error types of Bitstring Status List v1.0 §3 and §3.5
+in `credentialstatus`: `ErrStatusRetrieval`, `ErrStatusVerification`,
+`ErrStatusListLength`, `ErrMalformedValue` and `ErrRange`. Two SDK kinds sit
+beside them: `ErrUnsupported` (a purpose other than revocation and suspension,
+or statusSize above 1) and `ErrStatusListTooLarge` (over the 16 MiB limit;
+retrying does not help). A set bit is none of them.
+
+```go
+err := credential.Verify(vc.WithResolver(resolver), vc.WithCheckRevocation(),
+    vc.WithStatusListIssuers("did:example:issuer", "did:example:status-authority"),
+    vc.WithStatusListHTTPClient(cachingClient))
+if errors.Is(err, credentialstatus.ErrStatusRetrieval) {
+    // the list could not be fetched; retry later
+}
+```
+
 #### **vc.WithBaseURL(url)**
 
 Sets a custom DID resolver base URL for proof verification.
@@ -561,6 +640,8 @@ err := credential.AddProofByProvider(signer, vc.WithVerificationMethodKey("key-2
 #### **vc.WithReplaceProof()**
 
 Lets a signing call replace a signature the credential already carries. Without it, signing an already-signed JWT credential (`vc+jwt` or VC 1.1 JWT) is refused.
+
+It works only on a credential built with `New*`. A parsed JWT credential cannot be signed at all, with or without the option: build it again with `New*`.
 
 A JWT holds one signature, so signing again always throws the old one away. Even with the same key and the same claims the new signature is different (ECDSA is randomized), so the token and its `Hash()` change too. The option makes that a choice instead of a side effect.
 
@@ -598,9 +679,9 @@ err = pres.Verify(
     vp.WithExpectedDomain("https://verifier.example"))
 ```
 
-> On a JSON-LD presentation only an `ecdsa-rdfc-2019` proof signs its challenge and
-> domain. A legacy hex or `JsonWebSignature2020` signature covers the document alone, so
-> on those proofs the values are not bound to the signer.
+> On a JSON-LD presentation `ecdsa-rdfc-2019`, `EcdsaSecp256k1Signature2019` and
+> `JsonWebSignature2020` proofs sign their challenge and domain. A legacy hex signature
+> covers the document alone, so on those proofs the values are not bound to the signer.
 
 #### **vp.WithRequireAudience()**
 
@@ -635,7 +716,7 @@ Supported Proof:
 - type: DataIntegrityProof
   - cryptosuite: ecdsa-rdfc-2019 (standard signing, P-256 only; `proofValue` is multibase base58btc — see above), ecdsa-sd-2023 (selective disclosure for JSON-LD, P-256 only — see below)
 - type: EcdsaSecp256k1Signature2019 (secp256k1, detached JWS in `jws`; either data model — see above)
-- type: JsonWebSignature2020 (RSA, detached JWS — verify-only, see above)
+- type: JsonWebSignature2020 (ES256 or PS256, detached JWS over the proof options and the document — see above)
 
 ### <a name="sd-jwt-selective-disclosure"></a>SD-JWT (Selective Disclosure)
 
@@ -670,7 +751,7 @@ Selective disclosure is issued as **`vc+sd-jwt`**, the media type [vc-jose-cose]
 | `credentialSubject.tags[0]` | First element of array `tags` |
 | `credentialSubject.person.children[0].name` | Nested array element |
 
-Only the claims at these paths are put into disclosures; all other claims remain in the JWT payload. The Issuer signs the payload that contains digests (e.g. `_sd`) for those claims; the actual values are in the disclosure strings. Only claims inside `credentialSubject` may be disclosable: `issuer`, `type`, the validity window and `credentialStatus` are what a verifier decides on, so the SDK refuses a path that would move one of them out of the signature.
+Only the claims at these paths are put into disclosures; all other claims remain in the JWT payload. The Issuer signs the payload that contains digests (e.g. `_sd`) for those claims; the actual values are in the disclosure strings. Claims a verifier decides on may not be disclosable (vc-jose-cose §3.2.1, RFC 9901 §9.7): `@context`, `type`, `issuer`, both validity pairs, `credentialStatus`, `credentialSchema`, `relatedResource`, `iss`, `exp`, `nbf`, `cnf`, and `aud` as a whole (its entries may be). The SDK refuses a path to or inside one of them (except `aud` entries), at build and at parse. Other claims may be disclosable, below the top level for credentials this SDK builds. A token from another issuer may conceal top-level claims; a withheld top-level digest cannot be told from one of the claims above, so `Verify` then refuses a credential that lacks `exp` or `nbf`, or a claim a requested check reads (both validity pairs for `WithCheckExpiration`, `credentialStatus` for `WithCheckRevocation`, `credentialSchema` for `WithSchemaValidation`).
 
 ```go
 // Issuer: create a vc+sd-jwt with selective disclosure
@@ -703,17 +784,15 @@ if err != nil {
 **Advanced Options:** The SDK supports additional security features for SD-JWT:
 
 ```go
-// Issue with custom hash algorithm, shuffle, and decoy digests
+// Issue with a custom hash algorithm and decoy digests
 cred, err := vc.NewJOSECredential(contents,
     vc.WithSDSelectivePaths(paths),
     // Use sha-384 instead of default sha-256
     vc.WithSDHashAlgorithm("sha-384"),
-    // Shuffle _sd array to prevent disclosure order leakage
-    vc.WithSDShuffle(true),
     // Add decoy digests: 3 in credentialSubject, 1 in the emails array
     vc.WithSDDecoyDigests([]vc.Decoy{
         {Path: "credentialSubject", Count: 3},      // 3 decoys in credentialSubject object
-        {Path: "credentialSubject.emails", Count: 1}, // 1 decoy in emails array (adds new elements)
+        {Path: "credentialSubject.emails", Count: 1}, // 1 decoy in emails array, at a random position
     }),
 )
 ```
@@ -737,7 +816,7 @@ cred, err := vc.NewJOSECredential(contents,
     vc.WithVerificationMethodKey("key-1"))
 ```
 
-The builder validates them against the digests in the payload before signing: a disclosure that matches nothing, the same one twice, or a digest referenced twice fails with `invalid SD-JWT disclosures`. Do not combine this with `WithSDSelectivePaths` for the same claim — those paths make the builder generate its own digests with a fresh salt, which no previously built disclosure can match.
+The builder validates them against the digests in the payload before signing: a disclosure that matches nothing, the same one twice, or a digest referenced twice fails with `invalid SD-JWT disclosures`. Do not combine this with `WithSDSelectivePaths` for the same claim — those paths make the builder generate its own digests with a fresh salt, which no previously built disclosure can match. Combining them for other claims works: the digests already in the contents are kept beside the new ones. Both must use the same hash: pass the same `WithSDHashAlgorithm` you gave `BuildDisclosuresInput.HashAlgorithm`, or the build is refused.
 
 #### Holder: Presenting an SD-JWT
 
@@ -759,7 +838,7 @@ out, _ := presented.Serialize() // SD-JWT string to send to the Verifier
 ```
 
 - **Present the full SD-JWT** — pass the original string to the Verifier (all disclosures).
-- **Present a subset** — `cred.Present(selectedDisclosures)` builds a new SD-JWT with only the chosen disclosures. (`sdjwt.BuildSDJWTPresentation` is the lower-level equivalent.)
+- **Present a subset** — `cred.Present(selectedDisclosures)` builds a new SD-JWT with only the chosen disclosures. (`sdjwt.BuildSDJWTPresentation` only joins the strings. It skips the RFC 9901 §7.2 check that `Present` runs, so a nested disclosure selected without its parent yields a token verifiers reject.)
 
 #### Verifier: Parsing and verifying an SD-JWT
 
@@ -864,6 +943,8 @@ if err != nil {
 }
 presented, err := holderCred.Present([]string{discs[0].Disclosure})
 ```
+
+A disclosure nested inside another concealed claim (issued with both `credentialSubject.address` and `credentialSubject.address.city`) can only be presented together with that claim's disclosure, which reveals the claim's other members. `Present` refuses such a selection with a `*vc.ParentDisclosureError`, which matches `vc.ErrParentDisclosureNotSelected`. Its `Missing` field holds every disclosure the selection lacks, each chain innermost first, and the message names their claims; presenting again with them added passes this check.
 
 What this path enforces that the 1.1 path does not:
 
@@ -1002,130 +1083,123 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"log"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
 func main() {
-	// Generate a secure ECDSA private key
+	const issuerDID = "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce"
+
+	// The issuer's P-256 key. In production it lives in a KMS or Vault and the
+	// SDK signs through a signer.SignerProvider backed by it.
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		log.Fatalf("Failed to generate private key: %v", err)
 	}
+	issuerSigner, err := signer.NewP256Provider(privateKey)
+	if err != nil {
+		log.Fatalf("Failed to create signer: %v", err)
+	}
 
-	// Convert private key to hex format for the SDK
-	privateKeyHex := fmt.Sprintf("%x", privateKey.D.Bytes())
-	method := "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce#key-1"
-
-	// Initialize VC package with DID resolver endpoint
-	vc.Init("https://api.ndadid.vn/api/v1/did")
+	// Resolve the issuer's DID. In production vc.Init("https://api.ndadid.vn/api/v1/did")
+	// sets the resolver once; a static DID document keeps this example offline.
+	vm, err := verificationmethod.NewP256VM(issuerDID, "key-1", &privateKey.PublicKey)
+	if err != nil {
+		log.Fatalf("Failed to build verification method: %v", err)
+	}
+	resolver := verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(issuerDID, vm))
 
 	// Define credential contents
 	vcc := vc.CredentialContents{
 		Context: []interface{}{
 			"https://www.w3.org/ns/credentials/v2",
-			"https://www.w3.org/ns/credentials/examples/v2",
 			map[string]interface{}{
-				// Define a namespace for your custom terms
-				"@vocab": "https://schema.org/version/latest/schemaorg-all-https.jsonld",
-				// Map your custom terms to that namespace
-				"VerifiableAttestation":      "ex:VerifiableAttestation",
-				"VerifiableEducationalID":    "ex:VerifiableEducationalID",
-				"eduPersonScopedAffiliation": "ex:eduPersonScopedAffiliation",
-				"identifier":                 "ex:identifier",
+				// Map custom terms to IRIs in a namespace you control.
+				"VerifiableAttestation":      "https://example.com/ns#VerifiableAttestation",
+				"VerifiableEducationalID":    "https://example.com/ns#VerifiableEducationalID",
+				"eduPersonScopedAffiliation": "https://example.com/ns#eduPersonScopedAffiliation",
+				"identifier":                 "https://example.com/ns#identifier",
 			},
+			// VCDM 2.0 §5.2: undefined-terms/v2 must be the last @context entry
+			// when the document uses terms no other context defines.
+			"https://www.w3.org/ns/credentials/undefined-terms/v2",
 		},
 		ID: "urn:uuid:db2a23dc-80e2-4ef8-b708-5d2ea7b5deb6",
 		Types: []string{
-			"VerifiableCredentialDTA",
+			"VerifiableCredential",
 			"VerifiableAttestation",
 			"VerifiableEducationalID",
 		},
-		Issuer: "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce",
-		ValidFrom: func() time.Time {
-			t, _ := time.Parse(time.RFC3339, "2023-11-11T00:00:00Z")
-			return t
-		}(),
-		ValidUntil: func() time.Time {
-			t, _ := time.Parse(time.RFC3339, "2024-11-11T00:00:00Z")
-			return t
-		}(),
+		Issuer:     issuerDID,
+		ValidFrom:  time.Date(2025, 11, 11, 0, 0, 0, 0, time.UTC),
+		ValidUntil: time.Date(2030, 11, 11, 0, 0, 0, 0, time.UTC),
 		Subject: []vc.Subject{
 			{
-				ID: "did:key:z2dmzD81cgPx8Vki7JbuuMmFYrWPgYoytykUZ3eyqht1j9KbsEYvdrjxMjQ4tpnje9BDBTzuNDP3knn6qLZErzd4bJ5go2CChoPjd5GAH3zpFJP5fuwSk66U5Pq6EhF4nKnHzDnznEP8fX99nZGgwbAh1o7Gj1X52Tdhf7U4KTk66xsA5r",
+				ID: "did:nda:testnet:0x1f9090aae28b8a3dceadf281b0f12828e676c326",
 				CustomFields: map[string]interface{}{
 					"identifier":                 "c305487c-52ae-459e-b3d9-2a8d0a1b96e3",
 					"eduPersonScopedAffiliation": []interface{}{"student"},
-					"scoreabcdididid":            []int{100, 100, 100, 100, 100},
 					"isActive":                   true,
 				},
 			},
 		},
 		CredentialStatus: []vc.Status{
 			{
-				ID:              "https://university.example/credentials/status/3#94567",
-				Type:            "BitstringStatusListEntry",
-				StatusPurpose:   "revocation",
-				StatusListIndex: "94567",
-			},
-		},
-		Schemas: []vc.Schema{
-			{
-				ID:   "http://localhost:8080/verifiable-educational-id.schema.json",
-				Type: "JsonSchema",
+				ID:                   "https://university.example/credentials/status/3#94567",
+				Type:                 "BitstringStatusListEntry",
+				StatusPurpose:        "revocation",
+				StatusListIndex:      "94567",
+				StatusListCredential: "https://university.example/credentials/status/3",
 			},
 		},
 	}
 
-	// Create the credential (JSON format) with schema validation
-		credential, err := vc.NewJSONCredential(vcc, vc.WithSchemaValidation())
-		if err != nil {
-			log.Fatalf("Failed to create credential: %v", err)
-		}
-
-		// Add a cryptographic proof using private key hex
-		issuerSigner, err := signer.NewDefaultProvider(privateKeyHex) // local/dev only
-		if err != nil {
-			log.Fatalf("Failed to create signer: %v", err)
-		}
-		err = credential.AddProof(issuerSigner)
-		if err != nil {
-			log.Fatalf("Failed to add proof: %v", err)
-		}
+	// Create the credential (JSON format) and add a Data Integrity proof
+	credential, err := vc.NewJSONCredential(vcc)
+	if err != nil {
+		log.Fatalf("Failed to create credential: %v", err)
+	}
+	err = credential.AddProofByProvider(issuerSigner,
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to add proof: %v", err)
+	}
 
 	// Serialize the credential to JSON
 	vcSerialized, err := credential.Serialize()
 	if err != nil {
 		log.Fatalf("Failed to serialize VC: %v", err)
 	}
-	fmt.Printf("VC with Embedded Proof:\n%+v\n\n", vcSerialized)
+	vcJSON, err := json.Marshal(vcSerialized)
+	if err != nil {
+		log.Fatalf("Failed to marshal VC: %v", err)
+	}
+	fmt.Printf("VC with Embedded Proof:\n%s\n\n", vcJSON)
 
-	// Parse and verify the credential with validation and proof verification
-	verifyVC, err := vc.ParseCredential([]byte(fmt.Sprintf("%v", vcSerialized)),
-		vc.WithSchemaValidation(),
-		vc.WithVerifyProof())
+	// Parse the credential and verify its proof
+	verifyVC, err := vc.ParseCredential(vcJSON, vc.WithVerifyProof(), vc.WithResolver(resolver))
 	if err != nil {
 		log.Fatalf("Failed to parse VC: %v", err)
 	}
 	fmt.Println("Parsed VC type:", verifyVC.GetType())
 	fmt.Println("Proof verified successfully")
 
-	// Example: Create JWT credential with custom verification method key
-		jwtCredential, err := vc.NewJWTCredential(vcc, vc.WithVerificationMethodKey("key-2"))
-		if err != nil {
-			log.Fatalf("Failed to create JWT credential: %v", err)
-		}
-
-		// Add proof to JWT credential
-		err = jwtCredential.AddProof(issuerSigner)
-		if err != nil {
-			log.Fatalf("Failed to add proof to JWT credential: %v", err)
-		}
-
-	// Serialize JWT credential
+	// The same contents as a JWT credential
+	jwtCredential, err := vc.NewJWTCredential(vcc,
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to create JWT credential: %v", err)
+	}
+	err = jwtCredential.AddProofByProvider(issuerSigner, vc.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to add proof to JWT credential: %v", err)
+	}
 	jwtSerialized, err := jwtCredential.Serialize()
 	if err != nil {
 		log.Fatalf("Failed to serialize JWT credential: %v", err)
@@ -1136,10 +1210,10 @@ func main() {
 
 **Notes:**
 
-- Replace `privateKeyHex` with your actual private key in hex format.
+- The example runs offline: a static DID document stands in for the resolver that `vc.Init` configures.
+- The signing key must be the one the issuer's DID document lists under the key you name with `vc.WithVerificationMethodKey`.
 - The package assumes you are familiar with W3C Verifiable Credentials standards.
-- Ensure your DID resolver endpoint is accessible and supports the DID methods you're using.
-- Use `vc.WithSchemaValidation()` to enable schema validation during creation/parsing.
+- Use `vc.WithSchemaValidation()` to enable schema validation during creation/parsing; it fetches the schemas the credential names.
 - Use `vc.WithVerifyProof()` to enable proof verification during parsing.
 - The `Credential` interface works with both JSON and JWT formats seamlessly.
 
@@ -1176,7 +1250,7 @@ To create a Verifiable Presentation, you need:
    A credential that cannot go in a JSON presentation (a VC 1.1 JWT, or a
    vc+jwt/vc+sd-jwt under a v1 context) is refused with `vp.ErrCredentialNotObject`.
    Present VC 1.1 JWT credentials with `vp.NewJWTPresentation()`.
-5. Add a cryptographic proof using `AddProof()` with a signer provider
+5. Add a cryptographic proof using `AddProofByProvider()` with a signer provider
 6. Serialize and verify the presentation
 
 ### Parsing a Verifiable Presentation
@@ -1194,7 +1268,7 @@ holderSigner, err := signer.NewDefaultProvider(privateKeyHex) // local/dev only
 if err != nil { /* handle */ }
 
 // Add cryptographic proof (works for both JSON and JWT)
-err = presentation.AddProof(holderSigner)
+err = presentation.AddProofByProvider(holderSigner)
 ```
 
 ### Available Options
@@ -1222,6 +1296,18 @@ presentation, err := vp.ParsePresentation(data,
 > and rejected credentials without one. `credentialSchema` is optional in the
 > VC Data Model, so schema validation is now opt-in via
 > `vc.WithSchemaValidation()`.
+
+#### **vp.WithMaxProofs(n)**
+
+Refuses a JSON-LD presentation that carries more than `n` proofs, before its
+embedded credentials are verified and before any DID is resolved. It caps the
+presentation's own proofs only; pass `vc.WithMaxProofs` through
+`vp.WithVCValidation` to cap the embedded credentials' proofs.
+
+```go
+err := presentation.Verify(vp.WithResolver(resolver), vp.WithMaxProofs(1),
+    vp.WithVCValidation(vc.WithMaxProofs(2)))
+```
 
 #### **vp.WithVerifyProof()**
 
@@ -1266,6 +1352,8 @@ err := presentation.AddProofByProvider(signer, vp.WithVerificationMethodKey("key
 
 Lets a signing call replace a signature the presentation already carries. Without it, signing an already-signed JWT presentation (`vp+jwt` or VC 1.1 JWT) is refused.
 
+It works only on a presentation built with `New*`. A parsed JWT presentation cannot be signed at all, with or without the option: build it again with `New*`.
+
 The usual reason to need it: the verifier hands out a new challenge and the holder signs again.
 
 ```go
@@ -1295,31 +1383,54 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
-		"log"
+	"log"
 
-		"github.com/pilacorp/go-credential-sdk/credential/vc"
-		"github.com/pilacorp/go-credential-sdk/credential/vp"
-		"github.com/pilacorp/go-credential-sdk/credential/common/signer"
-	)
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/credential/vp"
+)
 
 func main() {
-	// Generate a secure ECDSA private key for the holder
+	const holderDID = "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce"
+
+	// The holder's P-256 key. In production it lives in the wallet's key store.
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		log.Fatalf("Failed to generate private key: %v", err)
 	}
+	holderSigner, err := signer.NewP256Provider(privateKey)
+	if err != nil {
+		log.Fatalf("Failed to create signer: %v", err)
+	}
 
-	// Convert private key to hex format for the SDK
-	privateKeyHex := fmt.Sprintf("%x", privateKey.D.Bytes())
-	vmID := "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce#key-1"
+	// Resolve the holder's DID. In production vp.Init("https://api.ndadid.vn/api/v1/did")
+	// sets the resolver once; a static DID document keeps this example offline.
+	vm, err := verificationmethod.NewP256VM(holderDID, "key-1", &privateKey.PublicKey)
+	if err != nil {
+		log.Fatalf("Failed to build verification method: %v", err)
+	}
+	resolver := verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(holderDID, vm))
 
-	// Initialize VP package with DID resolver endpoint
-	vp.Init("https://api.ndadid.vn/api/v1/did")
-
-	// Assume vcList contains previously created VCs
-	// vcList := []*vc.Credential{credential1, credential2}
-	var vcList []*vc.Credential // Replace with your actual VC list
+	// The credential to present. Here the holder issues one to itself to keep
+	// the example short; usually it comes from vc.ParseCredential.
+	credential, err := vc.NewJSONCredential(vc.CredentialContents{
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:   []string{"VerifiableCredential"},
+		Issuer:  holderDID,
+		Subject: []vc.Subject{{ID: holderDID}},
+	})
+	if err != nil {
+		log.Fatalf("Failed to create credential: %v", err)
+	}
+	err = credential.AddProofByProvider(holderSigner,
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to sign credential: %v", err)
+	}
+	vcList := []vc.Credential{credential}
 
 	// Define presentation contents
 	vpc := vp.PresentationContents{
@@ -1328,62 +1439,57 @@ func main() {
 		},
 		ID:                    "urn:uuid:abcd1234-5678-90ab-cdef-1234567890ab",
 		Types:                 []string{"VerifiablePresentation"},
-		Holder:                "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce",
+		Holder:                holderDID,
 		VerifiableCredentials: vcList,
 	}
 
-	// Create the presentation (JSON format) with VC validation
-	presentation, err := vp.NewJSONPresentation(vpc, vp.WithVCValidation())
+	// Create the presentation (JSON format) and add the holder's proof
+	presentation, err := vp.NewJSONPresentation(vpc)
 	if err != nil {
 		log.Fatalf("Failed to create presentation: %v", err)
 	}
-
-		// Add a cryptographic proof using holder's private key
-		holderSigner, err := signer.NewDefaultProvider(privateKeyHex) // local/dev only
-		if err != nil {
-			log.Fatalf("Failed to create signer: %v", err)
-		}
-		err = presentation.AddProof(holderSigner)
-		if err != nil {
-			log.Fatalf("Failed to add proof: %v", err)
-		}
+	err = presentation.AddProofByProvider(holderSigner,
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to add proof: %v", err)
+	}
 
 	// Serialize the presentation to JSON
-	presentationJSON, err := presentation.Serialize()
+	presentationSerialized, err := presentation.Serialize()
 	if err != nil {
 		log.Fatalf("Failed to serialize presentation: %v", err)
 	}
-	fmt.Printf("VP with Embedded Proof:\n%+v\n\n", presentationJSON)
+	presentationJSON, err := json.Marshal(presentationSerialized)
+	if err != nil {
+		log.Fatalf("Failed to marshal presentation: %v", err)
+	}
+	fmt.Printf("VP with Embedded Proof:\n%s\n\n", presentationJSON)
 
-	// Parse the presentation with VC validation and proof verification
-	parsedPresentation, err := vp.ParsePresentation([]byte(fmt.Sprintf("%v", presentationJSON)),
-		vp.WithVCValidation(),
-		vp.WithVerifyProof())
+	// Parse the presentation, verify its proof and the credentials it holds
+	parsedPresentation, err := vp.ParsePresentation(presentationJSON,
+		vp.WithVCValidation(vc.WithResolver(resolver)),
+		vp.WithVerifyProof(),
+		vp.WithResolver(resolver))
 	if err != nil {
 		log.Fatalf("Failed to parse presentation: %v", err)
 	}
-
-	// Get presentation contents for inspection
 	contents, err := parsedPresentation.GetContents()
 	if err != nil {
 		log.Fatalf("Failed to get presentation contents: %v", err)
 	}
-	log.Printf("Parsed Presentation Contents:\n%s\n", string(contents))
-	log.Println("Proof verified successfully in the presentation")
+	fmt.Printf("Parsed Presentation Contents:\n%s\n", contents)
+	fmt.Println("Proof verified successfully in the presentation")
 
-	// Example: Create JWT presentation with custom verification method key
-		jwtPresentation, err := vp.NewJWTPresentation(vpc, vp.WithVerificationMethodKey("key-2"))
-		if err != nil {
-			log.Fatalf("Failed to create JWT presentation: %v", err)
-		}
-
-		// Add proof to JWT presentation
-		err = jwtPresentation.AddProof(holderSigner)
-		if err != nil {
-			log.Fatalf("Failed to add proof to JWT presentation: %v", err)
-		}
-
-	// Serialize JWT presentation
+	// The same contents as a JWT presentation
+	jwtPresentation, err := vp.NewJWTPresentation(vpc,
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to create JWT presentation: %v", err)
+	}
+	err = jwtPresentation.AddProofByProvider(holderSigner, vp.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to add proof to JWT presentation: %v", err)
+	}
 	jwtSerialized, err := jwtPresentation.Serialize()
 	if err != nil {
 		log.Fatalf("Failed to serialize JWT presentation: %v", err)
@@ -1394,7 +1500,7 @@ func main() {
 
 **Notes:**
 
-- Replace `privateKeyHex` with your actual private key in hex format.
+- The example runs offline: a static DID document stands in for the resolver that `vp.Init` configures.
 - The package assumes you are familiar with W3C Verifiable Presentations standards.
 - Ensure your DID resolver endpoint is accessible and supports the DID methods you're using.
 - VCs included in the presentation should be valid and properly signed.
@@ -1418,48 +1524,62 @@ func main() {
 package main
 
 import (
-    "crypto/sha256"
-    "fmt"
-    "github.com/yourorg/go-credential-sdk/didcomm"
+	"encoding/hex"
+	"fmt"
+	"log"
+
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+
+	"github.com/pilacorp/go-credential-sdk/didcomm"
 )
 
 func main() {
-    message := `{
-        "@context": [...],
-        "id": "urn:uuid:...",
-        "type": ["VerifiableCredential"],
-        "issuer": "did:example:123456",
-        "issuanceDate": "...",
-        "credentialSubject": { ... },
-        "proof": {
-            "type": "Ed25519Signature2020",
-            "created": "...",
-            "verificationMethod": "did:example:123456#key-1",
-            "proofPurpose": "assertionMethod",
-            "jws": "..."
-        }
-    }`
+	// secp256k1 key pairs of the sender and the recipient.
+	senderKey, err := secp256k1.GeneratePrivateKey()
+	if err != nil {
+		log.Fatalf("Failed to generate sender key: %v", err)
+	}
+	recipientKey, err := secp256k1.GeneratePrivateKey()
+	if err != nil {
+		log.Fatalf("Failed to generate recipient key: %v", err)
+	}
 
-    sharedSecret := didcomm.GetFromKeys(SenderPublicKey, SenderPrivateKey)
-    fmt.Printf("Recipient derived: %x\n", sha256.Sum256(sharedSecret))
+	// Each side derives the same shared secret from its own private key and the
+	// other side's public key (ECDH).
+	senderSecret, err := didcomm.GetFromKeys(
+		hex.EncodeToString(recipientKey.PubKey().SerializeCompressed()),
+		hex.EncodeToString(senderKey.Serialize()))
+	if err != nil {
+		log.Fatalf("Failed to derive sender secret: %v", err)
+	}
+	recipientSecret, err := didcomm.GetFromKeys(
+		hex.EncodeToString(senderKey.PubKey().SerializeCompressed()),
+		hex.EncodeToString(recipientKey.Serialize()))
+	if err != nil {
+		log.Fatalf("Failed to derive recipient secret: %v", err)
+	}
 
-    jweOutput := didcomm.Encrypt(sharedSecret, message)
-    fmt.Printf("JWE Output: %s\n", jweOutput)
+	message := `{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiableCredential"]}`
 
-    plaintext := didcomm.DecryptJWE(jweOutput, sharedSecret)
-    fmt.Printf("Plaintext: %s\n", plaintext)
+	jweOutput := didcomm.Encrypt(senderSecret, message)
+	fmt.Printf("JWE Output: %s\n", jweOutput)
+
+	plaintext, err := didcomm.DecryptJWE(jweOutput, recipientSecret)
+	if err != nil {
+		log.Fatalf("Failed to decrypt: %v", err)
+	}
+	fmt.Printf("Plaintext: %s\n", plaintext)
 }
 ```
 
 ## <a name="didcomm-api"></a>API
 
-- `GetFromKeys(senderPub, senderPriv []byte) []byte`: Derives a shared secret from the sender's public and recipient's private keys.
+- `GetFromKeys(senderPubHex, receiverPrivHex string) ([]byte, error)`: Derives a shared secret (secp256k1 ECDH) from the other side's public key and your own private key, both hex-encoded.
 - `Encrypt(sharedSecret []byte, message string) string`: Encrypts a message using the shared secret and returns a JWE string.
-- `DecryptJWE(jwe string, sharedSecret []byte) string`: Decrypts a JWE string using the shared secret and returns the plaintext message.
+- `DecryptJWE(jwe string, sharedSecret []byte) (string, error)`: Decrypts a JWE string using the shared secret and returns the plaintext message.
 
 **Notes:**
 
-- Replace `SenderPublicKey` and `SenderPrivateKey` with your actual key variables.
 - The package assumes you are familiar with DIDComm and JWE standards.
 
 ---
@@ -1627,7 +1747,7 @@ still keeps roots in storage.
 
 - **Unified Interface**: Single `Credential` interface for both JSON and JWT formats
 - **Constructor Pattern**: Use `vc.NewJSONCredential()` or `vc.NewJWTCredential()` to create credentials
-- **Simplified API**: `AddProof()`, `Serialize()`, `Verify()` methods work consistently across formats
+- **Simplified API**: `AddProofByProvider()`, `Serialize()`, `Verify()` methods work consistently across formats (ecdsa-sd-2023 also takes mandatory pointers)
 - **Flexible Parsing**: `vc.ParseCredential()` automatically detects and parses JSON, JWT, and SD-JWT (selective disclosure) formats
 - **Options Pattern**: Use `vc.WithSchemaValidation()`, `vc.WithVerifyProof()` for configuration
 - **Uses hex-encoded private keys** instead of `*ecdsa.PrivateKey` objects
@@ -1641,7 +1761,7 @@ still keeps roots in storage.
 
 - **Unified Interface**: Single `Presentation` interface for both JSON and JWT formats
 - **Constructor Pattern**: Use `vp.NewJSONPresentation()` or `vp.NewJWTPresentation()` to create presentations
-- **Simplified API**: `AddProof()`, `Serialize()`, `Verify()` methods work consistently across formats
+- **Simplified API**: `AddProofByProvider()`, `Serialize()`, `Verify()` methods work consistently across formats
 - **Flexible Parsing**: `vp.ParsePresentation()` automatically detects and parses both JSON and JWT formats
 - **Options Pattern**: Use `vp.WithVCValidation()`, `vp.WithVerifyProof()` for configuration
 - **Similar initialization pattern** with `vp.Init()` for DID resolution
@@ -1672,11 +1792,11 @@ sdJwtCred, err := vc.NewJOSECredential(contentsV2, vc.WithSDSelectivePaths([]str
 cred, err := vc.ParseCredential(data)
 cred, err := vc.ParseCredentialWithValidation(data)
 
-	// Add proof and verify
-	issuerSigner, err := signer.NewDefaultProvider(privateKeyHex) // local/dev only
-	err = cred.AddProof(issuerSigner)
-	err = cred.Verify()
-	result, err := cred.Serialize()
+// Add proof, serialize and verify
+issuerSigner, err := signer.NewDefaultProvider(privateKeyHex) // secp256k1, local/dev only
+err = jsonCred.AddProofByProvider(issuerSigner, vc.WithVerificationMethodKey("key-1"))
+result, err := jsonCred.Serialize()
+err = cred.Verify()
 ```
 
 ### VP API
@@ -1693,11 +1813,11 @@ pres, err := vp.ParsePresentationWithValidation(data)
 // Create a VC 2.0 presentation secured as a JWT (vc-jose-cose)
 josePres, err := vp.NewJOSEPresentation(contents)
 
-	// Add proof and verify
-	holderSigner, err := signer.NewDefaultProvider(privateKeyHex) // local/dev only
-	err = pres.AddProof(holderSigner)
-	err = pres.Verify()
-	result, err := pres.Serialize()
+// Add proof, serialize and verify
+holderSigner, err := signer.NewDefaultProvider(privateKeyHex) // secp256k1, local/dev only
+err = jsonPres.AddProofByProvider(holderSigner, vp.WithVerificationMethodKey("key-1"))
+result, err := jsonPres.Serialize()
+err = pres.Verify()
 
 // Bind the presentation to this verifier
 err = pres.Verify(
@@ -1774,6 +1894,10 @@ vc.WithVerificationMethodKey(key)           // Set custom verification method ke
 vc.WithSDSelectivePaths(paths)              // Issue SD-JWT: claims at these paths are selectively disclosable
 vc.WithSDDisclosures(disclosures)           // Issue SD-JWT: disclosures you built, matching digests already in the contents
 vc.WithReplaceProof()                       // Allow signing to replace a signature already present
+vc.WithMaxProofs(n)                         // Refuse more than n proofs on the credential and its status lists
+vc.WithMaxStatusLists(n)                    // With WithCheckRevocation: refuse more than n status lists
+vc.WithStatusListIssuers(iss, dids...)      // With WithCheckRevocation: also trust lists by dids for iss's credentials
+vc.WithStatusListHTTPClient(client)         // With WithCheckRevocation: fetch lists with client (cache, proxy)
 
 // VP options
 vp.WithVCValidation()                       // Enable VC validation within presentation
@@ -1781,6 +1905,7 @@ vp.WithVerifyProof()                        // Enable proof verification
 vp.WithBaseURL(url)                         // Set custom DID resolver URL
 vp.WithVerificationMethodKey(key)           // Set custom verification method key
 vp.WithReplaceProof()                       // Allow signing to replace a signature already present
+vp.WithMaxProofs(n)                         // Refuse more than n proofs on the presentation
 ```
 
 ---

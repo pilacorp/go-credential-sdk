@@ -6,9 +6,10 @@ import (
 )
 
 // A vp+jwt holds its envelopes to the same VCDM 2.0 §4.13 MUSTs as a JSON
-// presentation, through checkEnvelopedCredential.
+// presentation, through vcdm.OpenEnvelope.
 func TestRequireEnvelopedCredentials_AppliesTheEnvelopeMUSTs(t *testing.T) {
-	const token = "eyJhbGciOiJFUzI1NiJ9.e30.c2ln"
+	// Header {"alg":"ES256","typ":"vc+jwt"}: OpenEnvelope also matches typ.
+	const token = "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.e30.c2ln"
 	for _, tc := range []struct {
 		name  string
 		entry map[string]interface{}

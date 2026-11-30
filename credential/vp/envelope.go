@@ -36,29 +36,6 @@ func envelopeJOSECredential(i int, cred *vc.JOSECredential) (map[string]interfac
 	}, nil
 }
 
-// checkEnvelopedCredential holds an entry typed EnvelopedVerifiableCredential
-// to the VCDM 2.0 §4.13 MUSTs, for every presentation that reads one: the
-// v2 @context, and an id that is a data: URL naming a scheme this SDK parses.
-func checkEnvelopedCredential(i int, entry map[string]interface{}) error {
-	if !vcdm.HasType(entry["type"], vc.TypeEnvelopedVC) {
-		return fmt.Errorf("credential at index %d: type must be %s", i, vc.TypeEnvelopedVC)
-	}
-	if !vcdm.HasType(entry["@context"], vcdm.ContextV2) {
-		return fmt.Errorf("credential at index %d: enveloped credential @context must include %s",
-			i, vcdm.ContextV2)
-	}
-	id, _ := entry["id"].(string)
-	_, token, ok := vcdm.CutEnvelopedDataURL(id)
-	if !ok {
-		return fmt.Errorf("credential at index %d: enveloped credential id must be a data: URL, "+
-			"data:application/vc+jwt,<token> or data:application/vc+sd-jwt,<token>", i)
-	}
-	if token == "" {
-		return fmt.Errorf("credential at index %d: enveloped credential id is a data: URL with no token", i)
-	}
-	return nil
-}
-
 // envelopeForJSONPresentation replaces, in a JSON presentation's serialized
 // verifiableCredential list, each vc+jwt or vc+sd-jwt token with its envelope,
 // so the presentation's Data Integrity proof covers it (VCDM 2.0 §4.13). creds

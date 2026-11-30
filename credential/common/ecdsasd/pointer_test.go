@@ -84,8 +84,9 @@ func TestProofsRefuseAPointerThatDoesNotMatch(t *testing.T) {
 }
 
 // Versions up to v1.15.0 signed mandatory pointers without checking them, and
-// so does the di-sd-primitives reference. A stored pointer is read as it was
-// issued, so these base proofs still verify and derive. Reading
+// so does the di-sd-primitives reference. A stored pointer keeps the reference's
+// rule of dropping the text before its first "/", so these base proofs still
+// verify and derive. Reading
 // "credentialSubject" as the root discloses nothing extra: it already made every
 // statement mandatory.
 func TestBaseProofsWithUncheckedMandatoryPointersStillVerifyAndDerive(t *testing.T) {
@@ -99,7 +100,7 @@ func TestBaseProofsWithUncheckedMandatoryPointersStillVerifyAndDerive(t *testing
 		if err != nil {
 			t.Fatalf("%q: createBaseProof: %v", mandatory, err)
 		}
-		if err := VerifyProof(cred, w3cProofConfig(exp, cred["@context"]), basePV, issuerPub); err != nil {
+		if err := VerifyBaseProof(cred, w3cProofConfig(exp, cred["@context"]), basePV, issuerPub); err != nil {
 			t.Errorf("%q: verify base: %v", mandatory, err)
 		}
 

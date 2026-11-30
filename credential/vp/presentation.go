@@ -1,7 +1,6 @@
 package vp
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,9 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -47,13 +48,17 @@ type Presentation interface {
 type PresentationData jsonmap.JSONMap
 
 // PresentationContents represents the structured contents of a Presentation.
+//
+// Context is kept in the order given. When some term is defined by no context,
+// VCDM 2.0 §5.2 requires undefined-terms/v2 as the last entry: put it last, and
+// a context the SDK adds while signing goes before it.
 type PresentationContents struct {
 	Context               []interface{}   `json:"context,omitempty"`
 	ID                    string          `json:"id,omitempty"`
 	Types                 []string        `json:"type,omitempty"`
 	Holder                string          `json:"holder,omitempty"`
-	ValidFrom             time.Time       `json:"validFrom,omitempty"`  // Issuance date
-	ValidUntil            time.Time       `json:"validUntil,omitempty"` // Expiration date
+	ValidFrom             time.Time       `json:"validFrom,omitempty"`  // validFrom; zero when absent
+	ValidUntil            time.Time       `json:"validUntil,omitempty"` // validUntil; zero when absent
 	VerifiableCredentials []vc.Credential `json:"verifiableCredential,omitempty"`
 }
 
@@ -100,6 +105,8 @@ type presentationOptions struct {
 	verificationMethodKey   string
 	resolver                verificationmethod.ResolverProvider
 	proofVerificationMethod string
+	// expectedProofPurpose overrides the authentication a VP verifier expects.
+	expectedProofPurpose string
 	// Signing: written into proof.challenge / proof.domain.
 	challenge string
 	domain    string
@@ -111,6 +118,30 @@ type presentationOptions struct {
 	requireAudience bool
 	// Signing: allow a signing call to replace a signature already present.
 	replaceProof bool
+	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
+	maxProofs int
+	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
+	jsonldLimits processor.JSONLDLimits
+}
+
+// WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
+// authentication. Data Integrity 1.0 §4.4 requires the comparison. An empty
+// purpose leaves the default in place.
+func WithExpectedProofPurpose(purpose string) PresentationOpt {
+	return func(p *presentationOptions) {
+		if purpose == "" {
+			return
+		}
+		p.expectedProofPurpose = purpose
+	}
+}
+
+// diProofPurpose is the purpose a VP verifier compares with proof.proofPurpose.
+func (o *presentationOptions) diProofPurpose() string {
+	if o.expectedProofPurpose != "" {
+		return o.expectedProofPurpose
+	}
+	return "authentication"
 }
 
 // WithProofVerificationMethod restricts proof verification to the single proof
@@ -119,6 +150,18 @@ type presentationOptions struct {
 func WithProofVerificationMethod(vm string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.proofVerificationMethod = vm
+	}
+}
+
+// WithMaxProofs makes Verify refuse a JSON-LD presentation that carries more
+// than n proofs, before its embedded credentials are verified and before any
+// DID is resolved. Embedded credentials are verified under their own options:
+// pass vc.WithMaxProofs through WithVCValidation to cap their proofs. A JWT
+// presentation holds one signature, so the option does not change it.
+// n <= 0 leaves the proof set unbounded, which is the default.
+func WithMaxProofs(n int) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.maxProofs = n
 	}
 }
 
@@ -177,7 +220,13 @@ func WithVerifyProof() PresentationOpt {
 	}
 }
 
-// WithCheckExpiration enables expiration check during presentation parsing.
+// WithCheckExpiration refuses a presentation outside the validity period it
+// states, at the current time widened by WithLeeway: validFrom/validUntil and
+// issuanceDate/expirationDate, each when present (VCDM 1.1 §4.10 defines no
+// date for a presentation; did-jwt-vc writes the second pair). A date member
+// that is there but is not a date-time string is an error; one without a time
+// zone is read as UTC. For a JWT presentation, and for the JWT of a
+// JwtProof2020 proof, it also enforces nbf and exp (RFC 7519 §4.1.4, §4.1.5).
 func WithCheckExpiration() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isCheckExpiration = true
@@ -185,7 +234,8 @@ func WithCheckExpiration() PresentationOpt {
 }
 
 // WithLeeway tolerates clock skew between holder and verifier: every time check
-// against the current time — validFrom/validUntil and the JWT nbf/exp claims —
+// against the current time — validFrom/validUntil, issuanceDate/expirationDate
+// and the nbf/exp of the JWT or of a JwtProof2020 proof's JWT —
 // is widened by d on both sides. It turns no check on by itself. Zero, the
 // default, compares exactly; a negative d counts as zero. With
 // WithVCValidation the same leeway reaches the embedded credentials, unless a
@@ -319,6 +369,20 @@ func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt 
 	}
 }
 
+// WithJSONLDLimits bounds the JSON-LD work verifying the presentation can
+// cause, as vc.WithJSONLDLimits does for a credential, and is passed on to each
+// embedded credential when WithVCValidation is set. A document over a limit is
+// refused with processor.ErrTooManyValues or
+// processor.ErrTooManyScopedContextUses.
+//
+// No limit is set by default; signing calls ignore it. Limits passed in
+// WithVCValidation's own options are applied after these and win.
+func WithJSONLDLimits(limits processor.JSONLDLimits) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.jsonldLimits = limits
+	}
+}
+
 // signingOptions returns opts for a signing call, minus proof verification:
 // there is no signature to verify before signing, and the signing paths check
 // the fresh signature against the verification method's key. The other
@@ -353,6 +417,16 @@ func getOptions(opts ...PresentationOpt) *presentationOptions {
 
 // ParsePresentation parses a presentation into a Presentation.
 func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
+	p, err := parsePresentation(rawPresentation, opts...)
+	if err != nil {
+		// The parsers return concrete pointer types; a nil one must not reach
+		// the caller as a non-nil Presentation.
+		return nil, err
+	}
+	return p, nil
+}
+
+func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
 	if len(rawPresentation) == 0 {
 		return nil, fmt.Errorf("presentation is empty")
 	}
@@ -365,15 +439,14 @@ func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 	if isJWTPresentation(valStr) {
 		parts := strings.Split(valStr, ".")
 		if len(parts) >= 2 {
-			if headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0]); err == nil {
-				var header map[string]interface{}
-				if err := json.Unmarshal(headerBytes, &header); err == nil {
-					if typ, ok := header["typ"].(string); ok {
-						if isJOSEPresentationTyp(typ) {
-							return ParseJOSEPresentation(valStr, opts...)
-						}
-					}
-				}
+			// The header decides the parser, so it is read by the rules every
+			// parser reads it with.
+			header, err := jwtutil.DecodeHeaderSegment(parts[0])
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse presentation: invalid JWT header: %w", err)
+			}
+			if typ, ok := header["typ"].(string); ok && isJOSEPresentationTyp(typ) {
+				return ParseJOSEPresentation(valStr, opts...)
 			}
 		}
 		return ParseJWTPresentation(valStr, opts...)
