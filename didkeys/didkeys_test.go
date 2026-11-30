@@ -432,3 +432,19 @@ func TestRotationScenario(t *testing.T) {
 		t.Errorf("keys[1].KID = %q; want #key-3", keys[1].KID)
 	}
 }
+
+// CID 1.0 §3.3, as didresolver and the VC routes (RequireController) apply
+// it: a document whose id is not the DID asked for gives no key, even when
+// its methods name that DID.
+func TestDocumentOfAnotherDIDGivesNoKey(t *testing.T) {
+	vm := p256VM(testDID, "key-1")
+	doc := newDoc("did:example:other", []verificationmethod.VerificationMethodEntry{vm}, []string{testDID + "#key-1"})
+	r, err := NewResolver(&staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := r.Keys(context.Background(), testDID)
+	if !errors.Is(err, issuerkey.ErrNoUsableKey) {
+		t.Fatalf("keys = %d, err = %v; want ErrNoUsableKey", len(keys), err)
+	}
+}

@@ -119,6 +119,12 @@ func (r *resolver) Keys(ctx context.Context, iss string) ([]issuerkey.PublicKey,
 	if doc == nil {
 		return nil, fmt.Errorf("%w: didkeys: resolver returned nil document", issuerkey.ErrNoUsableKey)
 	}
+	// CID 1.0 §3.3, as didresolver checks it: the document is the one of this
+	// DID. Without it, a document whose methods name iss would give keys on the
+	// word of a document of another DID.
+	if doc.ID != iss {
+		return nil, fmt.Errorf("%w: didkeys: document id %.64q is not the DID %.64q", issuerkey.ErrNoUsableKey, doc.ID, iss)
+	}
 
 	return r.assertionKeys(doc, iss)
 }
@@ -134,11 +140,13 @@ func (r *resolver) assertionKeys(doc *verificationmethod.DIDDocument, did string
 		if vm == nil {
 			continue
 		}
-		// CID §3.3, as didresolver applies it: the method lives in this
-		// document (its id is a fragment of the DID) and names it as
-		// controller. A method of another DID is not trusted on this
-		// document's word.
-		if !strings.HasPrefix(vmID, did+"#") || len(vmID) == len(did)+1 || vm.Controller != did {
+		// CID §3.3: the method lives in this document (its id is a fragment
+		// of the DID) and names it as controller. A method of another DID is
+		// not trusted on this document's word. RequireController is the rule
+		// the VC routes apply; it reads the absolute id.
+		abs := *vm
+		abs.ID = vmID
+		if len(vmID) == len(did)+1 || verificationmethod.RequireController(doc, &abs) != nil {
 			continue
 		}
 		if vm.ExpiredAt(now) {
