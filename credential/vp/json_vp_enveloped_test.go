@@ -365,8 +365,8 @@ func (stringCredential) Serialize() (interface{}, error) { return "a.b.c", nil }
 // for a credential type the SDK does not envelope.
 func TestJSONPresentation_RefusesAStringCredentialAtBuild(t *testing.T) {
 	_, err := vp.NewJSONPresentation(envelopedVPContents(stringCredential{}))
-	if !errors.Is(err, vp.ErrCredentialNotObject) {
-		t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+	if !errors.Is(err, vp.ErrCredentialNotObject) || !strings.Contains(err.Error(), "not an object") {
+		t.Fatalf("err = %v, want ErrCredentialNotObject saying it is not an object", err)
 	}
 }
 
