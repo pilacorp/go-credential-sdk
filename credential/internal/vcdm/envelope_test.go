@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 )
 
 func TestCutEnvelopedDataURL(t *testing.T) {
@@ -117,6 +119,48 @@ func TestOpenEnvelope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := OpenEnvelope(tc.entry)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// OpenEnvelope holds a vc+cose envelope to the same rules as a JOSE one: one
+// base64 spelling, a COSE_Sign1 token, and a typ naming the media type.
+func TestOpenEnvelope_COSE(t *testing.T) {
+	sign := func(typ string) string {
+		prot := cose.Protected{Alg: -7, Typ: typ}
+		raw, err := cose.Sign1(prot, []byte(`{}`), func([]byte) ([]byte, error) { return make([]byte, 64), nil })
+		if err != nil {
+			t.Fatalf("sign1: %v", err)
+		}
+		return base64.StdEncoding.EncodeToString(raw)
+	}
+	good := sign("application/vc+cose")
+	entry := func(token string) map[string]interface{} {
+		return map[string]interface{}{"@context": ContextV2, "type": TypeEnvelopedVC,
+			"id": "data:application/vc+cose;base64," + token}
+	}
+	for _, tc := range []struct {
+		name, token, wantErr string
+	}{
+		{"vc+cose", good, ""},
+		{"typ without application/", sign("vc+cose"), ""},
+		{"vp+cose token", sign("application/vp+cose"), "typ is not application/vc+cose"},
+		{"no typ", sign(""), "typ is not application/vc+cose"},
+		{"line break in the base64", good[:8] + "\n" + good[8:], "line break"},
+		{"not base64", "!!!!", "base64"},
+		{"a JWS under vc+cose", base64.StdEncoding.EncodeToString([]byte("eyJhbGciOiJFUzI1NiJ9.e30.c2ln")), "COSE_Sign1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := OpenEnvelope(entry(tc.token))
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
