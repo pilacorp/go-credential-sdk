@@ -3,14 +3,13 @@ package didcomm
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/pilacorp/go-credential-sdk/didcomm/jwe"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // JWE is the flattened JWE JSON serialization (RFC 7516 §7.2.2) Encrypt
@@ -30,15 +29,6 @@ const (
 // the encrypted key is empty, and RFC 7516 §7.2.1 then requires
 // encrypted_key to be absent.
 var unsupportedMembers = []string{"encrypted_key", "aad", "unprotected", "header", "recipients"}
-
-// base64urlDecode decodes unpadded base64url with no other characters
-// (RFC 7515 §2). encoding/base64 skips CR and LF, so they are refused first.
-func base64urlDecode(input string) ([]byte, error) {
-	if strings.ContainsAny(input, "\r\n") {
-		return nil, errors.New("illegal line break")
-	}
-	return base64.RawURLEncoding.Strict().DecodeString(input)
-}
 
 // DecryptJWE decrypts a message Encrypt wrote, following RFC 7516 §5.2: a
 // flattened JWE JSON serialization whose protected header has "alg" "dir"
@@ -114,7 +104,7 @@ func checkProtectedHeader(protected string) error {
 	if protected == "" {
 		return errors.New(`missing "protected" header`)
 	}
-	raw, err := base64urlDecode(protected)
+	raw, err := jose.DecodeSegment(protected)
 	if err != nil {
 		return fmt.Errorf("base64url decode protected header: %w", err)
 	}
@@ -166,7 +156,7 @@ func decodeMember(members map[string]json.RawMessage, name string) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	b, err := base64urlDecode(s)
+	b, err := jose.DecodeSegment(s)
 	if err != nil {
 		return nil, fmt.Errorf("base64url decode %s: %w", name, err)
 	}
