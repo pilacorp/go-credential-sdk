@@ -144,7 +144,7 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 	}
 
 	if !isCOSEPresentationTyp(prot.Typ) {
-		return nil, fmt.Errorf("invalid COSE typ for presentation: got %q, want %q",
+		return nil, fmt.Errorf("invalid COSE typ for presentation: got %.64q, want %q",
 			prot.Typ, "application/"+TypeVPCOSE)
 	}
 
@@ -184,7 +184,7 @@ func isCOSEPresentationTyp(typ string) bool {
 // requireCOSEPresentation checks the payload is a VC 2.0 presentation.
 func requireCOSEPresentation(m PresentationData) error {
 	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
-		return fmt.Errorf("%s payload must name %q first in @context, got %q",
+		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
 			TypeVPCOSE, vcdm.ContextV2, first)
 	}
 	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
@@ -245,7 +245,7 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 
 	if p.signingKey.PublicKey != nil {
 		if _, _, verr := cose.Verify1(coseBytes, p.signingKey.PublicKey, []int{coseAlg}); verr != nil {
-			return fmt.Errorf("the signature does not verify against verification method %q: %w",
+			return fmt.Errorf("the signature does not verify against verification method %.64q: %w",
 				p.signingKey.ID, verr)
 		}
 	}
@@ -370,10 +370,10 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 	if len(kid) > 0 && kid[0] == '#' {
 		iss, _ := body["iss"].(string)
 		if iss == "" {
-			return fmt.Errorf("relative kid %q requires an iss claim", kid)
+			return fmt.Errorf("relative kid %.64q requires an iss claim", kid)
 		}
 		if iss != holder {
-			return fmt.Errorf("iss %q does not match holder %q", iss, holder)
+			return fmt.Errorf("iss %.64q does not match holder %.64q", iss, holder)
 		}
 		kid = iss + kid
 	}
@@ -384,12 +384,17 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 
 	doc, err := options.resolver.ResolveDocument(context.Background(), holder)
 	if err != nil {
-		return fmt.Errorf("failed to resolve DID document for holder %q: %w", holder, err)
+		return fmt.Errorf("failed to resolve DID document for holder %.64q: %w", holder, err)
 	}
 
 	vm, err := verificationmethod.FindVerificationMethod(doc, kid)
 	if err != nil {
 		return fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	// CID 1.0 §3.3, as the JWT and Data Integrity routes check it: the method
+	// and the document both belong to the DID the kid names.
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return err
 	}
 
 	joseAlg, err := cose.JOSEAlgForCOSE(prot.Alg)
@@ -398,11 +403,11 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 	}
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", vm.ID)
+		return fmt.Errorf("verification method %.64q has an unrecognized key type", vm.ID)
 	}
 	wantAlg, err := jwt.AlgForKeyKind(kind)
 	if err != nil {
-		return fmt.Errorf("verification method %q: %w", vm.ID, err)
+		return fmt.Errorf("verification method %.64q: %w", vm.ID, err)
 	}
 	if joseAlg != wantAlg {
 		return fmt.Errorf("COSE alg %d (JOSE %s) does not match verification method key kind (wants %s)",
@@ -442,7 +447,7 @@ func (p *COSEPresentation) checkChallengeAndDomain(options *presentationOptions)
 	if options.expectedChallenge != "" {
 		nonce, _ := p.payloadData["nonce"].(string)
 		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %q does not match expected challenge %q", nonce, options.expectedChallenge)
+			return fmt.Errorf("nonce %.64q does not match expected challenge %.64q", nonce, options.expectedChallenge)
 		}
 	}
 	return checkAudience(p.payloadData["aud"], options)

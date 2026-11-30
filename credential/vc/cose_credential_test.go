@@ -1198,3 +1198,33 @@ func TestCOSECredential_RelativeKid_IssNotIssuer_Rejected(t *testing.T) {
 		t.Fatalf("Verify error = %v, want iss/issuer mismatch", err)
 	}
 }
+
+// CID 1.0 §3.3, as the JWT and Data Integrity routes check it through
+// RequireController: a method whose controller is another DID gives no key,
+// even when the issuer's document lists it.
+func TestCOSECredential_ForeignControllerRefused(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen P-256: %v", err)
+	}
+	did := "did:example:cose-controller"
+	vm := mustP256VM(t, did, "key-1", &key.PublicKey)
+	vm.Controller = "did:example:someone-else"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatalf("p256 provider: %v", err)
+	}
+	cred, err := vc.NewCOSECredential(coseContents(did),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Skipf("refused at build already: %v", err)
+	}
+	if err := cred.AddProofByProvider(provider); err != nil {
+		t.Fatalf("add proof: %v", err)
+	}
+	err = cred.Verify(vc.WithResolver(resolver))
+	if err == nil || !strings.Contains(err.Error(), "controller") {
+		t.Fatalf("verify err = %v, want a controller refusal", err)
+	}
+}

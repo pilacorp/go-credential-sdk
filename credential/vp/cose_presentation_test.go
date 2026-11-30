@@ -1144,3 +1144,32 @@ func TestCOSEPresentation_MixedCaseEnvelope_WithVCValidation(t *testing.T) {
 		t.Fatalf("Verify+WithVCValidation with mixed-case COSE envelope: %v", err)
 	}
 }
+
+// CID 1.0 §3.3, as the JWT routes check it: a holder method whose controller
+// is another DID gives no key.
+func TestCOSEPresentation_ForeignControllerRefused(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen P-256: %v", err)
+	}
+	did := "did:example:cose-vp-controller"
+	vm := mustP256VM(t, did, "key-1", &key.PublicKey)
+	vm.Controller = "did:example:someone-else"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatalf("p256 provider: %v", err)
+	}
+	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Skipf("refused at build already: %v", err)
+	}
+	if err := pres.AddProofByProvider(provider); err != nil {
+		t.Fatalf("add proof: %v", err)
+	}
+	err = pres.Verify(vp.WithResolver(resolver))
+	if err == nil || !strings.Contains(err.Error(), "controller") {
+		t.Fatalf("verify err = %v, want a controller refusal", err)
+	}
+}

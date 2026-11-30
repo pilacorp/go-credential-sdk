@@ -102,7 +102,7 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 
 	// Check the typ header names a vc+cose credential.
 	if !isCOSECredentialTyp(prot.Typ) {
-		return nil, fmt.Errorf("invalid COSE typ for credential: got %q, want %q",
+		return nil, fmt.Errorf("invalid COSE typ for credential: got %.64q, want %q",
 			prot.Typ, "application/"+TypeVCCOSE)
 	}
 
@@ -200,7 +200,7 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 	if c.signingKey.PublicKey != nil {
 		allowedAlgs := []int{coseAlg}
 		if _, _, verr := coseinternal.Verify1(coseBytes, c.signingKey.PublicKey, allowedAlgs); verr != nil {
-			return fmt.Errorf("the signature does not verify against verification method %q: %w",
+			return fmt.Errorf("the signature does not verify against verification method %.64q: %w",
 				c.signingKey.ID, verr)
 		}
 	}
@@ -346,10 +346,10 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 	if len(kid) > 0 && kid[0] == '#' {
 		iss, _ := body["iss"].(string)
 		if iss == "" {
-			return fmt.Errorf("relative kid %q requires an iss claim", kid)
+			return fmt.Errorf("relative kid %.64q requires an iss claim", kid)
 		}
 		if iss != issuer {
-			return fmt.Errorf("iss %q does not match issuer %q", iss, issuer)
+			return fmt.Errorf("iss %.64q does not match issuer %.64q", iss, issuer)
 		}
 		kid = iss + kid
 	}
@@ -360,12 +360,17 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 
 	doc, err := options.resolver.ResolveDocument(context.Background(), issuer)
 	if err != nil {
-		return fmt.Errorf("failed to resolve DID document for issuer %q: %w", issuer, err)
+		return fmt.Errorf("failed to resolve DID document for issuer %.64q: %w", issuer, err)
 	}
 
 	vm, err := verificationmethod.FindVerificationMethod(doc, kid)
 	if err != nil {
 		return fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	// CID 1.0 §3.3, as the JWT and Data Integrity routes check it: the method
+	// and the document both belong to the DID the kid names.
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return err
 	}
 
 	joseAlg, err := coseinternal.JOSEAlgForCOSE(prot.Alg)
@@ -374,11 +379,11 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 	}
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", vm.ID)
+		return fmt.Errorf("verification method %.64q has an unrecognized key type", vm.ID)
 	}
 	wantAlg, err := jwt.AlgForKeyKind(kind)
 	if err != nil {
-		return fmt.Errorf("verification method %q: %w", vm.ID, err)
+		return fmt.Errorf("verification method %.64q: %w", vm.ID, err)
 	}
 	if joseAlg != wantAlg {
 		return fmt.Errorf("COSE alg %d (JOSE %s) does not match verification method key kind (wants %s)",
