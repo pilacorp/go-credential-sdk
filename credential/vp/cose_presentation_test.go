@@ -1173,3 +1173,31 @@ func TestCOSEPresentation_ForeignControllerRefused(t *testing.T) {
 		t.Fatalf("verify err = %v, want a controller refusal", err)
 	}
 }
+
+// As for a COSE credential: a duplicate payload member is refused.
+func TestCOSEPresentation_DuplicatePayloadMemberRefused(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen P-256: %v", err)
+	}
+	payload := []byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiablePresentation"],` +
+		`"holder":"did:example:a","holder":"did:example:b"}`)
+	prot := cose.Protected{Alg: -7, ContentType: "application/vp", Kid: "did:example:b#key-1", Typ: "application/vp+cose"}
+	sign := func(digest []byte) ([]byte, error) {
+		r, s, err := ecdsa.Sign(rand.Reader, key, digest)
+		if err != nil {
+			return nil, err
+		}
+		sig := make([]byte, 64)
+		r.FillBytes(sig[:32])
+		s.FillBytes(sig[32:])
+		return sig, nil
+	}
+	raw, err := cose.Sign1(prot, payload, sign)
+	if err != nil {
+		t.Fatalf("sign1: %v", err)
+	}
+	if _, err := vp.ParseCOSEPresentation(raw); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("parse err = %v, want a duplicate member refusal", err)
+	}
+}

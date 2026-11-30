@@ -1228,3 +1228,23 @@ func TestCOSECredential_ForeignControllerRefused(t *testing.T) {
 		t.Fatalf("verify err = %v, want a controller refusal", err)
 	}
 }
+
+// The payload a COSE signature covers is read by the rules the JOSE routes
+// apply (jwtutil.DecodeJSONObject): a duplicate member is refused, since
+// another verifier may read the other value.
+func TestCOSECredential_DuplicatePayloadMemberRefused(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen P-256: %v", err)
+	}
+	payload := []byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiableCredential"],` +
+		`"issuer":"did:example:a","issuer":"did:example:b","credentialSubject":{"id":"did:example:s"}}`)
+	prot := cose.Protected{Alg: -7, ContentType: "application/vc", Kid: "did:example:b#key-1", Typ: "application/vc+cose"}
+	raw, err := cose.Sign1(prot, payload, signP256COSE(key))
+	if err != nil {
+		t.Fatalf("sign1: %v", err)
+	}
+	if _, err := vc.ParseCOSECredential(raw); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("parse err = %v, want a duplicate member refusal", err)
+	}
+}

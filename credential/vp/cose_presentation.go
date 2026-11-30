@@ -148,8 +148,10 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 			prot.Typ, "application/"+TypeVPCOSE)
 	}
 
-	var payloadMap map[string]interface{}
-	if err := json.Unmarshal(payload, &payloadMap); err != nil {
+	// The rules jose/jws.Verify reads a JWT payload by: no duplicate member,
+	// valid UTF-8, bounded depth.
+	payloadMap, err := jwtutil.DecodeJSONObject(payload)
+	if err != nil {
 		return nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
 	}
 
@@ -354,8 +356,8 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 		return fmt.Errorf("COSE protected header has no kid")
 	}
 
-	var body map[string]interface{}
-	if err := json.Unmarshal(p.payloadJSON, &body); err != nil {
+	body, err := jwtutil.DecodeJSONObject(p.payloadJSON)
+	if err != nil {
 		return fmt.Errorf("invalid payload JSON: %w", err)
 	}
 

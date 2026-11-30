@@ -106,8 +106,10 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 			prot.Typ, "application/"+TypeVCCOSE)
 	}
 
-	var payloadMap map[string]interface{}
-	if err := json.Unmarshal(payload, &payloadMap); err != nil {
+	// The rules jose/jws.Verify reads a JWT payload by: no duplicate member,
+	// valid UTF-8, bounded depth.
+	payloadMap, err := jwtutil.DecodeJSONObject(payload)
+	if err != nil {
 		return nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
 	}
 
@@ -330,8 +332,8 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 	}
 
 	// Determine purpose and signer from the payload, same as the JOSE path.
-	var body map[string]interface{}
-	if err := json.Unmarshal(c.payloadJSON, &body); err != nil {
+	body, err := jwtutil.DecodeJSONObject(c.payloadJSON)
+	if err != nil {
 		return fmt.Errorf("invalid payload JSON: %w", err)
 	}
 
