@@ -483,9 +483,7 @@ func parseStatusEntry(status map[string]interface{}) (Status, error) {
 		s.ID = id
 	}
 
-	if t, ok := status["type"].(string); ok {
-		s.Type = t
-	}
+	s.Type = typeName(status["type"], "BitstringStatusListEntry")
 
 	if purpose, ok := status["statusPurpose"].(string); ok {
 		s.StatusPurpose = purpose
@@ -502,6 +500,35 @@ func parseStatusEntry(status map[string]interface{}) (Status, error) {
 	return s, nil
 }
 
+// typeName reads a type written as a string or as an array of strings (VCDM
+// 2.0 §4.10, §4.11 allow both): of an array, the first type in known, or else
+// its first string, so Contents shows the type checkRevocation and
+// validateCredential act on.
+func typeName(v interface{}, known ...string) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []interface{}:
+		first := ""
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				continue
+			}
+			for _, k := range known {
+				if s == k {
+					return s
+				}
+			}
+			if first == "" {
+				first = s
+			}
+		}
+		return first
+	}
+	return ""
+}
+
 // parseSchemaID parses a Schema from a value.
 func parseSchemaID(value interface{}) (Schema, error) {
 	var schema Schema
@@ -512,9 +539,7 @@ func parseSchemaID(value interface{}) (Schema, error) {
 		if id, ok := v["id"].(string); ok {
 			schema.ID = id
 		}
-		if t, ok := v["type"].(string); ok {
-			schema.Type = t
-		}
+		schema.Type = typeName(v["type"], "JsonSchema", "JsonSchemaValidator2018")
 	default:
 		return schema, fmt.Errorf("invalid schema format: %T", v)
 	}
@@ -551,11 +576,13 @@ func knownSchemaType(t interface{}) bool {
 
 // validateCredential validates the Credential against its schema.
 // Only schema entries with a type the SDK implements (JsonSchema,
-// JsonSchemaValidator2018) are validated. VC Data Model 2.0 §4.11 leaves the
-// evaluation to the type's definition and the verifier, and does not say what
-// a verifier does with a type it does not implement; skipping it is SDK
-// policy, the same one checkRevocation applies to a credentialStatus type it
-// does not read. If every entry has such a type, validation succeeds.
+// JsonSchemaValidator2018) are validated; an entry of another type is
+// skipped. VC-JOSE-COSE §5.4 requires that for a JOSE- or COSE-secured
+// credential: "If the extension mechanism type is not understood, this
+// property MUST be ignored." VC Data Model 2.0 §4.11 does not say what a
+// verifier of a Data Integrity credential does with such a type, and the SDK
+// skips it the same way; checkRevocation does the same for credentialStatus.
+// If every entry has such a type, validation succeeds.
 func validateCredential(m CredentialData, opts *credentialOptions) error {
 	copyMap := util.ShallowCopyObj(m)
 

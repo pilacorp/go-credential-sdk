@@ -41,8 +41,8 @@ func TestValidateCredential_UnknownSchemaTypeSkipped(t *testing.T) {
 }
 
 // TC-B03 / AC-B04: when ALL schemas have unknown types, validation succeeds.
-// Skipping a type the SDK does not implement is SDK policy (validateCredential
-// godoc), so there is nothing to reject.
+// VC-JOSE-COSE §5.4: "If the extension mechanism type is not understood, this
+// property MUST be ignored" — there is nothing to reject.
 func TestValidateCredential_AllUnknownSchemaTypesSucceeds(t *testing.T) {
 	c := CredentialData{
 		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
@@ -137,5 +137,27 @@ func TestKnownTypes_ArrayFormIsKnown(t *testing.T) {
 	}}
 	if err := checkRevocation(status, &credentialOptions{}); err == nil {
 		t.Fatal("checkRevocation skipped an array-typed BitstringStatusListEntry as unknown")
+	}
+}
+
+// A credentialStatus or credentialSchema type written as an array shows in
+// the parsed contents as the type the SDK acts on, as a string type does.
+func TestParseStatusAndSchema_ArrayType(t *testing.T) {
+	var contents CredentialContents
+	data := CredentialData{
+		"credentialStatus": map[string]interface{}{"id": "https://x.example/s#1", "type": []interface{}{"StatusList2021Entry", "BitstringStatusListEntry"}},
+		"credentialSchema": map[string]interface{}{"id": "https://x.example/schema", "type": []interface{}{"JsonSchema"}},
+	}
+	if err := parseStatus(data, &contents); err != nil {
+		t.Fatal(err)
+	}
+	if err := parseSchema(data, &contents); err != nil {
+		t.Fatal(err)
+	}
+	if len(contents.CredentialStatus) != 1 || contents.CredentialStatus[0].Type != "BitstringStatusListEntry" {
+		t.Errorf("status = %+v, want type BitstringStatusListEntry", contents.CredentialStatus)
+	}
+	if len(contents.Schemas) != 1 || contents.Schemas[0].Type != "JsonSchema" {
+		t.Errorf("schemas = %+v, want type JsonSchema", contents.Schemas)
 	}
 }
