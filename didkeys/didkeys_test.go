@@ -299,3 +299,15 @@ func TestDocumentOfAnotherDIDGivesNoKey(t *testing.T) {
 		t.Fatalf("keys = %d, err = %v; want ErrNoUsableKey", len(keys), err)
 	}
 }
+
+// The SDK's StaticResolver says a DID it does not hold is not found, so the
+// adapter gives ErrNoUsableKey, not a failed retrieval.
+func TestKeys_StaticResolverMissIsNoUsableKey(t *testing.T) {
+	r, err := NewResolver(verificationmethod.NewStaticResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Keys(context.Background(), "did:example:missing"); !errors.Is(err, issuerkey.ErrNoUsableKey) {
+		t.Fatalf("err = %v, want ErrNoUsableKey", err)
+	}
+}
