@@ -92,7 +92,7 @@ func NewHTTPResolver(baseURL string, opts ...Option) *HTTPResolver {
 
 // ResolveDocument fetches and parses the DID Document for the given DID.
 // Status 404 or 410, a deactivated DID and NOT_FOUND are ErrDIDNotFound; 400,
-// 501 and the error types DID Resolution §9.1 gives them are
+// 501 and the error types DID Resolution v1.0 (CRD 28 November 2026) §9.1 gives them are
 // ErrDIDNotSupported. A body didresolver.ReadResolution or
 // didresolver.CheckDocument refuses, or one that does not decode as a
 // DIDDocument (a single-string @context, an embedded method), is

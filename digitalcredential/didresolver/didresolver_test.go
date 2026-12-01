@@ -635,7 +635,8 @@ func TestKeysRefusesAnIDDefinedTwice(t *testing.T) {
 	}
 }
 
-// An embedded method is used as written (CID 1.0 §2.2.4), so what
+// An embedded method is used as written (CID 1.0 §3.4 leaves two methods of
+// one id undefined), so what
 // verificationMethod holds for its id does not count (lead decision, #172);
 // two methods of one id in one list are refused
 // (TestKeysRefusesTwoMethodsOfOneIdInOneList).

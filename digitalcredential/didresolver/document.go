@@ -212,9 +212,13 @@ func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptK
 // those lists, a reference standing for the method verificationMethod lists.
 // CID forbids a repeated id for a service, not for a verification method, so
 // the last is stricter than the text: two definitions of one id in one list
-// leave a reference with no single meaning. An equal copy is no conflict. A
-// method embedded in a relationship is read as written (CID §2.2.4), so it
-// does not conflict with a different method of its id in another list. Keys refuses a document
+// leave a reference with no single meaning. An equal copy is no conflict.
+// Across lists CID §3.4 leaves two methods of one id undefined; Keys reads a
+// method embedded in a relationship as written, so a clean embedded copy
+// verifies even where verificationMethod marks that id revoked. An empty
+// authentication or assertionMethod reads as no method, looser than CID
+// §2.3.1 and §2.3.2 (one or more), so a document written with empty defaults
+// still reads. Keys refuses a document
 // CheckDocument refuses; the root module's verification-method package calls
 // it too, so both readers hold a document to one rule.
 func CheckDocument(doc map[string]any, did string) error {
@@ -295,7 +299,9 @@ func relationship(doc map[string]any, name, did string, methods map[string]map[s
 }
 
 // arrayOrAbsent returns doc[name] as an array: CID 1.0 §2.2 and §2.3 make each
-// a set, so a value that is not an array, null included, is refused.
+// a set, so a value that is not an array, null included, is refused. An empty
+// array is read; for authentication and assertionMethod that is looser than
+// §2.3.1 and §2.3.2, which ask for one or more (see CheckDocument).
 func arrayOrAbsent(doc map[string]any, name string) ([]any, error) {
 	v, present := doc[name]
 	if !present {

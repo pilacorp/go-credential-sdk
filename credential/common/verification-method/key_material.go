@@ -147,8 +147,9 @@ func RSAPubKeyFromJWK(jwk *JWK) (*rsa.PublicKey, error) {
 	return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 }
 
-// minRSABits and maxRSABits bound an RSA modulus. 8192 is the bound crypto/tls
-// sets on a peer's RSA key for the same cost.
+// minRSABits and maxRSABits bound an RSA modulus. Neither RFC 7518 nor
+// JsonWebSignature2020 §3.1 ("RSA 2048+") sets a maximum, so 8192 is stricter:
+// it is the bound crypto/tls sets on a peer's RSA key for the same cost.
 const (
 	minRSABits = 2048
 	maxRSABits = 8192

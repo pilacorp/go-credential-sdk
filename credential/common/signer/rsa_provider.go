@@ -25,8 +25,9 @@ type RSAProvider struct {
 }
 
 // minRSABits is the smallest RSA key RFC 7518 §3.5 and JsonWebSignature2020
-// §3.1 allow. maxRSABits is the largest a verifier of this SDK reads
-// (verificationmethod.RSAPubKeyFromJWK), so no key signs what none verifies.
+// §3.1 allow. maxRSABits, which neither of them sets, is the largest a
+// verifier of this SDK reads (verificationmethod.RSAPubKeyFromJWK), so no key
+// signs what none verifies.
 const (
 	minRSABits = 2048
 	maxRSABits = 8192

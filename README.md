@@ -623,15 +623,17 @@ if errors.Is(err, credentialstatus.ErrStatusRetrieval) {
 
 Sets a custom DID resolver base URL for proof verification. Unless
 `vc.WithResolver` sets another, the resolver is `verificationmethod.HTTPResolver`,
-which reads the HTTP(S) binding of DID Resolution §9.1:
+which reads the HTTP(S) binding of DID Resolution v1.0 (CRD 28 November 2026) §9.1:
 
 - 404, 410, a deactivated DID and `NOT_FOUND` are `ErrDIDNotFound`; 400, 501 and
   their error types are `ErrDIDNotSupported`; any other status or error type,
   and a body over 1 MiB, are a failed retrieval.
 - A body that breaks the rule of `didresolver.CheckDocument` (CID 1.0 §2.2,
   §2.3: each method with `id`, `type` and `controller` strings, `revoked` and
-  `expires` as XML Schema dateTimeStamps, at most one material; lists given as
-  arrays, not null; no two different methods of one id within one list) is
+  `expires` as XML Schema dateTimeStamps but for 24:00:00 and years outside
+  0000-9999, at most one material; lists given as arrays, not null; an empty
+  `authentication` or `assertionMethod` read as no method, looser than CID
+  §2.3.1 and §2.3.2; no two different methods of one id within one list) is
   `ErrInvalidDocument`, and no VC of that DID verifies.
 - A key past its `expires` time does not verify.
 

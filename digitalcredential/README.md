@@ -399,7 +399,10 @@ if err != nil {
   another type (`publicKeyHex`, `publicKeyMultibase`, `revocationReason`, `publicKeyJwk` and its `kty`, `crv`, `x`,
   `y`, `n`, `e`); a `verificationMethod`, `authentication` or
   `assertionMethod` that is not an array; or two different methods of one id within one of those lists. A method
-  embedded in `assertionMethod` is read as written (CID §2.2.4), whatever `verificationMethod` holds for its id.
+  embedded in `assertionMethod` is read as written, whatever `verificationMethod` holds for its id, so a
+  clean embedded copy verifies even where `verificationMethod` marks that id revoked: CID §3.4 leaves two
+  methods of one id undefined, and this is the reading chosen. An empty `authentication` or
+  `assertionMethod` reads as no method, looser than CID §2.3.1 and §2.3.2, which ask for one or more.
   `didresolver.CheckDocument` exports this rule.
 - `AcceptKey` decides which keys verify. It is called once for each method left after those checks, with a `KeyInfo`
   (`ID`, `Revoked`, `Expires`, `RevocationReason`, `At`). nil uses `DefaultAcceptKey`: a key verifies until its `revoked`

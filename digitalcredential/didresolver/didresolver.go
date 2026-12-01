@@ -1,5 +1,5 @@
 // Package didresolver resolves the keys of an issuer whose iss is a DID, by
-// W3C DID Resolution v1.0 (Candidate Recommendation Draft, 3 November 2026).
+// W3C DID Resolution v1.0 (Candidate Recommendation Draft, 28 November 2026).
 // draft-ietf-oauth-sd-jwt-vc-19 §2.5 leaves key discovery beyond its own two
 // mechanisms to "separate specifications or ecosystem regulations", and a
 // Resolver is one such mechanism: an issuerkey.Resolver for the Verifier of
