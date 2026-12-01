@@ -490,3 +490,22 @@ func TestRSAPubKeyFromJWK_Bounds(t *testing.T) {
 		}
 	}
 }
+
+// A key member decodes as module jose decodes it: a line break, which
+// encoding/base64 skips, refuses the key on the VC path as on the DC path.
+func TestJWK_KeyMembersDecodeAsJose(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y := coordinates(t, &priv.PublicKey)
+	ec := &JWK{Kty: "EC", Crv: "P-256", X: base64.RawURLEncoding.EncodeToString(x) + "\n", Y: base64.RawURLEncoding.EncodeToString(y)}
+	if _, err := ECPubFromJWK(ec); err == nil {
+		t.Error("EC x with a line break was read")
+	}
+	n := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0xff}, 256))
+	rsaJWK := &JWK{Kty: "RSA", N: n[:100] + "\r\n" + n[100:], E: "AQAB"}
+	if _, err := RSAPubKeyFromJWK(rsaJWK); err == nil {
+		t.Error("RSA n with a line break was read")
+	}
+}
