@@ -1,6 +1,7 @@
 package vp_test
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -95,5 +96,31 @@ func TestEmptyVP_EmptyArrayRejected(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("unexpected error: %v (want message about empty verifiableCredential)", err)
+	}
+}
+
+// VCDM 2.0 §4.13: a present verifiableCredential holds one or more
+// credentials. An empty array is refused when the presentation is parsed, on
+// every route, whatever options are passed.
+func TestEmptyVP_EmptyArrayRejectedAtParse(t *testing.T) {
+	const did = "did:example:empty-array-vp"
+	_, prov := joseVPFixture(t, did)
+	payload := map[string]interface{}{
+		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":                 []interface{}{"VerifiablePresentation"},
+		"holder":               did,
+		"verifiableCredential": []interface{}{},
+	}
+	jsonLD := []byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiablePresentation"],"holder":"` + did + `","verifiableCredential":[]}`)
+	for name, raw := range map[string][]byte{
+		"JSON-LD": jsonLD,
+		"vp+jwt":  []byte(signJOSEVP(t, prov, did+"#key-1", payload)),
+		"VC 1.1 JWT": []byte(base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`)) + "." +
+			base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"`+did+`","vp":{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"],"verifiableCredential":[]}}`)) +
+			".c2ln"),
+	} {
+		if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Errorf("%s: err = %v, want the empty verifiableCredential refused", name, err)
+		}
 	}
 }

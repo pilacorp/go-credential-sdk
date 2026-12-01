@@ -1,8 +1,16 @@
 package vp
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"strings"
 	"testing"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
 // TC-B08: A VP with a tampered inner VC is rejected by default (no options).
@@ -37,5 +45,116 @@ func TestDefaultVCValidation_ValidVCPasses(t *testing.T) {
 	pres, resolver := vpWithSignedVC(t, nil)
 	if err := pres.Verify(WithResolver(resolver), WithVerifyProof()); err != nil {
 		t.Fatalf("expected valid VP to pass with default VC validation: %v", err)
+	}
+}
+
+// countingResolver counts lookups per DID.
+type countingResolver struct {
+	inner vmpkg.ResolverProvider
+	calls map[string]int
+}
+
+func (r *countingResolver) ResolveDocument(ctx context.Context, did string) (*vmpkg.DIDDocument, error) {
+	r.calls[did]++
+	return r.inner.ResolveDocument(ctx, did)
+}
+
+// The holder's proof is checked before the enclosed credentials, on the
+// VC 1.1 JWT route as on the others: a presentation the holder's proof
+// refuses resolves no credential issuer.
+func TestVerify_HolderProofBeforeCredentials(t *testing.T) {
+	const issuer = "did:example:order-issuer"
+	const holder = "did:example:order-holder"
+	issuerKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuerProv, _ := signer.NewP256Provider(issuerKey)
+	holderProv, _ := signer.NewP256Provider(holderKey)
+	signing := vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
+	)
+	cred, err := vc.ParseJSONCredential([]byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"id":"urn:uuid:order-1","type":["VerifiableCredential"],"issuer":"` + issuer + `","credentialSubject":{"id":"did:example:subject"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(issuerProv, vc.WithResolver(signing)); err != nil {
+		t.Fatal(err)
+	}
+	pres, err := NewJWTPresentation(PresentationContents{
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:                 []string{"VerifiablePresentation"},
+		Holder:                holder,
+		VerifiableCredentials: []vc.Credential{cred},
+	}, WithResolver(signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(holderProv, WithResolver(signing)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The verifier sees another key for the holder, so the holder's proof fails.
+	verifying := &countingResolver{calls: map[string]int{}, inner: vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &otherKey.PublicKey)),
+	)}
+	if err := pres.Verify(WithResolver(verifying), WithVerifyProof()); err == nil {
+		t.Fatal("a presentation signed with another key verified")
+	}
+	if n := verifying.calls[issuer]; n != 0 {
+		t.Errorf("the credential issuer was resolved %d times before the holder's proof was refused", n)
+	}
+}
+
+// The same on the vp+jwt route: the holder's proof first, so a presentation
+// it refuses resolves no credential issuer.
+func TestVerify_HolderProofBeforeCredentials_VPJWT(t *testing.T) {
+	const issuer = "did:example:order-jose-issuer"
+	const holder = "did:example:order-jose-holder"
+	issuerKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuerProv, _ := signer.NewP256Provider(issuerKey)
+	holderProv, _ := signer.NewP256Provider(holderKey)
+	signing := vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
+	)
+	cred, err := vc.NewJOSECredential(vc.CredentialContents{
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		ID:      "urn:uuid:order-jose-1",
+		Types:   []string{"VerifiableCredential"},
+		Issuer:  issuer,
+		Subject: []vc.Subject{{ID: "did:example:subject"}},
+	}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(issuerProv); err != nil {
+		t.Fatal(err)
+	}
+	pres, err := NewJOSEPresentation(PresentationContents{
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:                 []string{"VerifiablePresentation"},
+		Holder:                holder,
+		VerifiableCredentials: []vc.Credential{cred},
+	}, WithVerificationMethodKey("key-1"), WithResolver(signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(holderProv); err != nil {
+		t.Fatal(err)
+	}
+
+	verifying := &countingResolver{calls: map[string]int{}, inner: vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &otherKey.PublicKey)),
+	)}
+	if err := pres.Verify(WithResolver(verifying)); err == nil {
+		t.Fatal("a presentation signed with another key verified")
+	}
+	if n := verifying.calls[issuer]; n != 0 {
+		t.Errorf("the credential issuer was resolved %d times before the holder's proof was refused", n)
 	}
 }

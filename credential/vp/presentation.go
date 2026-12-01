@@ -174,9 +174,10 @@ func WithMaxProofs(n int) PresentationOpt {
 // The presentation's resolver is passed along, so callers do not repeat
 // vc.WithResolver unless they want a different one for the credentials.
 //
-// Since the default is to verify inner credentials, calling WithVCValidation()
-// with no arguments is equivalent to omitting it. It is still useful for
-// forwarding vc options.
+// Presentation.Verify verifies the embedded credentials by default, so there
+// WithVCValidation() with no arguments changes nothing and serves to forward vc
+// options. ParsePresentation, the New*Presentation constructors and AddProof
+// verify no embedded credential unless this option is passed.
 func WithVCValidation(opts ...vc.CredentialOpt) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isValidateVC = true
@@ -184,10 +185,11 @@ func WithVCValidation(opts ...vc.CredentialOpt) PresentationOpt {
 	}
 }
 
-// WithSkipVCValidation opts out of the default inner-credential verification.
-// Use it when the caller verifies each credential separately with its own
-// options (e.g. go-auth-sdk's VerifyPresentation). Without this option,
-// every embedded credential's proof is checked as part of VP verification.
+// WithSkipVCValidation opts out of the embedded-credential verification that
+// Presentation.Verify does by default. Use it when the caller verifies each
+// credential separately with its own options. It has no effect where
+// credentials are verified only on request (ParsePresentation and the
+// constructors).
 func WithSkipVCValidation() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isValidateVC = false

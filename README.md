@@ -1312,6 +1312,14 @@ forwarded to each credential's `Verify`, so the same checks available on a
 standalone credential apply here — schema, revocation, expiration, and so on.
 The presentation's resolver is forwarded automatically.
 
+`Presentation.Verify` verifies the embedded credentials' proofs by default,
+after the holder's proof; `vp.WithSkipVCValidation()` turns that off. On
+`ParsePresentation` and the `New*Presentation` constructors they are verified
+only when `WithVCValidation` is passed. A presentation without
+`verifiableCredential` is accepted (VCDM 2.0 §4.13: the property MAY be
+present); `"verifiableCredential": []` is refused when parsed, since a present
+value MUST hold one or more credentials.
+
 ```go
 // Proof only
 presentation, err := vp.ParsePresentation(data, vp.WithVCValidation())

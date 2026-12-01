@@ -160,6 +160,9 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	if !ok {
 		return nil, fmt.Errorf("vp claim is not a valid JSON object")
 	}
+	if err := refuseEmptyCredentialList(PresentationData(vpMap)); err != nil {
+		return nil, err
+	}
 	if err := openEnvelopedEntries(PresentationData(vpMap)); err != nil {
 		return nil, err
 	}
@@ -289,12 +292,6 @@ func (j *JWTPresentation) ExtractField(path string) interface{} {
 func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
-	if options.isValidateVC {
-		if err := verifyCredentials(PresentationData(j.payloadData), options); err != nil {
-			return fmt.Errorf("failed to verify presentation: %w", err)
-		}
-	}
-
 	if options.isCheckExpiration {
 		// Same split as the credential path: validFrom/validUntil (or
 		// issuanceDate/expirationDate) describe the presentation and sit in the
@@ -326,6 +323,14 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 		if err := j.checkChallengeAndDomain(options); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+	}
+
+	// The enclosed credentials last: each costs a DID resolution and a proof
+	// check, so a presentation the holder's own proof refuses costs none.
+	if options.isValidateVC {
+		if err := verifyCredentials(PresentationData(j.payloadData), options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 	}
