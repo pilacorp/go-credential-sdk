@@ -691,7 +691,11 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 		return false, fmt.Errorf("token is missing verification method id (kid/verificationMethod)")
 	}
 
-	vm, err := verificationmethod.FindVerificationMethod(doc, vmURL)
+	purpose := "assertionMethod"
+	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
+		purpose = "authentication"
+	}
+	vm, err := doc.MethodFor(purpose, vmURL)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
@@ -729,10 +733,6 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 		}
 	}
 
-	purpose := "assertionMethod"
-	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
-		purpose = "authentication"
-	}
 	if err := strictPurposeCheck(doc, vm, purpose, signedAtStr); err != nil {
 		return false, err
 	}
@@ -740,7 +740,7 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 }
 
 func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}

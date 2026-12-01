@@ -100,7 +100,7 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	if err := verificationmethod.RequireDocumentOf(doc, issuer); err != nil {
 		return err
 	}
-	vm, verr := verificationmethod.FindVerificationMethod(doc, kid)
+	vm, verr := doc.MethodFor(purpose, kid)
 	if verr != nil {
 		return fmt.Errorf("failed to resolve verification method: %w", verr)
 	}

@@ -3,6 +3,7 @@ package verificationmethod
 import (
 	"crypto/elliptic"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -152,11 +153,24 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q", purpose, errtext.Clip(doc.ID))
 	}
 
+	// A method the relationship embeds stands for its id there, in place of
+	// the one verificationMethod lists under that id (DIDDocument godoc).
+	embedded := doc.embeddedFor(purpose)
+	candidates := make([]*VerificationMethodEntry, 0, len(doc.VerificationMethod)+len(embedded))
+	for i := range embedded {
+		candidates = append(candidates, &embedded[i])
+	}
+	for i := range doc.VerificationMethod {
+		vm := &doc.VerificationMethod[i]
+		if !slices.ContainsFunc(embedded, func(e VerificationMethodEntry) bool { return e.ID == vm.ID }) {
+			candidates = append(candidates, vm)
+		}
+	}
+
 	var bestVM *VerificationMethodEntry
 	bestN := -1
 	now := time.Now()
-	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
+	for _, vm := range candidates {
 		if vm.Revoked != nil {
 			continue
 		}
@@ -192,7 +206,7 @@ func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMeth
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
 	}
-	if len(doc.VerificationMethod) == 1 {
+	if len(doc.VerificationMethod) == 1 && len(doc.embeddedFor(purpose)) == 0 {
 		return &doc.VerificationMethod[0], nil
 	}
 	return SelectLatestActiveVMForPurpose(doc, purpose)
@@ -213,14 +227,11 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 		return nil, fmt.Errorf("did document is nil")
 	}
 
-	canonicalKid := NormalizeVerificationMethodURL(doc.ID, kid)
-	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		if vm.ID == canonicalKid {
-			return vm, nil
-		}
+	vm, err := doc.MethodFor(purpose, NormalizeVerificationMethodURL(doc.ID, kid))
+	if err != nil {
+		return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(kid), errtext.Clip(doc.ID))
 	}
-	return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(kid), errtext.Clip(doc.ID))
+	return vm, nil
 }
 
 // idInPurposeArray reports whether vmID (full URL or fragment) appears in

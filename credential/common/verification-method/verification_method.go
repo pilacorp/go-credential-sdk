@@ -11,6 +11,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/jose"
 	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
 
@@ -220,11 +221,13 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 // capabilityDelegation) are intentionally omitted — see Pila's multi-VM
 // design Option A.
 //
-// The relationship arrays (Authentication, AssertionMethod) may contain either
-// a string VM id or an embedded VM object (DID Core §5.3.1). UnmarshalJSON
-// handles both: a string is kept as-is, an object is decoded as a
-// VerificationMethodEntry, its id is kept in the relationship array and the
-// full entry is appended to VerificationMethod if not already present.
+// A relationship (authentication, assertionMethod) may list a method by
+// reference or embed it as an object (CID 1.0 §2.3.1, §2.3.2). An embedded
+// method is kept with its relationship and read as written, so it stands for
+// its id within that relationship only, whatever verificationMethod holds for
+// the same id: CID §3.4 leaves two methods of one id undefined, and this is
+// the reading didresolver takes, so the VC and DC paths give one key. Its id
+// is kept in the []string list; look a method up for a purpose with MethodFor.
 type DIDDocument struct {
 	Context             []string                  `json:"@context"`
 	ID                  string                    `json:"id"`
@@ -233,79 +236,178 @@ type DIDDocument struct {
 	AssertionMethod     []string                  `json:"assertionMethod"`
 	Controller          interface{}               `json:"controller"` // string or []string
 	DIDDocumentMetadata map[string]interface{}    `json:"didDocumentMetadata"`
+
+	// embedded holds, per relationship name, the methods that relationship
+	// embeds, as written, by absolute id: within one relationship an id has
+	// one meaning (UnmarshalJSON), so the entry survives any edit of the list
+	// that keeps its id.
+	embedded map[string]map[string]VerificationMethodEntry
 }
 
-// UnmarshalJSON decodes a DID document, accepting both string references and
-// embedded VM objects in the authentication and assertionMethod arrays.
+// relationship returns the id list of the relationship name, or nil.
+func (d *DIDDocument) relationship(name string) []string {
+	switch name {
+	case "authentication":
+		return d.Authentication
+	case "assertionMethod":
+		return d.AssertionMethod
+	}
+	return nil
+}
+
+// embeddedFor returns the methods relationship name embeds, each with its id
+// made absolute against the document id.
+func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
+	if d == nil || len(d.embedded[name]) == 0 {
+		return nil
+	}
+	out := make([]VerificationMethodEntry, 0, len(d.embedded[name]))
+	seen := map[string]bool{}
+	for _, id := range d.relationship(name) {
+		abs := documentID(d.ID, id)
+		vm, ok := d.embedded[name][abs]
+		if !ok || seen[abs] {
+			continue // listed by reference, or already taken
+		}
+		seen[abs] = true
+		vm.ID = abs
+		out = append(out, vm)
+	}
+	return out
+}
+
+// MethodFor returns the verification method url names for purpose
+// (authentication or assertionMethod): the method that relationship embeds
+// under that id if it embeds one, otherwise the one verificationMethod lists.
+// It does not check that the relationship grants the method; see
+// EnsureVMAuthorizedForPurpose.
+func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, error) {
+	if d == nil {
+		return nil, fmt.Errorf("did document is nil")
+	}
+	abs := NormalizeVerificationMethodURL(d.ID, url)
+	for _, vm := range d.embeddedFor(purpose) {
+		if vm.ID == abs {
+			return &vm, nil
+		}
+	}
+	if vm, err := FindVerificationMethod(d, url); err == nil || abs == url {
+		return vm, err
+	}
+	return FindVerificationMethod(d, abs)
+}
+
+// UnmarshalJSON decodes a DID document whose relationships hold references,
+// embedded methods or both. It holds the document to the rule
+// didresolver.CheckDocument applies on the DC path and drops member names
+// that differ only in case from one this type reads, as HTTPResolver does,
+// so every reader of the SDK takes one document one way, whatever decoded
+// it.
 func (d *DIDDocument) UnmarshalJSON(data []byte) error {
-	// Use a plain struct with json.RawMessage for the mixed arrays.
+	// encoding/json's convention: null leaves the value as it is.
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	obj, err := jose.DecodeJSONObject(data)
+	if err != nil {
+		return err
+	}
+	id, _ := obj["id"].(string)
+	if err := didresolver.CheckDocument(obj, id); err != nil {
+		return err
+	}
+	dropCaseVariants(obj)
+	if data, err = marshalUnescaped(obj); err != nil {
+		return err
+	}
+
+	type plain DIDDocument
 	var raw struct {
-		Context             []string                  `json:"@context"`
-		ID                  string                    `json:"id"`
-		VerificationMethod  []VerificationMethodEntry `json:"verificationMethod"`
-		Authentication      []json.RawMessage         `json:"authentication"`
-		AssertionMethod     []json.RawMessage         `json:"assertionMethod"`
-		Controller          interface{}               `json:"controller"`
-		DIDDocumentMetadata map[string]interface{}    `json:"didDocumentMetadata"`
+		plain
+		Authentication  []json.RawMessage `json:"authentication"`
+		AssertionMethod []json.RawMessage `json:"assertionMethod"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	*d = DIDDocument(raw.plain)
+	d.Authentication, d.AssertionMethod, d.embedded = nil, nil, nil
 
-	d.Context = raw.Context
-	d.ID = raw.ID
-	d.VerificationMethod = raw.VerificationMethod
-	d.Controller = raw.Controller
-	d.DIDDocumentMetadata = raw.DIDDocumentMetadata
-
-	vmIndex := make(map[string]int, len(d.VerificationMethod))
-	for i, vm := range d.VerificationMethod {
-		vmIndex[vm.ID] = i
-	}
-
-	unmarshalRelationship := func(elems []json.RawMessage) ([]string, error) {
+	read := func(name string, elems []json.RawMessage) ([]string, error) {
+		if elems == nil {
+			return nil, nil
+		}
 		ids := make([]string, 0, len(elems))
-		for _, elem := range elems {
-			// Try string first.
+		for i, elem := range elems {
 			var s string
 			if err := json.Unmarshal(elem, &s); err == nil {
 				ids = append(ids, s)
 				continue
 			}
-			// Must be an embedded VM object.
 			var vm VerificationMethodEntry
 			if err := json.Unmarshal(elem, &vm); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%s entry %d: %w", name, i, err)
 			}
-			// CID 1.0 §2.2: a verification method has an id. One id stands
-			// for one method: a second, different method under the same id
-			// is refused rather than one of the two picked, since another
-			// reader (didresolver) takes the embedded one.
-			if vm.ID == "" {
-				return nil, fmt.Errorf("embedded verification method has no id")
+			if d.embedded == nil {
+				d.embedded = map[string]map[string]VerificationMethodEntry{}
 			}
-			if i, seen := vmIndex[vm.ID]; seen {
-				if !reflect.DeepEqual(d.VerificationMethod[i], vm) {
-					return nil, fmt.Errorf("verification method %.64q is defined twice with different contents", vm.ID)
-				}
-			} else {
-				vmIndex[vm.ID] = len(d.VerificationMethod)
-				d.VerificationMethod = append(d.VerificationMethod, vm)
+			if d.embedded[name] == nil {
+				d.embedded[name] = map[string]VerificationMethodEntry{}
 			}
+			d.embedded[name][documentID(d.ID, vm.ID)] = vm
 			ids = append(ids, vm.ID)
 		}
 		return ids, nil
 	}
-
-	var err error
-	d.Authentication, err = unmarshalRelationship(raw.Authentication)
-	if err != nil {
+	if d.Authentication, err = read("authentication", raw.Authentication); err != nil {
 		return err
 	}
-	d.AssertionMethod, err = unmarshalRelationship(raw.AssertionMethod)
-	if err != nil {
+	if d.AssertionMethod, err = read("assertionMethod", raw.AssertionMethod); err != nil {
 		return err
 	}
-
 	return nil
+}
+
+// MarshalJSON writes the document back with each embedded method as the
+// object it was decoded from, so a reader of the JSON (didkeys hands it to
+// didresolver) sees the embedded methods as written. A list with no entry
+// (verificationMethod, a relationship) is left out, which didresolver reads
+// as one with no method, so a document that conforms to CID 1.0 reads back
+// what it wrote; one built in code that does not (two materials in one
+// method, say) is refused when read back, as on the DC path.
+func (d DIDDocument) MarshalJSON() ([]byte, error) {
+	type plain DIDDocument
+	out := struct {
+		plain
+		VerificationMethod []VerificationMethodEntry `json:"verificationMethod,omitempty"`
+		Authentication     []any                     `json:"authentication,omitempty"`
+		AssertionMethod    []any                     `json:"assertionMethod,omitempty"`
+	}{plain: plain(d), VerificationMethod: d.VerificationMethod}
+	write := func(name string, ids []string) []any {
+		if len(ids) == 0 {
+			return nil
+		}
+		list := make([]any, len(ids))
+		for i, id := range ids {
+			if vm, ok := d.embedded[name][documentID(d.ID, id)]; ok {
+				list[i] = vm
+			} else {
+				list[i] = id
+			}
+		}
+		return list
+	}
+	out.Authentication = write("authentication", d.Authentication)
+	out.AssertionMethod = write("assertionMethod", d.AssertionMethod)
+	return marshalUnescaped(out)
+}
+
+// documentID is an id as written in the document, made absolute the way
+// didresolver makes it (a fragment "#x" against the document id; anything
+// else as it is), so both readers mean one method by one id.
+func documentID(did, id string) string {
+	if strings.HasPrefix(id, "#") {
+		return did + id
+	}
+	return id
 }

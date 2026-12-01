@@ -163,7 +163,7 @@ func TestVerificationMethodEntry_NonConformingMethodFailsTheDocument(t *testing.
 	}
 	var doc DIDDocument
 	if err := json.Unmarshal([]byte(`{"id":"did:example:abc","verificationMethod":[
-		{"id":"did:example:abc#k1","controller":"did:example:abc","expires":"2030-01-01T00:00:00+07:00","revoked":"2029-01-01T00:00:00.123Z"}]}`), &doc); err != nil {
+		{"id":"did:example:abc#k1","type":"Multikey","controller":"did:example:abc","expires":"2030-01-01T00:00:00+07:00","revoked":"2029-01-01T00:00:00.123Z"}]}`), &doc); err != nil {
 		t.Fatalf("well-formed: %v", err)
 	}
 	b, _ := json.Marshal(doc)

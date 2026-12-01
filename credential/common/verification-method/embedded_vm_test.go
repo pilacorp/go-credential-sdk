@@ -2,6 +2,7 @@ package verificationmethod
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -51,25 +52,32 @@ func TestDIDDocument_UnmarshalEmbeddedVM(t *testing.T) {
 		t.Errorf("Authentication[1] = %q, want did:example:emb#k3", d.Authentication[1])
 	}
 
-	// The embedded VMs should appear in VerificationMethod.
-	found := map[string]bool{}
-	for _, vm := range d.VerificationMethod {
-		found[vm.ID] = true
-	}
-	if !found["did:example:emb#k1"] {
-		t.Error("embedded VM did:example:emb#k1 not in VerificationMethod")
-	}
-	if !found["did:example:emb#k3"] {
-		t.Error("embedded VM did:example:emb#k3 not in VerificationMethod")
-	}
-
-	// FindVerificationMethod should find the embedded VMs.
-	vm, err := FindVerificationMethod(&d, "did:example:emb#k1")
+	// An embedded method is found for its relationship only.
+	vm, err := d.MethodFor("assertionMethod", "did:example:emb#k1")
 	if err != nil {
-		t.Fatalf("FindVerificationMethod(k1): %v", err)
+		t.Fatalf("MethodFor(assertionMethod, k1): %v", err)
 	}
 	if vm.Type != "JsonWebKey" || vm.PublicKeyJwk == nil {
 		t.Errorf("VM k1 = %+v, want JsonWebKey with publicKeyJwk", vm)
+	}
+	if _, err := d.MethodFor("authentication", "did:example:emb#k1"); err == nil {
+		t.Error("k1, embedded in assertionMethod, was found for authentication")
+	}
+	if _, err := d.MethodFor("authentication", "did:example:emb#k3"); err != nil {
+		t.Errorf("MethodFor(authentication, k3): %v", err)
+	}
+
+	// Written back, each embedded method is the object it was.
+	b, err := json.Marshal(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back DIDDocument
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatalf("re-read %s: %v", b, err)
+	}
+	if _, err := back.MethodFor("assertionMethod", "did:example:emb#k1"); err != nil {
+		t.Errorf("after a round trip, k1 is gone: %s", b)
 	}
 }
 
@@ -124,7 +132,10 @@ func TestDIDDocument_MarshalRelationships(t *testing.T) {
 // from another embedded method, with the same id is refused rather than one
 // of them picked. didresolver reads the embedded one; picking the top-level
 // one here would let the two paths take different keys from one document.
-func TestDIDDocument_UnmarshalEmbeddedVMRefusesAmbiguity(t *testing.T) {
+// An embedded method is read as written for its relationship (lead decision,
+// CID 1.0 §3.4), as didresolver reads it; only two different methods of one
+// id within one relationship, or one with no id, refuse the document.
+func TestDIDDocument_EmbeddedVMReadAsWritten(t *testing.T) {
 	const k1 = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}`
 	const k1Other = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"zzz","y":"yyy"}}`
 	const noID = `{"type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}`
@@ -132,8 +143,10 @@ func TestDIDDocument_UnmarshalEmbeddedVMRefusesAmbiguity(t *testing.T) {
 		name, vms, assertion, authentication string
 		ok                                   bool
 	}{
-		{"embedded differs from top-level", "[" + k1 + "]", "[" + k1Other + "]", "[]", false},
-		{"two embedded differ", "[]", "[" + k1 + "]", "[" + k1Other + "]", false},
+		{"embedded differs from top-level", "[" + k1 + "]", "[" + k1Other + "]", "[]", true},
+		{"two relationships embed different methods", "[]", "[" + k1 + "]", "[" + k1Other + "]", true},
+		{"one relationship embeds two different methods", "[]", "[" + k1 + "," + k1Other + "]", "[]", false},
+		{"one relationship references a listed method and embeds another of its id", "[" + k1 + "]", `["did:example:emb#k1",` + k1Other + "]", "[]", false},
 		{"embedded without id", "[]", "[" + noID + "]", "[]", false},
 		{"same method embedded twice", "[]", "[" + k1 + "]", "[" + k1 + "]", true},
 		{"embedded equal to top-level", "[" + k1 + "]", "[" + k1 + "]", "[]", true},
@@ -150,5 +163,66 @@ func TestDIDDocument_UnmarshalEmbeddedVMRefusesAmbiguity(t *testing.T) {
 				t.Fatalf("accepted, VerificationMethod = %+v", d.VerificationMethod)
 			}
 		})
+	}
+}
+
+// MethodFor takes a relative url for a listed method as for an embedded one,
+// and an embedded method stays with its relationship when the list changes.
+func TestDIDDocument_MethodForRelativeURLAndEditedList(t *testing.T) {
+	const listed = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"},"revoked":"2020-01-01T00:00:00Z"}`
+	const embedded = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"zzz","y":"yyy"}}`
+	var d DIDDocument
+	if err := json.Unmarshal([]byte(`{"id":"did:example:emb","verificationMethod":[`+listed+`],"assertionMethod":[`+embedded+`],"authentication":["#k1"]}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if vm, err := d.MethodFor("authentication", "#k1"); err != nil || vm.Revoked == nil {
+		t.Errorf("MethodFor(authentication, #k1) = %+v, %v; want the listed, revoked method", vm, err)
+	}
+	d.AssertionMethod = append([]string{"did:example:other#x"}, d.AssertionMethod...)
+	if vm, err := d.MethodFor("assertionMethod", "did:example:emb#k1"); err != nil || vm.Revoked != nil {
+		t.Errorf("after prepending to the list, MethodFor(assertionMethod, k1) = %+v, %v; want the embedded method", vm, err)
+	}
+	b, err := json.Marshal(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"x":"zzz"`) {
+		t.Errorf("after prepending to the list, the embedded method is not written back: %s", b)
+	}
+}
+
+// Decoded directly, not through HTTPResolver, a document is held to the same
+// rule as on the DC path: two different listed methods of one id refuse it,
+// and a member named in another case is not read.
+func TestDIDDocument_DirectDecodeKeepsTheRule(t *testing.T) {
+	const a = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}`
+	const b = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"zzz","y":"yyy"}}`
+	var d DIDDocument
+	if err := json.Unmarshal([]byte(`{"id":"did:example:emb","verificationMethod":[`+a+`,`+b+`]}`), &d); err == nil {
+		t.Error("two different listed methods of one id decoded")
+	}
+	const cased = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","PublicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"}}`
+	if err := json.Unmarshal([]byte(`{"id":"did:example:emb","assertionMethod":[`+cased+`]}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if vm, err := d.MethodFor("assertionMethod", "did:example:emb#k1"); err != nil || vm.PublicKeyJwk != nil {
+		t.Errorf("MethodFor = %+v, %v; want the method with no key, as PublicKeyJwk is not publicKeyJwk", vm, err)
+	}
+}
+
+// The type reads back what it writes, a document with no methods included,
+// and null leaves a DIDDocument value as it is, as encoding/json does.
+func TestDIDDocument_ReadsBackItsOwnJSONAndNull(t *testing.T) {
+	b, err := json.Marshal(DIDDocument{ID: "did:example:emb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back DIDDocument
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Errorf("re-read %s: %v", b, err)
+	}
+	var holder struct{ Doc DIDDocument }
+	if err := json.Unmarshal([]byte(`{"Doc":null}`), &holder); err != nil {
+		t.Errorf("null into a DIDDocument field: %v", err)
 	}
 }

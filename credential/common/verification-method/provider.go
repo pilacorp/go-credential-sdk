@@ -32,7 +32,7 @@ var ErrDIDNotSupported = errors.New("verificationmethod: the DID resolver does n
 // didresolver.ReadResolution refuses, or a document didresolver.CheckDocument
 // refuses (CID 1.0 §2.2, §2.3; a method with no material is not refused),
 // or one that does not decode as a DIDDocument (a single-string
-// @context, an embedded method). Callers can distinguish this from a
+// @context). Callers can distinguish this from a
 // transport failure.
 var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 
@@ -95,8 +95,8 @@ func NewHTTPResolver(baseURL string, opts ...Option) *HTTPResolver {
 // 501 and the error types DID Resolution v1.0 (CRD 28 November 2026) §9.1 gives them are
 // ErrDIDNotSupported. A body didresolver.ReadResolution or
 // didresolver.CheckDocument refuses, or one that does not decode as a
-// DIDDocument (a single-string @context, an embedded method), is
-// ErrInvalidDocument. An empty did, a failed request, any other status or
+// DIDDocument (a single-string @context), is ErrInvalidDocument. A method
+// embedded in a relationship is read as written for it (DIDDocument.MethodFor). An empty did, a failed request, any other status or
 // error type, and a body over 1 MiB are other errors.
 func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
 	if did == "" {
@@ -188,17 +188,15 @@ func decodeResolution(body []byte, did string) (*DIDDocument, error) {
 	if id, _ := doc["id"].(string); id != did {
 		return nil, fmt.Errorf("%w: the document id is not the DID resolved", ErrInvalidDocument)
 	}
-	if err := didresolver.CheckDocument(doc, did); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
-	}
-	dropCaseVariants(doc)
 	b, err := marshalUnescaped(doc)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the response does not decode as a DID document", ErrInvalidDocument)
 	}
+	// DIDDocument.UnmarshalJSON applies didresolver.CheckDocument and drops
+	// case-variant member names; its errors name members, not values.
 	var out DIDDocument
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("%w: the response does not decode as a DID document", ErrInvalidDocument)
+		return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
 	}
 	return &out, nil
 }
@@ -262,12 +260,18 @@ func jsonNames(t reflect.Type) []string {
 // case from one the decoding type reads.
 func dropCaseVariants(doc map[string]any) {
 	dropVariants(doc, documentMembers)
-	methods, _ := doc["verificationMethod"].([]any)
-	for _, e := range methods {
-		vm, _ := e.(map[string]any)
-		dropVariants(vm, methodMembers)
-		if jwk, ok := vm["publicKeyJwk"].(map[string]any); ok {
-			dropVariants(jwk, typedMembers)
+	// A method listed in verificationMethod or embedded in a relationship.
+	for _, list := range []string{"verificationMethod", "authentication", "assertionMethod"} {
+		entries, _ := doc[list].([]any)
+		for _, e := range entries {
+			vm, ok := e.(map[string]any)
+			if !ok {
+				continue // a reference
+			}
+			dropVariants(vm, methodMembers)
+			if jwk, ok := vm["publicKeyJwk"].(map[string]any); ok {
+				dropVariants(jwk, typedMembers)
+			}
 		}
 	}
 }
