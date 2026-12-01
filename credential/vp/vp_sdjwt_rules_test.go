@@ -46,7 +46,7 @@ func TestVPSDJWT_CaseVariantOfSecuredClaimRefused(t *testing.T) {
 			)
 			// "Holder" is refused as a reserved CustomFields key; NONCE and Exp
 			// by the secured-claim rule. Either way the presentation is not built.
-			if err == nil || !(strings.Contains(err.Error(), "only by case") || strings.Contains(err.Error(), "reserved presentation property")) {
+			if err == nil || (!strings.Contains(err.Error(), "only by case") && !strings.Contains(err.Error(), "reserved presentation property")) {
 				t.Fatalf("err = %v, want the case variant of a secured claim refused", err)
 			}
 		})
