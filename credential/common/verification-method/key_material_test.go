@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -507,5 +508,29 @@ func TestJWK_KeyMembersDecodeAsJose(t *testing.T) {
 	rsaJWK := &JWK{Kty: "RSA", N: n[:100] + "\r\n" + n[100:], E: "AQAB"}
 	if _, err := RSAPubKeyFromJWK(rsaJWK); err == nil {
 		t.Error("RSA n with a line break was read")
+	}
+}
+
+// SEC 1 v2.0 §2.3.6: a secp256k1 coordinate is a field element, below p. One
+// in [p, 2^256) passes go-ethereum's on-curve check, which reduces mod p, and
+// then panics its CompressPubkey; it is refused where the key is read.
+func TestSecp256k1KeyRefusesACoordinateOutsideTheField(t *testing.T) {
+	p := crypto.S256().Params().P
+	var x, y *big.Int
+	for i := int64(1); y == nil; i++ {
+		x = big.NewInt(i)
+		rhs := new(big.Int).Exp(x, big.NewInt(3), p)
+		rhs.Add(rhs, big.NewInt(7)).Mod(rhs, p)
+		y = new(big.Int).ModSqrt(rhs, p)
+	}
+	xp := new(big.Int).Add(x, p) // the same point once reduced mod p
+	xb, yb := xp.FillBytes(make([]byte, 32)), y.FillBytes(make([]byte, 32))
+	jwk := &JWK{Kty: "EC", Crv: "secp256k1", X: base64.RawURLEncoding.EncodeToString(xb), Y: base64.RawURLEncoding.EncodeToString(yb)}
+	if _, err := ECPubFromJWK(jwk); err == nil {
+		t.Error("a JWK with x = x0 + p was read")
+	}
+	vm := &VerificationMethodEntry{Type: "EcdsaSecp256k1VerificationKey2019", PublicKeyHex: "04" + hex.EncodeToString(xb) + hex.EncodeToString(yb)}
+	if _, err := ECPubFromVM(vm); err == nil {
+		t.Error("a publicKeyHex with x = x0 + p was read")
 	}
 }

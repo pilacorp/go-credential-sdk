@@ -211,7 +211,7 @@ func Secp256k1PubFromHex(h string) (*ecdsa.PublicKey, error) {
 	case len(b) == 33 && (b[0] == 0x02 || b[0] == 0x03):
 		pub, err = crypto.DecompressPubkey(b)
 	case len(b) == 65 && b[0] == 0x04:
-		pub, err = crypto.UnmarshalPubkey(b)
+		pub, err = eckey.ParseUncompressed(crypto.S256(), b) // coordinates below p
 	default:
 		return nil, fmt.Errorf("secp256k1 public key: want 33 compressed or 65 uncompressed bytes, got %d", len(b))
 	}

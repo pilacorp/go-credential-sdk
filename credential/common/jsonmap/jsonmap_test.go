@@ -2182,3 +2182,22 @@ type lyingResolver struct {
 func (r lyingResolver) ResolveDocument(context.Context, string) (*verificationmethod.DIDDocument, error) {
 	return r.doc, nil
 }
+
+// A JwtProof2020 token is ES256K (secp256k1); one whose method holds a key on
+// another curve is refused with an error, not a panic in the secp256k1 code.
+func TestVerifyProof_JwtProof2020RefusesAKeyOnAnotherCurve(t *testing.T) {
+	_, pub := testKeyPair(t) // P-256
+	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256K","kid":"did:example:issuer#key-1"}`)) + ".e30.sig"
+	m := testCredential()
+	m["proof"] = map[string]interface{}{
+		"type": JwtProof2020, "verificationMethod": "did:example:issuer#key-1", "jwt": jwt, "proofPurpose": "assertionMethod",
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("panic: %v", r)
+		}
+	}()
+	if ok, err := (&m).VerifyProof(issuerResolver(t, pub), ""); ok || err == nil {
+		t.Fatalf("ok = %v, err = %v: a P-256 key verified an ES256K token", ok, err)
+	}
+}
