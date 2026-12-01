@@ -395,9 +395,10 @@ func CheckMethod(vm map[string]any) error {
 var dateTimeStampForm = regexp.MustCompile(`^-?([1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|24:00:00(\.0+)?)(Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))$`)
 
 // ParseDateTimeStamp parses s as an XML Schema 1.1 dateTimeStamp, the form
-// CID 1.0 §2.2 sets for revoked and expires. It also refuses the values of
-// that form time.Time cannot hold as the instant they name: a year past 9999,
-// a negative year, 24:00:00, and a day the month does not have.
+// CID 1.0 §2.2 sets for revoked and expires. It reads the form through
+// time.Parse with RFC 3339, so of that form it also refuses what RFC 3339
+// does not write: a year past 9999, a negative year and 24:00:00, though
+// each names an instant; and it refuses a day the month does not have.
 func ParseDateTimeStamp(s string) (time.Time, error) {
 	if !dateTimeStampForm.MatchString(s) {
 		return time.Time{}, errors.New("not an XML Schema dateTimeStamp (CID 1.0 §2.2)")
