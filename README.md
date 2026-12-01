@@ -518,7 +518,13 @@ The VC package provides several options to customize behavior:
 
 #### **vc.WithSchemaValidation()**
 
-Enables schema validation during credential creation and parsing.
+Enables schema validation during credential creation and parsing. Entries of
+type `JsonSchema` or `JsonSchemaValidator2018` are validated; an entry of
+another type is skipped, as VC-JOSE-COSE §5.4 requires for a type the
+verifier does not understand, so a credential whose every entry has such a
+type passes. An entry with no type, an empty one (which this SDK writes when
+`vc.Schema.Type` is empty, as earlier versions did) or one that is not a
+string or array of strings is validated as a JSON Schema, as before.
 
 ```go
 // Create credential with schema validation

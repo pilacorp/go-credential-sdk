@@ -569,6 +569,23 @@ func parseStringField(obj CredentialData, fieldName string) (string, error) {
 	return "", nil
 }
 
+// wellFormedType reports whether t is a type as VCDM 2.0 §4.5 writes one: a
+// non-empty string, or a non-empty array of non-empty strings.
+func wellFormedType(t interface{}) bool {
+	switch v := t.(type) {
+	case string:
+		return v != ""
+	case []interface{}:
+		for _, e := range v {
+			if s, ok := e.(string); !ok || s == "" {
+				return false
+			}
+		}
+		return len(v) > 0
+	}
+	return false
+}
+
 // knownSchemaType reports whether the SDK implements a credentialSchema type.
 func knownSchemaType(t interface{}) bool {
 	return hasType(t, "JsonSchema") || hasType(t, "JsonSchemaValidator2018")
@@ -611,9 +628,15 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 			return fmt.Errorf("failed to unmarshal schema: %w", err)
 		}
 
-		// type may be a string or an array; reading only the string form
-		// skipped an array-typed JsonSchema as unknown.
-		if !knownSchemaType(schemaMap["type"]) {
+		// VC-JOSE-COSE §5.4 lets a verifier ignore a type it does not
+		// understand; type may be a string or an array. An entry with no
+		// type, an empty one or one of another JSON kind (VCDM 2.0 §4.11
+		// requires one) is not a type the verifier failed to understand, so
+		// it is validated as a JSON Schema, as every entry was before
+		// unknown types were skipped: credentials signed with "type": "",
+		// which this SDK writes for an empty vc.Schema.Type as earlier versions
+		// did, keep the check they had.
+		if wellFormedType(schemaMap["type"]) && !knownSchemaType(schemaMap["type"]) {
 			continue
 		}
 

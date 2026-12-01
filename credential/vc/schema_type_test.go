@@ -161,3 +161,33 @@ func TestParseStatusAndSchema_ArrayType(t *testing.T) {
 		t.Errorf("schemas = %+v, want type JsonSchema", contents.Schemas)
 	}
 }
+
+// A credentialSchema entry with no type, an empty one (which earlier SDKs
+// wrote) or one of another JSON kind is validated as a JSON Schema, as every
+// entry was before unknown types were skipped: it is not a type the verifier
+// failed to understand (VC-JOSE-COSE §5.4), and skipping it would let the
+// credential pass with nothing checked.
+func TestValidateCredential_UntypedSchemaIsValidated(t *testing.T) {
+	for name, entry := range map[string]map[string]interface{}{
+		"no type":      {"id": "https://example.org/schema/1"},
+		"empty type":   {"id": "https://example.org/schema/1", "type": ""},
+		"numeric type": {"id": "https://example.org/schema/1", "type": 42},
+		"empty array":  {"id": "https://example.org/schema/1", "type": []interface{}{}},
+	} {
+		c := CredentialData{
+			"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":              []interface{}{"VerifiableCredential"},
+			"issuer":            "did:example:issuer",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+			"credentialSchema":  entry,
+		}
+		loaded := false
+		opts := &credentialOptions{loadedSchemaLoader: func(string) ([]byte, error) {
+			loaded = true
+			return []byte(`{"type":"object","required":["credentialSubject","mustHave"]}`), nil
+		}}
+		if err := validateCredential(c, opts); err == nil || !loaded {
+			t.Errorf("%s: err = %v, loader called = %v; want the schema loaded and the credential refused", name, err, loaded)
+		}
+	}
+}
