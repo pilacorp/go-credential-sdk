@@ -119,6 +119,8 @@ func TestToPublicKeyRejects(t *testing.T) {
 		unsupported bool
 	}{
 		"private key d": {with("d", "AAAA"), false},
+		"private key p": {with("p", "AAAA"), false},
+		"secret key k":  {with("k", "AAAA"), false},
 		"kty RSA":       {with("kty", "RSA"), true},
 		"kty missing":   {with("kty", nil), false},
 		"crv P-384":     {with("crv", "P-384"), true},
@@ -223,5 +225,42 @@ func TestToPublicKeySecp256k1MemberChecks(t *testing.T) {
 				wantErr(t, err, ErrBadKey)
 			}
 		})
+	}
+}
+
+// CheckMembers holds a JWK to ToPublicKey's member rules without reading its
+// key: the private class on every curve, RFC 8812 §3.2 on secp256k1 only.
+func TestCheckMembers(t *testing.T) {
+	secp, _ := FromPublicKey(newSecpKey(t))
+	p256, _ := FromPublicKey(newP256Key(t))
+	with := func(base map[string]any, k string, v any) map[string]any {
+		m := map[string]any{k: v}
+		for kk, vv := range base {
+			m[kk] = vv
+		}
+		return m
+	}
+	for name, tc := range map[string]struct {
+		jwk map[string]any
+		ok  bool
+	}{
+		"secp256k1 use sig": {with(secp, "use", "sig"), true},
+		"secp256k1 use enc": {with(secp, "use", "enc"), false},
+		"P-256 use enc":     {with(p256, "use", "enc"), true},
+		"P-256 private qi":  {with(p256, "qi", "AAAA"), false},
+		"no key material":   {map[string]any{"kty": "EC", "k": "AAAA"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := CheckMembers(tc.jwk)
+			if tc.ok && err != nil {
+				t.Fatalf("got %v, want nil", err)
+			}
+			if !tc.ok {
+				wantErr(t, err, ErrBadKey)
+			}
+		})
+	}
+	if !IsPrivateMember("dp") || IsPrivateMember("D") || IsPrivateMember("kid") {
+		t.Fatal("IsPrivateMember: want dp private, D and kid not")
 	}
 }

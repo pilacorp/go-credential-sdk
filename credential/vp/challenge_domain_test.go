@@ -464,3 +464,36 @@ func TestVP_ChallengeDomain_AcceptsDomainSet(t *testing.T) {
 		t.Fatal("a domain outside the set must not verify")
 	}
 }
+
+// A challenge or domain read from the proof is quoted in the mismatch error,
+// so a line break in it does not start a new line in the caller's log.
+func TestVP_ChallengeDomain_QuotedInErrors(t *testing.T) {
+	const holder = "did:example:vp-challenge"
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("p256: %v", err)
+	}
+	prov, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatalf("provider: %v", err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(holder,
+		mustP256VM(t, holder, "key-1", &priv.PublicKey)))
+	pres, err := vp.ParseJSONPresentation(vpDoc(holder))
+	if err != nil {
+		t.Fatalf("parse vp: %v", err)
+	}
+	if err := pres.AddProofByProvider(prov, vp.WithResolver(resolver),
+		vp.WithChallenge("n\nlevel=info"), vp.WithDomain("d\nlevel=info")); err != nil {
+		t.Fatalf("sign vp: %v", err)
+	}
+	for name, opt := range map[string]vp.PresentationOpt{
+		"challenge": vp.WithExpectedChallenge("other"),
+		"domain":    vp.WithExpectedDomain("other"),
+	} {
+		err := pres.Verify(vp.WithResolver(resolver), opt)
+		if err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %q, want a one-line %s mismatch", name, err, name)
+		}
+	}
+}

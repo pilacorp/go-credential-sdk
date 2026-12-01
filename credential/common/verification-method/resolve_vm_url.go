@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // ResolveVerificationMethodURLForKey is like ResolveVerificationMethodURL but
@@ -16,7 +18,10 @@ func ResolveVerificationMethodURLForKey(ctx context.Context, did, purpose string
 	}
 	doc, err := resolver.ResolveDocument(ctx, did)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve DID '%s': %w", did, err)
+		return "", fmt.Errorf("failed to resolve DID %q: %w", errtext.Clip(did), err)
+	}
+	if err := RequireDocumentOf(doc, did); err != nil {
+		return "", err
 	}
 	vm, err := SelectLatestActiveVMForKey(doc, purpose, kind)
 	if err != nil {
@@ -28,7 +33,9 @@ func ResolveVerificationMethodURLForKey(ctx context.Context, did, purpose string
 // ResolveSigningVM resolves the DID document and returns the verification method
 // to sign with: the pinned kid when given, otherwise SelectDefaultSigningVM
 // (the only VM, or the latest active one for purpose). The returned entry lets
-// the caller read the key type and pick the cryptosuite.
+// the caller read the key type and pick the cryptosuite. Its key material is
+// not parsed here: read it with ECPubFromVM before signing, as the SDK's
+// signing entries do, so a key the verifier refuses is not signed with.
 func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resolver ResolverProvider) (*VerificationMethodEntry, string, error) {
 	if resolver == nil {
 		return nil, "", fmt.Errorf("document resolver is not configured")
@@ -42,7 +49,10 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 
 	doc, err := resolver.ResolveDocument(ctx, vmDID)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to resolve DID '%s': %w", vmDID, err)
+		return nil, "", fmt.Errorf("failed to resolve DID %q: %w", errtext.Clip(vmDID), err)
+	}
+	if err := RequireDocumentOf(doc, vmDID); err != nil {
+		return nil, "", err
 	}
 
 	var vm *VerificationMethodEntry
@@ -55,9 +65,17 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 		return nil, "", err
 	}
 
+	// CID 1.0 §3.3, as every verify route checks it: a key signed with here
+	// must belong to the DID it signs for, or the proof fails at the verifier.
+	if err := RequireController(doc, vm); err != nil {
+		return nil, "", err
+	}
+	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
+		return nil, "", err
+	}
 	if vm.Revoked != nil {
-		return nil, "", fmt.Errorf("verification method '%s' was revoked at %s",
-			vm.ID, vm.Revoked.UTC().Format(time.RFC3339))
+		return nil, "", fmt.Errorf("verification method %q was revoked at %s",
+			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
 	}
 	if err := EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose); err != nil {
 		return nil, "", err
