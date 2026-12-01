@@ -2,6 +2,10 @@ package verificationmethod
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -333,5 +337,41 @@ func TestResolveVM_QuotesTheDID(t *testing.T) {
 	_, _, err = ResolveSigningVM(context.Background(), did, "assertionMethod", "", NewStaticResolver())
 	if err == nil || strings.Contains(err.Error(), "\n") {
 		t.Errorf("ResolveSigningVM: err = %q, want one line", err)
+	}
+}
+
+// A provider that answers with the document of another DID gives no method
+// URL for the DID asked, whatever the provider.
+func TestResolveVMURLForKey_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := NewP256VM("did:example:other", "key-1", &priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := NewDIDDocument("did:example:other", vm)
+	wrong := resolverFunc(func(context.Context, string) (*DIDDocument, error) { return other, nil })
+	if url, err := ResolveVerificationMethodURLForKey(context.Background(), "did:example:issuer", "assertionMethod", KeyP256, wrong); err == nil {
+		t.Fatalf("got %q for did:example:issuer from the document of did:example:other", url)
+	}
+}
+
+// ResolveSigningVM, with no kid pinned, picks no method from the document of
+// another DID.
+func TestResolveSigningVM_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := NewP256VM("did:example:other", "key-1", &priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := NewDIDDocument("did:example:other", vm)
+	wrong := resolverFunc(func(context.Context, string) (*DIDDocument, error) { return other, nil })
+	if _, id, err := ResolveSigningVM(context.Background(), "did:example:issuer", "assertionMethod", "", wrong); !errors.Is(err, ErrInvalidDocument) {
+		t.Fatalf("got %q, err = %v, want ErrInvalidDocument", id, err)
 	}
 }

@@ -634,7 +634,10 @@ which reads the HTTP(S) binding of DID Resolution v1.0 (CRD 28 November 2026) §
   0000-9999, at most one material; lists given as arrays, not null; an empty
   `authentication` or `assertionMethod` read as no method, looser than CID
   §2.3.1 and §2.3.2; no two different methods of one id within one list) is
-  `ErrInvalidDocument`, and no VC of that DID verifies.
+  `ErrInvalidDocument`, and no VC of that DID verifies. So is a document whose
+  `id` is not the DID asked.
+- A JWK's `x`, `y`, `n` and `e` are read as module jose reads them: a line
+  break, padding or non-zero pad bits refuse the key.
 - A key past its `expires` time does not verify.
 
 ```go

@@ -46,6 +46,19 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 	return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID))
 }
 
+// RequireDocumentOf checks that doc, which a ResolverProvider returned for
+// did, is the document of did: a provider that answers with the document of
+// another DID gives no key of did. It wraps ErrInvalidDocument.
+func RequireDocumentOf(doc *DIDDocument, did string) error {
+	if doc == nil {
+		return fmt.Errorf("%w: the resolver returned no document for %q", ErrInvalidDocument, errtext.Clip(did))
+	}
+	if doc.ID != did {
+		return fmt.Errorf("%w: document id %q is not the DID %q resolved", ErrInvalidDocument, errtext.Clip(doc.ID), errtext.Clip(did))
+	}
+	return nil
+}
+
 // RequireController checks that vm belongs to doc. CID 1.0 §3.3 takes the
 // DID from the verification method URL and requires both the document id and
 // the method's controller to equal that DID.

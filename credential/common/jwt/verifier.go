@@ -97,6 +97,9 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	if derr != nil {
 		return fmt.Errorf("failed to resolve DID document for issuer %q: %w", errtext.Clip(issuer), derr)
 	}
+	if err := verificationmethod.RequireDocumentOf(doc, issuer); err != nil {
+		return err
+	}
 	vm, verr := verificationmethod.FindVerificationMethod(doc, kid)
 	if verr != nil {
 		return fmt.Errorf("failed to resolve verification method: %w", verr)

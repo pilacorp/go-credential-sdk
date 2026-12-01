@@ -278,13 +278,11 @@ func TestHTTPResolver_IgnoresCaseVariantNames(t *testing.T) {
 		t.Fatalf("controller %v, method id %q, kty %q: a case variant was read", doc.Controller, vm.ID, vm.PublicKeyJwk.Kty)
 	}
 	// A result names its document didDocument, as written (DID Resolution
-	// §7): under DIDDocument it is not the document.
-	doc, err = serve(t, `{"DIDDocument":{"id":"`+did+`"}}`).ResolveDocument(context.Background(), did)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doc.ID != "" {
-		t.Fatalf("id %q: a DIDDocument member was read as the result's document", doc.ID)
+	// §7): under DIDDocument it is not the document, so the body is read as a
+	// document with no id, which is not the DID's.
+	_, err = serve(t, `{"DIDDocument":{"id":"`+did+`"}}`).ResolveDocument(context.Background(), did)
+	if !errors.Is(err, ErrInvalidDocument) {
+		t.Fatalf("err = %v: a DIDDocument member was read as the result's document", err)
 	}
 }
 
@@ -322,6 +320,20 @@ func TestHTTPResolver_400And501RefuseTheDID(t *testing.T) {
 		srv.Close()
 		if !errors.Is(err, ErrDIDNotSupported) {
 			t.Fatalf("%d: err = %v, want ErrDIDNotSupported", status, err)
+		}
+	}
+}
+
+// The document of another DID, bare or in a result, is no answer for the DID
+// asked, as didresolver holds it.
+func TestHTTPResolver_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	for _, body := range []string{
+		`{"didDocument":{"id":"did:example:other"}}`,
+		`{"id":"did:example:other"}`,
+	} {
+		_, err := serve(t, body).ResolveDocument(context.Background(), "did:example:issuer")
+		if !errors.Is(err, ErrInvalidDocument) {
+			t.Errorf("%s: err = %v, want ErrInvalidDocument", body, err)
 		}
 	}
 }

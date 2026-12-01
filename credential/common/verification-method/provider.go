@@ -148,6 +148,7 @@ const maxDocumentBytes = 1 << 20
 //     ErrDIDNotSupported, any other a failed retrieval, and a body it refuses
 //     (invalid UTF-8, a name given twice, more than one value, a metadata or
 //     didDocument that is not an object) ErrInvalidDocument;
+//   - a document whose id is not did is ErrInvalidDocument;
 //   - didresolver.CheckDocument checks the document's structure and each
 //     verification method (CID 1.0 §2.2, §2.3, §1.3, §3.3);
 //   - a member whose name differs only in case from one DIDDocument,
@@ -182,6 +183,11 @@ func decodeResolution(body []byte, did string) (*DIDDocument, error) {
 		return nil, fmt.Errorf("DID resolver returned %s", said)
 	}
 	doc := res.Document
+	// The document of another DID is not an answer for did, as didresolver
+	// refuses it too.
+	if id, _ := doc["id"].(string); id != did {
+		return nil, fmt.Errorf("%w: the document id is not the DID resolved", ErrInvalidDocument)
+	}
 	if err := didresolver.CheckDocument(doc, did); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
 	}

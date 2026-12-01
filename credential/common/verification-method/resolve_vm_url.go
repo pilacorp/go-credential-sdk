@@ -20,6 +20,9 @@ func ResolveVerificationMethodURLForKey(ctx context.Context, did, purpose string
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve DID %q: %w", errtext.Clip(did), err)
 	}
+	if err := RequireDocumentOf(doc, did); err != nil {
+		return "", err
+	}
 	vm, err := SelectLatestActiveVMForKey(doc, purpose, kind)
 	if err != nil {
 		return "", err
@@ -47,6 +50,9 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	doc, err := resolver.ResolveDocument(ctx, vmDID)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to resolve DID %q: %w", errtext.Clip(vmDID), err)
+	}
+	if err := RequireDocumentOf(doc, vmDID); err != nil {
+		return nil, "", err
 	}
 
 	var vm *VerificationMethodEntry

@@ -2,8 +2,12 @@ package jwt
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -551,5 +555,36 @@ func TestStrictPurposeCheckExpiredVM(t *testing.T) {
 				t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// docResolver answers every DID with one document.
+type docResolver struct {
+	doc *verificationmethod.DIDDocument
+}
+
+func (r docResolver) ResolveDocument(context.Context, string) (*verificationmethod.DIDDocument, error) {
+	return r.doc, nil
+}
+
+// A resolver that answers for iss with the document of another DID gives no
+// key for iss, even when the kid names a method of that other document.
+func TestVerifyJWT_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := verificationmethod.NewP256VM("did:example:other", "key-1", &priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT","kid":"did:example:other#key-1"}`))
+	payload := encodePayload(t, map[string]interface{}{
+		"iss": "did:example:issuer", "vc": map[string]interface{}{"issuer": "did:example:issuer"},
+	})
+	token := header + "." + payload + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	err = NewJWTVerifier(docResolver{verificationmethod.NewDIDDocument("did:example:other", vm)}).VerifyJWT(token)
+	if !errors.Is(err, verificationmethod.ErrInvalidDocument) {
+		t.Fatalf("err = %v, want ErrInvalidDocument", err)
 	}
 }

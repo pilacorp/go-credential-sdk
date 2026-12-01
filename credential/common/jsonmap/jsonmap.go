@@ -443,6 +443,11 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve DID document for %q: %w", errtext.Clip(signerDID), err)
 	}
+	// Each suite then looks its key up in doc, not always by signerDID (a
+	// JwtProof2020 token's own kid), so the document is tied to it here.
+	if err := verificationmethod.RequireDocumentOf(doc, signerDID); err != nil {
+		return false, err
+	}
 
 	switch {
 	case proof.Type == JwtProof2020:

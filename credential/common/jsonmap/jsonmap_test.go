@@ -2,12 +2,14 @@ package jsonmap
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"math"
@@ -2150,4 +2152,33 @@ func TestVerifyProof_QuotesProofValues(t *testing.T) {
 			t.Errorf("%s: err = %q, want one line", name, err)
 		}
 	}
+}
+
+// A JwtProof2020 proof with no verificationMethod resolves the DID of its jws
+// kid; a provider that answers with another DID's document gives no key, even
+// where the proof's jwt names a method of that other document.
+func TestVerifyProof_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	_, pub := testKeyPair(t)
+	other := issuerResolver(t, pub) // holds did:example:issuer
+	doc, err := other.ResolveDocument(context.Background(), "did:example:issuer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lying := lyingResolver{doc}
+	jws := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","kid":"did:example:a#x"}`)) + "..sig"
+	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256K","kid":"did:example:issuer#key-1"}`)) + ".e30.sig"
+	m := testCredential()
+	m["proof"] = map[string]interface{}{"type": JwtProof2020, "jws": jws, "jwt": jwt, "proofPurpose": "assertionMethod"}
+	if _, err := (&m).VerifyProof(lying, ""); !errors.Is(err, verificationmethod.ErrInvalidDocument) {
+		t.Fatalf("err = %v, want ErrInvalidDocument", err)
+	}
+}
+
+// lyingResolver answers every DID with one document.
+type lyingResolver struct {
+	doc *verificationmethod.DIDDocument
+}
+
+func (r lyingResolver) ResolveDocument(context.Context, string) (*verificationmethod.DIDDocument, error) {
+	return r.doc, nil
 }
