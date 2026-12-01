@@ -41,6 +41,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - **Verifiable Credential (VC) Package**: Create, sign, serialize, and verify W3C Verifiable Credentials in Go.
 - **Verifiable Presentation (VP) Package**: Create, sign, serialize, and verify W3C Verifiable Presentations containing one or more VCs.
 - **DIDComm Package**: Cryptographic utilities for key derivation, message encryption, and decryption using DIDComm and JWE standards.
+- **DID keys for digital credentials (didkeys) Package**: Turns a `verificationmethod.ResolverProvider` into the `issuerkey.Resolver` the `digitalcredential` module verifies with, reading the document by `didresolver`'s rules.
 - **On-Chain VC Verification (vccontract) Package**: Read-only client to verify that a VC hash is anchored on-chain in the Credential Registry smart contract (no private key, no gas).
 
 ## Prerequisites
@@ -451,7 +452,8 @@ SHA-256 of the canonical document, so `proofPurpose`, `created`, `challenge`
 and `domain` are signed. The algorithm is ES256 or PS256, the two of the
 suite's table this SDK implements; RS256/384/512 and PS384/512 are refused. The
 signer DID must expose a `JsonWebKey2020` verification method with a P-256 or
-RSA (2048 bits or more) `publicKeyJwk` that carries no `d`.
+RSA (2048 bits or more) `publicKeyJwk` that carries no private member (`d`,
+`p`, `k` or another of the IANA private class, CID 1.0 §2.2.3).
 
 > **Breaking change.** Before this, the SDK signed only the document hash, and
 > defaulted to RS256. A `JsonWebSignature2020` proof made by an older SDK does
@@ -619,7 +621,24 @@ if errors.Is(err, credentialstatus.ErrStatusRetrieval) {
 
 #### **vc.WithBaseURL(url)**
 
-Sets a custom DID resolver base URL for proof verification.
+Sets a custom DID resolver base URL for proof verification. Unless
+`vc.WithResolver` sets another, the resolver is `verificationmethod.HTTPResolver`,
+which reads the HTTP(S) binding of DID Resolution v1.0 (CRD 28 November 2026) §9.1:
+
+- 404, 410, a deactivated DID and `NOT_FOUND` are `ErrDIDNotFound`; 400, 501 and
+  their error types are `ErrDIDNotSupported`; any other status or error type,
+  and a body over 1 MiB, are a failed retrieval.
+- A body that breaks the rule of `didresolver.CheckDocument` (CID 1.0 §2.2,
+  §2.3: each method with `id`, `type` and `controller` strings, `revoked` and
+  `expires` as XML Schema dateTimeStamps but for 24:00:00 and years outside
+  0000-9999, at most one material; lists given as arrays, not null; an empty
+  `authentication` or `assertionMethod` read as no method, looser than CID
+  §2.3.1 and §2.3.2; no two different methods of one id within one list) is
+  `ErrInvalidDocument`, and no VC of that DID verifies. So is a document whose
+  `id` is not the DID asked.
+- A JWK's `x`, `y`, `n` and `e` are read as module jose reads them: a line
+  break, padding or non-zero pad bits refuse the key.
+- A key past its `expires` time does not verify.
 
 ```go
 // Use custom DID resolver
@@ -1330,7 +1349,8 @@ err := presentation.AddCustomProof(proof, vp.WithVerifyProof(), vp.WithResolver(
 
 #### **vp.WithBaseURL(url)**
 
-Sets a custom DID resolver base URL for proof verification.
+Sets a custom DID resolver base URL for proof verification. It reads the resolver's answers as
+`vc.WithBaseURL` describes.
 
 ```go
 // Verify presentation using custom resolver

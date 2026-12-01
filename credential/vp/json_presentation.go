@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 type JSONPresentation struct {
@@ -131,7 +132,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", vmURL)
+		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vmURL))
 	}
 
 	options := getOptions(opts...)
@@ -143,7 +144,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 
 	vmPub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
-		return fmt.Errorf("verification method %q: %w", vmURL, err)
+		return fmt.Errorf("verification method %q: %w", errtext.Clip(vmURL), err)
 	}
 
 	proofOpts := []jsonmap.ProofOpt{
@@ -423,10 +424,10 @@ func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions)
 			continue
 		}
 		if options.expectedChallenge != "" && p.Challenge != options.expectedChallenge {
-			return fmt.Errorf("proof (%s): challenge %q does not match expected %q", p.VerificationMethod, p.Challenge, options.expectedChallenge)
+			return fmt.Errorf("proof (%q): challenge %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(p.Challenge), options.expectedChallenge)
 		}
 		if options.expectedDomain != "" && !domainContains(p.Domain, options.expectedDomain) {
-			return fmt.Errorf("proof (%s): domain %v does not match expected %q", p.VerificationMethod, p.Domain, options.expectedDomain)
+			return fmt.Errorf("proof (%q): domain %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(fmt.Sprint(p.Domain)), options.expectedDomain)
 		}
 	}
 	return nil

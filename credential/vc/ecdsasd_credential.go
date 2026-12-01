@@ -6,6 +6,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // ECDSASDCredential is a JSON-LD credential signed with the ecdsa-sd-2023
@@ -64,14 +65,14 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", vmURL)
+		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vmURL))
 	}
 
 	switch kind {
 	case verificationmethod.KeyP256:
 		vmPub, err := verificationmethod.ECPubFromVM(vm)
 		if err != nil {
-			return fmt.Errorf("verification method %q: %w", vmURL, err)
+			return fmt.Errorf("verification method %q: %w", errtext.Clip(vmURL), err)
 		}
 
 		return (*jsonmap.JSONMap)(&e.base.credentialData).AddECDSASDBaseProof(

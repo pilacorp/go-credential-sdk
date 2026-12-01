@@ -7,6 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -184,8 +187,9 @@ func TestECPubFromJWK_RejectsBadInput(t *testing.T) {
 	})
 }
 
-// Some DID documents strip leading zeros; those must still parse.
-func TestECPubFromJWK_AcceptsShortCoordinate(t *testing.T) {
+// RFC 7518 §6.2.1.2: a coordinate keeps its leading zeros, so one with them
+// stripped is refused, as module jose refuses it.
+func TestECPubFromJWK_RefusesShortCoordinate(t *testing.T) {
 	var pub *ecdsa.PublicKey
 	for i := 0; i < 3000 && pub == nil; i++ {
 		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -207,12 +211,13 @@ func TestECPubFromJWK_AcceptsShortCoordinate(t *testing.T) {
 		X:   base64.RawURLEncoding.EncodeToString(bytes.TrimLeft(x, "\x00")),
 		Y:   base64.RawURLEncoding.EncodeToString(bytes.TrimLeft(y, "\x00")),
 	}
-	got, err := ECPubFromJWK(jwk)
-	if err != nil {
-		t.Fatalf("ECPubFromJWK on a short coordinate: %v", err)
+	if _, err := ECPubFromJWK(jwk); err == nil {
+		t.Fatal("ECPubFromJWK accepted a short coordinate")
 	}
-	if !samePoint(t, got, pub) {
-		t.Error("short coordinate did not round-trip")
+	jwk.X, jwk.Y = base64.RawURLEncoding.EncodeToString(x), base64.RawURLEncoding.EncodeToString(y)
+	got, err := ECPubFromJWK(jwk)
+	if err != nil || !samePoint(t, got, pub) {
+		t.Fatalf("full-size coordinates: err = %v", err)
 	}
 }
 
@@ -258,6 +263,26 @@ func TestECPubFromMultibase_RejectsUnsupportedPrefix(t *testing.T) {
 				t.Fatalf("ECPubFromMultibase accepted a %s Multikey, want error", name)
 			}
 		})
+	}
+}
+
+// A multibase longer than the bound is refused, before base58 decoding when
+// its length alone shows it. 51 bytes of 0xff take 70 characters.
+func TestDecodeMultibaseKey_RefusesMoreThanAMultikey(t *testing.T) {
+	for name, tt := range map[string]struct {
+		s  string
+		ok bool
+	}{
+		"51 bytes, the longest Multikey": {EncodeMultibaseKey(bytes.Repeat([]byte{0xff}, 51)), true},
+		"52 bytes":                       {EncodeMultibaseKey(bytes.Repeat([]byte{0xff}, 52)), false},
+		"52 zero bytes, 52 characters":   {EncodeMultibaseKey(make([]byte, 52)), false},
+		// Not base58 at its end, so only the length check refuses it as too long.
+		"100000 characters": {"z" + strings.Repeat("2", 100000) + "0", false},
+	} {
+		_, err := DecodeMultibaseKey(tt.s)
+		if (err == nil) != tt.ok || (err != nil && !strings.Contains(err.Error(), "longer than")) {
+			t.Errorf("%s (%d characters): err = %v, want accepted = %v", name, len(tt.s), err, tt.ok)
+		}
 	}
 }
 
@@ -412,5 +437,100 @@ func TestP256KeyWithoutPointIsRefused(t *testing.T) {
 	}
 	if _, err := PubToMultikeyBytes(noPoint); err == nil {
 		t.Error("PubToMultikeyBytes accepted a key with no point")
+	}
+}
+
+// RFC 8812 §3.2, as module jose holds a secp256k1 JWK to it: the VC path
+// refuses a key its JWK says is not for verifying signatures, and ignores a
+// member it does not know, even a number no float64 holds (RFC 7517 §4).
+func TestECPubFromJWK_Secp256k1MemberChecks(t *testing.T) {
+	priv, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y := coordinates(t, &priv.PublicKey)
+	for members, ok := range map[string]bool{`"use":"sig"`: true, `"use":"enc"`: false, `"alg":"ES256"`: false, `"key_ops":["sign"]`: false, `"https://example.org/n":1e1000`: true} {
+		var jwk JWK
+		in := `{"kty":"EC","crv":"secp256k1","x":"` + base64.RawURLEncoding.EncodeToString(x) + `","y":"` + base64.RawURLEncoding.EncodeToString(y) + `",` + members + `}`
+		if err := json.Unmarshal([]byte(in), &jwk); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ECPubFromJWK(&jwk); (err == nil) != ok {
+			t.Errorf("%s: err = %v, want accepted %v", members, err, ok)
+		}
+	}
+}
+
+// An RSA modulus is read from 2048 to 8192 bits: verifying costs the square
+// of its size. An exponent wider than crypto/rsa takes is refused, not cut.
+func TestRSAPubKeyFromJWK_Bounds(t *testing.T) {
+	modulus := func(bits int) string {
+		b := bytes.Repeat([]byte{0xff}, bits/8)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	e65537 := base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1})
+	eWide := base64.RawURLEncoding.EncodeToString([]byte{1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1})
+	e31 := base64.RawURLEncoding.EncodeToString([]byte{0x7f, 0xff, 0xff, 0xff})
+	e32 := base64.RawURLEncoding.EncodeToString([]byte{0x80, 0, 0, 1})
+	for name, tc := range map[string]struct {
+		n, e string
+		ok   bool
+	}{
+		"2048 bits":             {modulus(2048), e65537, true},
+		"8192 bits":             {modulus(8192), e65537, true},
+		"8200 bits":             {modulus(8200), e65537, false},
+		"31-bit exponent":       {modulus(2048), e31, true},
+		"32-bit exponent":       {modulus(2048), e32, false},
+		"81-bit exponent":       {modulus(2048), eWide, false},
+		"n with a leading zero": {base64.RawURLEncoding.EncodeToString(append([]byte{0}, bytes.Repeat([]byte{0xff}, 256)...)), e65537, false},
+		"e with a leading zero": {modulus(2048), base64.RawURLEncoding.EncodeToString([]byte{0, 1, 0, 1}), false},
+	} {
+		_, err := RSAPubKeyFromJWK(&JWK{Kty: "RSA", N: tc.n, E: tc.e})
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want accepted = %v", name, err, tc.ok)
+		}
+	}
+}
+
+// A key member decodes as module jose decodes it: a line break, which
+// encoding/base64 skips, refuses the key on the VC path as on the DC path.
+func TestJWK_KeyMembersDecodeAsJose(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y := coordinates(t, &priv.PublicKey)
+	ec := &JWK{Kty: "EC", Crv: "P-256", X: base64.RawURLEncoding.EncodeToString(x) + "\n", Y: base64.RawURLEncoding.EncodeToString(y)}
+	if _, err := ECPubFromJWK(ec); err == nil {
+		t.Error("EC x with a line break was read")
+	}
+	n := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0xff}, 256))
+	rsaJWK := &JWK{Kty: "RSA", N: n[:100] + "\r\n" + n[100:], E: "AQAB"}
+	if _, err := RSAPubKeyFromJWK(rsaJWK); err == nil {
+		t.Error("RSA n with a line break was read")
+	}
+}
+
+// SEC 1 v2.0 §2.3.6: a secp256k1 coordinate is a field element, below p. One
+// in [p, 2^256) passes go-ethereum's on-curve check, which reduces mod p, and
+// then panics its CompressPubkey; it is refused where the key is read.
+func TestSecp256k1KeyRefusesACoordinateOutsideTheField(t *testing.T) {
+	p := crypto.S256().Params().P
+	var x, y *big.Int
+	for i := int64(1); y == nil; i++ {
+		x = big.NewInt(i)
+		rhs := new(big.Int).Exp(x, big.NewInt(3), p)
+		rhs.Add(rhs, big.NewInt(7)).Mod(rhs, p)
+		y = new(big.Int).ModSqrt(rhs, p)
+	}
+	xp := new(big.Int).Add(x, p) // the same point once reduced mod p
+	xb, yb := xp.FillBytes(make([]byte, 32)), y.FillBytes(make([]byte, 32))
+	jwk := &JWK{Kty: "EC", Crv: "secp256k1", X: base64.RawURLEncoding.EncodeToString(xb), Y: base64.RawURLEncoding.EncodeToString(yb)}
+	if _, err := ECPubFromJWK(jwk); err == nil {
+		t.Error("a JWK with x = x0 + p was read")
+	}
+	vm := &VerificationMethodEntry{Type: "EcdsaSecp256k1VerificationKey2019", PublicKeyHex: "04" + hex.EncodeToString(xb) + hex.EncodeToString(yb)}
+	if _, err := ECPubFromVM(vm); err == nil {
+		t.Error("a publicKeyHex with x = x0 + p was read")
 	}
 }
