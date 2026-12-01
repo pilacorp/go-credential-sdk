@@ -129,6 +129,16 @@ func RSAPubKeyFromJWK(jwk *JWK) (*rsa.PublicKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode e: %w", err)
 	}
+	// n and e are Base64urlUInt (RFC 7518 §6.3.1.1, §6.3.1.2), written in the
+	// fewest octets (§2): a leading zero octet would let two JWKs name one key.
+	// The §6.3.1.1 note names the usual cause, a library that prefixes a zero
+	// octet to the modulus; the issuer strips it.
+	if len(nBytes) > 1 && nBytes[0] == 0 {
+		return nil, fmt.Errorf("RSA jwk n starts with a zero octet; RFC 7518 §2 writes it in the fewest octets")
+	}
+	if len(eBytes) > 1 && eBytes[0] == 0 {
+		return nil, fmt.Errorf("RSA jwk e starts with a zero octet; RFC 7518 §2 writes it in the fewest octets")
+	}
 	n := new(big.Int).SetBytes(nBytes)
 	// JsonWebSignature2020 §3.1 lists RSA keys as "RSA 2048+". Verifying costs
 	// the square of the modulus size, so a modulus a DID document can hold
