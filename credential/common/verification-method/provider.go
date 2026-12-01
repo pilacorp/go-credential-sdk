@@ -92,12 +92,13 @@ func NewHTTPResolver(baseURL string, opts ...Option) *HTTPResolver {
 
 // ResolveDocument fetches and parses the DID Document for the given DID.
 // Status 404 or 410, a deactivated DID and NOT_FOUND are ErrDIDNotFound; 400,
-// 501 and the error types DID Resolution v1.0 (CRD 28 November 2026) §9.1 gives them are
-// ErrDIDNotSupported. A body didresolver.ReadResolution or
+// 501 and the error types DID Resolution v1.0 (CRD 28 November 2026) §9.1
+// gives them are ErrDIDNotSupported. A body didresolver.ReadResolution or
 // didresolver.CheckDocument refuses, or one that does not decode as a
 // DIDDocument (a single-string @context), is ErrInvalidDocument. A method
-// embedded in a relationship is read as written for it (DIDDocument.MethodFor). An empty did, a failed request, any other status or
-// error type, and a body over 1 MiB are other errors.
+// embedded in a relationship is read as written for it
+// (DIDDocument.MethodFor). An empty did, a failed request, any other status
+// or error type, and a body over 1 MiB are other errors.
 func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
 	if did == "" {
 		return nil, fmt.Errorf("did is empty")
@@ -196,7 +197,7 @@ func decodeResolution(body []byte, did string) (*DIDDocument, error) {
 	// case-variant member names; its errors name members, not values.
 	var out DIDDocument
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidDocument, err)
 	}
 	return &out, nil
 }

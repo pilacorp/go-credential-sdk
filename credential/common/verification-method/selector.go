@@ -3,7 +3,6 @@ package verificationmethod
 import (
 	"crypto/elliptic"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -157,14 +156,25 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 	// the one verificationMethod lists under that id (DIDDocument godoc).
 	embedded := doc.embeddedFor(purpose)
 	candidates := make([]*VerificationMethodEntry, 0, len(doc.VerificationMethod)+len(embedded))
+	embeddedIDs := make(map[string]bool, len(embedded))
 	for i := range embedded {
 		candidates = append(candidates, &embedded[i])
+		embeddedIDs[embedded[i].ID] = true
 	}
 	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		if !slices.ContainsFunc(embedded, func(e VerificationMethodEntry) bool { return e.ID == vm.ID }) {
+		if vm := &doc.VerificationMethod[i]; !embeddedIDs[vm.ID] {
 			candidates = append(candidates, vm)
 		}
+	}
+
+	// The relationship's references as a set, read the way idInPurposeArray
+	// reads them, so each candidate costs one lookup, not a scan of the list.
+	listed := make(map[string]bool, len(purposeArr))
+	for _, ref := range purposeArr {
+		listed[ref] = true
+	}
+	inList := func(vmID string) bool {
+		return listed[vmID] || (strings.HasPrefix(vmID, doc.ID+"#") && listed[strings.TrimPrefix(vmID, doc.ID)])
 	}
 
 	var bestVM *VerificationMethodEntry
@@ -177,7 +187,7 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 		if vm.ExpiredAt(now) {
 			continue
 		}
-		if !idInPurposeArray(vm.ID, doc.ID, purposeArr) {
+		if !inList(vm.ID) {
 			continue
 		}
 		if match != nil && !match(vm) {

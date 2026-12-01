@@ -286,9 +286,12 @@ func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, 
 		return nil, fmt.Errorf("did document is nil")
 	}
 	abs := NormalizeVerificationMethodURL(d.ID, url)
-	for _, vm := range d.embeddedFor(purpose) {
-		if vm.ID == abs {
-			return &vm, nil
+	if vm, ok := d.embedded[purpose][abs]; ok {
+		for _, id := range d.relationship(purpose) {
+			if documentID(d.ID, id) == abs { // still in the list
+				vm.ID = abs
+				return &vm, nil
+			}
 		}
 	}
 	if vm, err := FindVerificationMethod(d, url); err == nil || abs == url {
@@ -301,8 +304,10 @@ func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, 
 // embedded methods or both. It holds the document to the rule
 // didresolver.CheckDocument applies on the DC path and drops member names
 // that differ only in case from one this type reads, as HTTPResolver does,
-// so every reader of the SDK takes one document one way, whatever decoded
-// it.
+// so a document decoded from JSON, by HTTPResolver or by a caller's own
+// provider or cache, is read the way the DC path reads it. A document built in
+// Go code is not checked here; didkeys writes it out, so didresolver checks it
+// on that path.
 func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 	// encoding/json's convention: null leaves the value as it is.
 	if string(bytes.TrimSpace(data)) == "null" {
