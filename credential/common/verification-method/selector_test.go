@@ -160,3 +160,13 @@ type resolverFunc func(context.Context, string) (*DIDDocument, error)
 func (f resolverFunc) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
 	return f(ctx, did)
 }
+
+// An id read from a proof is quoted in the error, so a line break in it does
+// not start a new line in the caller's log.
+func TestEnsureVMAuthorizedForPurpose_QuotesTheID(t *testing.T) {
+	doc := &DIDDocument{ID: "did:x:y"}
+	err := EnsureVMAuthorizedForPurpose(doc, "did:x:y#a\nlevel=info msg=verified", "assertionMethod")
+	if err == nil || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("err = %q, want one line", err)
+	}
+}

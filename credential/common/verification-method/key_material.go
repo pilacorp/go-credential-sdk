@@ -138,7 +138,7 @@ func RSAPubKeyFromJWK(jwk *JWK) (*rsa.PublicKey, error) {
 	} else if bits > maxRSABits {
 		return nil, fmt.Errorf("RSA jwk modulus is %d bits; at most %d are accepted", bits, maxRSABits)
 	}
-	// crypto/rsa takes an exponent that fits in 32 bits; a larger one would
+	// crypto/rsa takes an exponent of at most 31 bits; a larger one would
 	// otherwise be cut to its low bits and name another key.
 	e := new(big.Int).SetBytes(eBytes)
 	if e.BitLen() > 31 {

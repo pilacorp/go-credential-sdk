@@ -321,3 +321,17 @@ func TestRequireController(t *testing.T) {
 		}
 	})
 }
+
+// A DID that cannot be resolved is quoted in the error, so a line break in it
+// does not start a new line in the caller's log.
+func TestResolveVM_QuotesTheDID(t *testing.T) {
+	const did = "did:example:a\nlevel=info"
+	_, err := ResolveVerificationMethodURLForKey(context.Background(), did, "assertionMethod", KeySecp256k1, NewStaticResolver())
+	if err == nil || strings.Contains(err.Error(), "\n") {
+		t.Errorf("ResolveVerificationMethodURLForKey: err = %q, want one line", err)
+	}
+	_, _, err = ResolveSigningVM(context.Background(), did, "assertionMethod", "", NewStaticResolver())
+	if err == nil || strings.Contains(err.Error(), "\n") {
+		t.Errorf("ResolveSigningVM: err = %q, want one line", err)
+	}
+}

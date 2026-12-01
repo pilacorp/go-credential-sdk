@@ -67,14 +67,14 @@ func TestStrictPurposeCheck(t *testing.T) {
 			authentication: []string{"#key-1"},
 			proofPurpose:   "assertionMethod",
 			created:        "2026-06-01T00:00:00Z",
-			wantErr:        "is not granted purpose 'assertionMethod'",
+			wantErr:        "is not granted purpose \"assertionMethod\"",
 		},
 		{
 			name:            "an issuing key may not authenticate",
 			assertionMethod: []string{"#key-1"},
 			proofPurpose:    "authentication",
 			created:         "2026-06-01T00:00:00Z",
-			wantErr:         "is not granted purpose 'authentication'",
+			wantErr:         "is not granted purpose \"authentication\"",
 		},
 		{
 			// capabilityInvocation and capabilityDelegation are deliberately
@@ -84,7 +84,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			assertionMethod: []string{"#key-1"},
 			proofPurpose:    "capabilityInvocation",
 			created:         "2026-06-01T00:00:00Z",
-			wantErr:         "unsupported proofPurpose 'capabilityInvocation'",
+			wantErr:         "unsupported proofPurpose \"capabilityInvocation\"",
 		},
 		{
 			name:            "expired VM is refused",
@@ -142,7 +142,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			reason:          verificationmethod.ReasonKeyCompromise,
 			proofPurpose:    "assertionMethod",
 			created:         "2026-03-10T00:00:00Z",
-			wantErr:         "revoked with hard reason 'keyCompromise'",
+			wantErr:         "revoked with hard reason \"keyCompromise\"",
 		},
 		{
 			name:            "a hard reason with no revoked timestamp still rejects",
@@ -150,7 +150,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			reason:          verificationmethod.ReasonKeyCompromise,
 			proofPurpose:    "assertionMethod",
 			created:         "2026-03-10T00:00:00Z",
-			wantErr:         "revoked with hard reason 'keyCompromise'",
+			wantErr:         "revoked with hard reason \"keyCompromise\"",
 		},
 		{
 			name:            "an unparseable proof.created on a revoked key",

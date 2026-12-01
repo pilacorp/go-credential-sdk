@@ -1735,6 +1735,29 @@ func TestVerifyDetachedProof_RefusesPreviousProof(t *testing.T) {
 	}
 }
 
+// A proof type or method id is quoted in the error, so a line break in it does
+// not start a new line in the caller's log.
+func TestVerifyDetachedProof_QuotesProofValues(t *testing.T) {
+	_, pub := testKeyPair(t)
+	m := testCredential()
+	for name, proof := range map[string]*dto.Proof{
+		"type": {Type: "X\nlevel=info msg=verified", VerificationMethod: "did:example:issuer#key-1"},
+		"method id": {
+			Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, VerificationMethod: "did:example:issuer#a\nlevel=info",
+			Id: "urn:uuid:p", PreviousProof: dto.StringOrStrings{"urn:uuid:p"},
+		},
+		"unresolvable method id": {
+			Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofPurpose: "assertionMethod",
+			VerificationMethod: "did:example:a\nlevel=info#key-1",
+		},
+	} {
+		err := (&m).VerifyDetachedProof(issuerResolver(t, pub), proof)
+		if err == nil || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %q, want one line", name, err)
+		}
+	}
+}
+
 // CID 1.0 §3.3: the verification method's controller must be the document that
 // was resolved. The signature does not cover that field, so a document can
 // name another DID as controller and still verify today.
@@ -2090,4 +2113,41 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 			t.Fatal("a signature with v = 27 was rewritten")
 		}
 	})
+}
+
+// Values read from a proof are quoted in Verify's errors, so a line break in
+// one does not start a new line in the caller's log.
+func TestVerifyProof_QuotesProofValues(t *testing.T) {
+	_, pub := testKeyPair(t)
+	chained := func(vm string) map[string]interface{} {
+		return map[string]interface{}{
+			"type": DataIntegrityProof, "cryptosuite": ECDSARDFC2019, "proofPurpose": "assertionMethod",
+			"verificationMethod": vm, "id": "urn:uuid:p", "previousProof": "urn:uuid:p",
+		}
+	}
+	for name, c := range map[string]struct {
+		proof    map[string]interface{}
+		targetVM string
+	}{
+		"proof type": {proof: map[string]interface{}{
+			"type": "X\nlevel=info", "verificationMethod": "did:example:issuer#key-1", "proofPurpose": "assertionMethod",
+		}},
+		"signer DID": {proof: map[string]interface{}{
+			"type": DataIntegrityProof, "cryptosuite": ECDSARDFC2019, "proofPurpose": "assertionMethod",
+			"verificationMethod": "did:example:a\nlevel=info#key-1",
+		}},
+		"method id in a proof set":       {proof: chained("did:example:issuer#a\nlevel=info")},
+		"method id picked by the caller": {proof: chained("did:example:issuer#a\nlevel=info"), targetVM: "did:example:issuer#a\nlevel=info"},
+		"method id picked by the caller, unresolvable": {proof: map[string]interface{}{
+			"type": DataIntegrityProof, "cryptosuite": ECDSARDFC2019, "proofPurpose": "assertionMethod",
+			"verificationMethod": "did:example:a\nlevel=info#key-1",
+		}, targetVM: "did:example:a\nlevel=info#key-1"},
+	} {
+		m := testCredential()
+		m["proof"] = c.proof
+		_, err := (&m).VerifyProof(issuerResolver(t, pub), c.targetVM)
+		if err == nil || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %q, want one line", name, err)
+		}
+	}
 }

@@ -469,6 +469,8 @@ func TestRSAPubKeyFromJWK_Bounds(t *testing.T) {
 	}
 	e65537 := base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1})
 	eWide := base64.RawURLEncoding.EncodeToString([]byte{1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1})
+	e31 := base64.RawURLEncoding.EncodeToString([]byte{0x7f, 0xff, 0xff, 0xff})
+	e32 := base64.RawURLEncoding.EncodeToString([]byte{0x80, 0, 0, 1})
 	for name, tc := range map[string]struct {
 		n, e string
 		ok   bool
@@ -476,7 +478,9 @@ func TestRSAPubKeyFromJWK_Bounds(t *testing.T) {
 		"2048 bits":       {modulus(2048), e65537, true},
 		"8192 bits":       {modulus(8192), e65537, true},
 		"8200 bits":       {modulus(8200), e65537, false},
-		"64-bit exponent": {modulus(2048), eWide, false},
+		"31-bit exponent": {modulus(2048), e31, true},
+		"32-bit exponent": {modulus(2048), e32, false},
+		"81-bit exponent": {modulus(2048), eWide, false},
 	} {
 		_, err := RSAPubKeyFromJWK(&JWK{Kty: "RSA", N: tc.n, E: tc.e})
 		if (err == nil) != tc.ok {

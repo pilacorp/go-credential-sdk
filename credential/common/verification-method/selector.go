@@ -108,7 +108,7 @@ func SelectLatestActiveVMForPurpose(doc *DIDDocument, purpose string) (*Verifica
 		return nil, err
 	}
 	if vm == nil {
-		return nil, fmt.Errorf("no active verification method for purpose '%s' on DID '%s'", purpose, errtext.Clip(doc.ID))
+		return nil, fmt.Errorf("no active verification method for purpose %q on DID %q", purpose, errtext.Clip(doc.ID))
 	}
 	return vm, nil
 }
@@ -125,7 +125,7 @@ func SelectLatestActiveVMForKey(doc *DIDDocument, purpose string, kind KeyKind) 
 		return nil, err
 	}
 	if vm == nil {
-		return nil, fmt.Errorf("no active %s verification method for purpose '%s' on DID '%s'", kind, purpose, errtext.Clip(doc.ID))
+		return nil, fmt.Errorf("no active %s verification method for purpose %q on DID %q", kind, purpose, errtext.Clip(doc.ID))
 	}
 	return vm, nil
 }
@@ -145,11 +145,11 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 	case "assertionMethod":
 		purposeArr = doc.AssertionMethod
 	default:
-		return nil, fmt.Errorf("unsupported purpose: %s", purpose)
+		return nil, fmt.Errorf("unsupported purpose: %q", errtext.Clip(purpose))
 	}
 
 	if len(purposeArr) == 0 {
-		return nil, fmt.Errorf("no verification methods listed for purpose '%s' on DID '%s'", purpose, errtext.Clip(doc.ID))
+		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q", purpose, errtext.Clip(doc.ID))
 	}
 
 	var bestVM *VerificationMethodEntry
@@ -220,7 +220,7 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 			return vm, nil
 		}
 	}
-	return nil, fmt.Errorf("verification method '%s' not found in DID '%s' document", errtext.Clip(kid), errtext.Clip(doc.ID))
+	return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(kid), errtext.Clip(doc.ID))
 }
 
 // idInPurposeArray reports whether vmID (full URL or fragment) appears in
@@ -255,10 +255,10 @@ func EnsureVMAuthorizedForPurpose(doc *DIDDocument, vmID, purpose string) error 
 	case "assertionMethod":
 		arr = doc.AssertionMethod
 	default:
-		return fmt.Errorf("unsupported purpose '%s'", purpose)
+		return fmt.Errorf("unsupported purpose %q", errtext.Clip(purpose))
 	}
 	if !idInPurposeArray(vmID, doc.ID, arr) {
-		return fmt.Errorf("verification method '%s' is not granted purpose '%s' on DID '%s'", errtext.Clip(vmID), purpose, errtext.Clip(doc.ID))
+		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q", errtext.Clip(vmID), purpose, errtext.Clip(doc.ID))
 	}
 	return nil
 }

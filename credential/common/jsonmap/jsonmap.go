@@ -316,7 +316,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 		return fmt.Errorf("jsonmap: document resolver is required")
 	}
 	if err := rejectPreviousProof(proof.ToMap()); err != nil {
-		return fmt.Errorf("jsonmap: proof (%s): %w", errtext.Clip(proof.VerificationMethod), err)
+		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 
 	if proof.Type != DataIntegrityProof || proof.Cryptosuite != ECDSARDFC2019 {
@@ -325,14 +325,14 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 			suite += "/" + proof.Cryptosuite
 		}
 		return fmt.Errorf(
-			"jsonmap: a %s proof cannot be checked before it is attached; only %s/%s can — attach it without WithVerifyProof and call Verify instead",
-			suite, DataIntegrityProof, ECDSARDFC2019)
+			"jsonmap: a %q proof cannot be checked before it is attached; only %s/%s can — attach it without WithVerifyProof and call Verify instead",
+			errtext.Clip(suite), DataIntegrityProof, ECDSARDFC2019)
 	}
 
 	cfg := proofVerifyConfigFrom(opts)
 	ok, err := m.verifyOneProof(resolver, proof, cfg.expectedPurpose, &digestCache{limits: cfg.jsonldLimits})
 	if err != nil {
-		return fmt.Errorf("jsonmap: proof (%s): %w", errtext.Clip(proof.VerificationMethod), err)
+		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 	if !ok {
 		return fmt.Errorf(
@@ -383,11 +383,11 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		for i := range proofs {
 			if proofs[i].VerificationMethod == targetVM {
 				if err := rejectPreviousProof(raw[i]); err != nil {
-					return false, fmt.Errorf("proof (%s): %w", targetVM, err)
+					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 				}
 				ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
 				if err != nil {
-					return false, fmt.Errorf("proof (%s): %w", targetVM, err)
+					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 				}
 				return ok, nil
 			}
@@ -408,11 +408,11 @@ func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, p
 	resolver = &didMemo{inner: resolver}
 	for i := range proofs {
 		if err := rejectPreviousProof(raw[i]); err != nil {
-			return false, fmt.Errorf("proof %d (%s): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
+			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
 		ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
 		if err != nil {
-			return false, fmt.Errorf("proof %d (%s): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
+			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
 		if !ok {
 			return false, nil
@@ -441,7 +441,7 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	}
 	doc, err := resolver.ResolveDocument(context.Background(), signerDID)
 	if err != nil {
-		return false, fmt.Errorf("failed to resolve DID document for '%s': %w", errtext.Clip(signerDID), err)
+		return false, fmt.Errorf("failed to resolve DID document for %q: %w", errtext.Clip(signerDID), err)
 	}
 
 	switch {
@@ -469,7 +469,7 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return m.verifyJWSProof(doc, proof, cache)
 
 	default:
-		return false, fmt.Errorf("unsupported proof type: %s", errtext.Clip(proof.Type))
+		return false, fmt.Errorf("unsupported proof type: %q", errtext.Clip(proof.Type))
 	}
 }
 
@@ -1033,7 +1033,7 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 	}
 
 	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
-		return fmt.Errorf("verification method %q revoked with hard reason '%s'", errtext.Clip(vm.ID), vm.RevocationReason)
+		return fmt.Errorf("verification method %q revoked with hard reason %q", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason))
 	}
 
 	// DI 1.0 §2.1: a present created must be an XML Schema dateTimeStamp
@@ -1066,10 +1066,10 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 	case "assertionMethod":
 		arr = doc.AssertionMethod
 	default:
-		return fmt.Errorf("unsupported proofPurpose '%s'", proofPurpose)
+		return fmt.Errorf("unsupported proofPurpose %q", errtext.Clip(proofPurpose))
 	}
 	if !idInArray(vm.ID, doc.ID, arr) {
-		return fmt.Errorf("verification method '%s' is not granted purpose '%s' on DID '%s'",
+		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q",
 			errtext.Clip(vm.ID), proofPurpose, errtext.Clip(doc.ID))
 	}
 	return nil
