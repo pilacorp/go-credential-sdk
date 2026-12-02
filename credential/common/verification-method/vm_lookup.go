@@ -26,9 +26,13 @@ func DIDFromVerificationMethodURL(verificationMethodURL string) (string, error) 
 	return didPart, nil
 }
 
-// FindVerificationMethod returns the VerificationMethodEntry whose Id equals
-// verificationMethodURL. The lookup is by exact full-URL match; callers that
-// need fragment-form matching should normalize first.
+// FindVerificationMethod returns the VerificationMethodEntry that
+// verificationMethodURL names; the entry returned carries the absolute id.
+// The URL and the listed ids are read absolute against the document id
+// ("#k1" as did#k1). An entry written as that absolute id is matched before
+// one that only becomes it, so when a document lists one id both ways the
+// entry written in full is the one returned, whichever spelling the caller
+// passes. Callers that hold a bare fragment should normalize it first.
 func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
@@ -37,10 +41,15 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 		return nil, fmt.Errorf("verification method is empty")
 	}
 
+	want := documentID(doc.ID, verificationMethodURL)
 	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		if vm.ID == verificationMethodURL {
-			return vm, nil
+		if doc.VerificationMethod[i].ID == want {
+			return doc.listedMethod(i), nil
+		}
+	}
+	for i := range doc.VerificationMethod {
+		if documentID(doc.ID, doc.VerificationMethod[i].ID) == want {
+			return doc.listedMethod(i), nil
 		}
 	}
 	return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID))
@@ -61,20 +70,22 @@ func RequireDocumentOf(doc *DIDDocument, did string) error {
 
 // RequireController checks that vm belongs to doc. CID 1.0 §3.3 takes the
 // DID from the verification method URL and requires both the document id and
-// the method's controller to equal that DID.
+// the method's controller to equal that DID. A method id written relative
+// ("#k1") is read against the document id, as the lookups read it.
 func RequireController(doc *DIDDocument, vm *VerificationMethodEntry) error {
 	if doc == nil || vm == nil {
 		return fmt.Errorf("verification method controller cannot be checked without a document and a method")
 	}
-	did, err := DIDFromVerificationMethodURL(vm.ID)
+	id := documentID(doc.ID, vm.ID)
+	did, err := DIDFromVerificationMethodURL(id)
 	if err != nil {
 		return err
 	}
 	if doc.ID != did {
-		return fmt.Errorf("DID document id %q is not the DID %q that verification method %q belongs to", errtext.Clip(doc.ID), errtext.Clip(did), errtext.Clip(vm.ID))
+		return fmt.Errorf("DID document id %q is not the DID %q that verification method %q belongs to", errtext.Clip(doc.ID), errtext.Clip(did), errtext.Clip(id))
 	}
 	if vm.Controller != did {
-		return fmt.Errorf("verification method %q controller %q is not the DID %q it belongs to", errtext.Clip(vm.ID), errtext.Clip(vm.Controller), errtext.Clip(did))
+		return fmt.Errorf("verification method %q controller %q is not the DID %q it belongs to", errtext.Clip(id), errtext.Clip(vm.Controller), errtext.Clip(did))
 	}
 	return nil
 }

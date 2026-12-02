@@ -84,6 +84,11 @@ func TestEmbeddedMethodsReadOneWayOnEveryPath(t *testing.T) {
 		{"assertionMethod embeds B and lists a bare id k1, which names no method", map[string]any{
 			"id": did, "verificationMethod": []any{method(did+"#k1", a)},
 			"assertionMethod": []any{method(did+"#k1", b), "k1"}}, bPt},
+		{"listed and referenced by relative ids", map[string]any{
+			"id": did, "verificationMethod": []any{method("#k1", a)},
+			"assertionMethod": []any{"#k1"}}, aPt},
+		{"assertionMethod embeds a method with a bare id, which names no method of this DID", map[string]any{
+			"id": did, "assertionMethod": []any{method("k1", b)}}, nil},
 		{"embedded method names revoked in another case", map[string]any{
 			"id": did, "assertionMethod": []any{method(did+"#k1", b, "Revoked", "2020-01-01T00:00:00Z", "RevocationReason", "keyCompromise")}}, bPt},
 	} {

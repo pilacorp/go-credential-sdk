@@ -228,6 +228,13 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 // the same id: CID §3.4 leaves two methods of one id undefined, and this is
 // the reading didresolver takes, so the VC and DC paths give one key. Its id
 // is kept in the []string list; look a method up for a purpose with MethodFor.
+// An id may be written relative ("#k1"), in verificationMethod or in a
+// relationship; it is read as the document id followed by "#k1", as
+// didresolver reads it. The fields keep ids as written; MethodFor,
+// FindVerificationMethod and the selectors return the method with its id made
+// absolute, whether the document was decoded from JSON or built in Go. A
+// document built in Go may list one id both ways ("#k1" and did#k1); the entry
+// written in full is the one read for did#k1.
 type DIDDocument struct {
 	Context             []string                  `json:"@context"`
 	ID                  string                    `json:"id"`
@@ -405,6 +412,19 @@ func (d DIDDocument) MarshalJSON() ([]byte, error) {
 	out.Authentication = write("authentication", d.Authentication)
 	out.AssertionMethod = write("assertionMethod", d.AssertionMethod)
 	return marshalUnescaped(out)
+}
+
+// listedMethod returns verificationMethod entry i with its id made absolute
+// (documentID): the entry itself when its id already is, else a copy, so a
+// method written "#k1" reaches its caller, and RequireController, as did#k1.
+func (d *DIDDocument) listedMethod(i int) *VerificationMethodEntry {
+	vm := &d.VerificationMethod[i]
+	if abs := documentID(d.ID, vm.ID); abs != vm.ID {
+		cp := *vm
+		cp.ID = abs
+		return &cp
+	}
+	return vm
 }
 
 // documentID is an id as written in the document, made absolute the way

@@ -161,21 +161,28 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 		candidates = append(candidates, &embedded[i])
 		embeddedIDs[embedded[i].ID] = true
 	}
+	// An entry written relative ("#k1") is left out when another entry is
+	// written as its absolute id, as FindVerificationMethod reads them.
+	written := make(map[string]bool, len(doc.VerificationMethod))
 	for i := range doc.VerificationMethod {
-		if vm := &doc.VerificationMethod[i]; !embeddedIDs[vm.ID] {
-			candidates = append(candidates, vm)
+		written[doc.VerificationMethod[i].ID] = true
+	}
+	for i := range doc.VerificationMethod {
+		vm := doc.listedMethod(i)
+		if embeddedIDs[vm.ID] || vm.ID != doc.VerificationMethod[i].ID && written[vm.ID] {
+			continue
 		}
+		candidates = append(candidates, vm)
 	}
 
-	// The relationship's references as a set, read the way idInPurposeArray
-	// reads them, so each candidate costs one lookup, not a scan of the list.
+	// The relationship's references as a set of absolute ids, read the way
+	// idInPurposeArray reads them, so each candidate (whose id is absolute)
+	// costs one lookup, not a scan of the list.
 	listed := make(map[string]bool, len(purposeArr))
 	for _, ref := range purposeArr {
-		listed[ref] = true
+		listed[documentID(doc.ID, ref)] = true
 	}
-	inList := func(vmID string) bool {
-		return listed[vmID] || (strings.HasPrefix(vmID, doc.ID+"#") && listed[strings.TrimPrefix(vmID, doc.ID)])
-	}
+	inList := func(vmID string) bool { return listed[vmID] }
 
 	var bestVM *VerificationMethodEntry
 	bestN := -1
@@ -217,7 +224,7 @@ func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMeth
 		return nil, fmt.Errorf("did document is nil")
 	}
 	if len(doc.VerificationMethod) == 1 && len(doc.embeddedFor(purpose)) == 0 {
-		return &doc.VerificationMethod[0], nil
+		return doc.listedMethod(0), nil
 	}
 	return SelectLatestActiveVMForPurpose(doc, purpose)
 }
@@ -244,16 +251,14 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 	return vm, nil
 }
 
-// idInPurposeArray reports whether vmID (full URL or fragment) appears in
-// the relationship array. The array stores either form depending on issuer
-// convention; both must match.
+// idInPurposeArray reports whether vmID appears in the relationship array.
+// vmID and each reference are read absolute against did ("#k1" as did#k1),
+// as FindVerificationMethod reads them, so either spelling on either side
+// names one method.
 func idInPurposeArray(vmID, did string, arr []string) bool {
-	frag := vmID
-	if strings.HasPrefix(vmID, did+"#") {
-		frag = strings.TrimPrefix(vmID, did)
-	}
+	want := documentID(did, vmID)
 	for _, ref := range arr {
-		if ref == vmID || ref == frag {
+		if documentID(did, ref) == want {
 			return true
 		}
 	}
