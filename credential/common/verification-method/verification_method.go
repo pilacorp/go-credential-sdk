@@ -287,12 +287,15 @@ func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
 // (authentication or assertionMethod): the method that relationship embeds
 // under that id if it embeds one, otherwise the one verificationMethod lists.
 // It does not check that the relationship grants the method; see
-// EnsureVMAuthorizedForPurpose.
+// EnsureVMAuthorizedForPurpose. url is read as FindVerificationMethod reads
+// it: "#k1" as did#k1, and a bare "k1" as written, so a proof or JWT that
+// names its key "k1" finds none. A caller that accepts a bare fragment
+// normalizes it first, as SelectVMForPurpose does.
 func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, error) {
 	if d == nil {
 		return nil, fmt.Errorf("did document is nil")
 	}
-	abs := NormalizeVerificationMethodURL(d.ID, url)
+	abs := documentID(d.ID, url)
 	if vm, ok := d.embedded[purpose][abs]; ok {
 		for _, id := range d.relationship(purpose) {
 			if documentID(d.ID, id) == abs { // still in the list
@@ -301,10 +304,7 @@ func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, 
 			}
 		}
 	}
-	if vm, err := FindVerificationMethod(d, url); err == nil || abs == url {
-		return vm, err
-	}
-	return FindVerificationMethod(d, abs)
+	return FindVerificationMethod(d, url)
 }
 
 // UnmarshalJSON decodes a DID document whose relationships hold references,
