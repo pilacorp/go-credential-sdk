@@ -152,18 +152,49 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q", purpose, errtext.Clip(doc.ID))
 	}
 
+	// A method the relationship embeds stands for its id there, in place of
+	// the one verificationMethod lists under that id (DIDDocument godoc).
+	embedded := doc.embeddedFor(purpose)
+	candidates := make([]*VerificationMethodEntry, 0, len(doc.VerificationMethod)+len(embedded))
+	embeddedIDs := make(map[string]bool, len(embedded))
+	for i := range embedded {
+		candidates = append(candidates, &embedded[i])
+		embeddedIDs[embedded[i].ID] = true
+	}
+	// An entry written relative ("#k1") is left out when another entry is
+	// written as its absolute id, as FindVerificationMethod reads them.
+	written := make(map[string]bool, len(doc.VerificationMethod))
+	for i := range doc.VerificationMethod {
+		written[doc.VerificationMethod[i].ID] = true
+	}
+	for i := range doc.VerificationMethod {
+		vm := doc.listedMethod(i)
+		if embeddedIDs[vm.ID] || vm.ID != doc.VerificationMethod[i].ID && written[vm.ID] {
+			continue
+		}
+		candidates = append(candidates, vm)
+	}
+
+	// The relationship's references as a set of absolute ids, read the way
+	// idInPurposeArray reads them, so each candidate (whose id is absolute)
+	// costs one lookup, not a scan of the list.
+	listed := make(map[string]bool, len(purposeArr))
+	for _, ref := range purposeArr {
+		listed[documentID(doc.ID, ref)] = true
+	}
+	inList := func(vmID string) bool { return listed[vmID] }
+
 	var bestVM *VerificationMethodEntry
 	bestN := -1
 	now := time.Now()
-	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
+	for _, vm := range candidates {
 		if vm.Revoked != nil {
 			continue
 		}
 		if vm.ExpiredAt(now) {
 			continue
 		}
-		if !idInPurposeArray(vm.ID, doc.ID, purposeArr) {
+		if !inList(vm.ID) {
 			continue
 		}
 		if match != nil && !match(vm) {
@@ -192,8 +223,8 @@ func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMeth
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
 	}
-	if len(doc.VerificationMethod) == 1 {
-		return &doc.VerificationMethod[0], nil
+	if len(doc.VerificationMethod) == 1 && len(doc.embeddedFor(purpose)) == 0 {
+		return doc.listedMethod(0), nil
 	}
 	return SelectLatestActiveVMForPurpose(doc, purpose)
 }
@@ -213,26 +244,21 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 		return nil, fmt.Errorf("did document is nil")
 	}
 
-	canonicalKid := NormalizeVerificationMethodURL(doc.ID, kid)
-	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		if vm.ID == canonicalKid {
-			return vm, nil
-		}
+	vm, err := doc.MethodFor(purpose, NormalizeVerificationMethodURL(doc.ID, kid))
+	if err != nil {
+		return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(kid), errtext.Clip(doc.ID))
 	}
-	return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(kid), errtext.Clip(doc.ID))
+	return vm, nil
 }
 
-// idInPurposeArray reports whether vmID (full URL or fragment) appears in
-// the relationship array. The array stores either form depending on issuer
-// convention; both must match.
+// idInPurposeArray reports whether vmID appears in the relationship array.
+// vmID and each reference are read absolute against did ("#k1" as did#k1),
+// as FindVerificationMethod reads them, so either spelling on either side
+// names one method.
 func idInPurposeArray(vmID, did string, arr []string) bool {
-	frag := vmID
-	if strings.HasPrefix(vmID, did+"#") {
-		frag = strings.TrimPrefix(vmID, did)
-	}
+	want := documentID(did, vmID)
 	for _, ref := range arr {
-		if ref == vmID || ref == frag {
+		if documentID(did, ref) == want {
 			return true
 		}
 	}

@@ -691,7 +691,11 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 		return false, fmt.Errorf("token is missing verification method id (kid/verificationMethod)")
 	}
 
-	vm, err := verificationmethod.FindVerificationMethod(doc, vmURL)
+	purpose := "assertionMethod"
+	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
+		purpose = "authentication"
+	}
+	vm, err := doc.MethodFor(purpose, vmURL)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
@@ -729,10 +733,6 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 		}
 	}
 
-	purpose := "assertionMethod"
-	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
-		purpose = "authentication"
-	}
 	if err := strictPurposeCheck(doc, vm, purpose, signedAtStr); err != nil {
 		return false, err
 	}
@@ -740,7 +740,7 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 }
 
 func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
@@ -1064,34 +1064,7 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 		}
 	}
 
-	var arr []string
-	switch proofPurpose {
-	case "authentication":
-		arr = doc.Authentication
-	case "assertionMethod":
-		arr = doc.AssertionMethod
-	default:
-		return fmt.Errorf("unsupported proofPurpose %q", errtext.Clip(proofPurpose))
-	}
-	if !idInArray(vm.ID, doc.ID, arr) {
-		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q",
-			errtext.Clip(vm.ID), proofPurpose, errtext.Clip(doc.ID))
-	}
-	return nil
-}
-
-// idInArray reports whether vm.ID (full URL or fragment) appears in arr.
-func idInArray(vmID, docID string, arr []string) bool {
-	frag := vmID
-	if i := len(docID); len(vmID) > i && vmID[:i] == docID && vmID[i] == '#' {
-		frag = vmID[i:]
-	}
-	for _, ref := range arr {
-		if ref == vmID || ref == frag {
-			return true
-		}
-	}
-	return false
+	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)
 }
 
 // jwtVerificationMethodURL returns the verification method URL for a JWT proof.

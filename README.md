@@ -518,7 +518,13 @@ The VC package provides several options to customize behavior:
 
 #### **vc.WithSchemaValidation()**
 
-Enables schema validation during credential creation and parsing.
+Enables schema validation during credential creation and parsing. Entries of
+type `JsonSchema` or `JsonSchemaValidator2018` are validated; an entry of
+another type is skipped, as VC-JOSE-COSE §5.4 requires for a type the
+verifier does not understand, so a credential whose every entry has such a
+type passes. An entry with no type, an empty one (which this SDK writes when
+`vc.Schema.Type` is empty, as earlier versions did) or one that is not a
+string or array of strings is validated as a JSON Schema, as before.
 
 ```go
 // Create credential with schema validation
@@ -636,6 +642,10 @@ which reads the HTTP(S) binding of DID Resolution v1.0 (CRD 28 November 2026) §
   §2.3.1 and §2.3.2; no two different methods of one id within one list) is
   `ErrInvalidDocument`, and no VC of that DID verifies. So is a document whose
   `id` is not the DID asked.
+- A method embedded in `authentication` or `assertionMethod` is read as written
+  for that relationship (`DIDDocument.MethodFor`), whatever `verificationMethod`
+  holds for its id: CID 1.0 §3.4 leaves two methods of one id undefined, and
+  this is the reading `didresolver` takes.
 - A JWK's `x`, `y`, `n` and `e` are read as module jose reads them: a line
   break, padding or non-zero pad bits refuse the key.
 - A key past its `expires` time does not verify.
@@ -1302,6 +1312,15 @@ forwarded to each credential's `Verify`, so the same checks available on a
 standalone credential apply here — schema, revocation, expiration, and so on.
 The presentation's resolver is forwarded automatically.
 
+`Presentation.Verify` verifies the embedded credentials' proofs by default,
+after the holder's proof; `vp.WithSkipVCValidation()` turns that off. On
+`ParsePresentation` and the `New*Presentation` constructors they are verified
+only when `WithVCValidation` is passed. A presentation without
+`verifiableCredential` is accepted (VCDM 2.0 §4.13: the property MAY be
+present); `"verifiableCredential": []` or `null` is refused when parsed, since
+a present value MUST hold one or more credentials. `vp.WithMaxCredentials`
+bounds how many are verified.
+
 ```go
 // Proof only
 presentation, err := vp.ParsePresentation(data, vp.WithVCValidation())
@@ -1326,6 +1345,23 @@ presentation's own proofs only; pass `vc.WithMaxProofs` through
 ```go
 err := presentation.Verify(vp.WithResolver(resolver), vp.WithMaxProofs(1),
     vp.WithVCValidation(vc.WithMaxProofs(2)))
+```
+
+#### **vp.WithMaxCredentials(n)**
+
+Refuses a presentation that holds more than `n` credentials with
+`vp.ErrTooManyCredentials`, before the holder's proof is checked, any DID is
+resolved or any enclosed credential is parsed as a credential. It applies only
+where the enclosed credentials are verified: `Presentation.Verify` unless
+`vp.WithSkipVCValidation()` is passed, and `ParsePresentation` or a
+`New*Presentation` constructor with `vp.WithVCValidation`. VCDM 2.0 sets no
+limit, so none is set by default; `n <= 0` leaves the count unbounded.
+
+```go
+err := presentation.Verify(vp.WithResolver(resolver), vp.WithMaxCredentials(10))
+if errors.Is(err, vp.ErrTooManyCredentials) {
+    // refuse the request: the holder sent more credentials than this verifier accepts
+}
 ```
 
 #### **vp.WithVerifyProof()**

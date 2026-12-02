@@ -72,6 +72,9 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
 	}
+	if err := refuseEmptyCredentialList(m); err != nil {
+		return nil, err
+	}
 	if err := openEnvelopedEntries(m); err != nil {
 		return nil, err
 	}
@@ -257,7 +260,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 }
 
 func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
-	opts = append(opts, WithVerifyProof())
+	opts = append(verifyOptions(opts), WithVerifyProof())
 
 	return e.executeOptions(opts...)
 }
@@ -303,6 +306,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := (*jsonmap.JSONMap)(&e.presentationData).CheckProofCount(options.maxProofs); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
+	}
+	if err := checkCredentialCount(PresentationData(e.presentationData), options); err != nil {
+		return fmt.Errorf("failed to verify presentation: %w", err)
 	}
 
 	// Step 1: verify the proof first. The proof check works on the canonical

@@ -59,7 +59,7 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	if pinnedKid == "" {
 		vm, err = SelectDefaultSigningVM(doc, purpose)
 	} else {
-		vm, err = FindVerificationMethod(doc, url)
+		vm, err = doc.MethodFor(purpose, url)
 	}
 	if err != nil {
 		return nil, "", err
