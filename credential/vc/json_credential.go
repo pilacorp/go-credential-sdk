@@ -15,7 +15,6 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -92,69 +91,6 @@ func requireJOSECredential(m CredentialData) error {
 		return err
 	}
 	return requireCredentialType(m["type"])
-}
-
-// securedClaims are the payload properties a verifier decides on: what the
-// credential is (@context, type), who issued it, when it is valid, where to
-// look up revocation and which schema it follows (vc-jose-cose (W3C REC
-// 2026-10-13) §3.2.1 names @context, type, credentialStatus, credentialSchema
-// and relatedResource), plus the JWT claims RFC 9901 §9.7 calls security
-// critical (iss, aud, exp, nbf, cnf). Both the 1.1 and the 2.0 spelling of the
-// validity window are listed, whichever one a payload uses. The sources ask
-// issuers not to conceal them (a SHOULD, over lists that are not closed);
-// refusing a vc+sd-jwt that does is this SDK's policy as a verifier.
-var securedClaims = []string{
-	"@context", "type",
-	"issuer", "iss",
-	"validFrom", "validUntil",
-	"issuanceDate", "expirationDate",
-	"exp", "nbf",
-	"credentialStatus", "credentialSchema", "relatedResource",
-	"aud", "cnf",
-}
-
-// requireSecuredClaimsSigned refuses a token whose reconstruction introduced one
-// of those properties.
-//
-// Selective disclosure moves a property outside the signature: it is the
-// digest that is signed, and the value arrives separately, under the holder's
-// control. For a claim nobody checks that is the point. For these claims it is
-// not:
-//
-//   - Hiding issuer let an attacker sign with its own key and name itself in
-//     iss — which matched, because the signed payload had no issuer to compare
-//     against — and the credential handed back named the victim as issuer.
-//   - Withholding the disclosure for expirationDate or credentialStatus made an
-//     expired or revoked credential verify as neither, since the checks run on
-//     the reconstructed payload and found nothing to check.
-//
-// A disclosure the holder attached can be named, and is refused here. One the
-// holder withheld cannot: the digest left behind does not record what it stood
-// for. A withheld issuer, @context or type leaves a payload that is not a
-// credential; a withheld optional one is caught by requireClaimsNotWithheld
-// when a check that reads it runs.
-//
-// A disclosed name that differs from one of them only by case is refused too:
-// encoding/json matches struct fields case-insensitively, folding ſ to s, so a
-// consumer decoding the contents would read "iſſuer" as issuer. vc and vp
-// must not be present at all (vc-jose-cose §1.1.2.1), in any case.
-func requireSecuredClaimsSigned(signed, reconstructed map[string]interface{}) error {
-	return sdclaims.RequireSigned(signed, reconstructed, securedClaims)
-}
-
-// requireSecuredClaimsNotConcealed refuses a vc+sd-jwt payload in which one of
-// securedClaims holds concealed parts (an _sd array or a {"...": digest}
-// array element), at any depth. Withholding them changes what the verifier
-// decides on: an issuer that made every field of credentialStatus disclosable
-// left a holder able to withhold all of them, and reconstruction produced
-// credentialStatus: {}, which checkRevocation reads as "this credential does
-// not use revocation". Concealed aud array entries are allowed, as RFC 9901
-// §9.7 lets an issuer make them disclosable. Runs before Reconstruct, which removes the evidence.
-//
-// Every other property, the payload root included, may be concealed (RFC
-// 9901 §4.2).
-func requireSecuredClaimsNotConcealed(m map[string]interface{}) error {
-	return sdclaims.RequireNotConcealed(m, securedClaims)
 }
 
 // requireV2Context enforces VCDM 2.0 §4.3: the v2 URL comes first. The data

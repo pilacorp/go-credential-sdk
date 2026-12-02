@@ -539,9 +539,9 @@ func TestParsePresentation_RejectsSDJWTShape(t *testing.T) {
 		suffix  string
 		wantSub string // substring the error must contain
 	}{
-		{"~", "typ"}, // typ vp+jwt does not match SD-JWT format
-		{"~WyJhIiwgImIiXQ", "parse SD-JWT presentation"}, // Split sees a KB-JWT shape and refuses
-		{"~junk!!!", "parse SD-JWT presentation"},        // josesdjwt.Split refuses the bad segment
+		{"~", "typ"},                        // typ vp+jwt does not match SD-JWT format
+		{"~WyJhIiwgImIiXQ", "parse SD-JWT"}, // Split sees a KB-JWT shape and refuses
+		{"~junk!!!", "parse SD-JWT"},        // josesdjwt.Split refuses the bad segment
 	} {
 		t.Run("suffix "+tc.suffix, func(t *testing.T) {
 			_, err := vp.ParsePresentation([]byte(token+tc.suffix), vp.WithResolver(resolver))

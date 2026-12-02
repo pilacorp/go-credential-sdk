@@ -1,36 +1,55 @@
-// Package kbjwt verifies the Key Binding JWT of an SD-JWT (RFC 9901 section
-// 4.3) for both the credential and the presentation paths, so the two apply
-// the same checks.
+// Package kbjwt holds the verifier's Key Binding JWT policy (RFC 9901 §7.3)
+// and the binding a KB-JWT is checked against (§4.3), for both the credential
+// and the presentation paths, so the two apply the same checks.
 package kbjwt
 
 import (
 	"crypto"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/jose/jwk"
 	josesdjwt "github.com/pilacorp/go-credential-sdk/jose/sdjwt"
 
-	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 )
 
 // DefaultMaxAge is the oldest iat a KB-JWT may carry when the caller sets no
 // maximum age.
 const DefaultMaxAge = 5 * time.Minute
 
-// Params are the verifier's expectations for the KB-JWT.
-type Params struct {
+// Policy is the verifier's expectation of a KB-JWT. The zero value requires
+// none. WithKBJWT, WithKBJWTMaxAge and WithKBJWTClockSkew set it.
+type Policy struct {
+	Required  bool
 	Audience  string
 	Nonce     string
 	MaxAge    time.Duration // DefaultMaxAge when zero
 	ClockSkew time.Duration
 }
 
-// Check refuses a policy that cannot be applied, so the caller learns of it
-// before any signature or DID is checked.
-func (p Params) Check() error {
+// Presented is what a KB-JWT is checked against: the payload the issuer's
+// signature covers, the SD-JWT the verifier received without its KB-JWT
+// (RFC 9901 §4.3.1), and the KB-JWT.
+type Presented struct {
+	Signed map[string]interface{}
+	SDJWT  string
+	KBJWT  string
+}
+
+// Admit runs before the token's signature is checked. Without a requirement
+// it refuses a token that carries a KB-JWT: the SDK then takes the verifier
+// to expect an SD-JWT, whose final component is empty (RFC 9901 §4), rather
+// than accept a KB-JWT unchecked; §7.3 would allow accepting it, so this is
+// SDK policy. With one, it refuses a policy that cannot be applied, so the
+// caller learns of it before any signature or DID is checked.
+func (p Policy) Admit(kbJWT string) error {
+	if !p.Required {
+		if kbJWT != "" {
+			return fmt.Errorf("the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present the token without it")
+		}
+		return nil
+	}
 	if p.Audience == "" || p.Nonce == "" {
 		return fmt.Errorf("WithKBJWT needs a non-empty audience and nonce")
 	}
@@ -43,16 +62,14 @@ func (p Params) Check() error {
 	return nil
 }
 
-// Verify checks kbJWT against the holder key in the cnf.jwk of the
-// Issuer-signed payload and against the SD-JWT the verifier received: the
-// issuer-signed JWT (signingInput and signature) followed by disclosures.
-// kind names the token in error messages ("credential" or "presentation").
-// p must have passed Check.
-func Verify(kind, signingInput, signature string, disclosures []string, kbJWT string, p Params) error {
-	if kbJWT == "" {
+// Verify checks the KB-JWT of t against the holder key in the signed cnf.jwk
+// and the sd_hash of t.SDJWT (RFC 9901 §7.3 step 5). Run it after the
+// token's own signature is verified, and only when p.Required.
+func (p Policy) Verify(t Presented) error {
+	if t.KBJWT == "" {
 		return fmt.Errorf("KB-JWT required but not present")
 	}
-	holderKey, sdHash, err := Binding(kind, signingInput, signature, disclosures)
+	holderKey, sdHash, err := Binding(t.Signed, t.SDJWT)
 	if err != nil {
 		return err
 	}
@@ -60,7 +77,7 @@ func Verify(kind, signingInput, signature string, disclosures []string, kbJWT st
 	if maxAge == 0 {
 		maxAge = DefaultMaxAge
 	}
-	if _, err := josesdjwt.VerifyKBJWT(kbJWT, holderKey, josesdjwt.KBVerifyParams{
+	if _, err := josesdjwt.VerifyKBJWT(t.KBJWT, holderKey, josesdjwt.KBVerifyParams{
 		Audience:  p.Audience,
 		Nonce:     p.Nonce,
 		SDHash:    sdHash,
@@ -72,52 +89,25 @@ func Verify(kind, signingInput, signature string, disclosures []string, kbJWT st
 	return nil
 }
 
-// Binding returns what a KB-JWT is bound to: the holder key in cnf.jwk and the
-// sd_hash of the SD-JWT (RFC 9901 section 4.3.1). Both are read from the
-// Issuer-signed payload, the bytes the issuer's signature covers, so sd_hash
-// uses the _sd_alg the issuer chose. The holder signs and the verifier checks
-// with the same two values.
-func Binding(kind, signingInput, signature string, disclosures []string) (crypto.PublicKey, string, error) {
-	_, payloadSeg, ok := strings.Cut(signingInput, ".")
-	if !ok {
-		return nil, "", fmt.Errorf("KB-JWT: %s signing input has no payload", kind)
-	}
-	payload, err := jwtutil.DecodeSegmentObject(payloadSeg)
-	if err != nil {
-		return nil, "", fmt.Errorf("KB-JWT: decode %s payload: %w", kind, err)
-	}
-	holderKey, err := cnfKey(payload)
+// Binding returns what a KB-JWT is bound to: the holder key in cnf.jwk and
+// the sd_hash of sdJWT (RFC 9901 §4.3.1). Both come from signed, the payload
+// the issuer's signature covers, so sd_hash uses the _sd_alg the issuer
+// chose. The holder signs and the verifier checks with the same two values.
+func Binding(signed map[string]interface{}, sdJWT string) (crypto.PublicKey, string, error) {
+	holderKey, err := cnfKey(signed)
 	if err != nil {
 		return nil, "", fmt.Errorf("KB-JWT: %w", err)
 	}
-	alg := sdjwt.DefaultHashAlgorithm
-	if v, ok := payload["_sd_alg"].(string); ok {
-		alg = v
-	}
-	sdHash, err := josesdjwt.SDHashWith(SDJWT(signingInput, signature, disclosures), alg)
+	sdHash, err := josesdjwt.SDHashWith(sdJWT, sdclaims.HashAlg(signed))
 	if err != nil {
 		return nil, "", fmt.Errorf("KB-JWT: %w", err)
 	}
 	return holderKey, sdHash, nil
 }
 
-// SDJWT is the SD-JWT a KB-JWT's sd_hash covers: the Issuer-signed JWT, each
-// disclosure followed by "~", without the KB-JWT (RFC 9901 section 4.3.1).
-// Split refuses an empty disclosure, so the string is the bytes received.
-func SDJWT(signingInput, signature string, disclosures []string) string {
-	var sb strings.Builder
-	sb.WriteString(signingInput + "." + signature)
-	for _, d := range disclosures {
-		sb.WriteString("~")
-		sb.WriteString(d)
-	}
-	sb.WriteString("~")
-	return sb.String()
-}
-
 // cnfKey reads the holder's public key from the cnf.jwk claim of a payload
-// (RFC 9901 section 4.1.2, RFC 7800 section 3.2) with jose/jwk.ToPublicKey,
-// which refuses a JWK carrying d and a point off its curve.
+// (RFC 9901 §4.1.2, RFC 7800 §3.2) with jose/jwk.ToPublicKey, which refuses a
+// JWK carrying d and a point off its curve.
 func cnfKey(payload map[string]interface{}) (crypto.PublicKey, error) {
 	cnf, ok := payload["cnf"].(map[string]interface{})
 	if !ok {

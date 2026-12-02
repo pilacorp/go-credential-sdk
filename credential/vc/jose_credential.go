@@ -1,11 +1,11 @@
 package vc
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,10 +14,11 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
-	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jwk"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 	josesdjwt "github.com/pilacorp/go-credential-sdk/jose/sdjwt"
@@ -28,13 +29,33 @@ import (
 // In vc-jose-cose, the unsecured Verifiable Credential is the unencoded JWS payload (flat,
 // without the legacy "vc" wrapper claim), and the header carries typ: "vc+jwt".
 type JOSECredential struct {
-	signingInput string         // JWS header.payload (base64 encoded)
-	payloadData  CredentialData // Unsecured VC as CredentialData
-	signature    string         // JWS signature (if signed)
-	disclosures  []string       // SD-JWT disclosures, when the credential is secured that way
-	disclosable  bool           // Payload carries _sd digests, even if this holder reveals none
-	signingKey   jwt.SigningKey // Verification method the header names; zero for a parsed credential
-	kbJWT        string         // Key Binding JWT, if present (RFC 9901 §4.3)
+	tok         joseenv.Token  // the token as signed, or to be signed
+	payloadData CredentialData // Unsecured VC as CredentialData, disclosures put back
+	signingKey  jwt.SigningKey // Verification method the header names; zero for a parsed credential
+}
+
+// securedClaims are the payload properties a verifier decides on, none of
+// which a vc+sd-jwt may conceal, in part or whole, or take from a disclosure
+// (sdclaims): what the credential is, who issued it, when it is valid, where
+// to look up revocation and which schema it follows. Both spellings of the
+// validity window are listed, whichever one a payload uses. The sources ask
+// issuers not to conceal them (a SHOULD and a MUST over lists that are not
+// closed); refusing a credential that does is this SDK's policy as a
+// verifier. Concealed, they let a holder change the verdict: a hidden issuer
+// let an attacker sign under its own key and name the victim, a withheld
+// expirationDate or credentialStatus made an expired or revoked credential
+// verify, and a credentialStatus whose members were all disclosable
+// reconstructed to {}, read as "no revocation".
+var securedClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.SecurityCriticalClaims, []string{
+	"issuer", "validFrom", "validUntil", "issuanceDate", "expirationDate",
+})
+
+// credentialProfile is what joseenv needs to read a vc-jose-cose credential.
+var credentialProfile = joseenv.Profile{
+	TypeName:     "JOSECredential",
+	PlainTyp:     TypeVCJWT,
+	SDTyp:        TypeVCSDJWT,
+	SignedClaims: securedClaims,
 }
 
 var _ Credential = (*JOSECredential)(nil)
@@ -97,41 +118,18 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// disclosures match the digests in this payload — and Reconstruct answers it
 	// by doing the work. It brings the § 7.1 rules with it: a disclosure that
 	// matches nothing, the same one twice, a digest referenced twice.
-	disclosures := make([]string, 0, len(result.Disclosures)+len(options.sdDisclosures))
-	disclosures = append(disclosures, result.Disclosures...)
-	disclosures = append(disclosures, options.sdDisclosures...)
+	disclosures := joseenv.NonEmpty(append(result.Disclosures, options.sdDisclosures...))
 
-	// _sd_alg has to be written for prebuilt disclosures too, because it is what
-	// marks the payload as selectively disclosed further down. BuildDisclosures
-	// only writes it for paths and decoys it generated itself, so a prebuilt-only
-	// credential had none — and then the typ stayed vc+jwt, Serialize dropped the
-	// disclosures and the terminator, and the digests the caller put in the
-	// subject leaked back out on the next parse. Defaulted rather than demanded:
-	// RFC 9901 § 4.1.1 makes the claim optional and sha-256 the default.
-	if len(options.sdDisclosures) > 0 {
+	// _sd_alg marks the payload as an SD-JWT further down, and BuildDisclosures
+	// writes it only for paths and decoys it generated itself. Two inputs make
+	// an SD-JWT without that: prebuilt disclosures, whose digests the caller put
+	// in the subject, and a holder binding, since cnf.jwk is only of use with a
+	// KB-JWT and a KB-JWT only rides on an SD-JWT (RFC 9901 §4), the one with no
+	// Disclosures included. Defaulted rather than demanded: §4.1.1 makes the
+	// claim optional and sha-256 the default.
+	if len(options.sdDisclosures) > 0 || options.bindHolder {
 		if _, ok := vcMap["_sd_alg"]; !ok {
-			alg := options.sdAlg
-			if alg == "" {
-				alg = sdjwt.DefaultHashAlgorithm
-			}
-			vcMap["_sd_alg"] = alg
-		}
-	}
-
-	// cnf.jwk is only of use with a KB-JWT, and a KB-JWT only rides on an
-	// SD-JWT (RFC 9901 §4); a vc+jwt has no slot for one. So a holder-bound
-	// credential is issued as vc+sd-jwt even when nothing is disclosable, the
-	// SD-JWT with no Disclosures that §4 allows.
-	if options.bindHolder {
-		if options.confirmationKey == nil {
-			return nil, fmt.Errorf("WithConfirmationKey needs the holder's public key, got nil")
-		}
-		if _, ok := vcMap["_sd_alg"]; !ok {
-			alg := options.sdAlg
-			if alg == "" {
-				alg = sdjwt.DefaultHashAlgorithm
-			}
-			vcMap["_sd_alg"] = alg
+			vcMap["_sd_alg"] = cmp.Or(options.sdAlg, sdjwt.DefaultHashAlgorithm)
 		}
 	}
 
@@ -158,6 +156,9 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// put it in cnf.jwk so a verifier can require a Key Binding JWT signed by
 	// this key.
 	if options.bindHolder {
+		if options.confirmationKey == nil {
+			return nil, fmt.Errorf("WithConfirmationKey needs the holder's public key, got nil")
+		}
 		cnfJWK, err := jwk.FromPublicKey(options.confirmationKey)
 		if err != nil {
 			return nil, fmt.Errorf("WithConfirmationKey: %w", err)
@@ -172,8 +173,12 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// run on the bytes that will be signed, whatever Go types the caller's
 	// contents held. A first run with a provisional header refuses a bad
 	// configuration before the DID is resolved, which may cost a network call.
-	if _, err := assembleJOSECredential(vcMap, payloadData, disclosures, disclosable,
-		jwt.SigningKey{ID: options.verificationMethodKey, Alg: jwt.AlgES256}, true); err != nil {
+	draft, err := assembleJOSECredential(vcMap, payloadData, disclosures, disclosable,
+		jwt.SigningKey{ID: options.verificationMethodKey, Alg: jwt.AlgES256})
+	if err != nil {
+		return nil, err
+	}
+	if err := draft.checkParsable(); err != nil {
 		return nil, err
 	}
 	if disclosable {
@@ -195,20 +200,17 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// Again with the real header. Only alg and kid changed, and no parse
 	// rule reads them, so the header bound is checked again and, for an
 	// SD-JWT, the size jose/sdjwt.Split caps, which the kid's length moves.
-	e, err := assembleJOSECredential(vcMap, payloadData, disclosures, disclosable, signingKey, false)
+	e, err := assembleJOSECredential(vcMap, payloadData, disclosures, disclosable, signingKey)
 	if err != nil {
 		return nil, err
 	}
-	if disclosable {
-		if err := e.checkSplittable(); err != nil {
-			return nil, err
-		}
+	if err := e.tok.CheckSplittable(); err != nil {
+		return nil, fmt.Errorf("invalid SD-JWT disclosures: the SDK cannot parse back this credential: %w", err)
 	}
 	return e, e.executeOptions(opts...)
 }
 
-// assembleJOSECredential writes the header for key and the payload, and
-// refuses a credential ParseJOSECredential would refuse once signed.
+// assembleJOSECredential writes the header for key and the payload.
 //
 // typ names the securing mechanism, so it follows the payload rather than
 // being fixed: vc-jose-cose (W3C REC 2026-10-13) §3.1.1 says typ SHOULD be
@@ -218,183 +220,30 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 // trailing the signature. Decoy digests count: they carry no disclosure, but
 // a verifier still has to run SD-JWT processing to fold them out.
 // jwt.purposeFromTyp has to recognise whichever value lands here.
-func assembleJOSECredential(vcMap map[string]interface{}, payloadData CredentialData, disclosures []string, disclosable bool, key jwt.SigningKey, parseBack bool) (*JOSECredential, error) {
-	header := map[string]interface{}{
-		"typ": TypeVCJWT,
-		"alg": key.Alg,
-		"kid": key.ID,
-	}
-	if disclosable {
-		header["typ"] = TypeVCSDJWT
-	}
-	headerEncoded, err := jwtutil.MarshalSegment(header)
+func assembleJOSECredential(vcMap map[string]interface{}, payloadData CredentialData, disclosures []string, disclosable bool, key jwt.SigningKey) (*JOSECredential, error) {
+	tok, err := joseenv.Assemble(credentialProfile, key.Alg, key.ID, vcMap, disclosable, disclosures)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal header: %w", err)
-	}
-	if err := jwtutil.CheckHeaderToSign(headerEncoded, key.ID); err != nil {
 		return nil, err
 	}
-	payloadEncoded, err := jwtutil.MarshalSegment(vcMap)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal payload: %w", err)
-	}
-	e := &JOSECredential{
-		signingInput: headerEncoded + "." + payloadEncoded,
-		payloadData:  payloadData,
-		disclosures:  disclosures,
-		disclosable:  disclosable,
-		signingKey:   key,
-	}
-	if !parseBack {
-		return e, nil
-	}
-	if err := e.checkParsable(); err != nil {
-		return nil, err
-	}
-	return e, nil
+	return &JOSECredential{tok: tok, payloadData: payloadData, signingKey: key}, nil
 }
 
 // ParseJOSECredential parses a W3C vc-jose-cose (vc+jwt) token.
 func ParseJOSECredential(rawJWT string, opts ...CredentialOpt) (*JOSECredential, error) {
-	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
-
-	// A tilde means disclosures follow the signature. jose/sdjwt.Split
-	// handles the combined form (RFC 9901 section 4), including the case where a
-	// Key Binding JWT trails the disclosures. It rejects duplicates,
-	// empty disclosures and a missing trailing ~.
-	var issuerJWT string
-	var disclosures []string
-	var parsedKBJWT string
-	// combinedSD: the token is in the combined form, which Split accepted.
-	combinedSD := strings.Contains(rawJWT, "~")
-	if combinedSD {
-		ij, ds, kbJWT, serr := josesdjwt.Split(rawJWT)
-		if serr != nil {
-			return nil, fmt.Errorf("failed to parse SD-JWT: %w", serr)
-		}
-		// A KB-JWT is kept for executeOptions, which refuses it unless the
-		// caller asked for one with WithKBJWT (RFC 9901 §4, §7.2, §7.3).
-		issuerJWT = ij
-		disclosures = ds
-		parsedKBJWT = kbJWT
-	} else {
-		if !isJWTCredential(rawJWT) {
-			return nil, fmt.Errorf("invalid JWT or SD-JWT format")
-		}
-		issuerJWT = rawJWT
-	}
-
-	parts := strings.Split(issuerJWT, ".")
-	headerEncoded := parts[0]
-	payloadEncoded := parts[1]
-	signature := ""
-	if len(parts) == 3 {
-		signature = parts[2]
-	}
-
-	// Read by module jose's rules: over 64 KiB, a duplicate key, invalid
-	// UTF-8 or trailing data is refused, as jose/jws.Verify refuses it.
-	headerMap, err := jwtutil.DecodeHeaderSegment(headerEncoded)
+	tok, claims, err := joseenv.Open(rawJWT, credentialProfile)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode header: %w", err)
+		return nil, err
 	}
-	typ, _ := headerMap["typ"].(string)
-	if !isJOSECredentialTyp(typ) {
-		return nil, fmt.Errorf("invalid typ header for JOSECredential: got %.64q, want %q or %q",
-			typ, TypeVCJWT, TypeVCSDJWT)
-	}
-	// RFC 9901 §4: the last tilde of an SD-JWT MUST NOT be omitted, and a
-	// Verifier that expects one MUST check it. common/sdjwt.Parse refuses it
-	// too: IsSDJWT needs a "~".
-	if !combinedSD && (jws.Header{"typ": typ}).TypIs(TypeVCSDJWT) {
-		return nil, fmt.Errorf("failed to parse SD-JWT: %w: a %s token ends in \"~\" (RFC 9901 §4)", jose.ErrMalformed, TypeVCSDJWT)
-	}
-
-	payloadBytes, err := jose.DecodeSegment(payloadEncoded)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode payload: %w", err)
-	}
-
-	payloadMap, err := jwtutil.DecodeJSONObject(payloadBytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
-	}
-
-	// Per W3C vc-jose-cose Section 1.1.2.1:
-	// "The JWT Claim Names vc and vp MUST NOT be present in any JWT Claims Set"
-	if _, hasVC := payloadMap["vc"]; hasVC {
-		return nil, fmt.Errorf("invalid vc-jose-cose: 'vc' claim MUST NOT be present in payload")
-	}
-	if _, hasVP := payloadMap["vp"]; hasVP {
-		return nil, fmt.Errorf("invalid vc-jose-cose: 'vp' claim MUST NOT be present in payload")
-	}
-
-	// Whether this token is an SD-JWT is answered by what says how it was
-	// secured: the media type in the header. A vc+jwt is a plain JWS (vc-jose-
-	// cose §3.1.1), so _sd, _sd_alg or {"...": digest} in its payload are
-	// claims like any other, which a verifier ignores when it does not know
-	// them (RFC 7519 §4), never SD-JWT processing. Only the combined format,
-	// disclosures after the signature, contradicts that typ.
-	declaredSD := jws.Header{"typ": typ}.TypIs(TypeVCSDJWT)
-	if !declaredSD && combinedSD {
-		return nil, fmt.Errorf("typ %.64q does not match the SD-JWT format", typ)
-	}
-
-	if declaredSD {
-		if err := requireSecuredClaimsNotConcealed(payloadMap); err != nil {
-			return nil, err
-		}
-	}
-
-	vcMap := payloadMap
-	// common/sdjwt.Reconstruct (jose/sdjwt.RecreateWithOptions) is also what
-	// strips the _sd arrays and _sd_alg, so it has to run whenever the token
-	// is an SD-JWT — not only when a
-	// disclosure arrived. A holder revealing nothing used to hand the caller a
-	// credentialSubject with a raw digest array sitting in it as though it
-	// were a claim, and schema validation then saw a property the schema does
-	// not know.
-	//
-	// It applies RFC 9901 §7.1: undisclosed array elements are removed (step
-	// 3d), disclosure names "_sd" and "..." are rejected (step 3c.ii.2), and
-	// duplicate digests are refused (step 4). jose also refuses a disclosure
-	// named "_sd_alg", which §4.1.1 keeps at the top level.
-	disclosable := declaredSD
-	if disclosable {
-		recreated, rerr := sdjwt.Reconstruct(payloadMap, disclosures, true)
-		if rerr != nil {
-			return nil, fmt.Errorf("failed to reconstruct SD-JWT payload: %w", rerr)
-		}
-		vcMap = recreated
-
-		// Reconstruct deep-copies, so payloadMap is still exactly what the
-		// signature covered while vcMap is what the caller will read. A
-		// disclosure that arrived carrying one of the claims a verifier decides
-		// on is named here; one that was withheld was already refused above.
-		if err := requireSecuredClaimsSigned(payloadMap, vcMap); err != nil {
-			return nil, fmt.Errorf("invalid %s payload: %w", typ, err)
-		}
-	}
-
 	// A signature proves who produced these bytes, not that the bytes are a
 	// credential. The typ header already promised one, so hold the payload to
 	// that promise here — otherwise a v1 document, a presentation, or a payload
 	// with no @context at all verifies to nil and is handed back as a VC.
-	if err := requireJOSECredential(CredentialData(vcMap)); err != nil {
+	if err := requireJOSECredential(CredentialData(claims)); err != nil {
 		return nil, err
 	}
-
-	signingInput := headerEncoded + "." + payloadEncoded
-
-	e := &JOSECredential{
-		signingInput: signingInput,
-		payloadData:  CredentialData(vcMap),
-		signature:    signature,
-		disclosures:  disclosures,
-		disclosable:  disclosable,
-		kbJWT:        parsedKBJWT,
-	}
-
+	// A KB-JWT is kept for Verify(WithKBJWT); executeOptions refuses it
+	// unless the caller asks for one (RFC 9901 §4, §7.2, §7.3).
+	e := &JOSECredential{tok: tok, payloadData: CredentialData(claims)}
 	return e, e.executeOptions(opts...)
 }
 
@@ -414,15 +263,13 @@ const (
 const TypeJOSE = "JOSE"
 
 // isJOSECredentialTyp reports whether typ names a credential secured the way
-// vc-jose-cose defines. The comparison is case-insensitive and treats a value
-// without "/" as "application/" + value, per RFC 7515 section 4.1.9.
+// vc-jose-cose defines: the routers ask the same Profile that Open checks.
 //
 // jwt.purposeFromTyp has to recognise every value accepted here, or a token this
 // function routes would have its kind decided by its own payload. Adding one
 // means adding it there.
 func isJOSECredentialTyp(typ string) bool {
-	h := jws.Header{"typ": typ}
-	return h.TypIs(TypeVCJWT) || h.TypIs(TypeVCSDJWT)
+	return credentialProfile.Accepts(typ)
 }
 
 // Deprecated: prefer AddProofByProvider with a signer provider; this legacy signing helper may be removed in a future release.
@@ -443,7 +290,7 @@ func (j *JOSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 	if err := rejectBuildTimeOptions(o); err != nil {
 		return err
 	}
-	if err := refuseOverwrite(j.signature, o); err != nil {
+	if err := refuseOverwrite(j.tok.Signature, o); err != nil {
 		return err
 	}
 	if err := j.executeOptions(signingOptions(opts)...); err != nil {
@@ -453,11 +300,11 @@ func (j *JOSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 	// Sign checks the 64-byte r||s shape and verifies the signature against
 	// the key the header names, so a signer that does not hold that key fails
 	// here instead of at the verifier.
-	signature, err := j.signingKey.Sign(j.signingInput, signerProvider)
+	signature, err := j.signingKey.Sign(j.tok.SigningInput, signerProvider)
 	if err != nil {
 		return err
 	}
-	j.signature = signature
+	j.tok.Signature = signature
 
 	return nil
 }
@@ -467,7 +314,7 @@ func (j *JOSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 // where the key cannot leave an HSM or a wallet. Not deprecated — this is the
 // only path for a key the process never holds.
 func (j *JOSECredential) GetSigningInput() ([]byte, error) {
-	return []byte(j.signingInput), nil
+	return []byte(j.tok.SigningInput), nil
 }
 
 // AddCustomProof attaches a signature produced outside the SDK over
@@ -488,7 +335,7 @@ func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if err := rejectBuildTimeOptions(o); err != nil {
 		return err
 	}
-	if err := refuseOverwrite(j.signature, o); err != nil {
+	if err := refuseOverwrite(j.tok.Signature, o); err != nil {
 		return err
 	}
 	if err := j.executeOptions(signingOptions(opts)...); err != nil {
@@ -498,11 +345,11 @@ func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	// The same check AddProofByProvider runs. A signature produced outside the
 	// SDK — an HSM, a wallet — is still a signature by some key over some data,
 	// and this is where it is held to being the right key over this input.
-	signature, err := j.signingKey.Accept(j.signingInput, proof.Signature)
+	signature, err := j.signingKey.Accept(j.tok.SigningInput, proof.Signature)
 	if err != nil {
 		return err
 	}
-	j.signature = signature
+	j.tok.Signature = signature
 
 	return nil
 }
@@ -514,43 +361,15 @@ func (j *JOSECredential) Verify(opts ...CredentialOpt) error {
 
 // Serialize returns the token to hand to someone else: the issuer-signed JWT,
 // and for an SD-JWT the disclosures this holder is willing to reveal, each after
-// a "~". Verification does not go through here — it rebuilds the issuer JWT from
-// signingInput and signature, because the disclosures are outside the signature
-// and feeding them to a JWS verifier fails as a base64 error (issue #78).
+// a "~", then the KB-JWT if any (RFC 9901 §4).
 func (j *JOSECredential) Serialize() (any, error) {
-	base := j.signingInput
-	if j.signature != "" {
-		base += "." + j.signature
-	}
-	if !j.disclosable {
-		return base, nil
-	}
-
-	// Terminated even with no disclosure left to write: the payload still holds
-	// the digests, so dropping the "~" would hand out a token whose typ header
-	// says vc+sd-jwt while its shape says plain JWS — and envelopeMediaType, which
-	// reads the token, then labelled the envelope in a presentation vc+jwt.
-	var sb strings.Builder
-	sb.WriteString(base)
-	for _, d := range j.disclosures {
-		if d == "" {
-			continue
-		}
-		sb.WriteString("~")
-		sb.WriteString(d)
-	}
-	sb.WriteString("~")
-	// A Key Binding JWT goes after the trailing ~, turning the combined form
-	// into <issuerJWT>~<D.1>~…~<D.N>~<KB-JWT> (RFC 9901 §4).
-	sb.WriteString(j.kbJWT)
-
-	return sb.String(), nil
+	return j.tok.String(), nil
 }
 
 // DecodedDisclosures reports which fields this token still discloses, decoded
 // from the salted arrays that travel after the signature.
 func (j *JOSECredential) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error) {
-	return sdjwt.DecodeDisclosures(j.disclosures)
+	return sdjwt.DecodeDisclosures(j.tok.Disclosures)
 }
 
 // Present returns the same credential carrying only selectedDisclosures, which
@@ -566,39 +385,35 @@ func (j *JOSECredential) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error)
 // The issuer-signed JWT is untouched, so the signature still verifies; what
 // changes is how much of the payload can be reconstructed from it.
 func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, error) {
-	if j.signature == "" {
-		return nil, fmt.Errorf("cannot present an unsigned credential")
-	}
-	issuerJWT := j.signingInput + "." + j.signature
-
-	// Nothing was made disclosable, so there is no subset to choose and the
-	// token is already everything the holder has. Said plainly rather than
-	// returning the same credential under an SD-JWT terminator it has not
-	// earned — the typ header would still say vc+jwt.
-	//
-	// Read from disclosable, the same field Serialize and the typ header read.
-	// len(j.disclosures) is a different question and gave a different answer:
-	// a credential carrying only decoy digests, and one that came out of an
-	// earlier Present(nil), are both SD-JWTs with no disclosure left to list,
-	// and both were refused here while Serialize still terminated them with "~".
-	if !j.disclosable {
-		return nil, fmt.Errorf("credential carries no disclosures; nothing to present selectively")
-	}
-
-	payload, err := jwtutil.DecodeSegmentObject(strings.SplitN(j.signingInput, ".", 2)[1])
-	if err != nil {
-		return nil, fmt.Errorf("decode payload: %w", err)
-	}
-	if err := requireParentsSelected(payload, j.disclosures, selectedDisclosures); err != nil {
-		return nil, err
-	}
 	// The concrete nil of a failed parse must not reach the caller as a
 	// non-nil Credential (#99 item 8).
-	presented, err := ParseJOSECredential(sdjwt.BuildSDJWTPresentation(issuerJWT, selectedDisclosures))
+	presented, err := j.present(selectedDisclosures)
 	if err != nil {
 		return nil, err
 	}
 	return presented, nil
+}
+
+func (j *JOSECredential) present(selectedDisclosures []string) (*JOSECredential, error) {
+	if j.tok.Signature == "" {
+		return nil, fmt.Errorf("cannot present an unsigned credential")
+	}
+	// Nothing was made disclosable, so there is no subset to choose and the
+	// token is already everything the holder has. Read from tok.SD, the same
+	// field Serialize and the typ header read: a credential carrying only
+	// decoy digests, and one that came out of an earlier Present(nil), are
+	// SD-JWTs with no disclosure left to list.
+	if !j.tok.SD {
+		return nil, fmt.Errorf("credential carries no disclosures; nothing to present selectively")
+	}
+	first, missing, err := j.tok.MissingParents(selectedDisclosures)
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		return nil, &ParentDisclosureError{Disclosure: first, Missing: missing}
+	}
+	return ParseJOSECredential(j.tok.Select(selectedDisclosures).String())
 }
 
 // PresentWithKBJWT creates a selective-disclosure presentation of this
@@ -624,12 +439,15 @@ func (j *JOSECredential) PresentWithKBJWT(
 	if audience == "" || nonce == "" {
 		return nil, fmt.Errorf("audience and nonce are required for KB-JWT")
 	}
-	cred, err := j.Present(selectedDisclosures)
+	presented, err := j.present(selectedDisclosures)
 	if err != nil {
 		return nil, err
 	}
-	presented := cred.(*JOSECredential)
-	holderKey, sdHash, err := kbjwt.Binding("credential", presented.signingInput, presented.signature, presented.disclosures)
+	bound, err := presented.tok.KeyBinding()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create KB-JWT: %w", err)
+	}
+	holderKey, sdHash, err := kbjwt.Binding(bound.Signed, bound.SDJWT)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create KB-JWT: %w", err)
 	}
@@ -644,27 +462,15 @@ func (j *JOSECredential) PresentWithKBJWT(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create KB-JWT: %w", err)
 	}
-	presented.kbJWT = kbToken
+	presented.tok.KBJWT = kbToken
 	return presented, nil
 }
 
 func (j *JOSECredential) Hash() (string, error) {
-	if j.signature == "" {
+	if j.tok.Signature == "" {
 		return "", fmt.Errorf("credential must be signed before hashing")
 	}
-
-	serialized, err := j.Serialize()
-	if err != nil {
-		return "", fmt.Errorf("failed to serialize credential: %w", err)
-	}
-
-	jwtStr, ok := serialized.(string)
-	if !ok {
-		return "", fmt.Errorf("unexpected serialized credential type %T", serialized)
-	}
-
-	hash := sha256.Sum256([]byte(jwtStr))
-	return hex.EncodeToString(hash[:]), nil
+	return j.tok.Hash(), nil
 }
 
 func (j *JOSECredential) GetContents() ([]byte, error) {
@@ -691,11 +497,8 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	// empty (§4), and refuses the KB-JWT rather than accept it unchecked; §7.3
 	// would allow accepting it, so this is SDK policy. Parsing alone does not
 	// verify: a parsed token keeps its KB-JWT for Verify(WithKBJWT).
-	if j.kbJWT != "" && !options.requireKB && options.isVerifyProof {
-		return fmt.Errorf("credential verification failed: the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present the credential without it")
-	}
-	if options.requireKB {
-		if err := options.kbParams().Check(); err != nil {
+	if options.isVerifyProof || options.kb.Required {
+		if err := options.kb.Admit(j.tok.KBJWT); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}
@@ -720,14 +523,13 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 
 	if options.isVerifyProof {
 		g.Go(func() error {
-			if j.signature == "" {
+			if j.tok.Signature == "" {
 				return fmt.Errorf("credential is not signed")
 			}
-			// Verify cryptographic signature of the Base JWS token directly,
-			// ignoring any SD-JWT disclosures or presentation envelopes.
-			baseJWS := j.signingInput + "." + j.signature
+			// The JWS alone: the disclosures and KB-JWT are outside the
+			// signature, and fed to a JWS verifier they fail as base64 (#78).
 			verifier := jwt.NewJWTVerifier(options.resolver)
-			if err := verifier.VerifyJWT(baseJWS); err != nil {
+			if err := verifier.VerifyJWT(j.tok.JWS()); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
 			// exp and nbf bound the signature, not the credential, so they
@@ -746,8 +548,12 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 
 	// KB-JWT verification, after the issuer JWT is verified, as RFC 9901 §7.3
 	// step 5 specifies.
-	if options.requireKB {
-		if err := kbjwt.Verify("credential", j.signingInput, j.signature, j.disclosures, j.kbJWT, options.kbParams()); err != nil {
+	if options.kb.Required {
+		bound, err := j.tok.KeyBinding()
+		if err == nil {
+			err = options.kb.Verify(bound)
+		}
+		if err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}
@@ -777,110 +583,13 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 // parser's limits (1 MiB and 1000 disclosures for an SD-JWT, nesting depth)
 // apply as they will.
 func (j *JOSECredential) checkParsable() error {
-	token, err := j.placeholderToken()
-	if err != nil {
-		return err
-	}
-	if _, err := ParseJOSECredential(token); err != nil {
-		if j.disclosable || len(j.disclosures) > 0 {
+	if _, err := ParseJOSECredential(j.tok.Placeholder()); err != nil {
+		if j.tok.SD {
 			return fmt.Errorf("invalid SD-JWT disclosures: the SDK cannot parse back this credential: %w", err)
 		}
 		return fmt.Errorf("the SDK cannot parse back this credential: %w", err)
 	}
 	return nil
-}
-
-// checkSplittable refuses an SD-JWT that jose/sdjwt.Split, which every
-// reader runs first, would refuse once signed: over 1 MiB or 1000 disclosures.
-func (j *JOSECredential) checkSplittable() error {
-	token, err := j.placeholderToken()
-	if err != nil {
-		return err
-	}
-	if _, _, _, err := josesdjwt.Split(token); err != nil {
-		return fmt.Errorf("invalid SD-JWT disclosures: the SDK cannot parse back this credential: %w", err)
-	}
-	return nil
-}
-
-// placeholderToken is j serialized with a placeholder signature of the
-// final length, the bytes a reader will get once j is signed.
-func (j *JOSECredential) placeholderToken() (string, error) {
-	signed := *j
-	signed.signature = jwtutil.PlaceholderSignature()
-	token, err := signed.Serialize()
-	if err != nil {
-		return "", err
-	}
-	return token.(string), nil
-}
-
-// requireParentsSelected refuses a selection holding a disclosure nested in
-// a concealed claim whose own disclosure is not selected, naming every
-// disclosure the selection lacks, so one refusal says all there is to add.
-// Adding the parents would reveal their other members without the holder
-// choosing to. payload is the Issuer-signed JWT payload and all the
-// credential's disclosures; jose/sdjwt finds each one's concealed ancestors
-// (RFC 9901 §4.2.6, §7.2) under the payload's _sd_alg.
-func requireParentsSelected(payload map[string]interface{}, all, selected []string) error {
-	r, err := recreate(payload, all)
-	if err != nil {
-		return err
-	}
-	chosen := make(map[string]bool, len(selected))
-	for _, d := range selected {
-		chosen[d] = true
-	}
-	var refusal *ParentDisclosureError
-	listed := map[string]bool{}
-	for _, d := range selected {
-		h, err := josesdjwt.DigestWith(d, r.Alg)
-		if err != nil {
-			return err
-		}
-		ancestors, ok := r.Ancestors(h)
-		if !ok {
-			continue // not the credential's; ParseJOSECredential refuses it
-		}
-		// Innermost first, each listed once.
-		for i := len(ancestors) - 1; i >= 0; i-- {
-			p := ancestors[i].Encoded
-			if chosen[p] || listed[p] {
-				continue
-			}
-			listed[p] = true
-			if refusal == nil {
-				refusal = &ParentDisclosureError{Disclosure: d}
-			}
-			refusal.Missing = append(refusal.Missing, p)
-		}
-	}
-	if refusal != nil {
-		return refusal
-	}
-	return nil
-}
-
-// recreate reads the Issuer-signed payload with the credential's own
-// disclosures through jose/sdjwt, under the payload's _sd_alg (sha-256 when
-// absent). The credential was parsed or built under the same rules, so an
-// error here means the payload or disclosures changed since.
-func recreate(payload map[string]interface{}, disclosures []string) (*josesdjwt.Recreated, error) {
-	alg := sdjwt.DefaultHashAlgorithm
-	if v, ok := payload["_sd_alg"].(string); ok {
-		alg = v
-	}
-	given := make([]josesdjwt.Disclosure, 0, len(disclosures))
-	for _, d := range disclosures {
-		if d != "" {
-			given = append(given, josesdjwt.Disclosure{Encoded: d})
-		}
-	}
-	r, err := josesdjwt.RecreateWithOptions(payload, given, josesdjwt.RecreateOptions{Algorithms: []string{alg}})
-	if err != nil {
-		return nil, fmt.Errorf("read the credential's disclosures: %w", err)
-	}
-	return r, nil
 }
 
 // requireNoRootDigests refuses to sign a vc+sd-jwt with a concealed
@@ -908,7 +617,7 @@ func requireNoRootDigests(payload map[string]interface{}) error {
 // WithCheckRevocation credentialStatus, WithSchemaValidation credentialSchema.
 // A credential carrying them, or with every root digest disclosed, passes.
 func (j *JOSECredential) requireClaimsNotWithheld(o *credentialOptions) error {
-	if !j.disclosable {
+	if !j.tok.SD {
 		return nil
 	}
 	var read []string
@@ -926,9 +635,9 @@ func (j *JOSECredential) requireClaimsNotWithheld(o *credentialOptions) error {
 	if o.isValidateSchema {
 		read = append(read, "credentialSchema")
 	}
-	payload, err := jwtutil.DecodeSegmentObject(strings.SplitN(j.signingInput, ".", 2)[1])
+	payload, err := j.tok.Signed()
 	if err != nil {
-		return fmt.Errorf("decode payload: %w", err)
+		return err
 	}
 	if _, ok := payload["_sd"]; !ok {
 		return nil // nothing at the root is concealed
@@ -944,7 +653,7 @@ func (j *JOSECredential) requireClaimsNotWithheld(o *credentialOptions) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	r, err := recreate(payload, j.disclosures)
+	r, err := j.tok.Recreate()
 	if err != nil {
 		return err
 	}

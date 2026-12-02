@@ -167,14 +167,8 @@ type credentialOptions struct {
 	resolver                verificationmethod.ResolverProvider
 	proofVerificationMethod string
 	replaceProof            bool
-	// KB-JWT verification: set by WithKBJWT. When requireKB is true, a
-	// Key Binding JWT is required (RFC 9901 §7.3); audience and nonce must
-	// be non-empty.
-	requireKB   bool
-	kbAudience  string
-	kbNonce     string
-	kbMaxAge    time.Duration
-	kbClockSkew time.Duration
+	// kb is the KB-JWT policy WithKBJWT and its companions set (RFC 9901 §7.3).
+	kb kbjwt.Policy
 	// confirmationKey (issuing): the holder's public key to put in cnf.jwk
 	// (RFC 9901 §4.1.2, RFC 7800 §3.2), binding the credential to the holder
 	// for KB-JWT. Set by WithConfirmationKey.
@@ -250,11 +244,6 @@ func (o *credentialOptions) hasSDOptions() bool {
 	return len(o.sdDisclosures) > 0 || len(o.sdSelectivePaths) > 0 || o.sdAlg != "" || o.sdShuffle || len(o.sdDecoys) > 0
 }
 
-// kbParams is the KB-JWT policy WithKBJWT and its companions set.
-func (o *credentialOptions) kbParams() kbjwt.Params {
-	return kbjwt.Params{Audience: o.kbAudience, Nonce: o.kbNonce, MaxAge: o.kbMaxAge, ClockSkew: o.kbClockSkew}
-}
-
 // refuseSDJWTOnlyOptions stops a vc+sd-jwt option from reaching a format that
 // cannot honour it. Ignoring a selective-disclosure option would sign in clear
 // a value the issuer meant to make withholdable, ignoring WithKBJWT would accept a credential with no key
@@ -265,7 +254,7 @@ func refuseSDJWTOnlyOptions(o *credentialOptions, format string) error {
 	if o.hasSDOptions() {
 		return fmt.Errorf("%s: %w", format, ErrSDJWTRequiresJOSE)
 	}
-	if o.requireKB {
+	if o.kb.Required {
 		return fmt.Errorf("WithKBJWT applies to vc+sd-jwt only; this credential is %s, which carries no key binding JWT", format)
 	}
 	if o.bindHolder {
@@ -596,9 +585,9 @@ func WithResolver(resolver verificationmethod.ResolverProvider) CredentialOpt {
 // Implies WithVerifyProof.
 func WithKBJWT(audience, nonce string) CredentialOpt {
 	return func(c *credentialOptions) {
-		c.requireKB = true
-		c.kbAudience = audience
-		c.kbNonce = nonce
+		c.kb.Required = true
+		c.kb.Audience = audience
+		c.kb.Nonce = nonce
 		c.isVerifyProof = true
 	}
 }
@@ -607,7 +596,7 @@ func WithKBJWT(audience, nonce string) CredentialOpt {
 // default is 5 minutes; a negative age is refused.
 func WithKBJWTMaxAge(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {
-		c.kbMaxAge = d
+		c.kb.MaxAge = d
 	}
 }
 
@@ -615,7 +604,7 @@ func WithKBJWTMaxAge(d time.Duration) CredentialOpt {
 // exp, nbf). The default is zero; a negative skew is refused.
 func WithKBJWTClockSkew(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {
-		c.kbClockSkew = d
+		c.kb.ClockSkew = d
 	}
 }
 

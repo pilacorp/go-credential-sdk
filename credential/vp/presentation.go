@@ -134,14 +134,8 @@ type presentationOptions struct {
 	// SD-JWT options (vp+sd-jwt): paths that become selectively disclosable.
 	sdSelectivePaths []string
 	sdAlg            string
-	// KB-JWT verification (RFC 9901 §7.3): when requireKB is true, a
-	// Key Binding JWT is required and verified; audience and nonce must be
-	// non-empty.
-	requireKB   bool
-	kbAudience  string
-	kbNonce     string
-	kbMaxAge    time.Duration
-	kbClockSkew time.Duration
+	// kb is the KB-JWT policy WithKBJWT and its companions set (RFC 9901 §7.3).
+	kb kbjwt.Policy
 }
 
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
@@ -468,9 +462,9 @@ func WithSDHashAlgorithm(alg string) PresentationOpt {
 // Implies WithVerifyProof.
 func WithKBJWT(audience, nonce string) PresentationOpt {
 	return func(p *presentationOptions) {
-		p.requireKB = true
-		p.kbAudience = audience
-		p.kbNonce = nonce
+		p.kb.Required = true
+		p.kb.Audience = audience
+		p.kb.Nonce = nonce
 		p.isVerifyProof = true
 	}
 }
@@ -479,7 +473,7 @@ func WithKBJWT(audience, nonce string) PresentationOpt {
 // default is 5 minutes; a negative age is refused.
 func WithKBJWTMaxAge(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
-		p.kbMaxAge = d
+		p.kb.MaxAge = d
 	}
 }
 
@@ -487,7 +481,7 @@ func WithKBJWTMaxAge(d time.Duration) PresentationOpt {
 // exp, nbf). The default is zero; a negative skew is refused.
 func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
-		p.kbClockSkew = d
+		p.kb.ClockSkew = d
 	}
 }
 
@@ -495,11 +489,6 @@ func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
 // beside the fields so a new SD option is added here too.
 func (o *presentationOptions) hasSDOptions() bool {
 	return len(o.sdSelectivePaths) > 0 || o.sdAlg != ""
-}
-
-// kbParams is the KB-JWT policy WithKBJWT and its companions set.
-func (o *presentationOptions) kbParams() kbjwt.Params {
-	return kbjwt.Params{Audience: o.kbAudience, Nonce: o.kbNonce, MaxAge: o.kbMaxAge, ClockSkew: o.kbClockSkew}
 }
 
 // refuseSDJWTOnlyOptions stops a vp+sd-jwt option from reaching a format that
@@ -511,7 +500,7 @@ func refuseSDJWTOnlyOptions(o *presentationOptions, format string) error {
 	if o.hasSDOptions() {
 		return fmt.Errorf("WithSDSelectivePaths and WithSDHashAlgorithm apply to vp+sd-jwt only; issue the presentation with NewJOSEPresentation")
 	}
-	if o.requireKB {
+	if o.kb.Required {
 		return fmt.Errorf("WithKBJWT applies to vp+sd-jwt only; this presentation is %s, which carries no key binding JWT", format)
 	}
 	return nil

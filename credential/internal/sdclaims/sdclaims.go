@@ -8,7 +8,29 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 )
+
+// VCJOSECOSEClaims are the properties vc-jose-cose (W3C REC 2026-10-13)
+// §3.2.1 and §3.2.2 name as "necessary for the validation and verification"
+// of a credential or presentation secured with SD-JWT, which "SHOULD NOT be
+// selectively disclosable".
+var VCJOSECOSEClaims = []string{"@context", "type", "credentialStatus", "credentialSchema", "relatedResource"}
+
+// SecurityCriticalClaims are the JWT claims RFC 9901 §9.7 lists as ones an
+// Issuer MUST NOT make selectively disclosable when they are security
+// critical; the list is not closed.
+var SecurityCriticalClaims = []string{"iss", "aud", "exp", "nbf", "cnf"}
+
+// HashAlg is the hash algorithm an SD-JWT payload names in _sd_alg, sha-256
+// when it names none (RFC 9901 §4.1.1).
+func HashAlg(payload map[string]interface{}) string {
+	if v, ok := payload["_sd_alg"].(string); ok {
+		return v
+	}
+	return sdjwt.DefaultHashAlgorithm
+}
 
 // RequireSigned refuses a token whose reconstruction introduced one of claims:
 // a disclosure carried it, so its value is under the holder's control and not
