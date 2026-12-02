@@ -55,7 +55,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			created:         "2026-06-01T00:00:00Z",
 		},
 		{
-			// idInArray accepts either spelling, because a DID document may
+			// The relationship check accepts either spelling, as a DID document may
 			// write the relationship as a fragment or as the full URL.
 			name:            "the same grant written as a full URL",
 			assertionMethod: []string{purposeVM},
@@ -84,7 +84,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			assertionMethod: []string{"#key-1"},
 			proofPurpose:    "capabilityInvocation",
 			created:         "2026-06-01T00:00:00Z",
-			wantErr:         "unsupported proofPurpose \"capabilityInvocation\"",
+			wantErr:         "unsupported purpose \"capabilityInvocation\"",
 		},
 		{
 			name:            "expired VM is refused",

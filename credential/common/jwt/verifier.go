@@ -404,25 +404,7 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 		}
 	}
 
-	var arr []string
-	switch proofPurpose {
-	case "authentication":
-		arr = doc.Authentication
-	case "assertionMethod":
-		arr = doc.AssertionMethod
-	default:
-		return fmt.Errorf("unsupported proofPurpose %q", errtext.Clip(proofPurpose))
-	}
-	frag := vm.ID
-	if i := len(doc.ID); len(vm.ID) > i && vm.ID[:i] == doc.ID && vm.ID[i] == '#' {
-		frag = vm.ID[i:]
-	}
-	for _, ref := range arr {
-		if ref == vm.ID || ref == frag {
-			return nil
-		}
-	}
-	return fmt.Errorf("verification method %q is not granted purpose %q on DID %q", errtext.Clip(vm.ID), proofPurpose, errtext.Clip(doc.ID))
+	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)
 }
 
 // decodePayload reads the JWS payload as module jose does: base64url without
