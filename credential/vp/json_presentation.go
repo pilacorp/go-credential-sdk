@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 type JSONPresentation struct {
@@ -70,6 +71,9 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	var m PresentationData
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
+	}
+	if err := refuseEmptyCredentialList(m); err != nil {
+		return nil, err
 	}
 	if err := openEnvelopedEntries(m); err != nil {
 		return nil, err
@@ -131,7 +135,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", vmURL)
+		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vmURL))
 	}
 
 	options := getOptions(opts...)
@@ -143,7 +147,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 
 	vmPub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
-		return fmt.Errorf("verification method %q: %w", vmURL, err)
+		return fmt.Errorf("verification method %q: %w", errtext.Clip(vmURL), err)
 	}
 
 	proofOpts := []jsonmap.ProofOpt{
@@ -256,7 +260,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 }
 
 func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
-	opts = append(opts, WithVerifyProof())
+	opts = append(verifyOptions(opts), WithVerifyProof())
 
 	return e.executeOptions(opts...)
 }
@@ -302,6 +306,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := (*jsonmap.JSONMap)(&e.presentationData).CheckProofCount(options.maxProofs); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
+	}
+	if err := checkCredentialCount(PresentationData(e.presentationData), options); err != nil {
+		return fmt.Errorf("failed to verify presentation: %w", err)
 	}
 
 	// Step 1: verify the proof first. The proof check works on the canonical
@@ -423,10 +430,10 @@ func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions)
 			continue
 		}
 		if options.expectedChallenge != "" && p.Challenge != options.expectedChallenge {
-			return fmt.Errorf("proof (%s): challenge %q does not match expected %q", p.VerificationMethod, p.Challenge, options.expectedChallenge)
+			return fmt.Errorf("proof (%q): challenge %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(p.Challenge), options.expectedChallenge)
 		}
 		if options.expectedDomain != "" && !domainContains(p.Domain, options.expectedDomain) {
-			return fmt.Errorf("proof (%s): domain %v does not match expected %q", p.VerificationMethod, p.Domain, options.expectedDomain)
+			return fmt.Errorf("proof (%q): domain %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(fmt.Sprint(p.Domain)), options.expectedDomain)
 		}
 	}
 	return nil

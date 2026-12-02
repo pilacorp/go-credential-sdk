@@ -101,7 +101,7 @@ func (m *JSONMap) AddJWSProof(signerProvider signer.SignerProvider, verification
 	// an ECDSA key, so an RSA proof is not checked here.
 	if vmPub := options.vmPub; vmPub != nil && alg == "ES256" {
 		if !crypto.VerifyP256(vmPub, digest[:], sig) {
-			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", verificationMethod)
+			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", errtext.Clip(verificationMethod))
 		}
 	}
 	proof.JWS = encHeader + ".." + base64.RawURLEncoding.EncodeToString(sig)
@@ -138,7 +138,7 @@ func validateJWSSigShape(alg string, n int) error {
 }
 
 func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
@@ -149,7 +149,7 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 		return false, fmt.Errorf("expected %s VM, got %.64q", JsonWebKey2020, vm.Type)
 	}
 	if vm.PublicKeyJwk == nil {
-		return false, fmt.Errorf("verification method %.64q has no publicKeyJwk", vm.ID)
+		return false, fmt.Errorf("verification method %q has no publicKeyJwk", errtext.Clip(vm.ID))
 	}
 
 	encHeader, encSig, ok := splitDetachedJWS(proof.JWS)

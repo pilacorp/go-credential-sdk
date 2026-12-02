@@ -42,6 +42,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 		assertionMethod []string
 		authentication  []string
 		revoked         string
+		expires         string
 		reason          string
 		proofPurpose    string
 		created         string
@@ -54,7 +55,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			created:         "2026-06-01T00:00:00Z",
 		},
 		{
-			// idInArray accepts either spelling, because a DID document may
+			// The relationship check accepts either spelling, as a DID document may
 			// write the relationship as a fragment or as the full URL.
 			name:            "the same grant written as a full URL",
 			assertionMethod: []string{purposeVM},
@@ -66,14 +67,14 @@ func TestStrictPurposeCheck(t *testing.T) {
 			authentication: []string{"#key-1"},
 			proofPurpose:   "assertionMethod",
 			created:        "2026-06-01T00:00:00Z",
-			wantErr:        "is not granted purpose 'assertionMethod'",
+			wantErr:        "is not granted purpose \"assertionMethod\"",
 		},
 		{
 			name:            "an issuing key may not authenticate",
 			assertionMethod: []string{"#key-1"},
 			proofPurpose:    "authentication",
 			created:         "2026-06-01T00:00:00Z",
-			wantErr:         "is not granted purpose 'authentication'",
+			wantErr:         "is not granted purpose \"authentication\"",
 		},
 		{
 			// capabilityInvocation and capabilityDelegation are deliberately
@@ -83,7 +84,22 @@ func TestStrictPurposeCheck(t *testing.T) {
 			assertionMethod: []string{"#key-1"},
 			proofPurpose:    "capabilityInvocation",
 			created:         "2026-06-01T00:00:00Z",
-			wantErr:         "unsupported proofPurpose 'capabilityInvocation'",
+			wantErr:         "unsupported purpose \"capabilityInvocation\"",
+		},
+		{
+			name:            "expired VM is refused",
+			assertionMethod: []string{"#key-1"},
+			expires:         "2020-01-01T00:00:00Z",
+			proofPurpose:    "assertionMethod",
+			created:         "2019-06-01T00:00:00Z",
+			wantErr:         "expired at",
+		},
+		{
+			name:            "VM not yet expired is accepted",
+			assertionMethod: []string{"#key-1"},
+			expires:         "2099-01-01T00:00:00Z",
+			proofPurpose:    "assertionMethod",
+			created:         "2026-06-01T00:00:00Z",
 		},
 		{
 			name:            "signed after a soft revocation",
@@ -126,7 +142,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			reason:          verificationmethod.ReasonKeyCompromise,
 			proofPurpose:    "assertionMethod",
 			created:         "2026-03-10T00:00:00Z",
-			wantErr:         "revoked with hard reason 'keyCompromise'",
+			wantErr:         "revoked with hard reason \"keyCompromise\"",
 		},
 		{
 			name:            "a hard reason with no revoked timestamp still rejects",
@@ -134,7 +150,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			reason:          verificationmethod.ReasonKeyCompromise,
 			proofPurpose:    "assertionMethod",
 			created:         "2026-03-10T00:00:00Z",
-			wantErr:         "revoked with hard reason 'keyCompromise'",
+			wantErr:         "revoked with hard reason \"keyCompromise\"",
 		},
 		{
 			name:            "an unparseable proof.created on a revoked key",
@@ -173,6 +189,9 @@ func TestStrictPurposeCheck(t *testing.T) {
 			}
 			if tc.revoked != "" {
 				vm.Revoked = mustTime(t, tc.revoked)
+			}
+			if tc.expires != "" {
+				vm.Expires = mustTime(t, tc.expires)
 			}
 			doc := &verificationmethod.DIDDocument{
 				ID:                 purposeDID,

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math/big"
 	"slices"
 	"testing"
 	"time"
@@ -457,5 +458,27 @@ func TestRotateVerificationMethod_RevokedIsRefusedWithErrAlreadyRevoked(t *testi
 	}
 	if len(doc.VerificationMethod) != 1 {
 		t.Fatalf("a refused rotation added a method: %d methods", len(doc.VerificationMethod))
+	}
+}
+
+// A 65-byte key whose x is in [p, 2^256) is not a point (SEC 1 v2.0 §2.3.6):
+// it is compared as hex, not passed to CompressPubkey, which panics on it.
+func TestNormalizeSecp256k1Hex_CoordinateOutsideTheField(t *testing.T) {
+	p := crypto.S256().Params().P
+	var x, y *big.Int
+	for i := int64(1); y == nil; i++ {
+		x = big.NewInt(i)
+		rhs := new(big.Int).Exp(x, big.NewInt(3), p)
+		rhs.Add(rhs, big.NewInt(7)).Mod(rhs, p)
+		y = new(big.Int).ModSqrt(rhs, p)
+	}
+	h := "04" + hex.EncodeToString(new(big.Int).Add(x, p).FillBytes(make([]byte, 32))) + hex.EncodeToString(y.FillBytes(make([]byte, 32)))
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("panic: %v", r)
+		}
+	}()
+	if got := normalizeSecp256k1Hex(h); got != h {
+		t.Fatalf("normalizeSecp256k1Hex = %q, want the hex as given", got)
 	}
 }

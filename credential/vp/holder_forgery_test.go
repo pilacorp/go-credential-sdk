@@ -93,7 +93,7 @@ func TestVP_HolderForgeryThroughTheSignerBinding(t *testing.T) {
 			name: "a key granted only assertionMethod signs a presentation",
 			doc:  issuingOnly, key: holderKey, kid: holderVM.ID,
 			claims:  map[string]interface{}{"holder": holderDID},
-			wantErr: "is not granted purpose 'authentication'",
+			wantErr: "is not granted purpose \"authentication\"",
 		},
 		{
 			// issuer must not stand in for holder on a presentation: its signer

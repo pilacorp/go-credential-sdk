@@ -261,7 +261,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %.64q has an unrecognized key type", vmURL)
+		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vmURL))
 	}
 
 	suite, err := jsonmap.SigningSuiteForKey(kind)
@@ -271,7 +271,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 
 	vmPub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
-		return fmt.Errorf("verification method %.64q: %w", vmURL, err)
+		return fmt.Errorf("verification method %q: %w", errtext.Clip(vmURL), err)
 	}
 
 	m := (*jsonmap.JSONMap)(&e.credentialData)

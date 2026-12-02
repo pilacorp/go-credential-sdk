@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -361,8 +362,15 @@ func normalizeSecp256k1Hex(h string) string {
 	if err != nil {
 		return trimmed
 	}
+	// UnmarshalPubkey checks the curve equation mod p only, so a coordinate in
+	// [p, 2^256) passes it and then panics CompressPubkey; SEC 1 v2.0 §2.3.6
+	// bounds a coordinate to [0, p-1].
 	if pub, err := crypto.UnmarshalPubkey(raw); err == nil {
-		return hex.EncodeToString(crypto.CompressPubkey(pub))
+		p := crypto.S256().Params().P
+		if new(big.Int).SetBytes(raw[1:33]).Cmp(p) < 0 && new(big.Int).SetBytes(raw[33:]).Cmp(p) < 0 {
+			return hex.EncodeToString(crypto.CompressPubkey(pub))
+		}
+		return trimmed
 	}
 	if pub, err := crypto.DecompressPubkey(raw); err == nil {
 		return hex.EncodeToString(crypto.CompressPubkey(pub))

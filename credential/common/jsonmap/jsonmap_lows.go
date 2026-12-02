@@ -24,7 +24,7 @@ func lowSProof(p dto.Proof) dto.Proof {
 	switch {
 	case p.Type == DataIntegrityProof && p.Cryptosuite == ECDSARDFC2019:
 		// The suite is defined for P-256 (64-byte r||s) and P-384 (96 bytes).
-		if sig, err := verificationmethod.DecodeMultibaseKey(p.ProofValue); err == nil {
+		if sig, err := verificationmethod.DecodeMultibase(p.ProofValue, ecdsaRDFCMaxSignature); err == nil {
 			curve := elliptic.P256()
 			if len(sig) == 96 {
 				curve = elliptic.P384()

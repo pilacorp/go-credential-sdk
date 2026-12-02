@@ -23,7 +23,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 	josesdjwt "github.com/pilacorp/go-credential-sdk/jose/sdjwt"
-	"golang.org/x/sync/errgroup"
 )
 
 // JOSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations using JOSE (vc-jose-cose).
@@ -302,6 +301,9 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	if err := requireJOSEPresentation(PresentationData(vpMap)); err != nil {
 		return nil, err
 	}
+	if err := refuseEmptyCredentialList(PresentationData(vpMap)); err != nil {
+		return nil, err
+	}
 	if err := requireEnvelopedCredentials(PresentationData(vpMap)); err != nil {
 		return nil, err
 	}
@@ -548,7 +550,7 @@ func (j *JOSEPresentation) GetSigningInput() ([]byte, error) {
 }
 
 func (j *JOSEPresentation) Verify(opts ...PresentationOpt) error {
-	opts = append(opts, WithVerifyProof())
+	opts = append(verifyOptions(opts), WithVerifyProof())
 	return j.executeOptions(opts...)
 }
 
@@ -632,47 +634,36 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		return fmt.Errorf("presentation verification failed: WithKBJWT needs a non-empty audience and nonce")
 	}
 
-	g := &errgroup.Group{}
-
-	if options.isValidateVC {
-		g.Go(func() error {
-			if err := verifyCredentials(j.payloadData, options); err != nil {
-				return fmt.Errorf("verify credentials: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if options.isVerifyProof {
-		g.Go(func() error {
-			// Built from the fields rather than through Serialize, which returns
-			// any and so needs a type assertion back — and which returns the
-			// unsigned two-segment input when there is no signature, leaving
-			// VerifyJWT to report "invalid JWT format" about a presentation whose
-			// only problem is that nobody signed it.
-			if j.signature == "" {
-				return fmt.Errorf("presentation is not signed")
-			}
-
-			verifier := jwt.NewJWTVerifier(options.resolver)
-			if err := verifier.VerifyJWT(j.signingInput + "." + j.signature); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			// exp and nbf bound the signature, not the presentation, so they
-			// belong to this check and not to the optional expiry check on the
-			// document's dates (vcdm.CheckValidity).
-			if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			if err := j.checkChallengeAndDomain(options); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
+	if err := checkCredentialCount(j.payloadData, options); err != nil {
 		return fmt.Errorf("presentation verification failed: %w", err)
+	}
+
+	// The holder's proof first, then the enclosed credentials: each credential
+	// costs a DID resolution and a proof check, so a presentation the holder's
+	// own proof refuses costs none.
+	if options.isVerifyProof {
+		// Built from the fields rather than through Serialize, which returns
+		// any and so needs a type assertion back — and which returns the
+		// unsigned two-segment input when there is no signature, leaving
+		// VerifyJWT to report "invalid JWT format" about a presentation whose
+		// only problem is that nobody signed it.
+		if j.signature == "" {
+			return fmt.Errorf("presentation verification failed: presentation is not signed")
+		}
+
+		verifier := jwt.NewJWTVerifier(options.resolver)
+		if err := verifier.VerifyJWT(j.signingInput + "." + j.signature); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		// exp and nbf bound the signature, not the presentation, so they
+		// belong to this check and not to the optional expiry check on the
+		// document's dates (vcdm.CheckValidity).
+		if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		if err := j.checkChallengeAndDomain(options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
 	}
 
 	// KB-JWT verification, after the presentation's JWT is verified, as RFC
@@ -685,6 +676,12 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 			ClockSkew: options.kbClockSkew,
 		}); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
+		}
+	}
+
+	if options.isValidateVC {
+		if err := verifyCredentials(j.payloadData, options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify credentials: %w", err)
 		}
 	}
 

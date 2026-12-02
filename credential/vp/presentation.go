@@ -123,6 +123,9 @@ type presentationOptions struct {
 	replaceProof bool
 	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
 	maxProofs int
+	// maxCredentials caps the credentials a presentation may hold when they
+	// are verified; 0 means no cap.
+	maxCredentials int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
 	jsonldLimits processor.JSONLDLimits
 	// SD-JWT options (vp+sd-jwt): paths that become selectively disclosable.
@@ -179,6 +182,23 @@ func WithMaxProofs(n int) PresentationOpt {
 	}
 }
 
+// ErrTooManyCredentials is returned when a presentation holds more credentials
+// than WithMaxCredentials allows. Use errors.Is to test.
+var ErrTooManyCredentials = errors.New("too many credentials in the presentation")
+
+// WithMaxCredentials refuses a presentation that holds more than n
+// credentials with ErrTooManyCredentials, before the holder's proof is checked,
+// any DID is resolved or any credential is parsed as a credential. It applies
+// only where the enclosed credentials are verified: Verify unless
+// WithSkipVCValidation is passed, and ParsePresentation or a constructor with
+// WithVCValidation. VCDM 2.0 sets no limit, so n <= 0 leaves the count
+// unbounded, which is the default.
+func WithMaxCredentials(n int) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.maxCredentials = n
+	}
+}
+
 // WithVCValidation verifies every credential embedded in the presentation.
 // With no arguments only each credential's proof is verified; pass vc options
 // to add checks, which are forwarded to vc.Credential.Verify as given, e.g.
@@ -187,10 +207,26 @@ func WithMaxProofs(n int) PresentationOpt {
 //
 // The presentation's resolver is passed along, so callers do not repeat
 // vc.WithResolver unless they want a different one for the credentials.
+//
+// Presentation.Verify verifies the embedded credentials by default, so there
+// WithVCValidation() with no arguments changes nothing and serves to forward vc
+// options. ParsePresentation, the New*Presentation constructors and AddProof
+// verify no embedded credential unless this option is passed.
 func WithVCValidation(opts ...vc.CredentialOpt) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isValidateVC = true
 		p.vcOpts = append(p.vcOpts, opts...)
+	}
+}
+
+// WithSkipVCValidation opts out of the embedded-credential verification that
+// Presentation.Verify does by default. Use it when the caller verifies each
+// credential separately with its own options. ParsePresentation and the
+// constructors verify credentials only on request; passed there with
+// WithVCValidation, the later of the two options wins.
+func WithSkipVCValidation() PresentationOpt {
+	return func(p *presentationOptions) {
+		p.isValidateVC = false
 	}
 }
 
@@ -458,6 +494,14 @@ func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
 // so the caller's slice is never written to.
 func signingOptions(opts []PresentationOpt) []PresentationOpt {
 	return append(opts[:len(opts):len(opts)], func(p *presentationOptions) { p.isVerifyProof = false })
+}
+
+// verifyOptions prepends WithVCValidation() so that inner credentials are
+// verified by default. The caller's options run after the default, so
+// WithSkipVCValidation() overrides it. WithVerifyProof is added by each
+// Verify method itself.
+func verifyOptions(opts []PresentationOpt) []PresentationOpt {
+	return append([]PresentationOpt{WithVCValidation()}, opts...)
 }
 
 func getOptions(opts ...PresentationOpt) *presentationOptions {
