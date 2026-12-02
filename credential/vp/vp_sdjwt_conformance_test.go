@@ -125,11 +125,23 @@ func TestVPSDJWT_CaseInsensitiveTyp_Uppercase(t *testing.T) {
 	}
 	token := buildVPSDJWTToken(t, header, payload, nil)
 
-	// Should not fail because of typ mismatch. It may fail on other things
-	// (unsigned, etc.) but NOT on "does not match the SD-JWT format".
-	_, err := vp.ParseJOSEPresentation(token)
-	if err != nil && strings.Contains(err.Error(), "does not match the SD-JWT format") {
-		t.Fatalf("uppercase VP+SD-JWT should be recognized as SD-JWT: %v", err)
+	requireParsedAsSDJWT(t, token)
+}
+
+// requireParsedAsSDJWT parses token, which is unsigned, and checks it was
+// read as a vp+sd-jwt: the parse succeeds and Serialize keeps the final "~".
+func requireParsedAsSDJWT(t *testing.T, token string) {
+	t.Helper()
+	p, err := vp.ParseJOSEPresentation(token)
+	if err != nil {
+		t.Fatalf("ParseJOSEPresentation: %v", err)
+	}
+	s, err := p.Serialize()
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	if !strings.HasSuffix(s.(string), "~") {
+		t.Fatalf("Serialize = %q, want the SD-JWT form ending in ~", s)
 	}
 }
 
@@ -148,8 +160,5 @@ func TestVPSDJWT_CaseInsensitiveTyp_ApplicationPrefix(t *testing.T) {
 	}
 	token := buildVPSDJWTToken(t, header, payload, nil)
 
-	_, err := vp.ParseJOSEPresentation(token)
-	if err != nil && strings.Contains(err.Error(), "does not match the SD-JWT format") {
-		t.Fatalf("application/vp+sd-jwt should be recognized as SD-JWT: %v", err)
-	}
+	requireParsedAsSDJWT(t, token)
 }

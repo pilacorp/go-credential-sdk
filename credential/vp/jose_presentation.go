@@ -122,11 +122,18 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	jwtutil.SetIssuedAt(payloadData, time.Now())
 
 	// Selective disclosure (vp+sd-jwt): the named fields become digests and
-	// their values disclosures. Which claims may be concealed is the parser's
-	// rule (vpSecuredClaims), applied below by parsing the finished token back
-	// before anything is signed.
+	// their values disclosures. The holder signs a vp+sd-jwt, so the signer's
+	// duty not to make vpSecuredClaims disclosable is checked here, and the
+	// parser's own rules run below by parsing the finished token back before
+	// anything is signed.
 	var disclosures []string
 	disclosable := len(options.sdSelectivePaths) > 0
+	// The hash algorithm is written to _sd_alg only beside digests. Without
+	// paths it would be dropped unchecked and the presentation signed as a
+	// plain vp+jwt, so it is refused like any option the format cannot use.
+	if !disclosable && options.sdAlg != "" {
+		return nil, fmt.Errorf("WithSDHashAlgorithm needs WithSDSelectivePaths: a presentation with nothing disclosable is a vp+jwt and carries no _sd_alg")
+	}
 	if disclosable {
 		result, bErr := sdjwt.BuildDisclosures(sdjwt.BuildDisclosuresInput{
 			VC:             payloadData,
@@ -135,6 +142,9 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		})
 		if bErr != nil {
 			return nil, fmt.Errorf("failed to build SD-JWT disclosures: %w", bErr)
+		}
+		if err := requireSecuredClaimsSigned(result.ProcessedVC, result.Disclosures); err != nil {
+			return nil, err
 		}
 		payloadData = PresentationData(result.ProcessedVC)
 		disclosures = result.Disclosures
@@ -202,6 +212,11 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 }
 
 // ParseJOSEPresentation parses a W3C vc-jose-cose (vp+jwt or vp+sd-jwt) token.
+// A vp+sd-jwt is checked on its payload once the disclosures are put back
+// (RFC 9901 §7.1), so a claim made disclosable is absent when its disclosure
+// is not sent, which anyone forwarding the token can do unless WithKBJWT is
+// checked. A caller that needs exp, nbf, validFrom or validUntil checks it is
+// present (RFC 9901 §9.7), with ExtractField.
 func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
 
@@ -275,20 +290,20 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 		return nil, fmt.Errorf("invalid vc-jose-cose: 'vp' claim MUST NOT be present in payload")
 	}
 
-	// A vp+sd-jwt is read through the same SD-JWT rules as a vc+sd-jwt: no
-	// claim a verifier decides on may hold concealed parts or come from a
-	// disclosure (sdclaims), and the disclosures are put back by
-	// sdjwt.Reconstruct (RFC 9901 §7.1).
+	// The disclosures are put back by sdjwt.Reconstruct and every later check
+	// reads the result (RFC 9901 §7.1), except for vpSignedReadClaims, which
+	// the proof and KB-JWT checks read from the signed payload, so none of
+	// them may hold concealed parts or come from a disclosure (sdclaims).
 	vpMap := payloadMap
 	if declaredSD {
-		if err := sdclaims.RequireNotConcealed(payloadMap, vpSecuredClaims); err != nil {
+		if err := sdclaims.RequireNotConcealed(payloadMap, vpSignedReadClaims); err != nil {
 			return nil, fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
 		}
 		recreated, rErr := sdjwt.Reconstruct(payloadMap, disclosures, true)
 		if rErr != nil {
 			return nil, fmt.Errorf("failed to reconstruct SD-JWT payload: %w", rErr)
 		}
-		if err := sdclaims.RequireSigned(payloadMap, recreated, vpSecuredClaims); err != nil {
+		if err := sdclaims.RequireSigned(payloadMap, recreated, vpSignedReadClaims); err != nil {
 			return nil, fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
 		}
 		vpMap = recreated
@@ -331,20 +346,52 @@ const TypeVPJWT = "vp+jwt"
 // with SD-JWT, named by the typ header.
 const TypeVPSDJWT = "vp+sd-jwt"
 
-// vpSecuredClaims are the presentation properties a verifier decides on,
-// which a vp+sd-jwt may not conceal or carry in a disclosure. vc-jose-cose
-// asks, for presentations secured with SD-JWT, that "properties necessary for
-// the validation and verification" not be selectively disclosable and names
+// vpSecuredClaims are the presentation properties NewJOSEPresentation
+// refuses to make selectively disclosable. vc-jose-cose asks, for
+// presentations secured with SD-JWT, that "properties necessary for the
+// validation and verification" not be selectively disclosable and names
 // @context, type, credentialStatus, credentialSchema and relatedResource;
 // RFC 9901 §9.7 adds iss, aud, exp, nbf and cnf. holder,
-// verifiableCredential, nonce (the challenge) and the validity window are
-// what this SDK's checks read. The sources ask this of issuers; refusing it
-// is this SDK's policy as a verifier.
+// verifiableCredential, nonce (the challenge), the validity window and iat
+// (the signing time a key revocation is compared against) are what this
+// SDK's checks read; §9.7 lets the list hold claims beyond its own. Both
+// sources ask this of the signer, which for a vp+sd-jwt is the holder.
 var vpSecuredClaims = []string{
 	"@context", "type", "holder", "verifiableCredential",
 	"credentialStatus", "credentialSchema", "relatedResource",
-	"iss", "aud", "exp", "nbf", "cnf", "nonce",
+	"iss", "aud", "exp", "nbf", "cnf", "nonce", "iat",
 	"validFrom", "validUntil",
+}
+
+// vpSignedReadClaims are the claims of a vp+sd-jwt that a parsed token may
+// not take from a disclosure. The proof check reads type (the proof purpose)
+// and holder and iss (the signer) from the signed payload, and the KB-JWT
+// check reads cnf there; a disclosed value would be what a consumer reads,
+// unchecked. Refusing them is this SDK's policy as a verifier: RFC 9901
+// §7.1 reconstructs any disclosed claim, and §9.7 and vc-jose-cose §3.2.2
+// bind the signer. The other vpSecuredClaims are read after
+// reconstruction, as §7.1 step 6 does: a disclosed one is checked like a
+// signed one, and a withheld one is absent, which each check handles (a
+// missing nonce fails an expected challenge, a missing aud an expected
+// domain). iat is the exception: the revocation check reads it from the
+// signed payload, so a disclosed iat counts as missing there, which can
+// only refuse a presentation, never admit one.
+var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
+
+// requireSecuredClaimsSigned refuses a presentation being built whose
+// disclosures would supply one of vpSecuredClaims or conceal part of one.
+func requireSecuredClaimsSigned(signed map[string]interface{}, disclosures []string) error {
+	if err := sdclaims.RequireNotConcealed(signed, vpSecuredClaims); err != nil {
+		return fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
+	}
+	recreated, err := sdjwt.Reconstruct(signed, disclosures, true)
+	if err != nil {
+		return fmt.Errorf("failed to reconstruct SD-JWT payload: %w", err)
+	}
+	if err := sdclaims.RequireSigned(signed, recreated, vpSecuredClaims); err != nil {
+		return fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
+	}
+	return nil
 }
 
 // TypeJOSE is what GetType reports for a presentation secured with
@@ -623,10 +670,11 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
 	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
-	// policy, WithKBJWT, never whether the token carries a KB-JWT. A verifier
-	// without that policy expects an SD-JWT, whose final component is empty
-	// (§4), so it refuses the KB-JWT rather than drop it. Parsing alone does
-	// not verify: a parsed token keeps its KB-JWT for Verify(WithKBJWT).
+	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
+	// the SDK takes the verifier to expect an SD-JWT, whose final component is
+	// empty (§4), and refuses the KB-JWT rather than accept it unchecked; §7.3
+	// would allow accepting it, so this is SDK policy. Parsing alone does not
+	// verify: a parsed token keeps its KB-JWT for Verify(WithKBJWT).
 	if j.kbJWT != "" && !options.requireKB && options.isVerifyProof {
 		return fmt.Errorf("presentation verification failed: the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present without it")
 	}

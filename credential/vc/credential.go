@@ -586,10 +586,12 @@ func WithResolver(resolver verificationmethod.ResolverProvider) CredentialOpt {
 // vc+sd-jwt credential. The audience is this verifier's identifier, the nonce
 // was given to the holder for this transaction. Pass it to Verify, or to
 // ParseJOSECredential with the token. A token that carries a KB-JWT parses
-// without it, but verifying without it refuses the KB-JWT (RFC 9901 §4: "A
-// Verifier that expects an SD-JWT MUST verify that the final tilde-separated
-// component is empty"): whether Key Binding is required is the verifier's
-// choice, never the token's (RFC 9901 §7.3 step 1).
+// without it, but verifying without it refuses the KB-JWT. That refusal is
+// the SDK's policy, not a rule of RFC 9901 §7.3, which lets a verifier that
+// does not require Key Binding accept an SD-JWT+KB: the SDK takes a verifier
+// without WithKBJWT to expect an SD-JWT, whose final component RFC 9901 §4
+// requires to be empty, so a KB-JWT is never accepted unchecked. Whether Key
+// Binding is required is the verifier's choice, never the token's (§7.3 step 1).
 //
 // Implies WithVerifyProof.
 func WithKBJWT(audience, nonce string) CredentialOpt {

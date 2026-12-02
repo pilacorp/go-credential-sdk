@@ -123,6 +123,18 @@ func cnfKey(payload map[string]interface{}) (crypto.PublicKey, error) {
 	if !ok {
 		return nil, fmt.Errorf("payload has no cnf object; the issuer must set cnf.jwk to bind a holder")
 	}
+	// RFC 7800 §3.1: cnf MUST represent a single proof-of-possession key, so
+	// at most one of jwk, jwe and jku may be present. digitalcredential's
+	// cnfKey enforces the same rule.
+	n := 0
+	for _, m := range []string{"jwk", "jwe", "jku"} {
+		if _, ok := cnf[m]; ok {
+			n++
+		}
+	}
+	if n > 1 {
+		return nil, fmt.Errorf("cnf has more than one of jwk, jwe and jku, and only one is allowed")
+	}
 	jwkMap, ok := cnf["jwk"].(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("cnf has no jwk object")

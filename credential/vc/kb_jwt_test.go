@@ -5,6 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -463,6 +465,56 @@ func TestKBJWT_RoundTripOtherHashes(t *testing.T) {
 				t.Fatalf("verify %s KB-JWT: %v", alg, err)
 			}
 		})
+	}
+}
+
+// RFC 9901 §4.3.1: sd_hash is computed with the hash _sd_alg names. The
+// expected digests are computed here with crypto/sha512 and crypto/sha256
+// over the presented SD-JWT, not by the SDK, so a verifier that hashed with
+// sha-256 whatever _sd_alg says would accept the second KB-JWT.
+func TestKBJWT_SDHashUsesSDAlg(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-sd-alg"
+	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+	cred, err := vc.NewJOSECredential(kbContents(issuerDID),
+		vc.WithSDSelectivePaths([]string{"credentialSubject.name"}),
+		vc.WithSDHashAlgorithm("sha-384"),
+		vc.WithConfirmationKey(&holderPriv.PublicKey),
+		vc.WithVerificationMethodKey("key-1"),
+		vc.WithResolver(resolver),
+	)
+	if err != nil {
+		t.Fatalf("NewJOSECredential: %v", err)
+	}
+	if err := cred.AddProofByProvider(kbIssuerProvider(t, issuerPriv), vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	presented, err := cred.Present(kbDisclosures(t, cred))
+	if err != nil {
+		t.Fatalf("Present: %v", err)
+	}
+	serialized, _ := presented.Serialize()
+	sdJWT := serialized.(string)
+
+	sum384 := sha512.Sum384([]byte(sdJWT))
+	sum256 := sha256.Sum256([]byte(sdJWT))
+	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+	withHash := func(sdHash string) error {
+		kb, err := josesdjwt.NewKBJWT(context.Background(), holderSigner, &holderPriv.PublicKey, josesdjwt.KBClaims{
+			Audience: "verifier-1", Nonce: "nonce-1", IssuedAt: time.Now(), SDHash: sdHash,
+		})
+		if err != nil {
+			t.Fatalf("NewKBJWT: %v", err)
+		}
+		_, err = vc.ParseJOSECredential(sdJWT+kb, vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "nonce-1"))
+		return err
+	}
+	if err := withHash(base64.RawURLEncoding.EncodeToString(sum384[:])); err != nil {
+		t.Fatalf("a KB-JWT with the sha-384 sd_hash was refused: %v", err)
+	}
+	if err := withHash(base64.RawURLEncoding.EncodeToString(sum256[:])); err == nil || !strings.Contains(err.Error(), "sd_hash") {
+		t.Fatalf("a KB-JWT with a sha-256 sd_hash on a sha-384 credential: err = %v, want an sd_hash refusal", err)
 	}
 }
 

@@ -187,9 +187,9 @@ func jwtProofPurpose(header map[string]interface{}, body map[string]interface{})
 // got through while only the parser knew it. Teaching a parser a new media type
 // means teaching this function the same one.
 //
-// vp+sd-jwt is now accepted alongside vp+jwt: when a presentation is secured
-// as an SD-JWT the properties needed to verify (§3.1.2) stay in the signed
-// payload, only custom claims are selectively disclosable.
+// vp+sd-jwt (vc-jose-cose §3.2.2) is a presentation like vp+jwt. This
+// function and jwtSigner read the signed payload, so the vp parser refuses
+// type, holder and iss from a disclosure (vp.vpSignedReadClaims).
 func purposeFromTyp(header map[string]interface{}) string {
 	h := jws.Header(header)
 	switch {

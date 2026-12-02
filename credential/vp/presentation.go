@@ -447,6 +447,7 @@ func WithSDSelectivePaths(paths []string) PresentationOpt {
 
 // WithSDHashAlgorithm (issuing, vp+sd-jwt) selects the hash algorithm for
 // SD-JWT digests: sha-256 (the default, RFC 9901 §4.1.1), sha-384 or sha-512.
+// It needs WithSDSelectivePaths; on its own it is refused.
 func WithSDHashAlgorithm(alg string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.sdAlg = alg
@@ -457,10 +458,12 @@ func WithSDHashAlgorithm(alg string) PresentationOpt {
 // vp+sd-jwt presentation. The audience is this verifier's identifier, the nonce
 // was given to the holder for this transaction. Pass it to Verify, or to
 // ParseJOSEPresentation with the token. A token that carries a KB-JWT parses
-// without it, but verifying without it refuses the KB-JWT (RFC 9901 §4: "A
-// Verifier that expects an SD-JWT MUST verify that the final tilde-separated
-// component is empty"): whether Key Binding is required is the verifier's
-// choice, never the token's (RFC 9901 §7.3 step 1).
+// without it, but verifying without it refuses the KB-JWT. That refusal is
+// the SDK's policy, not a rule of RFC 9901 §7.3, which lets a verifier that
+// does not require Key Binding accept an SD-JWT+KB: the SDK takes a verifier
+// without WithKBJWT to expect an SD-JWT, whose final component RFC 9901 §4
+// requires to be empty, so a KB-JWT is never accepted unchecked. Whether Key
+// Binding is required is the verifier's choice, never the token's (§7.3 step 1).
 //
 // Implies WithVerifyProof.
 func WithKBJWT(audience, nonce string) PresentationOpt {

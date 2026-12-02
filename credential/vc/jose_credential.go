@@ -686,10 +686,11 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
 
 	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
-	// policy, WithKBJWT, never whether the token carries a KB-JWT. A verifier
-	// without that policy expects an SD-JWT, whose final component is empty
-	// (§4), so it refuses the KB-JWT rather than drop it. Parsing alone does
-	// not verify: a parsed token keeps its KB-JWT for Verify(WithKBJWT).
+	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
+	// the SDK takes the verifier to expect an SD-JWT, whose final component is
+	// empty (§4), and refuses the KB-JWT rather than accept it unchecked; §7.3
+	// would allow accepting it, so this is SDK policy. Parsing alone does not
+	// verify: a parsed token keeps its KB-JWT for Verify(WithKBJWT).
 	if j.kbJWT != "" && !options.requireKB && options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present the credential without it")
 	}
