@@ -207,9 +207,9 @@ func WithVCValidation(opts ...vc.CredentialOpt) PresentationOpt {
 
 // WithSkipVCValidation opts out of the embedded-credential verification that
 // Presentation.Verify does by default. Use it when the caller verifies each
-// credential separately with its own options. It has no effect where
-// credentials are verified only on request (ParsePresentation and the
-// constructors).
+// credential separately with its own options. ParsePresentation and the
+// constructors verify credentials only on request; passed there with
+// WithVCValidation, the later of the two options wins.
 func WithSkipVCValidation() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isValidateVC = false

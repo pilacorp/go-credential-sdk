@@ -33,6 +33,8 @@ func DIDFromVerificationMethodURL(verificationMethodURL string) (string, error) 
 // one that only becomes it, so when a document lists one id both ways the
 // entry written in full is the one returned, whichever spelling the caller
 // passes. Callers that hold a bare fragment should normalize it first.
+// Only the methods verificationMethod lists are searched; a method a
+// relationship embeds is found with MethodFor.
 func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
