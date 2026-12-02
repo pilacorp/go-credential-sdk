@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -178,6 +179,9 @@ type credentialOptions struct {
 	// (RFC 9901 §4.1.2, RFC 7800 §3.2), binding the credential to the holder
 	// for KB-JWT. Set by WithConfirmationKey.
 	confirmationKey crypto.PublicKey
+	// bindHolder records that WithConfirmationKey was passed, so a nil key is
+	// refused instead of issuing a bearer credential.
+	bindHolder bool
 	// expectedProofPurpose overrides the assertionMethod a VC verifier expects.
 	expectedProofPurpose string
 	// maxProofs caps the proofs a JSON-LD credential may carry; 0 means no cap.
@@ -244,6 +248,30 @@ func refuseReplaceOnJSONLD(options *credentialOptions) error {
 // fields so a new sd* field is added here too.
 func (o *credentialOptions) hasSDOptions() bool {
 	return len(o.sdDisclosures) > 0 || len(o.sdSelectivePaths) > 0 || o.sdAlg != "" || o.sdShuffle || len(o.sdDecoys) > 0
+}
+
+// kbParams is the KB-JWT policy WithKBJWT and its companions set.
+func (o *credentialOptions) kbParams() kbjwt.Params {
+	return kbjwt.Params{Audience: o.kbAudience, Nonce: o.kbNonce, MaxAge: o.kbMaxAge, ClockSkew: o.kbClockSkew}
+}
+
+// refuseSDJWTOnlyOptions stops a vc+sd-jwt option from reaching a format that
+// cannot honour it. Ignoring a selective-disclosure option would sign in clear
+// a value the issuer meant to make withholdable, ignoring WithKBJWT would accept a credential with no key
+// binding from a verifier that asked for one (RFC 9901 §7.3 step 2), and
+// ignoring WithConfirmationKey would issue a bearer credential the issuer
+// meant to bind to a holder.
+func refuseSDJWTOnlyOptions(o *credentialOptions, format string) error {
+	if o.hasSDOptions() {
+		return fmt.Errorf("%s: %w", format, ErrSDJWTRequiresJOSE)
+	}
+	if o.requireKB {
+		return fmt.Errorf("WithKBJWT applies to vc+sd-jwt only; this credential is %s, which carries no key binding JWT", format)
+	}
+	if o.bindHolder {
+		return fmt.Errorf("WithConfirmationKey applies to vc+sd-jwt only; issue the credential with NewJOSECredential")
+	}
+	return nil
 }
 
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
@@ -574,7 +602,7 @@ func WithKBJWT(audience, nonce string) CredentialOpt {
 }
 
 // WithKBJWTMaxAge sets the maximum age of the iat claim in the KB-JWT. The
-// default is 5 minutes.
+// default is 5 minutes; a negative age is refused.
 func WithKBJWTMaxAge(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.kbMaxAge = d
@@ -582,7 +610,7 @@ func WithKBJWTMaxAge(d time.Duration) CredentialOpt {
 }
 
 // WithKBJWTClockSkew sets the clock skew tolerance for KB-JWT time checks (iat,
-// exp, nbf). The default is zero.
+// exp, nbf). The default is zero; a negative skew is refused.
 func WithKBJWTClockSkew(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.kbClockSkew = d
@@ -592,10 +620,13 @@ func WithKBJWTClockSkew(d time.Duration) CredentialOpt {
 // WithConfirmationKey (issuing) puts the holder's public key in the cnf.jwk
 // claim (RFC 9901 §4.1.2, RFC 7800 §3.2), binding the SD-JWT credential to
 // the holder so a verifier can require a Key Binding JWT signed by this key.
-// Only ECDSA P-256 and secp256k1 keys are supported.
+// Only ECDSA P-256 and secp256k1 keys are supported. The credential is issued
+// as vc+sd-jwt even with nothing disclosable, since a KB-JWT rides only on an
+// SD-JWT; other formats refuse the option.
 func WithConfirmationKey(pub crypto.PublicKey) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.confirmationKey = pub
+		c.bindHolder = true
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
+	josesdjwt "github.com/pilacorp/go-credential-sdk/jose/sdjwt"
 )
 
 // issueSDJWTWithCNF creates a signed vc+sd-jwt with the holder's key in cnf.jwk.
@@ -105,7 +107,7 @@ func TestKBJWT_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrivateKeySigner: %v", err)
 	}
-	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, &holderPriv.PublicKey, "verifier-1", "abc")
+	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "abc")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
@@ -143,7 +145,7 @@ func TestKBJWT_WrongAudience(t *testing.T) {
 	selected := kbDisclosures(t, cred)
 
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, &holderPriv.PublicKey, "verifier-1", "abc")
+	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "abc")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
@@ -219,7 +221,7 @@ func TestKBJWT_RefusedWithoutOption(t *testing.T) {
 	selected := kbDisclosures(t, cred)
 
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, &holderPriv.PublicKey, "verifier-1", "abc")
+	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "abc")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
@@ -250,7 +252,7 @@ func TestKBJWT_WrongNonce(t *testing.T) {
 	selected := kbDisclosures(t, cred)
 
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, &holderPriv.PublicKey, "verifier-1", "correct-nonce")
+	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "correct-nonce")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
@@ -271,7 +273,8 @@ func TestKBJWT_WrongNonce(t *testing.T) {
 	}
 }
 
-// S2: KB-JWT signed by a different key than cnf.jwk must be rejected.
+// S2: a KB-JWT signed by a key other than cnf.jwk is refused on both sides:
+// the holder cannot make one, and a verifier refuses one built by hand.
 func TestKBJWT_WrongSigningKey(t *testing.T) {
 	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -281,26 +284,31 @@ func TestKBJWT_WrongSigningKey(t *testing.T) {
 	cred := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
 	selected := kbDisclosures(t, cred)
 
-	// Sign the KB-JWT with the attacker's key instead of the holder's.
 	attackerSigner, _ := jws.PrivateKeySigner(attackerPriv)
-	presented, err := cred.PresentWithKBJWT(
-		context.Background(), selected, attackerSigner, &attackerPriv.PublicKey,
-		"verifier-1", "nonce-1",
-	)
-	if err != nil {
-		t.Fatalf("PresentWithKBJWT: %v", err)
+	if _, err := cred.PresentWithKBJWT(context.Background(), selected, attackerSigner, "verifier-1", "nonce-1"); err == nil {
+		t.Fatal("PresentWithKBJWT accepted a signer for a key other than cnf.jwk")
 	}
 
+	presented, err := cred.Present(selected)
+	if err != nil {
+		t.Fatalf("Present: %v", err)
+	}
 	serialized, _ := presented.Serialize()
-	token := serialized.(string)
+	sdJWT := serialized.(string)
+	kb, err := josesdjwt.NewKBJWT(context.Background(), attackerSigner, &attackerPriv.PublicKey, josesdjwt.KBClaims{
+		Audience: "verifier-1", Nonce: "nonce-1", IssuedAt: time.Now(), SDHash: josesdjwt.SDHash(sdJWT),
+	})
+	if err != nil {
+		t.Fatalf("NewKBJWT: %v", err)
+	}
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	_, err = vc.ParseJOSECredential(token,
+	_, err = vc.ParseJOSECredential(sdJWT+kb,
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", "nonce-1"),
 	)
-	if err == nil {
-		t.Fatal("expected error: KB-JWT signed by wrong key")
+	if err == nil || !strings.Contains(err.Error(), "KB-JWT") {
+		t.Fatalf("expected a KB-JWT signature error, got %v", err)
 	}
 }
 
@@ -316,7 +324,7 @@ func TestKBJWT_WrongTyp(t *testing.T) {
 	// Present normally to get a valid token, then tamper with the KB-JWT typ.
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
 	presented, err := cred.PresentWithKBJWT(
-		context.Background(), selected, holderSigner, &holderPriv.PublicKey,
+		context.Background(), selected, holderSigner,
 		"verifier-1", "nonce-1",
 	)
 	if err != nil {
@@ -372,14 +380,14 @@ func TestKBJWT_SDHashReuse(t *testing.T) {
 
 	// Two presentations: one with all disclosures, one with none.
 	presentedAll, err := cred.PresentWithKBJWT(
-		context.Background(), allDisclosures, holderSigner, &holderPriv.PublicKey,
+		context.Background(), allDisclosures, holderSigner,
 		"verifier-1", "nonce-all",
 	)
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT (all): %v", err)
 	}
 	presentedNone, err := cred.PresentWithKBJWT(
-		context.Background(), nil, holderSigner, &holderPriv.PublicKey,
+		context.Background(), nil, holderSigner,
 		"verifier-1", "nonce-none",
 	)
 	if err != nil {
@@ -445,8 +453,7 @@ func TestKBJWT_RoundTripOtherHashes(t *testing.T) {
 				t.Fatalf("sign: %v", err)
 			}
 			holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-			presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner,
-				&holderPriv.PublicKey, "verifier-1", "nonce-1")
+			presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner, "verifier-1", "nonce-1")
 			if err != nil {
 				t.Fatalf("PresentWithKBJWT: %v", err)
 			}
@@ -470,7 +477,7 @@ func TestKBJWT_EmptyAudienceRefused(t *testing.T) {
 	selected := kbDisclosures(t, cred)
 
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, &holderPriv.PublicKey, "verifier-1", "abc")
+	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "abc")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
@@ -500,7 +507,7 @@ func TestKBJWT_EmptyNonceRefused(t *testing.T) {
 	selected := kbDisclosures(t, cred)
 
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, &holderPriv.PublicKey, "verifier-1", "abc")
+	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "abc")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
@@ -563,7 +570,7 @@ func TestKBJWT_ParseThenVerifyWithKBJWT(t *testing.T) {
 	const issuerDID = "did:example:kb-parse-then-verify"
 	cred := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner, &holderPriv.PublicKey, "verifier-1", "abc")
+	presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner, "verifier-1", "abc")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
@@ -579,5 +586,161 @@ func TestKBJWT_ParseThenVerifyWithKBJWT(t *testing.T) {
 	}
 	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "key binding JWT") {
 		t.Fatalf("Verify() without WithKBJWT = %v, want the key binding JWT refused", err)
+	}
+}
+
+// A credential with no cnf.jwk cannot be presented with a KB-JWT: the
+// verifier would have no key to check it against.
+func TestKBJWT_PresentRefusesCredentialWithoutCNF(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-no-cnf"
+	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+	cred, err := vc.NewJOSECredential(kbContents(issuerDID),
+		vc.WithSDSelectivePaths([]string{"credentialSubject.bloodType"}),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewJOSECredential: %v", err)
+	}
+	if err := cred.AddProofByProvider(kbIssuerProvider(t, issuerPriv), vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+	_, err = cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner, "verifier-1", "abc")
+	if err == nil || !strings.Contains(err.Error(), "cnf") {
+		t.Fatalf("expected a missing-cnf error, got %v", err)
+	}
+}
+
+// WithConfirmationKey with nothing disclosable still issues an SD-JWT, the
+// only form a KB-JWT can ride on (RFC 9901 §4), and Key Binding works on it.
+func TestKBJWT_ConfirmationKeyWithoutDisclosures(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-cnf-only"
+	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+	cred, err := vc.NewJOSECredential(kbContents(issuerDID),
+		vc.WithConfirmationKey(&holderPriv.PublicKey),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewJOSECredential: %v", err)
+	}
+	if err := cred.AddProofByProvider(kbIssuerProvider(t, issuerPriv), vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+	presented, err := cred.PresentWithKBJWT(context.Background(), nil, holderSigner, "verifier-1", "abc")
+	if err != nil {
+		t.Fatalf("PresentWithKBJWT: %v", err)
+	}
+	serialized, _ := presented.Serialize()
+	token := serialized.(string)
+	if strings.Count(token, "~") != 1 {
+		t.Fatalf("want <JWT>~<KB-JWT>, got %d tildes", strings.Count(token, "~"))
+	}
+	if _, err := vc.ParseJOSECredential(token, vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc")); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+}
+
+// Formats with no KB-JWT refuse the vc+sd-jwt-only options instead of
+// ignoring them: WithKBJWT on parse, WithConfirmationKey on issuance.
+func TestKBJWT_OtherFormatsRefuseSDJWTOptions(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-other"
+	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+
+	jc, err := vc.NewJWTCredential(kbContents(issuerDID), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewJWTCredential: %v", err)
+	}
+	if err := jc.AddProofByProvider(kbIssuerProvider(t, issuerPriv), vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	s, _ := jc.Serialize()
+	_, err = vc.ParseCredential([]byte(s.(string)), vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc"))
+	if err == nil || !strings.Contains(err.Error(), "WithKBJWT applies to vc+sd-jwt only") {
+		t.Fatalf("VC-JWT 1.1 with WithKBJWT: want refusal, got %v", err)
+	}
+
+	// Refused before the DID is resolved: the empty resolver would fail first.
+	if _, err := vc.NewJWTCredential(kbContents(issuerDID), vc.WithConfirmationKey(&holderPriv.PublicKey),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(vmpkg.NewStaticResolver())); err == nil ||
+		!strings.Contains(err.Error(), "WithConfirmationKey applies to vc+sd-jwt only") {
+		t.Fatalf("NewJWTCredential with WithConfirmationKey: want refusal before resolution, got %v", err)
+	}
+	if _, err := vc.NewJSONCredential(kbContents(issuerDID), vc.WithConfirmationKey(&holderPriv.PublicKey)); err == nil {
+		t.Fatal("NewJSONCredential accepted WithConfirmationKey")
+	}
+
+	// A JSON-LD credential has no selective disclosure; the path would be
+	// signed in clear.
+	if _, err := vc.NewJSONCredential(kbContents(issuerDID),
+		vc.WithSDSelectivePaths([]string{"credentialSubject.bloodType"})); !errors.Is(err, vc.ErrSDJWTRequiresJOSE) {
+		t.Fatalf("NewJSONCredential with WithSDSelectivePaths: want ErrSDJWTRequiresJOSE, got %v", err)
+	}
+
+	// cnf is fixed when the token is built; signing cannot add it.
+	jo, err := vc.NewJOSECredential(kbContents(issuerDID), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewJOSECredential: %v", err)
+	}
+	if err := jo.AddProofByProvider(kbIssuerProvider(t, issuerPriv), vc.WithResolver(resolver),
+		vc.WithConfirmationKey(&holderPriv.PublicKey)); err == nil {
+		t.Fatal("AddProofByProvider accepted WithConfirmationKey")
+	}
+}
+
+// A KB policy that cannot be applied is refused before the issuer's signature
+// is checked: the resolver here knows no DID, so reaching it would fail with a
+// resolution error instead.
+func TestKBJWT_NegativePolicyRefusedFirst(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	cred := issueSDJWTWithCNF(t, "did:example:kb-neg", issuerPriv, &holderPriv.PublicKey)
+	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+	presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner, "verifier-1", "abc")
+	if err != nil {
+		t.Fatalf("PresentWithKBJWT: %v", err)
+	}
+	serialized, _ := presented.Serialize()
+	empty := vmpkg.NewStaticResolver()
+	for name, opt := range map[string]vc.CredentialOpt{
+		"WithKBJWTClockSkew": vc.WithKBJWTClockSkew(-time.Second),
+		"WithKBJWTMaxAge":    vc.WithKBJWTMaxAge(-time.Second),
+	} {
+		_, err := vc.ParseJOSECredential(serialized.(string), vc.WithResolver(empty), vc.WithKBJWT("verifier-1", "abc"), opt)
+		if err == nil || !strings.Contains(err.Error(), name+" cannot be negative") {
+			t.Errorf("%s(-1s): want refusal before verification, got %v", name, err)
+		}
+	}
+}
+
+func kbContents(issuerDID string) vc.CredentialContents {
+	return vc.CredentialContents{
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		ID:        "urn:uuid:kb-jwt-test",
+		Types:     []string{"VerifiableCredential"},
+		Issuer:    issuerDID,
+		ValidFrom: time.Now().Add(-time.Hour),
+		Subject: []vc.Subject{{
+			ID:           "did:example:holder",
+			CustomFields: map[string]interface{}{"name": "Alice", "bloodType": "O-"},
+		}},
+	}
+}
+
+// WithConfirmationKey(nil) is refused rather than issuing a bearer credential
+// the issuer meant to bind to a holder.
+func TestKBJWT_NilConfirmationKeyRefused(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-nil-cnf"
+	_, err := vc.NewJOSECredential(kbContents(issuerDID),
+		vc.WithSDSelectivePaths([]string{"credentialSubject.bloodType"}),
+		vc.WithConfirmationKey(nil),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(kbIssuerResolver(t, issuerDID, issuerPriv)))
+	if err == nil || !strings.Contains(err.Error(), "WithConfirmationKey needs") {
+		t.Fatalf("want nil-key refusal, got %v", err)
 	}
 }

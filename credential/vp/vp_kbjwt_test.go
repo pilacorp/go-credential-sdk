@@ -69,8 +69,6 @@ func vpKBJWTFixture(t *testing.T, audience, nonce string) (token string, resolve
 	}
 
 	// Build a vp+sd-jwt with a custom disclosable claim and cnf.jwk for KB-JWT.
-	// The disclosable field must be nested inside a custom object — the VP
-	// rejects _sd at the root to protect structural properties.
 	cnfJWK := testECPublicKeyToJWK(t, &holderPriv.PublicKey)
 	vpContents := vp.PresentationContents{
 		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},

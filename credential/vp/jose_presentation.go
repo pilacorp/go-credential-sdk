@@ -630,8 +630,10 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	if j.kbJWT != "" && !options.requireKB && options.isVerifyProof {
 		return fmt.Errorf("presentation verification failed: the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present without it")
 	}
-	if options.requireKB && (options.kbAudience == "" || options.kbNonce == "") {
-		return fmt.Errorf("presentation verification failed: WithKBJWT needs a non-empty audience and nonce")
+	if options.requireKB {
+		if err := options.kbParams().Check(); err != nil {
+			return fmt.Errorf("presentation verification failed: %w", err)
+		}
 	}
 
 	if err := checkCredentialCount(j.payloadData, options); err != nil {
@@ -669,12 +671,7 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	// KB-JWT verification, after the presentation's JWT is verified, as RFC
 	// 9901 §7.3 step 5 specifies.
 	if options.requireKB {
-		if err := kbjwt.Verify("presentation", j.signingInput, j.signature, j.disclosures, j.kbJWT, kbjwt.Params{
-			Audience:  options.kbAudience,
-			Nonce:     options.kbNonce,
-			MaxAge:    options.kbMaxAge,
-			ClockSkew: options.kbClockSkew,
-		}); err != nil {
+		if err := kbjwt.Verify("presentation", j.signingInput, j.signature, j.disclosures, j.kbJWT, options.kbParams()); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 	}

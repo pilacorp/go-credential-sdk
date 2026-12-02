@@ -157,12 +157,6 @@ func requireSecuredClaimsNotConcealed(m map[string]interface{}) error {
 	return sdclaims.RequireNotConcealed(m, securedClaims)
 }
 
-// carriesSDMachinery reports whether value holds an _sd digest array or a
-// {"...": digest} array element at any depth (sdclaims.CarriesMachinery).
-func carriesSDMachinery(value interface{}) bool {
-	return sdclaims.CarriesMachinery(value)
-}
-
 // requireV2Context enforces VCDM 2.0 §4.3: the v2 URL comes first. The data
 // model asks for an ordered set, but a lone string means the same thing and is
 // accepted rather than turned into a second way to fail.
@@ -439,6 +433,10 @@ func (e *JSONCredential) ExtractField(path string) any {
 
 func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
+
+	if err := refuseSDJWTOnlyOptions(options, "JSON-LD"); err != nil {
+		return err
+	}
 
 	if options.isCheckRevocation && !options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")

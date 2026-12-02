@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"golang.org/x/sync/errgroup"
 )
@@ -38,6 +39,9 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 	// resolved, so a call that cannot succeed costs no network round trip.
 	if options.hasSDOptions() {
 		return nil, fmt.Errorf("NewJWTCredential: %w", ErrSDJWTRequiresJOSE)
+	}
+	if err := refuseSDJWTOnlyOptions(options, "a VC 1.1 JWT"); err != nil {
+		return nil, err
 	}
 
 	m, err := serializeCredentialContents(&vcc)
@@ -205,7 +209,7 @@ func carriesSDJWT(m map[string]interface{}) bool {
 			return true
 		}
 	}
-	return carriesSDMachinery(m)
+	return sdclaims.CarriesMachinery(m)
 }
 
 // Deprecated: prefer AddProofByProvider with a signer provider; this legacy signing helper may be removed in a future release.
@@ -354,6 +358,10 @@ func (j *JWTCredential) Present(selectedDisclosures []string) (Credential, error
 func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
 
+	if err := refuseSDJWTOnlyOptions(options, "a VC 1.1 JWT"); err != nil {
+		return err
+	}
+
 	if options.isCheckRevocation && !options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
 	}
@@ -437,6 +445,9 @@ func rejectBuildTimeOptions(o *credentialOptions) error {
 	}
 	if o.hasSDOptions() {
 		return fmt.Errorf("SD-JWT options cannot be applied when signing: the disclosures were fixed when the token was built — pass them to NewJOSECredential")
+	}
+	if o.bindHolder {
+		return fmt.Errorf("WithConfirmationKey cannot be applied when signing: cnf was fixed when the token was built — pass it to NewJOSECredential")
 	}
 	return nil
 }

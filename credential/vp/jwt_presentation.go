@@ -62,6 +62,11 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 	}
 
 	options := getOptions(opts...)
+	// Refused before the DID is resolved, so a call that cannot succeed costs
+	// no network round trip.
+	if err := refuseSDJWTOnlyOptions(options, "a VP 1.1 JWT"); err != nil {
+		return nil, err
+	}
 
 	// Challenge/domain map to the standard JWT claims used by OpenID4VP and
 	// VC-JWT: nonce (replay protection) and aud (intended verifier).
@@ -292,6 +297,10 @@ func (j *JWTPresentation) ExtractField(path string) interface{} {
 func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
+	if err := refuseSDJWTOnlyOptions(options, "a VP 1.1 JWT"); err != nil {
+		return err
+	}
+
 	if err := checkCredentialCount(PresentationData(j.payloadData), options); err != nil {
 		return fmt.Errorf("failed to verify presentation: %w", err)
 	}
@@ -442,6 +451,9 @@ func audContains(aud interface{}, domain string) bool {
 func rejectBuildTimeOptions(o *presentationOptions, signedOutside bool) error {
 	if o.verificationMethodKey != "" {
 		return fmt.Errorf("WithVerificationMethodKey cannot be applied when signing a JWT: the header's kid was fixed when the token was built — pass the option to NewJWTPresentation")
+	}
+	if o.hasSDOptions() {
+		return fmt.Errorf("SD-JWT options cannot be applied when signing: the disclosures were fixed when the presentation was built — pass them to NewJOSEPresentation")
 	}
 	if signedOutside && (o.challenge != "" || o.domain != "") {
 		return fmt.Errorf("WithChallenge / WithDomain cannot be applied by AddCustomProof: the signature already covers the signing input — pass them to NewJWTPresentation before GetSigningInput, or sign with AddProofByProvider")

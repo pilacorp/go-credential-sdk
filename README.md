@@ -893,7 +893,7 @@ contents, _ := cred.GetContents()
   - Duplicate digest detection
   - Disclosure context validation (object vs array)
   - Hash algorithm support
-- **Key Binding (RFC 9901 §4.3):** the issuer binds a holder with `vc.WithConfirmationKey(holderPub)` (written as `cnf.jwk`). The holder presents with `cred.PresentWithKBJWT(ctx, disclosures, holderSigner, holderPub, audience, nonce)`. The verifier checks it with `cred.Verify(vc.WithResolver(r), vc.WithKBJWT(audience, nonce))`, or passes the same options to `vc.ParseCredential`. A token that carries a KB-JWT parses without `WithKBJWT`, but verifying it without `WithKBJWT` refuses it (§4, §7.3): whether binding is required is the verifier's choice, not the token's. `vp.WithKBJWT` does the same for a `vp+sd-jwt`.
+- **Key Binding (RFC 9901 §4.3):** the issuer binds a holder with `vc.WithConfirmationKey(holderPub)` (written as `cnf.jwk`). The credential is issued as `vc+sd-jwt` even when no path is disclosable, since a KB-JWT rides only on an SD-JWT; the other formats refuse the option. The holder presents with `cred.PresentWithKBJWT(ctx, disclosures, holderSigner, audience, nonce)`; the holder key is read from `cnf.jwk`, so a signer for another key is refused. The verifier checks it with `cred.Verify(vc.WithResolver(r), vc.WithKBJWT(audience, nonce))`, or passes the same options to `vc.ParseCredential`. A token that carries a KB-JWT parses without `WithKBJWT`, but verifying it without `WithKBJWT` refuses it (§4, §7.3): whether binding is required is the verifier's choice, not the token's. `vp.WithKBJWT` does the same for a `vp+sd-jwt`. Formats that carry no KB-JWT (VC/VP 1.1 JWT, JSON-LD) refuse `WithKBJWT` instead of returning success without key binding.
 
 #### Summary
 

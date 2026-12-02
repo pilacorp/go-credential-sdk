@@ -24,44 +24,40 @@ const DefaultMaxAge = 5 * time.Minute
 type Params struct {
 	Audience  string
 	Nonce     string
-	MaxAge    time.Duration // DefaultMaxAge when zero or negative
+	MaxAge    time.Duration // DefaultMaxAge when zero
 	ClockSkew time.Duration
+}
+
+// Check refuses a policy that cannot be applied, so the caller learns of it
+// before any signature or DID is checked.
+func (p Params) Check() error {
+	if p.Audience == "" || p.Nonce == "" {
+		return fmt.Errorf("WithKBJWT needs a non-empty audience and nonce")
+	}
+	if p.MaxAge < 0 {
+		return fmt.Errorf("WithKBJWTMaxAge cannot be negative")
+	}
+	if p.ClockSkew < 0 {
+		return fmt.Errorf("WithKBJWTClockSkew cannot be negative")
+	}
+	return nil
 }
 
 // Verify checks kbJWT against the holder key in the cnf.jwk of the
 // Issuer-signed payload and against the SD-JWT the verifier received: the
 // issuer-signed JWT (signingInput and signature) followed by disclosures.
-// _sd_alg and cnf are read from the signed payload, the bytes the issuer's
-// signature covers, so sd_hash uses the hash the issuer chose (RFC 9901
-// section 4.3.1). kind names the token in error messages ("credential" or
-// "presentation").
+// kind names the token in error messages ("credential" or "presentation").
+// p must have passed Check.
 func Verify(kind, signingInput, signature string, disclosures []string, kbJWT string, p Params) error {
 	if kbJWT == "" {
 		return fmt.Errorf("KB-JWT required but not present")
 	}
-	_, payloadSeg, ok := strings.Cut(signingInput, ".")
-	if !ok {
-		return fmt.Errorf("KB-JWT: %s signing input has no payload", kind)
-	}
-	payload, err := jwtutil.DecodeSegmentObject(payloadSeg)
+	holderKey, sdHash, err := Binding(kind, signingInput, signature, disclosures)
 	if err != nil {
-		return fmt.Errorf("KB-JWT: decode %s payload: %w", kind, err)
+		return err
 	}
-	alg := sdjwt.DefaultHashAlgorithm
-	if v, ok := payload["_sd_alg"].(string); ok {
-		alg = v
-	}
-	holderKey, err := cnfKey(payload)
-	if err != nil {
-		return fmt.Errorf("KB-JWT: %w", err)
-	}
-	sdHash, err := josesdjwt.SDHashWith(SDJWT(signingInput, signature, disclosures), alg)
-	if err != nil {
-		return fmt.Errorf("KB-JWT: %w", err)
-	}
-
 	maxAge := p.MaxAge
-	if maxAge <= 0 {
+	if maxAge == 0 {
 		maxAge = DefaultMaxAge
 	}
 	if _, err := josesdjwt.VerifyKBJWT(kbJWT, holderKey, josesdjwt.KBVerifyParams{
@@ -76,15 +72,42 @@ func Verify(kind, signingInput, signature string, disclosures []string, kbJWT st
 	return nil
 }
 
+// Binding returns what a KB-JWT is bound to: the holder key in cnf.jwk and the
+// sd_hash of the SD-JWT (RFC 9901 section 4.3.1). Both are read from the
+// Issuer-signed payload, the bytes the issuer's signature covers, so sd_hash
+// uses the _sd_alg the issuer chose. The holder signs and the verifier checks
+// with the same two values.
+func Binding(kind, signingInput, signature string, disclosures []string) (crypto.PublicKey, string, error) {
+	_, payloadSeg, ok := strings.Cut(signingInput, ".")
+	if !ok {
+		return nil, "", fmt.Errorf("KB-JWT: %s signing input has no payload", kind)
+	}
+	payload, err := jwtutil.DecodeSegmentObject(payloadSeg)
+	if err != nil {
+		return nil, "", fmt.Errorf("KB-JWT: decode %s payload: %w", kind, err)
+	}
+	holderKey, err := cnfKey(payload)
+	if err != nil {
+		return nil, "", fmt.Errorf("KB-JWT: %w", err)
+	}
+	alg := sdjwt.DefaultHashAlgorithm
+	if v, ok := payload["_sd_alg"].(string); ok {
+		alg = v
+	}
+	sdHash, err := josesdjwt.SDHashWith(SDJWT(signingInput, signature, disclosures), alg)
+	if err != nil {
+		return nil, "", fmt.Errorf("KB-JWT: %w", err)
+	}
+	return holderKey, sdHash, nil
+}
+
 // SDJWT is the SD-JWT a KB-JWT's sd_hash covers: the Issuer-signed JWT, each
 // disclosure followed by "~", without the KB-JWT (RFC 9901 section 4.3.1).
+// Split refuses an empty disclosure, so the string is the bytes received.
 func SDJWT(signingInput, signature string, disclosures []string) string {
 	var sb strings.Builder
 	sb.WriteString(signingInput + "." + signature)
 	for _, d := range disclosures {
-		if d == "" {
-			continue
-		}
 		sb.WriteString("~")
 		sb.WriteString(d)
 	}

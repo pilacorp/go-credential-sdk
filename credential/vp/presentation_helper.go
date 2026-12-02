@@ -379,6 +379,17 @@ var vpReservedKeys = map[string]bool{
 	"validUntil":           true,
 	"verifiableCredential": true,
 	"proof":                true,
+	// JWT claims the JOSE formats write themselves (nonce and aud from
+	// WithChallenge and WithDomain), and vc/vp, which VC-JOSE-COSE §1.1.2.1
+	// forbids in the claims set.
+	"nonce": true,
+	"aud":   true,
+	"iat":   true,
+	"exp":   true,
+	"nbf":   true,
+	"iss":   true,
+	"vc":    true,
+	"vp":    true,
 }
 
 // validateCustomFields refuses a CustomFields entry whose key clashes with a

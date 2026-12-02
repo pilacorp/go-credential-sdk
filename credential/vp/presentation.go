@@ -12,6 +12,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -60,8 +61,10 @@ type PresentationContents struct {
 	ValidFrom             time.Time       `json:"validFrom,omitempty"`  // validFrom; zero when absent
 	ValidUntil            time.Time       `json:"validUntil,omitempty"` // validUntil; zero when absent
 	VerifiableCredentials []vc.Credential `json:"verifiableCredential,omitempty"`
-	// CustomFields are additional presentation-level claims. A key that names
-	// a property the SDK writes from the fields above is refused.
+	// CustomFields are additional presentation-level claims, written when the
+	// presentation is built. A key that names a property or JWT claim the SDK
+	// writes itself is refused. Parsing does not fill it: read such a claim
+	// with ExtractField.
 	CustomFields map[string]interface{} `json:"customFields,omitempty"`
 }
 
@@ -470,7 +473,7 @@ func WithKBJWT(audience, nonce string) PresentationOpt {
 }
 
 // WithKBJWTMaxAge sets the maximum age of the iat claim in the KB-JWT. The
-// default is 5 minutes.
+// default is 5 minutes; a negative age is refused.
 func WithKBJWTMaxAge(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.kbMaxAge = d
@@ -478,11 +481,37 @@ func WithKBJWTMaxAge(d time.Duration) PresentationOpt {
 }
 
 // WithKBJWTClockSkew sets the clock skew tolerance for KB-JWT time checks (iat,
-// exp, nbf). The default is zero.
+// exp, nbf). The default is zero; a negative skew is refused.
 func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.kbClockSkew = d
 	}
+}
+
+// hasSDOptions reports whether any vp+sd-jwt issuing option was set. Kept
+// beside the fields so a new SD option is added here too.
+func (o *presentationOptions) hasSDOptions() bool {
+	return len(o.sdSelectivePaths) > 0 || o.sdAlg != ""
+}
+
+// kbParams is the KB-JWT policy WithKBJWT and its companions set.
+func (o *presentationOptions) kbParams() kbjwt.Params {
+	return kbjwt.Params{Audience: o.kbAudience, Nonce: o.kbNonce, MaxAge: o.kbMaxAge, ClockSkew: o.kbClockSkew}
+}
+
+// refuseSDJWTOnlyOptions stops a vp+sd-jwt option from reaching a format that
+// cannot honour it. Ignoring WithSDSelectivePaths would sign in clear a value
+// the holder meant to withhold, and ignoring WithKBJWT would accept a
+// presentation with no key binding from a verifier that asked for one (RFC
+// 9901 §7.3 step 2).
+func refuseSDJWTOnlyOptions(o *presentationOptions, format string) error {
+	if o.hasSDOptions() {
+		return fmt.Errorf("WithSDSelectivePaths and WithSDHashAlgorithm apply to vp+sd-jwt only; issue the presentation with NewJOSEPresentation")
+	}
+	if o.requireKB {
+		return fmt.Errorf("WithKBJWT applies to vp+sd-jwt only; this presentation is %s, which carries no key binding JWT", format)
+	}
+	return nil
 }
 
 // signingOptions returns opts for a signing call, minus proof verification:

@@ -290,6 +290,10 @@ func (e *JSONPresentation) ExtractField(path string) interface{} {
 func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
+	if err := refuseSDJWTOnlyOptions(options, "JSON-LD"); err != nil {
+		return err
+	}
+
 	// The value limit walks the JSON, before any JSON-LD processing; the
 	// scoped-context limit goes to json-gold with the proof check below.
 	// Limits protect the verifier, so signing calls skip them.

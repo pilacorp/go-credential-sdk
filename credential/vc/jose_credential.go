@@ -2,7 +2,6 @@ package vc
 
 import (
 	"context"
-	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -119,6 +118,23 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 		}
 	}
 
+	// cnf.jwk is only of use with a KB-JWT, and a KB-JWT only rides on an
+	// SD-JWT (RFC 9901 §4); a vc+jwt has no slot for one. So a holder-bound
+	// credential is issued as vc+sd-jwt even when nothing is disclosable, the
+	// SD-JWT with no Disclosures that §4 allows.
+	if options.bindHolder {
+		if options.confirmationKey == nil {
+			return nil, fmt.Errorf("WithConfirmationKey needs the holder's public key, got nil")
+		}
+		if _, ok := vcMap["_sd_alg"]; !ok {
+			alg := options.sdAlg
+			if alg == "" {
+				alg = sdjwt.DefaultHashAlgorithm
+			}
+			vcMap["_sd_alg"] = alg
+		}
+	}
+
 	// Read from the payload, which is the same question ParseJOSECredential asks
 	// of the same bytes. Deriving it from len(disclosures) instead made the two
 	// ends disagree about decoys-only credentials — BuildDisclosures writes
@@ -141,7 +157,7 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// RFC 9901 §4.1.2 / RFC 7800 §3.2: when the issuer supplies a holder key,
 	// put it in cnf.jwk so a verifier can require a Key Binding JWT signed by
 	// this key.
-	if options.confirmationKey != nil {
+	if options.bindHolder {
 		cnfJWK, err := jwk.FromPublicKey(options.confirmationKey)
 		if err != nil {
 			return nil, fmt.Errorf("WithConfirmationKey: %w", err)
@@ -587,17 +603,19 @@ func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, erro
 
 // PresentWithKBJWT creates a selective-disclosure presentation of this
 // credential with a Key Binding JWT attached (RFC 9901 §4.3). It selects as
-// Present does, then signs a KB-JWT with kbSigner, which holds the private key
-// of holderKey, the key the credential's cnf.jwk names. audience is the
-// verifier the presentation is for, nonce is the value the verifier gave for
-// this transaction. sd_hash uses the credential's _sd_alg (§4.3.1). The
-// returned credential serializes as an SD-JWT+KB; a verifier parses it with
-// WithKBJWT.
+// Present does, then signs a KB-JWT with kbSigner, which must hold the private
+// key the credential's cnf.jwk names. audience is the verifier the presentation
+// is for, nonce is the value the verifier gave for this transaction. sd_hash
+// uses the credential's _sd_alg (RFC 9901 §4.3.1). The returned credential
+// serializes as an SD-JWT+KB; a verifier parses it with WithKBJWT.
+//
+// The holder key is read from the signed payload, the key the verifier will
+// check against, so a credential without cnf.jwk or a signer for another key
+// is refused here rather than by the verifier.
 func (j *JOSECredential) PresentWithKBJWT(
 	ctx context.Context,
 	selectedDisclosures []string,
 	kbSigner jws.Signer,
-	holderKey crypto.PublicKey,
 	audience, nonce string,
 ) (*JOSECredential, error) {
 	if kbSigner == nil {
@@ -611,18 +629,12 @@ func (j *JOSECredential) PresentWithKBJWT(
 		return nil, err
 	}
 	presented := cred.(*JOSECredential)
-	payload, err := jwtutil.DecodeSegmentObject(strings.SplitN(presented.signingInput, ".", 2)[1])
-	if err != nil {
-		return nil, fmt.Errorf("decode payload: %w", err)
-	}
-	alg := sdjwt.DefaultHashAlgorithm
-	if v, ok := payload["_sd_alg"].(string); ok {
-		alg = v
-	}
-	sdHash, err := josesdjwt.SDHashWith(kbjwt.SDJWT(presented.signingInput, presented.signature, presented.disclosures), alg)
+	holderKey, sdHash, err := kbjwt.Binding("credential", presented.signingInput, presented.signature, presented.disclosures)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create KB-JWT: %w", err)
 	}
+	// NewKBJWT checks the signature against holderKey, so a signer for a key
+	// other than cnf.jwk fails here.
 	kbToken, err := josesdjwt.NewKBJWT(ctx, kbSigner, holderKey, josesdjwt.KBClaims{
 		Audience: audience,
 		Nonce:    nonce,
@@ -681,8 +693,10 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	if j.kbJWT != "" && !options.requireKB && options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present the credential without it")
 	}
-	if options.requireKB && (options.kbAudience == "" || options.kbNonce == "") {
-		return fmt.Errorf("credential verification failed: WithKBJWT needs a non-empty audience and nonce")
+	if options.requireKB {
+		if err := options.kbParams().Check(); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
 	}
 
 	if options.isCheckRevocation && !options.isVerifyProof {
@@ -732,12 +746,7 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	// KB-JWT verification, after the issuer JWT is verified, as RFC 9901 §7.3
 	// step 5 specifies.
 	if options.requireKB {
-		if err := kbjwt.Verify("credential", j.signingInput, j.signature, j.disclosures, j.kbJWT, kbjwt.Params{
-			Audience:  options.kbAudience,
-			Nonce:     options.kbNonce,
-			MaxAge:    options.kbMaxAge,
-			ClockSkew: options.kbClockSkew,
-		}); err != nil {
+		if err := kbjwt.Verify("credential", j.signingInput, j.signature, j.disclosures, j.kbJWT, options.kbParams()); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}
