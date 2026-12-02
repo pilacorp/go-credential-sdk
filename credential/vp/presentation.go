@@ -120,6 +120,9 @@ type presentationOptions struct {
 	replaceProof bool
 	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
 	maxProofs int
+	// maxCredentials caps the credentials a presentation may hold when they
+	// are verified; 0 means no cap.
+	maxCredentials int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
 	jsonldLimits processor.JSONLDLimits
 }
@@ -162,6 +165,23 @@ func WithProofVerificationMethod(vm string) PresentationOpt {
 func WithMaxProofs(n int) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.maxProofs = n
+	}
+}
+
+// ErrTooManyCredentials is returned when a presentation holds more credentials
+// than WithMaxCredentials allows. Use errors.Is to test.
+var ErrTooManyCredentials = errors.New("too many credentials in the presentation")
+
+// WithMaxCredentials refuses a presentation that holds more than n
+// credentials with ErrTooManyCredentials, before the holder's proof is checked,
+// any DID is resolved or any credential is parsed as a credential. It applies
+// only where the enclosed credentials are verified: Verify unless
+// WithSkipVCValidation is passed, and ParsePresentation or a constructor with
+// WithVCValidation. VCDM 2.0 sets no limit, so n <= 0 leaves the count
+// unbounded, which is the default.
+func WithMaxCredentials(n int) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.maxCredentials = n
 	}
 }
 

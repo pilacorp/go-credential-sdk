@@ -91,6 +91,35 @@ func refuseEmptyCredentialList(m PresentationData) error {
 	return nil
 }
 
+// checkCredentialCount applies WithMaxCredentials when the enclosed
+// credentials are to be verified. Every route calls it before the holder's
+// proof, so a presentation over the cap costs no signature check, DID
+// resolution or credential parse.
+func checkCredentialCount(m PresentationData, options *presentationOptions) error {
+	n := options.maxCredentials
+	if !options.isValidateVC || n <= 0 {
+		return nil
+	}
+	if count := credentialCount(m); count > n {
+		return fmt.Errorf("%w: the presentation holds %d credentials, at most %d are accepted",
+			ErrTooManyCredentials, count, n)
+	}
+	return nil
+}
+
+// credentialCount is the number of credentials verifiableCredential holds:
+// VCDM 2.0 lets it be one value or an array.
+func credentialCount(m PresentationData) int {
+	switch v := m["verifiableCredential"].(type) {
+	case nil:
+		return 0
+	case []interface{}:
+		return len(v)
+	default:
+		return 1
+	}
+}
+
 // serializePresentationContents serializes PresentationContents into a JSON map.
 func serializePresentationContents(vpc *PresentationContents) (PresentationData, error) {
 	if vpc == nil {

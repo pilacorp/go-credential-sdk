@@ -292,6 +292,10 @@ func (j *JWTPresentation) ExtractField(path string) interface{} {
 func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
+	if err := checkCredentialCount(PresentationData(j.payloadData), options); err != nil {
+		return fmt.Errorf("failed to verify presentation: %w", err)
+	}
+
 	if options.isCheckExpiration {
 		// Same split as the credential path: validFrom/validUntil (or
 		// issuanceDate/expirationDate) describe the presentation and sit in the

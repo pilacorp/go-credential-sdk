@@ -307,6 +307,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 	}
+	if err := checkCredentialCount(PresentationData(e.presentationData), options); err != nil {
+		return fmt.Errorf("failed to verify presentation: %w", err)
+	}
 
 	// Step 1: verify the proof first. The proof check works on the canonical
 	// RDF, so it accepts any equivalent JSON shape. All later checks read the

@@ -1317,8 +1317,9 @@ after the holder's proof; `vp.WithSkipVCValidation()` turns that off. On
 `ParsePresentation` and the `New*Presentation` constructors they are verified
 only when `WithVCValidation` is passed. A presentation without
 `verifiableCredential` is accepted (VCDM 2.0 §4.13: the property MAY be
-present); `"verifiableCredential": []` is refused when parsed, since a present
-value MUST hold one or more credentials.
+present); `"verifiableCredential": []` or `null` is refused when parsed, since
+a present value MUST hold one or more credentials. `vp.WithMaxCredentials`
+bounds how many are verified.
 
 ```go
 // Proof only
@@ -1344,6 +1345,23 @@ presentation's own proofs only; pass `vc.WithMaxProofs` through
 ```go
 err := presentation.Verify(vp.WithResolver(resolver), vp.WithMaxProofs(1),
     vp.WithVCValidation(vc.WithMaxProofs(2)))
+```
+
+#### **vp.WithMaxCredentials(n)**
+
+Refuses a presentation that holds more than `n` credentials with
+`vp.ErrTooManyCredentials`, before the holder's proof is checked, any DID is
+resolved or any enclosed credential is parsed as a credential. It applies only
+where the enclosed credentials are verified: `Presentation.Verify` unless
+`vp.WithSkipVCValidation()` is passed, and `ParsePresentation` or a
+`New*Presentation` constructor with `vp.WithVCValidation`. VCDM 2.0 sets no
+limit, so none is set by default; `n <= 0` leaves the count unbounded.
+
+```go
+err := presentation.Verify(vp.WithResolver(resolver), vp.WithMaxCredentials(10))
+if errors.Is(err, vp.ErrTooManyCredentials) {
+    // refuse the request: the holder sent more credentials than this verifier accepts
+}
 ```
 
 #### **vp.WithVerifyProof()**

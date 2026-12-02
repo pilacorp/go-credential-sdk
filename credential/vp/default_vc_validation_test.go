@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"strings"
 	"testing"
 
@@ -156,5 +157,97 @@ func TestVerify_HolderProofBeforeCredentials_VPJWT(t *testing.T) {
 	}
 	if n := verifying.calls[issuer]; n != 0 {
 		t.Errorf("the credential issuer was resolved %d times before the holder's proof was refused", n)
+	}
+}
+
+// WithMaxCredentials refuses a presentation holding more credentials than it
+// allows on every route before any DID is resolved, the holder's included, and
+// lets one at the cap through; it does nothing when the credentials are not
+// verified.
+func TestVerify_MaxCredentials(t *testing.T) {
+	const issuer = "did:example:cap-issuer"
+	const holder = "did:example:cap-holder"
+	issuerKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuerProv, _ := signer.NewP256Provider(issuerKey)
+	holderProv, _ := signer.NewP256Provider(holderKey)
+	docs := vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
+	)
+	ldCreds := make([]vc.Credential, 3)
+	joseCreds := make([]vc.Credential, 3)
+	for i := range ldCreds {
+		id := "urn:uuid:cap-" + string(rune('a'+i))
+		cred, err := vc.ParseJSONCredential([]byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"id":"` + id + `","type":["VerifiableCredential"],"issuer":"` + issuer + `","credentialSubject":{"id":"did:example:subject"}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cred.AddProofByProvider(issuerProv, vc.WithResolver(docs)); err != nil {
+			t.Fatal(err)
+		}
+		ldCreds[i] = cred
+		jc, err := vc.NewJOSECredential(vc.CredentialContents{
+			Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ID:      id,
+			Types:   []string{"VerifiableCredential"},
+			Issuer:  issuer,
+			Subject: []vc.Subject{{ID: "did:example:subject"}},
+		}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(docs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := jc.AddProofByProvider(issuerProv); err != nil {
+			t.Fatal(err)
+		}
+		joseCreds[i] = jc
+	}
+	contents := func(creds []vc.Credential) PresentationContents {
+		return PresentationContents{
+			Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Types:                 []string{"VerifiablePresentation"},
+			Holder:                holder,
+			VerifiableCredentials: creds,
+		}
+	}
+	ld, err := NewJSONPresentation(contents(ldCreds), WithResolver(docs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ld.AddProofByProvider(holderProv, WithResolver(docs)); err != nil {
+		t.Fatal(err)
+	}
+	jwt11, err := NewJWTPresentation(contents(ldCreds), WithResolver(docs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jwt11.AddProofByProvider(holderProv, WithResolver(docs)); err != nil {
+		t.Fatal(err)
+	}
+	jose, err := NewJOSEPresentation(contents(joseCreds), WithVerificationMethodKey("key-1"), WithResolver(docs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jose.AddProofByProvider(holderProv); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, pres := range map[string]interface {
+		Verify(...PresentationOpt) error
+	}{"JSON-LD": ld, "VC 1.1 JWT": jwt11, "vp+jwt": jose} {
+		counting := &countingResolver{calls: map[string]int{}, inner: docs}
+		err := pres.Verify(WithResolver(counting), WithMaxCredentials(2))
+		if !errors.Is(err, ErrTooManyCredentials) {
+			t.Errorf("%s: 3 credentials under WithMaxCredentials(2): err = %v, want ErrTooManyCredentials", name, err)
+		}
+		if len(counting.calls) != 0 {
+			t.Errorf("%s: resolved %v before the count was refused", name, counting.calls)
+		}
+		if err := pres.Verify(WithResolver(docs), WithMaxCredentials(3)); err != nil {
+			t.Errorf("%s: 3 credentials under WithMaxCredentials(3): %v", name, err)
+		}
+		if err := pres.Verify(WithResolver(docs), WithMaxCredentials(2), WithSkipVCValidation()); err != nil {
+			t.Errorf("%s: WithMaxCredentials(2) with WithSkipVCValidation: %v", name, err)
+		}
 	}
 }

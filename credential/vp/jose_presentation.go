@@ -483,6 +483,10 @@ func (j *JOSEPresentation) ExtractField(path string) any {
 func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
+	if err := checkCredentialCount(j.payloadData, options); err != nil {
+		return fmt.Errorf("presentation verification failed: %w", err)
+	}
+
 	// The holder's proof first, then the enclosed credentials: each credential
 	// costs a DID resolution and a proof check, so a presentation the holder's
 	// own proof refuses costs none.
