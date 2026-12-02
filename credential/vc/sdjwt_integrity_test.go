@@ -105,9 +105,9 @@ func TestJOSECredential_DisclosureListIntegrity(t *testing.T) {
 			token:   base + "~" + real + "~" + real + "~",
 			wantErr: "given twice",
 		},
-		// RFC 9901 §4, §7.3: a verifier without WithKBJWT expects an SD-JWT
-		// and refuses a KB-JWT; parsing keeps it, Verify refuses it.
-		{name: "a key binding JWT appended", token: base + "~" + real + "~" + kb, wantErr: "key binding JWT"},
+		// RFC 9901 §7.3: without WithKBJWT a KB-JWT is not checked, even
+		// one whose signature is garbage, and is no reason to refuse.
+		{name: "a key binding JWT nobody asked to check", token: base + "~" + real + "~" + kb},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := vc.ParseCredential([]byte(tc.token), vc.WithResolver(resolver))
@@ -893,21 +893,29 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 	})
 
 	// A disclosed top-level claim whose name folds to a secured one is read as
-	// it by encoding/json, so it is refused like the claim itself; so are vc
-	// and vp (vc-jose-cose §3.1.3).
+	// it by encoding/json, so it is refused like the claim itself; so is vc
+	// (vc-jose-cose §1.1.2.1). Claim names are case-sensitive (RFC 7519 §4),
+	// so VP is another claim and is accepted.
+	discloseOne := func(name string) string {
+		d := rawDisclosure(t, "c2FsdDc3c2FsdDc3c2FsdDc3", name, "did:example:victim")
+		return signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
+			payload(map[string]interface{}{"_sd": []interface{}{digestOf(d)}})) + "~" + d + "~"
+	}
 	t.Run("a disclosed claim named like a secured one is refused", func(t *testing.T) {
 		for name, want := range map[string]string{
 			"iſſuer": "only by case",
 			"ISSUER": "only by case",
-			"vc":     "vc and vp must not be present",
-			"VP":     "vc and vp must not be present",
+			"vc":     "carries a 'vc' claim",
+			"vp":     "carries a 'vp' claim",
 		} {
-			d := rawDisclosure(t, "c2FsdDc3c2FsdDc3c2FsdDc3", name, "did:example:victim")
-			token := signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
-				payload(map[string]interface{}{"_sd": []interface{}{digestOf(d)}})) + "~" + d + "~"
-			if _, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), want) {
+			if _, err := vc.ParseCredential([]byte(discloseOne(name)), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: err = %v, want %q", name, err, want)
 			}
+		}
+	})
+	t.Run("a disclosed VP is another claim and is accepted", func(t *testing.T) {
+		if _, err := vc.ParseCredential([]byte(discloseOne("VP")), vc.WithResolver(resolver)); err != nil {
+			t.Fatalf("err = %v, want nil", err)
 		}
 	})
 

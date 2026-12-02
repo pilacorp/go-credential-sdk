@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -159,7 +160,7 @@ func TestVPSDJWT_SDOptionsRefusedAtSigning(t *testing.T) {
 		t.Fatalf("NewJOSEPresentation: %v", err)
 	}
 	err = pres.AddProofByProvider(prov, vp.WithResolver(resolver), vp.WithSDSelectivePaths([]string{"note"}))
-	if err == nil || !strings.Contains(err.Error(), "cannot be applied when signing") {
+	if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when signing") {
 		t.Fatalf("err = %v, want WithSDSelectivePaths refused at signing", err)
 	}
 }
@@ -196,7 +197,7 @@ func TestVPSDJWT_SDHashAlgorithmWithoutPathsRefused(t *testing.T) {
 			vp.WithVerificationMethodKey("key-1"),
 			vp.WithResolver(resolver),
 		)
-		if err == nil || !strings.Contains(err.Error(), "WithSDHashAlgorithm needs WithSDSelectivePaths") {
+		if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithSDHashAlgorithm cannot be used when building") {
 			t.Fatalf("%s: err = %v, want WithSDHashAlgorithm without paths refused", alg, err)
 		}
 	}

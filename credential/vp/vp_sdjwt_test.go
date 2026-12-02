@@ -501,3 +501,80 @@ func TestVPSDJWT_ParserRejectsSDInsideHolder(t *testing.T) {
 		t.Fatalf("error should mention selective disclosure: %v", err)
 	}
 }
+
+// TC-C06 (AC-C06): a vp+sd-jwt whose enveloped credential was altered after
+// the issuer signed it is refused, by default and with WithVCValidation: the
+// holder's own signature covers the altered bytes, so only the inner check
+// catches it.
+func TestVPSDJWT_TamperedInnerCredentialRefused(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:vp-tamper-issuer"
+	issuerVM, _ := vmpkg.NewP256VM(issuerDID, "key-1", &issuerPriv.PublicKey)
+	issuerDoc := vmpkg.NewDIDDocument(issuerDID, issuerVM)
+	issuerProv, _ := signer.NewP256Provider(issuerPriv)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const holderDID = "did:example:vp-tamper-holder"
+	holderVM, _ := vmpkg.NewP256VM(holderDID, "key-1", &holderPriv.PublicKey)
+	resolver := vmpkg.NewStaticResolver(issuerDoc, vmpkg.NewDIDDocument(holderDID, holderVM))
+	holderProv, _ := signer.NewP256Provider(holderPriv)
+
+	cred, err := vc.NewJOSECredential(vc.CredentialContents{
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:     []string{"VerifiableCredential"},
+		Issuer:    issuerDID,
+		ValidFrom: time.Now().Add(-time.Hour),
+		Subject:   []vc.Subject{{ID: holderDID, CustomFields: map[string]interface{}{"name": "Alice"}}},
+	}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewJOSECredential: %v", err)
+	}
+	if err := cred.AddProofByProvider(issuerProv); err != nil {
+		t.Fatalf("sign credential: %v", err)
+	}
+	signed, _ := cred.Serialize()
+	parts := strings.Split(signed.(string), ".")
+	var claims map[string]interface{}
+	raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	claims["credentialSubject"].(map[string]interface{})["name"] = "Mallory"
+	altered, _ := json.Marshal(claims)
+	parts[1] = base64.RawURLEncoding.EncodeToString(altered)
+	tampered, err := vc.ParseJOSECredential(strings.Join(parts, "."))
+	if err != nil {
+		t.Fatalf("parse the altered credential without verifying: %v", err)
+	}
+
+	pres, err := vp.NewJOSEPresentation(vp.PresentationContents{
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:                 []string{"VerifiablePresentation"},
+		Holder:                holderDID,
+		VerifiableCredentials: []vc.Credential{tampered},
+		CustomFields:          map[string]interface{}{"termsOfAgreement": map[string]interface{}{"consentedTo": "policy-v2"}},
+	}, vp.WithSDSelectivePaths([]string{"termsOfAgreement.consentedTo"}),
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewJOSEPresentation: %v", err)
+	}
+	if err := pres.AddProofByProvider(holderProv, vp.WithResolver(resolver)); err != nil {
+		t.Fatalf("sign presentation: %v", err)
+	}
+	token, _ := pres.Serialize()
+	if !strings.Contains(token.(string), "~") {
+		t.Fatal("the fixture is not a vp+sd-jwt")
+	}
+
+	for name, opts := range map[string][]vp.PresentationOpt{
+		"default":          {vp.WithResolver(resolver)},
+		"WithVCValidation": {vp.WithResolver(resolver), vp.WithVCValidation()},
+	} {
+		parsed, err := vp.ParseJOSEPresentation(token.(string))
+		if err != nil {
+			t.Fatalf("%s: parse: %v", name, err)
+		}
+		if err := parsed.Verify(opts...); err == nil || !strings.Contains(err.Error(), "verify credentials") {
+			t.Errorf("%s: Verify err = %v, want the enveloped credential refused", name, err)
+		}
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose/jwk"
@@ -62,6 +63,10 @@ var _ Credential = (*JOSECredential)(nil)
 
 // NewJOSECredential creates a new Verifiable Credential secured with JOSE per W3C vc-jose-cose.
 func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECredential, error) {
+	options, err := checkOptions(opts, optrules.Build, optrules.JOSE)
+	if err != nil {
+		return nil, err
+	}
 	// The vc+jwt media type names version 2, so the document has to be one.
 	// Defaulting an empty context is a convenience; quietly signing a v1
 	// document under a v2 label is not, so that case is refused instead.
@@ -77,7 +82,6 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	}
 
 	vcMap := normalizeCredentialData(m)
-	options := getOptions(opts...)
 
 	// The same check ParseJOSECredential runs, so the two ends cannot disagree
 	// about what a vc+jwt is. serializeCredentialContents already refuses a
@@ -141,12 +145,6 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// _sd_alg, folded the digests out and put the "~" back. Same credential, two
 	// byte forms, two Hash values.
 	_, disclosable := vcMap["_sd_alg"]
-
-	// Per W3C vc-jose-cose Section 1.1.2.1:
-	// "The JWT Claim Names vc and vp MUST NOT be present in any JWT Claims Set that
-	// comprises a verifiable credential or a verifiable presentation."
-	delete(vcMap, "vc")
-	delete(vcMap, "vp")
 
 	// Without iat the verifier has no signing time to compare a soft revocation
 	// against, and would have to guess one from validFrom — a different fact.
@@ -230,6 +228,9 @@ func assembleJOSECredential(vcMap map[string]interface{}, payloadData Credential
 
 // ParseJOSECredential parses a W3C vc-jose-cose (vc+jwt) token.
 func ParseJOSECredential(rawJWT string, opts ...CredentialOpt) (*JOSECredential, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+		return nil, err
+	}
 	tok, claims, err := joseenv.Open(rawJWT, credentialProfile)
 	if err != nil {
 		return nil, err
@@ -241,8 +242,8 @@ func ParseJOSECredential(rawJWT string, opts ...CredentialOpt) (*JOSECredential,
 	if err := requireJOSECredential(CredentialData(claims)); err != nil {
 		return nil, err
 	}
-	// A KB-JWT is kept for Verify(WithKBJWT); executeOptions refuses it
-	// unless the caller asks for one (RFC 9901 §4, §7.2, §7.3).
+	// A KB-JWT is kept for Verify(WithKBJWT) and checked only when the
+	// caller asks for one (RFC 9901 §7.3).
 	e := &JOSECredential{tok: tok, payloadData: CredentialData(claims)}
 	return e, e.executeOptions(opts...)
 }
@@ -286,8 +287,8 @@ func (j *JOSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 		return fmt.Errorf("signer provider cannot be nil")
 	}
 
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o); err != nil {
+	o, err := checkOptions(opts, optrules.Sign, optrules.JOSE)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.tok.Signature, o); err != nil {
@@ -331,8 +332,8 @@ func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 		return fmt.Errorf("proof signature cannot be empty")
 	}
 
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o); err != nil {
+	o, err := checkOptions(opts, optrules.Attach, optrules.JOSE)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.tok.Signature, o); err != nil {
@@ -355,6 +356,9 @@ func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 }
 
 func (j *JOSECredential) Verify(opts ...CredentialOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+		return err
+	}
 	opts = append(opts, WithVerifyProof())
 	return j.executeOptions(opts...)
 }
@@ -381,7 +385,8 @@ func (j *JOSECredential) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error)
 // The refusal is a *ParentDisclosureError, which matches
 // ErrParentDisclosureNotSelected; its Missing field lists every disclosure
 // the selection lacks, each chain innermost first, so presenting again with
-// them added passes this check.
+// them added passes this check. A credential that already carries a KB-JWT
+// is refused, as a Holder that receives an SD-JWT+KB rejects it (§7.2).
 // The issuer-signed JWT is untouched, so the signature still verifies; what
 // changes is how much of the payload can be reconstructed from it.
 func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, error) {
@@ -395,16 +400,8 @@ func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, erro
 }
 
 func (j *JOSECredential) present(selectedDisclosures []string) (*JOSECredential, error) {
-	if j.tok.Signature == "" {
-		return nil, fmt.Errorf("cannot present an unsigned credential")
-	}
-	// Nothing was made disclosable, so there is no subset to choose and the
-	// token is already everything the holder has. Read from tok.SD, the same
-	// field Serialize and the typ header read: a credential carrying only
-	// decoy digests, and one that came out of an earlier Present(nil), are
-	// SD-JWTs with no disclosure left to list.
-	if !j.tok.SD {
-		return nil, fmt.Errorf("credential carries no disclosures; nothing to present selectively")
+	if err := j.tok.Presentable("credential"); err != nil {
+		return nil, err
 	}
 	first, missing, err := j.tok.MissingParents(selectedDisclosures)
 	if err != nil {
@@ -466,11 +463,12 @@ func (j *JOSECredential) PresentWithKBJWT(
 	return presented, nil
 }
 
+// Hash is the hex SHA-256 of the signed token without its KB-JWT: the JWS and
+// the disclosures it carries, in the order it carries them, each after a "~",
+// then the final "~". Adding a KB-JWT leaves it unchanged; presenting fewer
+// disclosures, or the same ones in another order, changes it.
 func (j *JOSECredential) Hash() (string, error) {
-	if j.tok.Signature == "" {
-		return "", fmt.Errorf("credential must be signed before hashing")
-	}
-	return j.tok.Hash(), nil
+	return j.tok.Hash("credential")
 }
 
 func (j *JOSECredential) GetContents() ([]byte, error) {
@@ -493,11 +491,10 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 
 	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
 	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
-	// the SDK takes the verifier to expect an SD-JWT, whose final component is
-	// empty (§4), and refuses the KB-JWT rather than accept it unchecked; §7.3
-	// would allow accepting it, so this is SDK policy. Parsing alone does not
-	// verify: a parsed token keeps its KB-JWT for Verify(WithKBJWT).
-	if options.isVerifyProof || options.kb.Required {
+	// a KB-JWT is not checked and refuses nothing; Hash and Serialize keep it
+	// apart from the SD-JWT. With it, a token without one is refused here,
+	// before any DID is resolved.
+	if options.isVerifyProof {
 		if err := options.kb.Admit(j.tok.KBJWT); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
@@ -601,7 +598,7 @@ func (j *JOSECredential) checkParsable() error {
 func requireNoRootDigests(payload map[string]interface{}) error {
 	if _, ok := payload["_sd"]; ok {
 		return fmt.Errorf("a top-level claim or decoy is concealed, and this builder writes no exp or nbf: " +
-			"with root decoys, or once a holder withholds a top-level disclosure, the credential fails Verify (RFC 9901 §9.7); " +
+			"with root decoys, or once a holder withholds a top-level disclosure, the credential fails Verify; " +
 			"conceal claims below the top level instead")
 	}
 	return nil
@@ -659,7 +656,7 @@ func (j *JOSECredential) requireClaimsNotWithheld(o *credentialOptions) error {
 	}
 	if n := r.Issued().HiddenFields; n > 0 {
 		return fmt.Errorf("the credential lacks %s while %d top-level claim(s) are concealed and not disclosed; "+
-			"any of them may be one of those, so the checks that read them cannot run (RFC 9901 §9.7): "+
+			"any of them may be one of those, so the checks that read them cannot run: "+
 			"present the credential with its top-level disclosures",
 			strings.Join(missing, ", "), n)
 	}
@@ -669,9 +666,9 @@ func (j *JOSECredential) requireClaimsNotWithheld(o *credentialOptions) error {
 // ErrParentDisclosureNotSelected is what a *ParentDisclosureError unwraps to.
 var ErrParentDisclosureNotSelected = errors.New("a selected disclosure is inside a concealed claim whose disclosure is not selected")
 
-// ParentDisclosureError is Present's refusal of a selection that holds
-// disclosures without the disclosures of the concealed claims they are nested
-// in. Disclosure is the first such selected disclosure. Missing lists every
+// ParentDisclosureError is the refusal, by Present here and in vp, of a
+// selection that holds disclosures without the disclosures of the concealed
+// claims they are nested in. Disclosure is the first such selected disclosure. Missing lists every
 // disclosure the selection lacks, as encoded disclosures, without repeats:
 // Disclosure's chain first, innermost first, then those of later selected
 // disclosures. An application can show the holder what adding them reveals

@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestWithKBJWT_RefusedOnNonSDPresentations(t *testing.T) {
 	}
 	s, _ := jp.Serialize()
 	_, err = vp.ParsePresentation([]byte(s.(string)), vp.WithResolver(resolver), vp.WithKBJWT("verifier-1", "n-1"))
-	if err == nil || !strings.Contains(err.Error(), "WithKBJWT applies to vp+sd-jwt only") {
+	if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used") {
 		t.Errorf("VP 1.1 JWT: want refusal, got %v", err)
 	}
 
@@ -64,7 +65,7 @@ func TestWithKBJWT_RefusedOnNonSDPresentations(t *testing.T) {
 	doc, _ := lp.Serialize()
 	raw, _ := json.Marshal(doc)
 	_, err = vp.ParsePresentation(raw, vp.WithResolver(resolver), vp.WithKBJWT("verifier-1", "n-1"))
-	if err == nil || !strings.Contains(err.Error(), "WithKBJWT applies to vp+sd-jwt only") {
+	if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used") {
 		t.Errorf("JSON-LD: want refusal, got %v", err)
 	}
 }
@@ -81,7 +82,7 @@ func TestSDOptions_RefusedOnNonSDPresentations(t *testing.T) {
 		// Refused before the DID is resolved: the empty resolver would fail first.
 		if _, err := vp.NewJWTPresentation(sdOnlyContents(custom), opt,
 			vp.WithVerificationMethodKey("key-1"), vp.WithResolver(vmpkg.NewStaticResolver())); err == nil ||
-			!strings.Contains(err.Error(), "apply to vp+sd-jwt only") {
+			!errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when building") {
 			t.Errorf("NewJWTPresentation with %s: want refusal before resolution, got %v", name, err)
 		}
 		if _, err := vp.NewJSONPresentation(sdOnlyContents(custom), opt); err == nil {

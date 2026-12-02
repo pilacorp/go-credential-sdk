@@ -3,7 +3,9 @@ package vp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -395,7 +397,8 @@ var vpReservedKeys = map[string]bool{
 // validateCustomFields refuses a CustomFields entry whose key clashes with a
 // structural property the SDK writes from typed fields.
 func validateCustomFields(fields map[string]interface{}) error {
-	for k := range fields {
+	// In key order, so two reserved keys always name the same one.
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
 		// Case-insensitively, as encoding/json matches a key to a field: a
 		// "Holder" entry would be read as the holder by a consumer.
 		for reserved := range vpReservedKeys {

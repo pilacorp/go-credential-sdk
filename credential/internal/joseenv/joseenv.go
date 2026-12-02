@@ -112,7 +112,7 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 		return Token{}, nil, fmt.Errorf("typ %.64q does not match the SD-JWT format", typ)
 	}
 	if tok.SD && !combined {
-		return Token{}, nil, fmt.Errorf("failed to parse SD-JWT: %w: a %s token ends in \"~\" (RFC 9901 §4)", jose.ErrMalformed, p.SDTyp)
+		return Token{}, nil, fmt.Errorf("failed to parse SD-JWT: %w: a %s token ends in \"~\"", jose.ErrMalformed, p.SDTyp)
 	}
 
 	payloadBytes, err := jose.DecodeSegment(parts[1])
@@ -124,14 +124,10 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 		return Token{}, nil, fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
 
-	// vc-jose-cose §1.1.2.1: "The JWT Claim Names vc and vp MUST NOT be
-	// present in any JWT Claims Set".
-	for _, name := range []string{"vc", "vp"} {
-		if _, ok := signed[name]; ok {
-			return Token{}, nil, fmt.Errorf("invalid vc-jose-cose: '%s' claim MUST NOT be present in payload", name)
-		}
-	}
 	if !tok.SD {
+		if err := refuseVCVPClaims(signed); err != nil {
+			return Token{}, nil, err
+		}
 		return tok, signed, nil
 	}
 
@@ -150,7 +146,25 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 	if err := sdclaims.RequireSigned(signed, claims, p.SignedClaims); err != nil {
 		return Token{}, nil, fmt.Errorf("invalid %s payload: %w", p.SDTyp, err)
 	}
+	// Reconstruction keeps every signed name, so this covers signed and
+	// disclosed claims alike.
+	if err := refuseVCVPClaims(claims); err != nil {
+		return Token{}, nil, err
+	}
 	return tok, claims, nil
+}
+
+// refuseVCVPClaims applies vc-jose-cose §1.1.2.1, "The JWT Claim Names vc and
+// vp MUST NOT be present in any JWT Claims Set", to the claims a reader gets,
+// signed or disclosed. Claim names are case-sensitive (RFC 7519 §10.1.1), so
+// "VC" is another claim and passes.
+func refuseVCVPClaims(claims map[string]interface{}) error {
+	for _, name := range []string{"vc", "vp"} {
+		if _, ok := claims[name]; ok {
+			return fmt.Errorf("invalid vc-jose-cose: the payload carries a '%s' claim, which a vc-jose-cose token must not use", name)
+		}
+	}
+	return nil
 }
 
 // Assemble encodes the header {typ, alg, kid} and payload of an unsigned
@@ -207,10 +221,15 @@ func (t Token) String() string {
 	return t.SDJWT() + t.KBJWT
 }
 
-// Hash is the hex SHA-256 of String.
-func (t Token) Hash() string {
-	sum := sha256.Sum256([]byte(t.String()))
-	return hex.EncodeToString(sum[:])
+// Hash is the hex SHA-256 of SDJWT, the token's identity. A KB-JWT is left
+// out: each presentation adds a fresh one, and RFC 9901 §4.3.1 binds it to
+// these same bytes through sd_hash. An unsigned token has no identity yet.
+func (t Token) Hash(kind string) (string, error) {
+	if t.Signature == "" {
+		return "", fmt.Errorf("%s must be signed before hashing", kind)
+	}
+	sum := sha256.Sum256([]byte(t.SDJWT()))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // Placeholder is String with a placeholder signature of the final length, the
@@ -260,6 +279,25 @@ func (t Token) Recreate() (*josesdjwt.Recreated, error) {
 		return nil, fmt.Errorf("read the token's disclosures: %w", err)
 	}
 	return r, nil
+}
+
+// Presentable refuses a token a holder cannot present a subset of: one
+// nobody signed; one that already carries a KB-JWT, since a Holder that
+// receives an SD-JWT+KB rejects it (RFC 9901 §7.2); and one with nothing
+// disclosable. The last is read from SD, the field Serialize and the typ
+// header read: a token carrying only decoy digests, and one that came out of
+// an earlier selection of nothing, are SD-JWTs with no disclosure left.
+func (t Token) Presentable(kind string) error {
+	if t.Signature == "" {
+		return fmt.Errorf("cannot present an unsigned %s", kind)
+	}
+	if t.KBJWT != "" {
+		return fmt.Errorf("cannot present a %s that already carries a key binding JWT; present the token as issued, which has none", kind)
+	}
+	if !t.SD {
+		return fmt.Errorf("%s carries no disclosures; nothing to present selectively", kind)
+	}
+	return nil
 }
 
 // MissingParents lists the disclosures selected lacks: those of concealed

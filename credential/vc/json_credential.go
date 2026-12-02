@@ -15,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -25,6 +26,9 @@ type JSONCredential struct {
 var _ Credential = (*JSONCredential)(nil)
 
 func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCredential, error) {
+	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
+		return nil, err
+	}
 	m, err := serializeCredentialContents(&vcc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize credential contents: %w", err)
@@ -37,6 +41,9 @@ func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCred
 }
 
 func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return nil, err
+	}
 	if !isJSONCredential(rawJSON) {
 		return nil, fmt.Errorf("invalid JSON format")
 	}
@@ -171,7 +178,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
 		return err
 	}
 
@@ -267,7 +274,8 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	options, err := checkOptions(opts, optrules.Attach, optrules.JSONLD)
+	if err != nil {
 		return err
 	}
 
@@ -275,13 +283,6 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
 	}
-	options := getOptions(opts...)
-	// The proof arrives signed: its verificationMethod is part of the proof
-	// configuration the signature covers, so an option cannot change it here.
-	if options.verificationMethodKey != "" {
-		return fmt.Errorf("WithVerificationMethodKey cannot be applied by AddCustomProof: set proof.VerificationMethod on the proof you sign")
-	}
-
 	m := (*jsonmap.JSONMap)(&e.credentialData)
 
 	// Before the content options, because this is the question the caller just
@@ -304,6 +305,9 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 }
 
 func (e *JSONCredential) Verify(opts ...CredentialOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return err
+	}
 	opts = append(opts, WithVerifyProof())
 
 	return e.executeOptions(opts...)
@@ -369,10 +373,6 @@ func (e *JSONCredential) ExtractField(path string) any {
 
 func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
-
-	if err := refuseSDJWTOnlyOptions(options, "JSON-LD"); err != nil {
-		return err
-	}
 
 	if options.isCheckRevocation && !options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")

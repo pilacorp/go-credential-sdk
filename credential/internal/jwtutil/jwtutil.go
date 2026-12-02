@@ -188,6 +188,35 @@ func EncodeSegment(v interface{}) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// SetPayloadClaims returns signingInput with claims set in its payload, the
+// header untouched. It edits the payload the signing input already holds, not
+// a copy kept beside it, so the bytes signed are those bytes plus claims even
+// when the caller changed its own copy since. Numbers stay as written: the
+// payload is read with jose.DecodeJSONObject, which keeps them as json.Number,
+// so an integer over 2^53 keeps its digits.
+func SetPayloadClaims(signingInput string, claims map[string]interface{}) (string, error) {
+	header, payloadSeg, ok := strings.Cut(signingInput, ".")
+	if !ok {
+		return "", fmt.Errorf("%w: signing input has no payload segment", jose.ErrMalformed)
+	}
+	raw, err := jose.DecodeSegment(payloadSeg)
+	if err != nil {
+		return "", err
+	}
+	payload, err := jose.DecodeJSONObject(raw)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range claims {
+		payload[k] = v
+	}
+	seg, err := EncodeSegment(payload)
+	if err != nil {
+		return "", err
+	}
+	return header + "." + seg, nil
+}
+
 // MarshalSegment is EncodeSegment without the read-back, for a builder that
 // parses its whole token back with its own parser anyway.
 func MarshalSegment(v interface{}) (string, error) {

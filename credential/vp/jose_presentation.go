@@ -2,9 +2,8 @@ package vp
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
@@ -43,6 +43,10 @@ var _ Presentation = (*JOSEPresentation)(nil)
 
 // NewJOSEPresentation creates a new Verifiable Presentation secured with JOSE per W3C vc-jose-cose.
 func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JOSEPresentation, error) {
+	options, err := checkOptions(opts, optrules.Build, optrules.JOSE)
+	if err != nil {
+		return nil, err
+	}
 	// Ensure W3C VC 2.0 context is present if no context specified
 	if len(vpc.Context) == 0 {
 		vpc.Context = []interface{}{"https://www.w3.org/ns/credentials/v2"}
@@ -54,7 +58,6 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	}
 
 	payloadData := PresentationData(m)
-	options := getOptions(opts...)
 
 	// Refuse before signing what ParseJOSEPresentation would refuse after. The
 	// caller's own @context survives the default above, so a v1 document used to
@@ -105,18 +108,7 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		payloadData["verifiableCredential"] = envelopedList
 	}
 
-	// Challenge/domain map to the standard JWT claims (nonce and aud)
-	if options.challenge != "" {
-		payloadData["nonce"] = options.challenge
-	}
-	if options.domain != "" {
-		payloadData["aud"] = options.domain
-	}
-
-	// Per W3C vc-jose-cose Section 1.1.2.1:
-	// "The JWT Claim Names vc and vp MUST NOT be present in any JWT Claims Set"
-	delete(payloadData, "vc")
-	delete(payloadData, "vp")
+	maps.Copy(payloadData, challengeDomainClaims(options))
 
 	// Without iat the verifier has no signing time to compare a soft revocation
 	// against, and would have to guess one from validFrom — a different fact.
@@ -129,12 +121,6 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	// anything is signed.
 	var disclosures []string
 	disclosable := len(options.sdSelectivePaths) > 0
-	// The hash algorithm is written to _sd_alg only beside digests. Without
-	// paths it would be dropped unchecked and the presentation signed as a
-	// plain vp+jwt, so it is refused like any option the format cannot use.
-	if !disclosable && options.sdAlg != "" {
-		return nil, fmt.Errorf("WithSDHashAlgorithm needs WithSDSelectivePaths: a presentation with nothing disclosable is a vp+jwt and carries no _sd_alg")
-	}
 	if disclosable {
 		result, bErr := sdjwt.BuildDisclosures(sdjwt.BuildDisclosuresInput{
 			VC:             payloadData,
@@ -204,6 +190,9 @@ func assembleJOSEPresentation(payloadData PresentationData, disclosures []string
 // checked. A caller that needs exp, nbf, validFrom or validUntil checks it is
 // present (RFC 9901 §9.7), with ExtractField.
 func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresentation, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+		return nil, err
+	}
 	tok, claims, err := joseenv.Open(rawJWT, presentationProfile)
 	if err != nil {
 		return nil, err
@@ -398,8 +387,8 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return fmt.Errorf("signer provider cannot be nil")
 	}
 
-	options := getOptions(opts...)
-	if err := rejectBuildTimeOptions(options, false); err != nil {
+	options, err := checkOptions(opts, optrules.Sign, optrules.JOSE)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.tok.Signature, options); err != nil {
@@ -450,8 +439,8 @@ func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if len(proof.Signature) == 0 {
 		return fmt.Errorf("proof signature cannot be empty")
 	}
-	options := getOptions(opts...)
-	if err := rejectBuildTimeOptions(options, true); err != nil {
+	options, err := checkOptions(opts, optrules.Attach, optrules.JOSE)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.tok.Signature, options); err != nil {
@@ -479,6 +468,9 @@ func (j *JOSEPresentation) GetSigningInput() ([]byte, error) {
 }
 
 func (j *JOSEPresentation) Verify(opts ...PresentationOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+		return err
+	}
 	opts = append(verifyOptions(opts), WithVerifyProof())
 	return j.executeOptions(opts...)
 }
@@ -494,22 +486,31 @@ func (j *JOSEPresentation) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, erro
 }
 
 // Present returns the same presentation carrying only selectedDisclosures,
-// which is how a holder reveals a subset. The signed JWT is untouched.
+// which is how a holder reveals a subset. The signed JWT is untouched. As in
+// vc's Present, a disclosure nested in a concealed claim needs that claim's
+// disclosure selected too (RFC 9901 §7.2, presentation step 2): the refusal
+// is a *vc.ParentDisclosureError, whose Missing field lists what to add. A
+// presentation that already carries a KB-JWT is refused, as in vc's Present.
 func (j *JOSEPresentation) Present(selectedDisclosures []string) (*JOSEPresentation, error) {
-	if j.tok.Signature == "" {
-		return nil, fmt.Errorf("cannot present an unsigned presentation")
+	if err := j.tok.Presentable("presentation"); err != nil {
+		return nil, err
 	}
-	if !j.tok.SD {
-		return nil, fmt.Errorf("presentation carries no disclosures; nothing to present selectively")
+	first, missing, err := j.tok.MissingParents(selectedDisclosures)
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		return nil, &vc.ParentDisclosureError{Disclosure: first, Missing: missing}
 	}
 	return ParseJOSEPresentation(j.tok.Select(selectedDisclosures).String())
 }
 
+// Hash is the hex SHA-256 of the signed token without its KB-JWT: the JWS and
+// the disclosures it carries, in the order it carries them, each after a "~",
+// then the final "~". Adding a KB-JWT leaves it unchanged; presenting fewer
+// disclosures, or the same ones in another order, changes it.
 func (j *JOSEPresentation) Hash() (string, error) {
-	if j.tok.Signature == "" {
-		return "", fmt.Errorf("presentation must be signed before hashing")
-	}
-	return j.tok.Hash(), nil
+	return j.tok.Hash("presentation")
 }
 
 func (j *JOSEPresentation) GetContents() ([]byte, error) {
@@ -532,11 +533,10 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 
 	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
 	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
-	// the SDK takes the verifier to expect an SD-JWT, whose final component is
-	// empty (§4), and refuses the KB-JWT rather than accept it unchecked; §7.3
-	// would allow accepting it, so this is SDK policy. Parsing alone does not
-	// verify: a parsed token keeps its KB-JWT for Verify(WithKBJWT).
-	if options.isVerifyProof || options.kb.Required {
+	// a KB-JWT is not checked and refuses nothing; Hash and Serialize keep it
+	// apart from the SD-JWT. With it, a token without one is refused here,
+	// before any DID is resolved.
+	if options.isVerifyProof {
 		if err := options.kb.Admit(j.tok.KBJWT); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
@@ -617,23 +617,16 @@ func (j *JOSEPresentation) pendingChallengeDomain(options *presentationOptions) 
 		return nil, "", fmt.Errorf("presentation has no payload data to update")
 	}
 
-	payload := make(PresentationData, len(j.payloadData)+2)
-	for k, v := range j.payloadData {
-		payload[k] = v
-	}
-	if options.challenge != "" {
-		payload["nonce"] = options.challenge
-	}
-	if options.domain != "" {
-		payload["aud"] = options.domain
-	}
+	set := challengeDomainClaims(options)
+	payload := make(PresentationData, len(j.payloadData)+len(set))
+	maps.Copy(payload, j.payloadData)
+	maps.Copy(payload, set)
 
-	payloadJSON, err := json.Marshal(payload)
+	signingInput, err := jwtutil.SetPayloadClaims(j.tok.SigningInput, set)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to marshal payload: %w", err)
+		return nil, "", fmt.Errorf("failed to set nonce and aud: %w", err)
 	}
-	header, _, _ := strings.Cut(j.tok.SigningInput, ".")
-	return payload, header + "." + base64.RawURLEncoding.EncodeToString(payloadJSON), nil
+	return payload, signingInput, nil
 }
 
 func (j *JOSEPresentation) checkChallengeAndDomain(options *presentationOptions) error {

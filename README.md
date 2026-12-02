@@ -887,13 +887,13 @@ if err != nil {
 contents, _ := cred.GetContents()
 ```
 
-- **Detection:** `vc.ParseCredential` accepts JSON credentials, plain JWTs, and `vc+jwt` / `vc+sd-jwt`. A `vc+jwt` that carries SD-JWT machinery is refused, and so is a VC 1.1 JWT that does (see the note at the top of this section).
+- **Detection:** `vc.ParseCredential` accepts JSON credentials, plain JWTs, and `vc+jwt` / `vc+sd-jwt`. A `vc+jwt` followed by disclosures (`~`) is refused, and so is a VC 1.1 JWT that carries SD-JWT machinery (see the note at the top of this section). In a `vc+jwt` payload, `_sd` and `_sd_alg` are ordinary claims.
 - **Verification:** Signature and standard claims (`exp`, `nbf`, etc.) are verified on the issuer-signed JWT. Schema validation, if enabled, runs on the **reconstructed** payload (disclosed claims only).
 - **Validation:** The SDK validates:
   - Duplicate digest detection
   - Disclosure context validation (object vs array)
   - Hash algorithm support
-- **Key Binding (RFC 9901 §4.3):** the issuer binds a holder with `vc.WithConfirmationKey(holderPub)` (written as `cnf.jwk`). The credential is issued as `vc+sd-jwt` even when no path is disclosable, since a KB-JWT rides only on an SD-JWT; the other formats refuse the option. The holder presents with `cred.PresentWithKBJWT(ctx, disclosures, holderSigner, audience, nonce)`; the holder key is read from `cnf.jwk`, so a signer for another key is refused. The verifier checks it with `cred.Verify(vc.WithResolver(r), vc.WithKBJWT(audience, nonce))`, or passes the same options to `vc.ParseCredential`. A token that carries a KB-JWT parses without `WithKBJWT`, but verifying it without `WithKBJWT` refuses it. That is SDK policy: §7.3 would let a verifier that does not require binding accept it, but the SDK never accepts a KB-JWT it has not checked (§4: a verifier expecting an SD-JWT requires an empty final component). Whether binding is required is the verifier's choice, not the token's. `vp.WithKBJWT` does the same for a `vp+sd-jwt`. Formats that carry no KB-JWT (VC/VP 1.1 JWT, JSON-LD) refuse `WithKBJWT` instead of returning success without key binding.
+- **Key Binding (RFC 9901 §4.3):** the issuer binds a holder with `vc.WithConfirmationKey(holderPub)` (written as `cnf.jwk`). The credential is issued as `vc+sd-jwt` even when no path is disclosable, since a KB-JWT rides only on an SD-JWT; the other formats refuse the option. The holder presents with `cred.PresentWithKBJWT(ctx, disclosures, holderSigner, audience, nonce)`, where `holderSigner` is a `jws.Signer` (from `jose/jws`; `jws.PrivateKeySigner(holderPriv)` wraps a private key); the holder key is read from `cnf.jwk`, so a signer for another key is refused. A credential that already carries a KB-JWT cannot be presented again: `Present` and `PresentWithKBJWT` refuse it, as a holder that receives an SD-JWT+KB rejects it (RFC 9901 §7.2). The verifier checks it with `cred.Verify(vc.WithResolver(r), vc.WithKBJWT(audience, nonce))`, or passes the same options to `vc.ParseCredential`. Whether binding is required is the verifier's choice, not the token's (§7.3 step 1): without `WithKBJWT` a KB-JWT the token carries is not checked and is no reason to refuse it; with it, a token without one is refused before any DID is resolved. `vp.WithKBJWT` does the same for a `vp+sd-jwt`. Every refusal of the KB-JWT itself (missing, bad signature, wrong `aud`, `nonce` or `sd_hash`) wraps `vc.ErrKeyBinding` (`vp.ErrKeyBinding` for a presentation). `WithKBJWT`, `WithKBJWTMaxAge` and `WithKBJWTClockSkew` belong to verification: a constructor, a signing call, or a format that carries no KB-JWT (VC/VP 1.1 JWT, JSON-LD) refuses them with `ErrOptionNotApplicable` instead of returning success without key binding; a `vc+jwt` or `vp+jwt` verified with `WithKBJWT` fails with `ErrKeyBinding`, since the presenter picks that format and it carries no KB-JWT. A non-zero `WithKBJWTMaxAge` or `WithKBJWTClockSkew` without `WithKBJWT` is refused with `ErrOptionNotApplicable` too; zero is the default and is accepted. `Hash()` leaves the KB-JWT out: a presented token hashes the same as the SD-JWT without a KB-JWT that carries the same disclosures in the same order. Presenting fewer disclosures, or reordering them, changes the hash.
 
 #### Summary
 
@@ -973,15 +973,15 @@ if err != nil {
 presented, err := holderCred.Present([]string{discs[0].Disclosure})
 ```
 
-A disclosure nested inside another concealed claim (issued with both `credentialSubject.address` and `credentialSubject.address.city`) can only be presented together with that claim's disclosure, which reveals the claim's other members. `Present` refuses such a selection with a `*vc.ParentDisclosureError`, which matches `vc.ErrParentDisclosureNotSelected`. Its `Missing` field holds every disclosure the selection lacks, each chain innermost first, and the message names their claims; presenting again with them added passes this check.
+A disclosure nested inside another concealed claim (issued with both `credentialSubject.address` and `credentialSubject.address.city`) can only be presented together with that claim's disclosure, which reveals the claim's other members. `Present` refuses such a selection with a `*vc.ParentDisclosureError`, which matches `vc.ErrParentDisclosureNotSelected`; `vp.JOSEPresentation.Present` runs the same check on a `vp+sd-jwt`. Its `Missing` field holds every disclosure the selection lacks, each chain innermost first, and the message names their claims; presenting again with them added passes this check.
 
 What this path enforces that the 1.1 path does not:
 
 - The payload must really be a **VC 2.0** credential — `@context` naming
   `https://www.w3.org/ns/credentials/v2` first, and a `type` that names a credential.
   A signature proves who wrote the bytes, not that the bytes are a credential.
-- The `typ` header must match the format: a `vc+jwt` carrying SD-JWT disclosures is
-  refused, and so is a `vc+sd-jwt` whose payload has none of the machinery.
+- The `typ` header must match the format: a `vc+jwt` followed by disclosures is
+  refused, and so is a `vc+sd-jwt` that does not end in `~`.
 - `vc` and `vp` claims are forbidden in the payload (vc-jose-cose §1.1.2.1).
 
 ### <a name="vp-jose-cose"></a>Presentations secured as a JWT (`vp+jwt`)
@@ -1007,6 +1007,20 @@ err = pres.AddProofByProvider(holderSigner,
 Each credential appears as an `EnvelopedVerifiableCredential` whose `id` is a data URL —
 `data:application/vc+jwt,<token>` or `data:application/vc+sd-jwt,<token>`. A bare
 credential, or a Data Integrity one, is refused: it is not an enveloping scheme.
+
+Pass `vp.WithSDSelectivePaths(paths)` (and, if you want another hash than sha-256,
+`vp.WithSDHashAlgorithm`) to `NewJOSEPresentation` to issue a `vp+sd-jwt` instead. A
+path to a claim the verifier decides on is refused (`@context`, `type`, `holder`,
+`verifiableCredential`, `iss`, `aud`, `exp`, `nbf`, `cnf`, `nonce`, `iat`, the validity
+window, `credentialStatus`, `credentialSchema`, `relatedResource`). A parsed token is
+refused when a disclosure supplies `type`, `holder`, `iss` or `cnf`, which the proof and
+key-binding checks read from the signed payload. The holder reveals a subset with
+`pres.Present(disclosures)`. A verifier requires a KB-JWT with `vp.WithKBJWT(audience,
+nonce)`, checked against the `cnf.jwk` in the signed payload; the SDK has no option to
+write that `cnf` nor a call to sign a KB-JWT for a presentation, so the holder puts
+`cnf` in `CustomFields` and signs the KB-JWT with `jose/sdjwt.NewKBJWT`. Without
+`vp.WithKBJWT`, `WithExpectedChallenge` and `WithExpectedDomain` bind the presentation
+to the verifier through `nonce` and `aud`.
 
 #### Binding a presentation to the verifier
 

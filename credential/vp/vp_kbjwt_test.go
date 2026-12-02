@@ -5,6 +5,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -144,25 +147,24 @@ func testECPublicKeyToJWK(t *testing.T, pub *ecdsa.PublicKey) map[string]interfa
 	return m
 }
 
-// F2a: a VP with a KB-JWT parses without the policy and keeps it; Verify
-// without WithKBJWT refuses it, since a verifier that expects an SD-JWT MUST
-// find the final component empty (RFC 9901 §4), and Verify with WithKBJWT
-// checks it.
-func TestVPKBJWT_RefusedWithoutPolicy(t *testing.T) {
+// F2a (TC-C19, no policy): a VP with a KB-JWT parses without the policy and
+// keeps it; Verify without WithKBJWT leaves it unchecked (RFC 9901 §7.3
+// steps 1 and 3), and Verify with WithKBJWT checks it.
+func TestVPKBJWT_IgnoredWithoutPolicy(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
 	parsed, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("parse without WithKBJWT: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "key binding JWT") {
-		t.Fatalf("Verify() = %v, want the key binding JWT refused without WithKBJWT", err)
+	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+		t.Fatalf("Verify() without WithKBJWT = %v, want the KB-JWT left unchecked", err)
 	}
 	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithKBJWT("verifier-1", "nonce-1")); err != nil {
 		t.Fatalf("Verify(WithKBJWT) after parse: %v", err)
 	}
-	if _, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver), vp.WithVerifyProof()); err == nil || !strings.Contains(err.Error(), "key binding JWT") {
-		t.Fatalf("parse with WithVerifyProof and no WithKBJWT = %v, want the key binding JWT refused", err)
+	if _, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver), vp.WithVerifyProof()); err != nil {
+		t.Fatalf("parse with WithVerifyProof and no WithKBJWT = %v, want the KB-JWT left unchecked", err)
 	}
 }
 
@@ -227,8 +229,8 @@ func TestVPKBJWT_MissingKBJWT(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing KB-JWT")
 	}
-	if !strings.Contains(err.Error(), "KB-JWT required") {
-		t.Fatalf("error should say KB-JWT required: %v", err)
+	if !errors.Is(err, vp.ErrKeyBinding) || !strings.Contains(err.Error(), "carries none") {
+		t.Fatalf("want ErrKeyBinding for a missing KB-JWT, got %v", err)
 	}
 }
 
@@ -317,5 +319,40 @@ func TestVPKBJWT_EmptyAudienceDoesNotSkipRequirement(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("expected error: WithKBJWT(\"\", \"nonce\") must not silently verify without KB-JWT")
+	}
+}
+
+// Hash of a vp+sd-jwt is the SHA-256 of the SD-JWT without its KB-JWT, so the
+// same presentation hashes the same with and without one.
+func TestVPKBJWT_HashLeavesOutKBJWT(t *testing.T) {
+	token, _ := vpKBJWTFixture(t, "verifier-1", "nonce-1")
+	sdJWT := token[:strings.LastIndexByte(token, '~')+1]
+	sum := sha256.Sum256([]byte(sdJWT))
+	want := hex.EncodeToString(sum[:])
+
+	for name, raw := range map[string]string{"with KB-JWT": token, "without KB-JWT": sdJWT} {
+		parsed, err := vp.ParseJOSEPresentation(raw)
+		if err != nil {
+			t.Fatalf("%s: parse: %v", name, err)
+		}
+		got, err := parsed.Hash()
+		if err != nil {
+			t.Fatalf("%s: Hash: %v", name, err)
+		}
+		if got != want {
+			t.Errorf("%s: Hash = %s, want %s", name, got, want)
+		}
+	}
+}
+
+// A holder never presents an SD-JWT+KB again (RFC 9901 §7.2).
+func TestVPKBJWT_PresentRefusesSDJWTPlusKB(t *testing.T) {
+	token, _ := vpKBJWTFixture(t, "verifier-1", "nonce-1")
+	parsed, err := vp.ParseJOSEPresentation(token)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := parsed.Present(nil); err == nil || !strings.Contains(err.Error(), "already carries a key binding JWT") {
+		t.Fatalf("Present err = %v, want the SD-JWT+KB refused", err)
 	}
 }

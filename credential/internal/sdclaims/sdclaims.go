@@ -36,8 +36,7 @@ func HashAlg(payload map[string]interface{}) string {
 // a disclosure carried it, so its value is under the holder's control and not
 // the signer's. A disclosed name that differs from one of claims only by case
 // is refused too, since encoding/json matches struct fields case-insensitively
-// and a consumer would read it as that claim. vc and vp must not be present at
-// all (vc-jose-cose §1.1.2.1), in any case.
+// and a consumer would read it as that claim.
 func RequireSigned(signed, reconstructed map[string]interface{}, claims []string) error {
 	added := make([]string, 0, len(reconstructed))
 	for k := range reconstructed {
@@ -47,9 +46,6 @@ func RequireSigned(signed, reconstructed map[string]interface{}, claims []string
 	}
 	sort.Strings(added) // the same input fails with the same error
 	for _, k := range added {
-		if strings.EqualFold(k, "vc") || strings.EqualFold(k, "vp") {
-			return fmt.Errorf("%.64q was selectively disclosed; the JWT claim names vc and vp must not be present", k)
-		}
 		for _, claim := range claims {
 			switch {
 			case k == claim:

@@ -14,6 +14,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 )
 
 type JSONPresentation struct {
@@ -23,6 +24,9 @@ type JSONPresentation struct {
 var _ Presentation = (*JSONPresentation)(nil)
 
 func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JSONPresentation, error) {
+	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
+		return nil, err
+	}
 	m, err := serializePresentationContents(&vpc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
@@ -60,6 +64,9 @@ func refuseNonObjectCredentials(m PresentationData) error {
 }
 
 func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresentation, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return nil, err
+	}
 	if len(rawJSON) == 0 {
 		return nil, fmt.Errorf("JSON string is empty")
 	}
@@ -112,7 +119,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
 		return err
 	}
 	if err := refuseNonObjectCredentials(e.presentationData); err != nil {
@@ -220,7 +227,8 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	options, err := checkOptions(opts, optrules.Attach, optrules.JSONLD)
+	if err != nil {
 		return err
 	}
 	if err := refuseNonObjectCredentials(e.presentationData); err != nil {
@@ -230,13 +238,6 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if proof.Type == jsonmap.DataIntegrityProof && proof.Cryptosuite == jsonmap.ECDSARDFC2019 &&
 		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
-	}
-	options := getOptions(opts...)
-	// The proof arrives signed: challenge, domain and verificationMethod are
-	// part of the proof configuration the signature covers, so an option
-	// cannot change them here.
-	if options.challenge != "" || options.domain != "" || options.verificationMethodKey != "" {
-		return fmt.Errorf("WithChallenge / WithDomain / WithVerificationMethodKey cannot be applied by AddCustomProof: set proof.Challenge, proof.Domain and proof.VerificationMethod on the proof you sign")
 	}
 	m := (*jsonmap.JSONMap)(&e.presentationData)
 
@@ -260,6 +261,9 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 }
 
 func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return err
+	}
 	opts = append(verifyOptions(opts), WithVerifyProof())
 
 	return e.executeOptions(opts...)
@@ -289,10 +293,6 @@ func (e *JSONPresentation) ExtractField(path string) interface{} {
 
 func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
-
-	if err := refuseSDJWTOnlyOptions(options, "JSON-LD"); err != nil {
-		return err
-	}
 
 	// The value limit walks the JSON, before any JSON-LD processing; the
 	// scoped-context limit goes to json-gold with the proof check below.

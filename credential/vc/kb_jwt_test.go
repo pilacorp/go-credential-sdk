@@ -199,16 +199,16 @@ func TestKBJWT_MissingKBJWT(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing KB-JWT")
 	}
-	if !strings.Contains(err.Error(), "KB-JWT required") {
-		t.Fatalf("error should say KB-JWT required: %v", err)
+	if !errors.Is(err, vc.ErrKeyBinding) || !strings.Contains(err.Error(), "carries none") {
+		t.Fatalf("want ErrKeyBinding for a missing KB-JWT, got %v", err)
 	}
 }
 
-// TC-C04: vc+sd-jwt with KB-JWT, parsed WITHOUT WithKBJWT -- refused. A
-// verifier that expects an SD-JWT MUST verify that the final component is
-// empty (RFC 9901 §4), and the decision is the verifier's, not the token's
-// (§7.3 step 1).
-func TestKBJWT_RefusedWithoutOption(t *testing.T) {
+// TC-C04: vc+sd-jwt with KB-JWT, verified WITHOUT WithKBJWT, passes with the
+// KB-JWT unchecked. Whether Key Binding is required is the verifier's
+// decision, not the token's (RFC 9901 §7.3 step 1), and step 3 only splits
+// the KB-JWT off. A garbage KB-JWT shows it is not checked.
+func TestKBJWT_IgnoredWithoutOption(t *testing.T) {
 	issuerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("gen issuer key: %v", err)
@@ -232,9 +232,12 @@ func TestKBJWT_RefusedWithoutOption(t *testing.T) {
 	token := serialized.(string)
 
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	_, err = vc.ParseJOSECredential(token, vc.WithResolver(resolver), vc.WithVerifyProof())
-	if err == nil || !strings.Contains(err.Error(), "key binding JWT") {
-		t.Fatalf("err = %v, want the key binding JWT refused without WithKBJWT", err)
+	if _, err := vc.ParseJOSECredential(token, vc.WithResolver(resolver), vc.WithVerifyProof()); err != nil {
+		t.Fatalf("a KB-JWT the verifier did not ask for was refused: %v", err)
+	}
+	garbage := token[:strings.LastIndexByte(token, '~')+1] + "a.b.c"
+	if _, err := vc.ParseJOSECredential(garbage, vc.WithResolver(resolver), vc.WithVerifyProof()); err != nil {
+		t.Fatalf("an unchecked KB-JWT was read: %v", err)
 	}
 }
 
@@ -309,7 +312,7 @@ func TestKBJWT_WrongSigningKey(t *testing.T) {
 		vc.WithResolver(resolver),
 		vc.WithKBJWT("verifier-1", "nonce-1"),
 	)
-	if err == nil || !strings.Contains(err.Error(), "KB-JWT") {
+	if !errors.Is(err, vc.ErrKeyBinding) || !strings.Contains(err.Error(), "signature does not verify") {
 		t.Fatalf("expected a KB-JWT signature error, got %v", err)
 	}
 }
@@ -609,7 +612,7 @@ func TestKBJWT_EmptyAudienceDoesNotSkipRequirement(t *testing.T) {
 
 // The API keeps parse and verify apart: a token carrying a KB-JWT parses
 // without WithKBJWT, Verify with WithKBJWT checks it, and Verify without it
-// refuses the KB-JWT instead of dropping it (RFC 9901 §7.3 step 1).
+// leaves it unchecked (RFC 9901 §7.3 steps 1 and 3).
 func TestKBJWT_ParseThenVerifyWithKBJWT(t *testing.T) {
 	issuerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -636,8 +639,8 @@ func TestKBJWT_ParseThenVerifyWithKBJWT(t *testing.T) {
 	if err := parsed.Verify(vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc")); err != nil {
 		t.Fatalf("Verify(WithKBJWT): %v", err)
 	}
-	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "key binding JWT") {
-		t.Fatalf("Verify() without WithKBJWT = %v, want the key binding JWT refused", err)
+	if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("Verify() without WithKBJWT = %v, want the KB-JWT left unchecked", err)
 	}
 }
 
@@ -712,14 +715,14 @@ func TestKBJWT_OtherFormatsRefuseSDJWTOptions(t *testing.T) {
 	}
 	s, _ := jc.Serialize()
 	_, err = vc.ParseCredential([]byte(s.(string)), vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc"))
-	if err == nil || !strings.Contains(err.Error(), "WithKBJWT applies to vc+sd-jwt only") {
+	if !errors.Is(err, vc.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used") {
 		t.Fatalf("VC-JWT 1.1 with WithKBJWT: want refusal, got %v", err)
 	}
 
 	// Refused before the DID is resolved: the empty resolver would fail first.
 	if _, err := vc.NewJWTCredential(kbContents(issuerDID), vc.WithConfirmationKey(&holderPriv.PublicKey),
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(vmpkg.NewStaticResolver())); err == nil ||
-		!strings.Contains(err.Error(), "WithConfirmationKey applies to vc+sd-jwt only") {
+		!errors.Is(err, vc.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithConfirmationKey cannot be used") {
 		t.Fatalf("NewJWTCredential with WithConfirmationKey: want refusal before resolution, got %v", err)
 	}
 	if _, err := vc.NewJSONCredential(kbContents(issuerDID), vc.WithConfirmationKey(&holderPriv.PublicKey)); err == nil {
@@ -794,5 +797,51 @@ func TestKBJWT_NilConfirmationKeyRefused(t *testing.T) {
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(kbIssuerResolver(t, issuerDID, issuerPriv)))
 	if err == nil || !strings.Contains(err.Error(), "WithConfirmationKey needs") {
 		t.Fatalf("want nil-key refusal, got %v", err)
+	}
+}
+
+// A holder never presents an SD-JWT+KB again: one it receives is rejected
+// (RFC 9901 §7.2), whether it is still the presented value or was parsed back
+// from the wire. Present used to drop the KB-JWT and hand the rest on.
+func TestKBJWT_PresentRefusesSDJWTPlusKB(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-present-again"
+	cred := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
+	selected := kbDisclosures(t, cred)
+	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "abc")
+	if err != nil {
+		t.Fatalf("PresentWithKBJWT: %v", err)
+	}
+	serialized, _ := presented.Serialize()
+	received, err := vc.ParseJOSECredential(serialized.(string))
+	if err != nil {
+		t.Fatalf("parse the SD-JWT+KB: %v", err)
+	}
+
+	const want = "already carries a key binding JWT"
+	for name, c := range map[string]*vc.JOSECredential{"presented": presented, "parsed back": received} {
+		if _, err := c.Present(selected); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: Present err = %v, want %q", name, err, want)
+		}
+		if _, err := c.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-2", "def"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: PresentWithKBJWT err = %v, want %q", name, err, want)
+		}
+	}
+}
+
+// WithKBJWT on a token without a KB-JWT is refused before the issuer's DID is
+// resolved: the resolver here knows no DID, so a refusal that came after
+// resolution would be a resolution error, not ErrKeyBinding.
+func TestKBJWT_MissingRefusedBeforeResolving(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	cred := issueSDJWTWithCNF(t, "did:example:kb-fail-fast", issuerPriv, &holderPriv.PublicKey)
+	token, _ := cred.Serialize()
+
+	_, err := vc.ParseJOSECredential(token.(string), vc.WithResolver(vmpkg.NewStaticResolver()), vc.WithKBJWT("verifier-1", "abc"))
+	if !errors.Is(err, vc.ErrKeyBinding) || !strings.Contains(err.Error(), "carries none") {
+		t.Fatalf("err = %v, want ErrKeyBinding for the missing KB-JWT", err)
 	}
 }

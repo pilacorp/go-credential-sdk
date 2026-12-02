@@ -199,7 +199,7 @@ func TestJOSEPresentation_RejectsForbiddenVPClaim(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString(pJSON) + ".fakesig"
 
 	_, err := vp.ParseJOSEPresentation(fakeToken)
-	if err == nil || !strings.Contains(err.Error(), "'vp' claim MUST NOT be present") {
+	if err == nil || !strings.Contains(err.Error(), "carries a 'vp' claim") {
 		t.Fatalf("expected rejection of 'vp' claim, got: %v", err)
 	}
 }

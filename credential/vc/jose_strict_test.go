@@ -332,12 +332,10 @@ func resignES256(t *testing.T, priv *ecdsa.PrivateKey, header []byte, payloadB64
 
 // --- #99 item 12: KB-JWT acceptance ---
 
-// RFC 9901 section 7.2: a Holder that receives an SD-JWT+KB MUST reject it,
-// and section 4: a Verifier expecting an SD-JWT checks the final component
-// is empty. ParseJOSECredential is both receive paths, so without WithKBJWT
-// a token carrying a KB-JWT is refused rather than parsed with the KB-JWT
-// dropped (#209 review); with it the KB-JWT is verified (kb_jwt_test.go).
-func TestJOSEStrict_KBJWTRefused(t *testing.T) {
+// RFC 9901 section 7.3: without WithKBJWT a KB-JWT is split off and not
+// checked, so a well-formed one and an opaque one both verify. Parsing keeps
+// it for Verify(WithKBJWT) (kb_jwt_test.go).
+func TestJOSEStrict_KBJWTIgnoredWithoutPolicy(t *testing.T) {
 	did, priv, resolver := joseSetup(t)
 	token := signedSDJWTToken(t, did, priv, resolver)
 
@@ -352,14 +350,12 @@ func TestJOSEStrict_KBJWTRefused(t *testing.T) {
 		"opaque a.b.c": "a.b.c",
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Parsing keeps the KB-JWT for Verify(WithKBJWT); verifying
-			// without that policy refuses it rather than drop it.
 			parsed, err := vc.ParseCredential([]byte(token+kb), vc.WithResolver(resolver))
 			if err == nil {
 				err = parsed.Verify(vc.WithResolver(resolver))
 			}
-			if err == nil || !strings.Contains(err.Error(), "key binding JWT") {
-				t.Fatalf("err = %v, want the key binding JWT refused", err)
+			if err != nil {
+				t.Fatalf("err = %v, want the KB-JWT left unchecked", err)
 			}
 		})
 	}

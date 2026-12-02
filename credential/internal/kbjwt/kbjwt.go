@@ -5,6 +5,7 @@ package kbjwt
 
 import (
 	"crypto"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,11 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 )
+
+// ErrKeyBinding is wrapped by every refusal of a token's key binding: a
+// KB-JWT the verifier asked for and did not get (RFC 9901 §7.3 step 2), and
+// one that does not verify (step 5).
+var ErrKeyBinding = errors.New("key binding JWT refused")
 
 // DefaultMaxAge is the oldest iat a KB-JWT may carry when the caller sets no
 // maximum age.
@@ -28,6 +34,13 @@ type Policy struct {
 	ClockSkew time.Duration
 }
 
+// Set reports whether the caller set any part of the policy, so an option
+// table can refuse it where no KB-JWT is checked. A zero MaxAge or ClockSkew
+// is the default, the same as not passing the option, so it does not count.
+func (p Policy) Set() bool {
+	return p.Required || p.MaxAge != 0 || p.ClockSkew != 0
+}
+
 // Presented is what a KB-JWT is checked against: the payload the issuer's
 // signature covers, the SD-JWT the verifier received without its KB-JWT
 // (RFC 9901 §4.3.1), and the KB-JWT.
@@ -37,17 +50,14 @@ type Presented struct {
 	KBJWT  string
 }
 
-// Admit runs before the token's signature is checked. Without a requirement
-// it refuses a token that carries a KB-JWT: the SDK then takes the verifier
-// to expect an SD-JWT, whose final component is empty (RFC 9901 §4), rather
-// than accept a KB-JWT unchecked; §7.3 would allow accepting it, so this is
-// SDK policy. With one, it refuses a policy that cannot be applied, so the
-// caller learns of it before any signature or DID is checked.
+// Admit runs before the token's signature is checked. Whether a KB-JWT is
+// checked is the verifier's policy, never the token's (RFC 9901 §7.3 step 1).
+// Without a requirement a KB-JWT is split off and not checked (step 3), so it
+// is no reason to refuse the token. With one, Admit refuses a policy that
+// cannot be applied and a token without a KB-JWT (step 2), so the caller
+// learns of either before any DID is resolved.
 func (p Policy) Admit(kbJWT string) error {
 	if !p.Required {
-		if kbJWT != "" {
-			return fmt.Errorf("the SD-JWT carries a key binding JWT and WithKBJWT was not given; pass WithKBJWT to check it, or present the token without it")
-		}
 		return nil
 	}
 	if p.Audience == "" || p.Nonce == "" {
@@ -59,19 +69,20 @@ func (p Policy) Admit(kbJWT string) error {
 	if p.ClockSkew < 0 {
 		return fmt.Errorf("WithKBJWTClockSkew cannot be negative")
 	}
+	if kbJWT == "" {
+		return fmt.Errorf("%w: WithKBJWT requires one and the token carries none", ErrKeyBinding)
+	}
 	return nil
 }
 
 // Verify checks the KB-JWT of t against the holder key in the signed cnf.jwk
-// and the sd_hash of t.SDJWT (RFC 9901 §7.3 step 5). Run it after the
-// token's own signature is verified, and only when p.Required.
+// and the sd_hash of t.SDJWT (RFC 9901 §7.3 step 5). Run it after Admit and
+// after the token's own signature is verified, and only when p.Required.
+// Every refusal wraps ErrKeyBinding.
 func (p Policy) Verify(t Presented) error {
-	if t.KBJWT == "" {
-		return fmt.Errorf("KB-JWT required but not present")
-	}
 	holderKey, sdHash, err := Binding(t.Signed, t.SDJWT)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrKeyBinding, err)
 	}
 	maxAge := p.MaxAge
 	if maxAge == 0 {
@@ -84,7 +95,7 @@ func (p Policy) Verify(t Presented) error {
 		MaxAge:    maxAge,
 		ClockSkew: p.ClockSkew,
 	}); err != nil {
-		return fmt.Errorf("KB-JWT: %w", err)
+		return fmt.Errorf("%w: %w", ErrKeyBinding, err)
 	}
 	return nil
 }
@@ -96,11 +107,11 @@ func (p Policy) Verify(t Presented) error {
 func Binding(signed map[string]interface{}, sdJWT string) (crypto.PublicKey, string, error) {
 	holderKey, err := cnfKey(signed)
 	if err != nil {
-		return nil, "", fmt.Errorf("KB-JWT: %w", err)
+		return nil, "", err
 	}
 	sdHash, err := josesdjwt.SDHashWith(sdJWT, sdclaims.HashAlg(signed))
 	if err != nil {
-		return nil, "", fmt.Errorf("KB-JWT: %w", err)
+		return nil, "", fmt.Errorf("sd_hash: %w", err)
 	}
 	return holderKey, sdHash, nil
 }
