@@ -105,22 +105,24 @@ func TestEmptyVP_EmptyArrayRejected(t *testing.T) {
 func TestEmptyVP_EmptyArrayRejectedAtParse(t *testing.T) {
 	const did = "did:example:empty-array-vp"
 	_, prov := joseVPFixture(t, did)
-	payload := map[string]interface{}{
-		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
-		"type":                 []interface{}{"VerifiablePresentation"},
-		"holder":               did,
-		"verifiableCredential": []interface{}{},
-	}
-	jsonLD := []byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiablePresentation"],"holder":"` + did + `","verifiableCredential":[]}`)
-	for name, raw := range map[string][]byte{
-		"JSON-LD": jsonLD,
-		"vp+jwt":  []byte(signJOSEVP(t, prov, did+"#key-1", payload)),
-		"VC 1.1 JWT": []byte(base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`)) + "." +
-			base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"`+did+`","vp":{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"],"verifiableCredential":[]}}`)) +
-			".c2ln"),
-	} {
-		if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), "empty") {
-			t.Errorf("%s: err = %v, want the empty verifiableCredential refused", name, err)
+	for value, goValue := range map[string]interface{}{"[]": []interface{}{}, "null": nil} {
+		payload := map[string]interface{}{
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":                 []interface{}{"VerifiablePresentation"},
+			"holder":               did,
+			"verifiableCredential": goValue,
+		}
+		jsonLD := []byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiablePresentation"],"holder":"` + did + `","verifiableCredential":` + value + `}`)
+		for name, raw := range map[string][]byte{
+			"JSON-LD": jsonLD,
+			"vp+jwt":  []byte(signJOSEVP(t, prov, did+"#key-1", payload)),
+			"VC 1.1 JWT": []byte(base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`)) + "." +
+				base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"`+did+`","vp":{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"],"verifiableCredential":`+value+`}}`)) +
+				".c2ln"),
+		} {
+			if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), "null or empty") {
+				t.Errorf("%s, verifiableCredential %s: err = %v, want it refused", name, value, err)
+			}
 		}
 	}
 }

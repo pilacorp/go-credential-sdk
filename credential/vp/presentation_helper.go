@@ -43,9 +43,9 @@ func checkExpiration(c PresentationData, leeway time.Duration) error {
 // go first so a caller-supplied vc.WithResolver or vc.WithLeeway overrides them.
 //
 // An absent verifiableCredential is accepted: VCDM 2.0 §4.13 says the
-// property MAY be present. A present-but-empty array is rejected: §4.13
-// requires "one or more verifiable credential … objects" when the property
-// exists.
+// property MAY be present. A present but null or empty value is rejected:
+// §4.13 requires "one or more verifiable credential … objects" when the
+// property exists.
 func verifyCredentials(jsonPresentation PresentationData, options *presentationOptions) error {
 	if err := refuseEmptyCredentialList(jsonPresentation); err != nil {
 		return err
@@ -76,12 +76,16 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 }
 
 // refuseEmptyCredentialList refuses a verifiableCredential that is present
-// but an empty array: VCDM 2.0 §4.13 lets the property be absent, and when
+// but null or an empty array: VCDM 2.0 §4.13 lets the property be absent, and when
 // present its value MUST be one or more credentials. Every parse route and
 // verifyCredentials call it, so the rule does not depend on an option.
 func refuseEmptyCredentialList(m PresentationData) error {
-	if arr, ok := m["verifiableCredential"].([]interface{}); ok && len(arr) == 0 {
-		return fmt.Errorf("verifiableCredential is present but empty: " +
+	v, present := m["verifiableCredential"]
+	if !present {
+		return nil
+	}
+	if arr, ok := v.([]interface{}); v == nil || ok && len(arr) == 0 {
+		return fmt.Errorf("verifiableCredential is present but null or empty: " +
 			"send at least one credential or leave the property out")
 	}
 	return nil
