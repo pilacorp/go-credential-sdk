@@ -227,6 +227,29 @@ func TestDIDDocument_ReadsBackItsOwnJSONAndNull(t *testing.T) {
 	}
 }
 
+// An empty list is written [] and a nil one left out, so the JSON decodes to
+// what earlier versions wrote ([] and null): a hash over the decoded document,
+// as authen-service takes for a provider, does not change.
+func TestDIDDocument_MarshalKeepsEmptyLists(t *testing.T) {
+	b, err := json.Marshal(DIDDocument{ID: "did:example:emb", VerificationMethod: []VerificationMethodEntry{}, AssertionMethod: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{`"verificationMethod":[]`, `"assertionMethod":[]`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Marshal = %s, want %s", got, want)
+		}
+	}
+	if strings.Contains(got, `"authentication"`) {
+		t.Errorf("Marshal = %s, want a nil authentication left out", got)
+	}
+	var back DIDDocument
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Errorf("re-read %s: %v", b, err)
+	}
+}
+
 // A method written with a relative id is read as did#fragment, as on the DC
 // path, whether the document was decoded or built in Go: it is found by its
 // absolute URL, returned with that id and passes the controller check. The

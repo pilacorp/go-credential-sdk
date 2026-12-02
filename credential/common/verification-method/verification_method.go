@@ -382,21 +382,27 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON writes the document back with each embedded method as the
 // object it was decoded from, so a reader of the JSON (didkeys hands it to
-// didresolver) sees the embedded methods as written. A list with no entry
-// (verificationMethod, a relationship) is left out, which didresolver reads
-// as one with no method, so a document that conforms to CID 1.0 reads back
-// what it wrote; one built in code that does not (two materials in one
-// method, say) is refused when read back, as on the DC path.
+// didresolver) sees the embedded methods as written. A nil list
+// (verificationMethod, a relationship) is left out, where encoding/json would
+// write null, which UnmarshalJSON refuses; an empty one is written [] as
+// before. Earlier versions wrote nil as null, which a reader decodes as it
+// does a missing member, so a hash taken over the decoded JSON stays what it
+// was. A document that conforms to CID 1.0 reads back what it wrote; one built
+// in code that does not (two materials in one method, say) is refused when
+// read back, as on the DC path.
 func (d DIDDocument) MarshalJSON() ([]byte, error) {
 	type plain DIDDocument
 	out := struct {
 		plain
-		VerificationMethod []VerificationMethodEntry `json:"verificationMethod,omitempty"`
-		Authentication     []any                     `json:"authentication,omitempty"`
-		AssertionMethod    []any                     `json:"assertionMethod,omitempty"`
-	}{plain: plain(d), VerificationMethod: d.VerificationMethod}
-	write := func(name string, ids []string) []any {
-		if len(ids) == 0 {
+		VerificationMethod *[]VerificationMethodEntry `json:"verificationMethod,omitempty"`
+		Authentication     *[]any                     `json:"authentication,omitempty"`
+		AssertionMethod    *[]any                     `json:"assertionMethod,omitempty"`
+	}{plain: plain(d)}
+	if d.VerificationMethod != nil {
+		out.VerificationMethod = &d.VerificationMethod
+	}
+	write := func(name string, ids []string) *[]any {
+		if ids == nil {
 			return nil
 		}
 		list := make([]any, len(ids))
@@ -407,7 +413,7 @@ func (d DIDDocument) MarshalJSON() ([]byte, error) {
 				list[i] = id
 			}
 		}
-		return list
+		return &list
 	}
 	out.Authentication = write("authentication", d.Authentication)
 	out.AssertionMethod = write("assertionMethod", d.AssertionMethod)
