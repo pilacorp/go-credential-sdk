@@ -3,7 +3,6 @@ package vp
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,13 +14,10 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -30,12 +26,19 @@ import (
 // the unencoded COSE_Sign1 payload (JSON bytes), and the protected header
 // carries typ: "application/vp+cose".
 type COSEPresentation struct {
-	raw         []byte           // Full COSE_Sign1 bytes (nil until signed)
-	protected   cose.Protected   // raw's protected header, decoded once
+	env         coseenv.Message  // the signed message; zero until signed
 	payloadData PresentationData // Unsecured VP as PresentationData
-	payloadJSON []byte           // JSON encoding of the payload
-	signed      bool             // Whether a signature is attached
+	payloadJSON []byte           // Payload to sign; nil for a parsed presentation
 	signingKey  jwt.SigningKey   // Verification method; zero for a parsed presentation
+}
+
+// presentationCOSE is the vp+cose profile (vc-jose-cose §3.3.2): a holder
+// signs it under authentication.
+var presentationCOSE = coseenv.Profile{
+	Kind:        "presentation",
+	MediaType:   TypeVPCOSE,
+	ContentType: "application/vp",
+	Purpose:     signerkey.Authentication,
 }
 
 var _ Presentation = (*COSEPresentation)(nil)
@@ -88,16 +91,16 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	// is resolved, as joseenv.Seal does for vp+jwt: a payload the parser
 	// refuses, a vc or vp claim among the caller's fields included, is
 	// refused here rather than signed.
-	placeholder, err := cose.Placeholder(presentationProtected(cose.AlgES256, options.verificationMethodKey), payloadJSON)
+	placeholder, err := presentationCOSE.Placeholder(options.verificationMethodKey, payloadJSON)
 	if err != nil {
-		return nil, fmt.Errorf("COSE_Sign1 encoding failed: %w", err)
+		return nil, err
 	}
 	if _, err := ParseCOSEPresentation(placeholder); err != nil {
 		return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
 	}
 
 	signingKey, err := jwt.ResolveSigningKey(context.Background(), vpc.Holder,
-		"authentication", options.verificationMethodKey, options.resolver)
+		presentationCOSE.Purpose.String(), options.verificationMethodKey, options.resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -110,17 +113,6 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	return p, p.executeOptions(opts...)
 }
 
-// presentationProtected is the protected header of a vp+cose message
-// (VC-JOSE-COSE §3.3.2): the key's algorithm and ID, content type and typ.
-func presentationProtected(alg int, kid string) cose.Protected {
-	return cose.Protected{
-		Alg:         alg,
-		ContentType: "application/vp",
-		Kid:         kid,
-		Typ:         "application/" + TypeVPCOSE,
-	}
-}
-
 // ParseCOSEPresentation parses a COSE_Sign1 presentation. The input is raw
 // CBOR bytes (CBOR tag 18). Input it cannot parse returns a nil
 // *COSEPresentation; when a check an option asks for fails, the parsed presentation
@@ -129,28 +121,8 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return nil, err
 	}
-	if !cose.IsCOSESign1(data) {
-		return nil, fmt.Errorf("input is not a COSE_Sign1 message")
-	}
-
-	prot, payload, _, err := cose.Parse1(data)
+	env, payloadMap, err := presentationCOSE.Open(data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
-	}
-
-	if !isCOSEPresentationTyp(prot.Typ) {
-		return nil, fmt.Errorf("invalid COSE typ for presentation: got %.64q, want %q",
-			prot.Typ, "application/"+TypeVPCOSE)
-	}
-
-	// The rules jose/jws.Verify reads a JWT payload by: no duplicate member,
-	// valid UTF-8, bounded depth.
-	payloadMap, err := jwtutil.DecodeJSONObject(payload)
-	if err != nil {
-		return nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
-	}
-
-	if err := joseenv.RefuseVCVPClaims(payloadMap); err != nil {
 		return nil, err
 	}
 
@@ -165,18 +137,11 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 	}
 
 	p := &COSEPresentation{
-		raw:         append([]byte(nil), data...),
-		protected:   prot,
+		env:         env,
 		payloadData: PresentationData(payloadMap),
-		payloadJSON: payload,
-		signed:      true,
 	}
 
 	return p, p.executeOptions(opts...)
-}
-
-func isCOSEPresentationTyp(typ string) bool {
-	return vcdm.TypIs(typ, TypeVPCOSE)
 }
 
 // Deprecated: prefer AddProofByProvider.
@@ -201,16 +166,9 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return fmt.Errorf(
 			"no verification method is bound: the presentation was parsed, not built — use NewCOSEPresentation to sign it")
 	}
-	if err := refuseOverwrite(string(p.raw), options); err != nil {
+	if err := refuseOverwrite(string(p.env.Bytes()), options); err != nil {
 		return err
 	}
-
-	coseAlg, err := cose.COSEAlgForJOSE(p.signingKey.Alg)
-	if err != nil {
-		return err
-	}
-
-	prot := presentationProtected(coseAlg, p.signingKey.ID)
 
 	// WithChallenge and WithDomain passed here go into the signed payload as
 	// nonce and aud, as on vp+jwt. The presentation takes the new payload only
@@ -225,33 +183,16 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		}
 	}
 
-	signFn := func(digest []byte) ([]byte, error) {
-		raw, err := signerProvider.Sign(digest)
-		if err != nil {
-			return nil, err
-		}
-		sig := jwtutil.TrimRecoveryByte(raw)
-		return signer.LowSSignature(p.signingKey.PublicKey.Curve, sig), nil
-	}
-
-	coseBytes, err := cose.Sign1(prot, payloadJSON, signFn)
+	env, err := presentationCOSE.Seal(payloadJSON, p.signingKey, signerProvider)
 	if err != nil {
-		return fmt.Errorf("COSE_Sign1 signing failed: %w", err)
-	}
-
-	// Verify the signature against the signing key's public key to catch
-	// signer/key mismatches early, as jwt.SigningKey.Accept does for JOSE.
-	if _, _, verr := cose.Verify1(coseBytes, p.signingKey.PublicKey, []int{coseAlg}); verr != nil {
-		return fmt.Errorf("the signature does not verify against verification method %q: %w",
-			errtext.Clip(p.signingKey.ID), verr)
+		return err
 	}
 
 	// Commit only once there is a signature to commit, and undo it if the
 	// caller's checks reject what was signed, so a failed call leaves the
 	// presentation as it found it, as on vp+jwt.
 	prev := *p
-	p.raw, p.protected, p.signed = coseBytes, prot, true
-	p.payloadData, p.payloadJSON = payloadData, payloadJSON
+	p.env, p.payloadData, p.payloadJSON = env, payloadData, payloadJSON
 	if err := p.executeOptions(signingOptions(opts)...); err != nil {
 		*p = prev
 		return err
@@ -293,17 +234,17 @@ func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 // Serialize returns a copy of the full COSE_Sign1 bytes, so changing it does
 // not change what Hash and Verify read.
 func (p *COSEPresentation) Serialize() (any, error) {
-	if !p.signed {
+	if !p.env.Signed() {
 		return nil, fmt.Errorf("presentation must be signed before serializing")
 	}
-	return bytes.Clone(p.raw), nil
+	return bytes.Clone(p.env.Bytes()), nil
 }
 
 func (p *COSEPresentation) Hash() (string, error) {
-	if !p.signed {
+	if !p.env.Signed() {
 		return "", fmt.Errorf("presentation must be signed before hashing")
 	}
-	h := sha256.Sum256(p.raw)
+	h := sha256.Sum256(p.env.Bytes())
 	return hex.EncodeToString(h[:]), nil
 }
 
@@ -330,7 +271,7 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	// each credential costs a DID resolution and a proof check, so a
 	// presentation the holder's own proof refuses costs none.
 	if options.isVerifyProof {
-		if err := p.verifyCOSEProof(options); err != nil {
+		if err := p.env.Verify(options.resolver); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
 		// exp and nbf bound the signature, not the presentation, so they
@@ -357,41 +298,4 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	}
 
 	return nil
-}
-
-func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
-	if !p.signed || len(p.raw) == 0 {
-		return fmt.Errorf("presentation is not signed")
-	}
-
-	prot := p.protected
-	if prot.Kid == "" {
-		return fmt.Errorf("COSE protected header has no kid")
-	}
-	// Refuse an algorithm the SDK does not verify with before resolving any
-	// DID, as the JWT route does.
-	if _, err := cose.JOSEAlgForCOSE(prot.Alg); err != nil {
-		return err
-	}
-
-	body, err := jwtutil.DecodeJSONObject(p.payloadJSON)
-	if err != nil {
-		return fmt.Errorf("invalid payload JSON: %w", err)
-	}
-
-	// The route declares the kind; a payload whose type names the other kind,
-	// or both, is refused as on the JWT route.
-	purpose, err := signerkey.Settle(signerkey.Authentication, fmt.Sprintf("COSE typ %q", prot.Typ), "COSE", body)
-	if err != nil {
-		return err
-	}
-	signed := signerkey.Signed{Format: "COSE", Claims: body, Purpose: purpose, Kid: prot.Kid}
-	return signerkey.Verify(context.Background(), options.resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
-		coseAlg, err := cose.COSEAlgForJOSE(alg)
-		if err != nil {
-			return err
-		}
-		_, _, err = cose.Verify1(p.raw, publicKey, []int{coseAlg})
-		return err
-	})
 }

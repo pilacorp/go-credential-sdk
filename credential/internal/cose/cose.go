@@ -156,7 +156,9 @@ func validateCrit(critRaw cbor.RawMessage, protMap map[interface{}]cbor.RawMessa
 	return nil
 }
 
-// SignFunc signs a SHA-256 digest and returns the raw signature (64-byte r||s).
+// SignFunc signs a SHA-256 digest and returns the signature as 64-byte r||s.
+// The credential layer passes signerkey.Accept's result, which trims a
+// recovery id and folds s low.
 type SignFunc func(digest []byte) ([]byte, error)
 
 // COSE_Sign1 is the CBOR structure: Tag(18, [protected, unprotected, payload, signature]).
@@ -191,10 +193,6 @@ func Sign1(prot Protected, payload []byte, sign SignFunc) ([]byte, error) {
 	sig, err := sign(digest[:])
 	if err != nil {
 		return nil, fmt.Errorf("sign: %w", err)
-	}
-	// Trim the go-ethereum recovery byte if present.
-	if len(sig) == 65 {
-		sig = sig[:64]
 	}
 	if len(sig) != 64 {
 		return nil, fmt.Errorf("signature must be 64 bytes (r||s), got %d", len(sig))
@@ -340,6 +338,13 @@ func buildSigStructure(protectedBytes, payload []byte) ([]byte, error) {
 		payload,
 	}
 	return encMode.Marshal(sigStructure)
+}
+
+// VerifyDigest checks a 64-byte r||s signature over the SHA-256 digest of a
+// Sig_structure, so a signer can check its signature against its key without
+// encoding and parsing the message again.
+func VerifyDigest(key *ecdsa.PublicKey, digest, sig []byte) error {
+	return verifyECDSA(key, digest, sig)
 }
 
 // verifyECDSA verifies a 64-byte r||s ECDSA signature over a SHA-256 digest.

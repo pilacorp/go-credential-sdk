@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
@@ -145,6 +146,38 @@ func JOSEAlg(kind verificationmethod.KeyKind) (string, bool) {
 		return "ES256", true
 	}
 	return "", false
+}
+
+// Accept puts raw, the signature a signer returned for one token, in the one
+// form the token carries and checks it before the token is handed out: 64-byte
+// r||s with a trailing recovery id trimmed, s folded to the low half (#99 item
+// 14: one canonical signature per token, whatever made it), then verify, which
+// checks it against pub over what was signed. A signer that does not hold the
+// key still returns a well-formed signature, which would otherwise fail only
+// at the verifier. format names the token in the size error: "JWS" or "COSE".
+// Every signing path, JOSE and COSE, accepts its signature here.
+func Accept(format string, pub *ecdsa.PublicKey, raw []byte, verify func(sig []byte) error) ([]byte, error) {
+	sig := jwtutil.TrimRecoveryByte(raw)
+	if n := len(sig); n != 64 {
+		return nil, fmt.Errorf("signature must be 64-byte r||s (65 with a trailing recovery id is trimmed), got %d bytes: the signer returned another format, not a %s signature", n, format)
+	}
+	if err := RequireBound(pub); err != nil {
+		return nil, err
+	}
+	sig = signer.LowSSignature(pub.Curve, sig)
+	if err := verify(sig); err != nil {
+		return nil, err
+	}
+	return sig, nil
+}
+
+// RequireBound refuses a nil key: a parsed token has no verification method
+// to hold a new signature to, so it cannot be signed again.
+func RequireBound(pub *ecdsa.PublicKey) error {
+	if pub == nil {
+		return fmt.Errorf("no verification method is bound to check this signature: the token was parsed, not built — build it with New* to sign it")
+	}
+	return nil
 }
 
 // Settle returns the purpose to verify under when the envelope declares one,

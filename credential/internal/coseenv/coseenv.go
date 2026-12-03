@@ -1,0 +1,171 @@
+// Package coseenv reads and builds the COSE_Sign1 messages of W3C
+// vc-jose-cose for the credential (vc+cose, §3.3.1) and presentation
+// (vp+cose, §3.3.2) paths, so both apply one copy of the COSE, claim and
+// signer-key rules. Each path passes a Profile, then checks the document on
+// its own.
+package coseenv
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"fmt"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+)
+
+// Profile is what differs between the credential and the presentation path.
+type Profile struct {
+	// Kind names what the message secures in error texts: "credential" or
+	// "presentation".
+	Kind string
+	// MediaType is what typ names, without "application/": vc+cose or vp+cose.
+	MediaType string
+	// ContentType is the content type (label 3) of the payload:
+	// application/vc or application/vp.
+	ContentType string
+	// Purpose is the relationship the signer's key is taken from.
+	Purpose signerkey.Purpose
+}
+
+// Message is a COSE_Sign1 message of a profile: its bytes and what was read
+// from them. The zero Message is an unsigned document.
+type Message struct {
+	profile   Profile
+	raw       []byte
+	claims    map[string]interface{} // the payload, decoded once by Open or Seal
+	protected cose.Protected
+	payload   []byte
+}
+
+// Open parses data as a message of p and returns it with its payload, a JSON
+// object read by the rules jose/jws.Verify reads a JWT payload by (no
+// duplicate member, valid UTF-8, bounded depth). It checks no signature. The
+// message keeps a copy of data.
+func (p Profile) Open(data []byte) (Message, map[string]interface{}, error) {
+	if !cose.IsCOSESign1(data) {
+		return Message{}, nil, fmt.Errorf("input is not a COSE_Sign1 message")
+	}
+	raw := bytes.Clone(data)
+	prot, payload, _, err := cose.Parse1(raw)
+	if err != nil {
+		return Message{}, nil, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
+	}
+	if !vcdm.TypIs(prot.Typ, p.MediaType) {
+		return Message{}, nil, fmt.Errorf("invalid COSE typ for %s: got %.64q, want %q",
+			p.Kind, prot.Typ, "application/"+p.MediaType)
+	}
+	claims, err := jwtutil.DecodeJSONObject(payload)
+	if err != nil {
+		return Message{}, nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
+	}
+	if err := joseenv.RefuseVCVPClaims(claims); err != nil {
+		return Message{}, nil, err
+	}
+	return Message{profile: p, raw: raw, protected: prot, payload: payload, claims: claims}, claims, nil
+}
+
+// protected is the protected header of a message of p (vc-jose-cose
+// §3.3.1, §3.3.2): the key's algorithm and ID, content type and typ.
+func (p Profile) protected(alg int, kid string) cose.Protected {
+	return cose.Protected{
+		Alg:         alg,
+		ContentType: p.ContentType,
+		Kid:         kid,
+		Typ:         "application/" + p.MediaType,
+	}
+}
+
+// Placeholder is a message of p for kid and payload under ES256, with a zero
+// signature of the final size. A builder parses it back before resolving the
+// signer's key, so a payload or header the parser refuses is refused before
+// any DID is resolved. It is not the message Seal signs: that one carries the
+// alg and kid of the key resolved after this check.
+func (p Profile) Placeholder(kid string, payload []byte) ([]byte, error) {
+	msg, err := cose.Placeholder(p.protected(cose.AlgES256, kid), payload)
+	if err != nil {
+		return nil, fmt.Errorf("COSE_Sign1 encoding failed: %w", err)
+	}
+	return msg, nil
+}
+
+// Seal signs payload under key with sp. The signature sp returns goes through
+// signerkey.Accept, as on the JOSE paths: trimmed and folded to its one form,
+// then checked against key before the message is handed out.
+func (p Profile) Seal(payload []byte, key jwt.SigningKey, sp signer.SignerProvider) (Message, error) {
+	alg, err := cose.COSEAlgForJOSE(key.Alg)
+	if err != nil {
+		return Message{}, err
+	}
+	prot := p.protected(alg, key.ID)
+	raw, err := cose.Sign1(prot, payload, func(digest []byte) ([]byte, error) {
+		sig, err := sp.Sign(digest)
+		if err != nil {
+			return nil, err
+		}
+		return signerkey.Accept("COSE", key.PublicKey, sig, func(sig []byte) error {
+			if err := cose.VerifyDigest(key.PublicKey, digest, sig); err != nil {
+				return fmt.Errorf("the signature does not verify against verification method %q: %w",
+					errtext.Clip(key.ID), err)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return Message{}, fmt.Errorf("COSE_Sign1 signing failed: %w", err)
+	}
+	// Decoded here, as Open does, so Verify reads the payload once
+	// whichever of the two made the message.
+	claims, err := jwtutil.DecodeJSONObject(payload)
+	if err != nil {
+		return Message{}, fmt.Errorf("the SDK cannot parse back this %s: %w", p.Kind, err)
+	}
+	return Message{profile: p, raw: raw, protected: prot, payload: payload, claims: claims}, nil
+}
+
+// Bytes is the message as signed. It is the Message's own slice: a caller
+// that hands it out copies it first.
+func (m Message) Bytes() []byte { return m.raw }
+
+// Signed reports whether m holds a message.
+func (m Message) Signed() bool { return len(m.raw) > 0 }
+
+// Verify checks the signature with the key the payload's signer binds under
+// the profile's purpose: the signer's DID document, the method kid names in
+// it, and what that method must still allow (signerkey.Verify). A payload
+// whose type names the other kind, or both, is refused as on the JWT route.
+func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
+	if !m.Signed() {
+		return fmt.Errorf("%s is not signed", m.profile.Kind)
+	}
+	if m.protected.Kid == "" {
+		return fmt.Errorf("COSE protected header has no kid")
+	}
+	// Refuse an algorithm the SDK does not verify with before resolving any
+	// DID, as the JWT route does.
+	if _, err := cose.JOSEAlgForCOSE(m.protected.Alg); err != nil {
+		return err
+	}
+	body := m.claims
+	purpose, err := signerkey.Settle(m.profile.Purpose, fmt.Sprintf("COSE typ %q", m.protected.Typ), "COSE", body)
+	if err != nil {
+		return err
+	}
+	signed := signerkey.Signed{Format: "COSE", Claims: body, Purpose: purpose, Kid: m.protected.Kid}
+	return signerkey.Verify(context.Background(), resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
+		coseAlg, err := cose.COSEAlgForJOSE(alg)
+		if err != nil {
+			return err
+		}
+		_, _, err = cose.Verify1(m.raw, publicKey, []int{coseAlg})
+		return err
+	})
+}

@@ -3,7 +3,6 @@ package vc
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,13 +13,10 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
-	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -29,12 +25,19 @@ import (
 // COSE_Sign1 payload (JSON bytes), and the protected header carries
 // typ: "application/vc+cose".
 type COSECredential struct {
-	raw         []byte                 // Full COSE_Sign1 bytes (nil until signed)
-	protected   coseinternal.Protected // raw's protected header, decoded once
-	payloadData CredentialData         // Unsecured VC as CredentialData
-	payloadJSON []byte                 // JSON encoding of the payload
-	signed      bool                   // Whether a signature is attached
-	signingKey  jwt.SigningKey         // Verification method; zero for a parsed credential
+	env         coseenv.Message // the signed message; zero until signed
+	payloadData CredentialData  // Unsecured VC as CredentialData
+	payloadJSON []byte          // Payload to sign; nil for a parsed credential
+	signingKey  jwt.SigningKey  // Verification method; zero for a parsed credential
+}
+
+// credentialCOSE is the vc+cose profile (vc-jose-cose §3.3.1): an issuer
+// signs it under assertionMethod.
+var credentialCOSE = coseenv.Profile{
+	Kind:        "credential",
+	MediaType:   TypeVCCOSE,
+	ContentType: "application/vc",
+	Purpose:     signerkey.AssertionMethod,
 }
 
 var _ Credential = (*COSECredential)(nil)
@@ -81,16 +84,16 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 	// is resolved, as joseenv.Seal does for vc+jwt: a payload the parser
 	// refuses, a vc or vp claim among the caller's fields included, is
 	// refused here rather than signed.
-	placeholder, err := coseinternal.Placeholder(credentialProtected(coseinternal.AlgES256, options.verificationMethodKey), payloadJSON)
+	placeholder, err := credentialCOSE.Placeholder(options.verificationMethodKey, payloadJSON)
 	if err != nil {
-		return nil, fmt.Errorf("COSE_Sign1 encoding failed: %w", err)
+		return nil, err
 	}
 	if _, err := ParseCOSECredential(placeholder); err != nil {
 		return nil, fmt.Errorf("the SDK cannot parse back this credential: %w", err)
 	}
 
 	signingKey, err := jwt.ResolveSigningKey(context.Background(), vcc.Issuer,
-		"assertionMethod", options.verificationMethodKey, options.resolver)
+		credentialCOSE.Purpose.String(), options.verificationMethodKey, options.resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -103,17 +106,6 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 	return c, c.executeOptions(opts...)
 }
 
-// credentialProtected is the protected header of a vc+cose message
-// (VC-JOSE-COSE §3.3.1): the key's algorithm and ID, content type and typ.
-func credentialProtected(alg int, kid string) coseinternal.Protected {
-	return coseinternal.Protected{
-		Alg:         alg,
-		ContentType: "application/vc",
-		Kid:         kid,
-		Typ:         "application/" + TypeVCCOSE,
-	}
-}
-
 // ParseCOSECredential parses a COSE_Sign1 credential. The input is raw
 // CBOR bytes (CBOR tag 18). Input it cannot parse returns a nil
 // *COSECredential; when a check an option asks for fails, the parsed credential
@@ -122,30 +114,8 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return nil, err
 	}
-	if !coseinternal.IsCOSESign1(data) {
-		return nil, fmt.Errorf("input is not a COSE_Sign1 message")
-	}
-
-	prot, payload, _, err := coseinternal.Parse1(data)
+	env, payloadMap, err := credentialCOSE.Open(data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
-	}
-
-	// Check the typ header names a vc+cose credential.
-	if !isCOSECredentialTyp(prot.Typ) {
-		return nil, fmt.Errorf("invalid COSE typ for credential: got %.64q, want %q",
-			prot.Typ, "application/"+TypeVCCOSE)
-	}
-
-	// The rules jose/jws.Verify reads a JWT payload by: no duplicate member,
-	// valid UTF-8, bounded depth.
-	payloadMap, err := jwtutil.DecodeJSONObject(payload)
-	if err != nil {
-		return nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
-	}
-
-	// Same validation as JOSE: no vc/vp claims, must be a VC 2.0 document.
-	if err := joseenv.RefuseVCVPClaims(payloadMap); err != nil {
 		return nil, err
 	}
 
@@ -154,19 +124,11 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 	}
 
 	c := &COSECredential{
-		raw:         append([]byte(nil), data...),
-		protected:   prot,
+		env:         env,
 		payloadData: CredentialData(payloadMap),
-		payloadJSON: payload,
-		signed:      true,
 	}
 
 	return c, c.executeOptions(opts...)
-}
-
-// isCOSECredentialTyp reports whether typ names a COSE-secured credential.
-func isCOSECredentialTyp(typ string) bool {
-	return vcdm.TypIs(typ, TypeVCCOSE)
 }
 
 // AddProof signs the credential with a private key hex string.
@@ -195,7 +157,7 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 		return fmt.Errorf(
 			"no verification method is bound: the credential was parsed, not built — use NewCOSECredential to sign it")
 	}
-	if err := refuseOverwrite(string(c.raw), o); err != nil {
+	if err := refuseOverwrite(string(c.env.Bytes()), o); err != nil {
 		return err
 	}
 	// Signing does not change the payload, so the caller's checks run on what
@@ -204,37 +166,11 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 		return err
 	}
 
-	coseAlg, err := coseinternal.COSEAlgForJOSE(c.signingKey.Alg)
+	env, err := credentialCOSE.Seal(c.payloadJSON, c.signingKey, signerProvider)
 	if err != nil {
 		return err
 	}
-
-	prot := credentialProtected(coseAlg, c.signingKey.ID)
-
-	signFn := func(digest []byte) ([]byte, error) {
-		raw, err := signerProvider.Sign(digest)
-		if err != nil {
-			return nil, err
-		}
-		sig := jwtutil.TrimRecoveryByte(raw)
-		return signer.LowSSignature(c.signingKey.PublicKey.Curve, sig), nil
-	}
-
-	coseBytes, err := coseinternal.Sign1(prot, c.payloadJSON, signFn)
-	if err != nil {
-		return fmt.Errorf("COSE_Sign1 signing failed: %w", err)
-	}
-
-	// Verify the signature against the signing key's public key to catch
-	// signer/key mismatches early, as jwt.SigningKey.Accept does for JOSE.
-	if _, _, verr := coseinternal.Verify1(coseBytes, c.signingKey.PublicKey, []int{coseAlg}); verr != nil {
-		return fmt.Errorf("the signature does not verify against verification method %q: %w",
-			errtext.Clip(c.signingKey.ID), verr)
-	}
-
-	c.raw = coseBytes
-	c.protected = prot
-	c.signed = true
+	c.env = env
 
 	return nil
 }
@@ -273,18 +209,18 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 // Serialize returns a copy of the full COSE_Sign1 bytes, so changing it does
 // not change what Hash and Verify read.
 func (c *COSECredential) Serialize() (any, error) {
-	if !c.signed {
+	if !c.env.Signed() {
 		return nil, fmt.Errorf("credential must be signed before serializing")
 	}
-	return bytes.Clone(c.raw), nil
+	return bytes.Clone(c.env.Bytes()), nil
 }
 
 // Hash returns SHA-256 of the full COSE_Sign1 bytes, hex-encoded.
 func (c *COSECredential) Hash() (string, error) {
-	if !c.signed {
+	if !c.env.Signed() {
 		return "", fmt.Errorf("credential must be signed before hashing")
 	}
-	h := sha256.Sum256(c.raw)
+	h := sha256.Sum256(c.env.Bytes())
 	return hex.EncodeToString(h[:]), nil
 }
 
@@ -320,7 +256,7 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 
 	if options.isVerifyProof {
 		g.Go(func() error {
-			if err := c.verifyCOSEProof(options); err != nil {
+			if err := c.env.Verify(options.resolver); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
 			// exp and nbf bound the signature, not the credential, so they
@@ -353,41 +289,4 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 	}
 
 	return nil
-}
-
-func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
-	if !c.signed || len(c.raw) == 0 {
-		return fmt.Errorf("credential is not signed")
-	}
-
-	prot := c.protected
-	if prot.Kid == "" {
-		return fmt.Errorf("COSE protected header has no kid")
-	}
-	// Refuse an algorithm the SDK does not verify with before resolving any
-	// DID, as the JWT route does.
-	if _, err := coseinternal.JOSEAlgForCOSE(prot.Alg); err != nil {
-		return err
-	}
-
-	body, err := jwtutil.DecodeJSONObject(c.payloadJSON)
-	if err != nil {
-		return fmt.Errorf("invalid payload JSON: %w", err)
-	}
-
-	// The route declares the kind; a payload whose type names the other kind,
-	// or both, is refused as on the JWT route.
-	purpose, err := signerkey.Settle(signerkey.AssertionMethod, fmt.Sprintf("COSE typ %q", prot.Typ), "COSE", body)
-	if err != nil {
-		return err
-	}
-	signed := signerkey.Signed{Format: "COSE", Claims: body, Purpose: purpose, Kid: prot.Kid}
-	return signerkey.Verify(context.Background(), options.resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
-		coseAlg, err := coseinternal.COSEAlgForJOSE(alg)
-		if err != nil {
-			return err
-		}
-		_, _, err = coseinternal.Verify1(c.raw, publicKey, []int{coseAlg})
-		return err
-	})
 }
