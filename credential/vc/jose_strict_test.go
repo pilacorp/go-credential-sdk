@@ -1358,3 +1358,25 @@ func TestJOSEStrict_PresentReturnsUntypedNilOnError(t *testing.T) {
 		t.Fatalf("Present returned a non-nil Credential (%T) on error", presented)
 	}
 }
+
+// A holder presents what the issuer signed; a credential built but never
+// signed has no issuer signature to carry, so Present refuses it.
+func TestJOSEStrict_PresentRefusesAnUnsignedCredential(t *testing.T) {
+	did, _, resolver := joseSetup(t)
+	cred, err := vc.NewJOSECredential(joseContents(did), vc.WithVerificationMethodKey("key-1"),
+		vc.WithResolver(resolver), vc.WithSDSelectivePaths([]string{"credentialSubject.id"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cred.Present(nil); err == nil || !strings.Contains(err.Error(), "cannot present an unsigned credential") {
+		t.Fatalf("Present on an unsigned credential: err = %v, want it refused as unsigned", err)
+	}
+	// The zero value was never built, and its errors still name what it is.
+	var zero vc.JOSECredential
+	if _, err := zero.Present(nil); err == nil || !strings.Contains(err.Error(), "cannot present an unsigned credential") {
+		t.Fatalf("Present on a zero vc.JOSECredential: err = %v, want it refused as an unsigned credential", err)
+	}
+	if _, err := zero.Hash(); err == nil || !strings.Contains(err.Error(), "credential must be signed before hashing") {
+		t.Fatalf("Hash on a zero vc.JOSECredential: err = %v, want it refused as an unsigned credential", err)
+	}
+}

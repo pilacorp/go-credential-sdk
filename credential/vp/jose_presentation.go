@@ -30,9 +30,11 @@ type JOSEPresentation struct {
 	signingKey  jwt.SigningKey   // Verification method the header names; zero for a parsed presentation
 }
 
-// presentationProfile is what joseenv needs to read a vc-jose-cose
-// presentation.
+// presentationProfile is what joseenv needs to read and build a vc-jose-cose
+// presentation. typ names the securing mechanism: vp+jwt for JWS
+// (vc-jose-cose §3.1.2) and vp+sd-jwt for SD-JWT (§3.2.2).
 var presentationProfile = joseenv.Profile{
+	Kind:         "presentation",
 	TypeName:     "JOSEPresentation",
 	PlainTyp:     TypeVPJWT,
 	SDTyp:        TypeVPSDJWT,
@@ -115,10 +117,9 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	jwtutil.SetIssuedAt(payloadData, time.Now())
 
 	// Selective disclosure (vp+sd-jwt): the named fields become digests and
-	// their values disclosures. The holder signs a vp+sd-jwt, so the signer's
-	// duty not to make vpSecuredClaims disclosable is checked here, and the
-	// parser's own rules run below by parsing the finished token back before
-	// anything is signed.
+	// their values disclosures. The holder signs a vp+sd-jwt, so Seal checks
+	// the signer's duty not to make vpSecuredClaims disclosable, after the
+	// parser's own rules.
 	var disclosures []string
 	disclosable := len(options.sdSelectivePaths) > 0
 	if disclosable {
@@ -130,57 +131,37 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		if bErr != nil {
 			return nil, fmt.Errorf("failed to build SD-JWT disclosures: %w", bErr)
 		}
-		if err := requireSecuredClaimsSigned(result.ProcessedVC, result.Disclosures); err != nil {
-			return nil, err
-		}
 		payloadData = PresentationData(result.ProcessedVC)
 		disclosures = result.Disclosures
 	}
 
-	// The SDK never signs what it cannot parse back: the parser's rules and
-	// jose/sdjwt.Split's caps run on the finished token, with a placeholder
-	// signature of the final length, before the DID is resolved, which may
-	// cost a network call.
-	draft, err := assembleJOSEPresentation(payloadData, disclosures, disclosable,
-		jwt.SigningKey{ID: options.verificationMethodKey, Alg: jwt.AlgES256})
+	// The parser's rules run on the bytes that will be signed before the DID
+	// is resolved. The key is kept: every signing path checks the signature
+	// it is handed against it, so a signature made by another key fails here
+	// rather than at whoever receives the presentation.
+	tok, signingKey, err := presentationProfile.Seal(
+		joseenv.Unsigned{Payload: payloadData, SD: disclosable, Disclosures: disclosures},
+		options.verificationMethodKey,
+		func(placeholder string) error {
+			_, err := ParseJOSEPresentation(placeholder)
+			return err
+		},
+		func() error {
+			if !disclosable {
+				return nil
+			}
+			_, err := presentationProfile.Reconstruct(payloadData, disclosures, vpSecuredClaims)
+			return err
+		},
+		func() (jwt.SigningKey, error) {
+			return jwt.ResolveSigningKey(context.Background(), vpc.Holder,
+				"authentication", options.verificationMethodKey, options.resolver)
+		})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := ParseJOSEPresentation(draft.tok.Placeholder()); err != nil {
-		return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
-	}
-
-	// Resolve the verification method the header will name, and keep it: every
-	// signing path checks the signature it is handed against this key before
-	// attaching it, so a signature made by another key fails here rather than at
-	// whoever receives the presentation.
-	signingKey, err := jwt.ResolveSigningKey(context.Background(), vpc.Holder,
-		"authentication", options.verificationMethodKey, options.resolver)
-	if err != nil {
-		return nil, err
-	}
-
-	// Again with the real header. Only alg and kid changed, and no parse rule
-	// reads them; the kid's length moves the size jose/sdjwt.Split caps.
-	e, err := assembleJOSEPresentation(payloadData, disclosures, disclosable, signingKey)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.tok.CheckSplittable(); err != nil {
-		return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
-	}
+	e := &JOSEPresentation{tok: tok, payloadData: payloadData, signingKey: signingKey}
 	return e, e.executeOptions(opts...)
-}
-
-// assembleJOSEPresentation writes the header for key and the payload. typ
-// follows the securing mechanism: vp+jwt for JWS (vc-jose-cose §3.1.2),
-// vp+sd-jwt for SD-JWT (§3.2.2).
-func assembleJOSEPresentation(payloadData PresentationData, disclosures []string, disclosable bool, key jwt.SigningKey) (*JOSEPresentation, error) {
-	tok, err := joseenv.Assemble(presentationProfile, key.Alg, key.ID, payloadData, disclosable, disclosures)
-	if err != nil {
-		return nil, err
-	}
-	return &JOSEPresentation{tok: tok, payloadData: payloadData, signingKey: key}, nil
 }
 
 // ParseJOSEPresentation parses a W3C vc-jose-cose (vp+jwt or vp+sd-jwt) token.
@@ -250,22 +231,6 @@ var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.Security
 // signed payload, so a disclosed iat counts as missing there, which can
 // only refuse a presentation, never admit one.
 var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
-
-// requireSecuredClaimsSigned refuses a presentation being built whose
-// disclosures would supply one of vpSecuredClaims or conceal part of one.
-func requireSecuredClaimsSigned(signed map[string]interface{}, disclosures []string) error {
-	if err := sdclaims.RequireNotConcealed(signed, vpSecuredClaims); err != nil {
-		return fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
-	}
-	recreated, err := sdjwt.Reconstruct(signed, disclosures, true)
-	if err != nil {
-		return fmt.Errorf("failed to reconstruct SD-JWT payload: %w", err)
-	}
-	if err := sdclaims.RequireSigned(signed, recreated, vpSecuredClaims); err != nil {
-		return fmt.Errorf("invalid %s payload: %w", TypeVPSDJWT, err)
-	}
-	return nil
-}
 
 // TypeJOSE is what GetType reports for a presentation secured with
 // vc-jose-cose. Exported for the same reason as its credential counterpart:
@@ -489,28 +454,31 @@ func (j *JOSEPresentation) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, erro
 // which is how a holder reveals a subset. The signed JWT is untouched. As in
 // vc's Present, a disclosure nested in a concealed claim needs that claim's
 // disclosure selected too (RFC 9901 §7.2, presentation step 2): the refusal
-// is a *vc.ParentDisclosureError, whose Missing field lists what to add. A
+// is a *ParentDisclosureError, whose Missing field lists what to add. A
 // presentation that already carries a KB-JWT is refused, as in vc's Present.
 func (j *JOSEPresentation) Present(selectedDisclosures []string) (*JOSEPresentation, error) {
-	if err := j.tok.Presentable("presentation"); err != nil {
-		return nil, err
-	}
-	first, missing, err := j.tok.MissingParents(selectedDisclosures)
+	tok, err := j.tok.Present(presentationProfile.Kind, selectedDisclosures)
 	if err != nil {
 		return nil, err
 	}
-	if len(missing) > 0 {
-		return nil, &vc.ParentDisclosureError{Disclosure: first, Missing: missing}
-	}
-	return ParseJOSEPresentation(j.tok.Select(selectedDisclosures).String())
+	return ParseJOSEPresentation(tok.String())
 }
+
+// ErrParentDisclosureNotSelected is what a *ParentDisclosureError unwraps to;
+// the same value as vc.ErrParentDisclosureNotSelected.
+var ErrParentDisclosureNotSelected = sdjwt.ErrParentDisclosureNotSelected
+
+// ParentDisclosureError is Present's refusal of a selection that holds
+// disclosures without the disclosures of the concealed claims they are
+// nested in; the same type as vc.ParentDisclosureError.
+type ParentDisclosureError = sdjwt.ParentDisclosureError
 
 // Hash is the hex SHA-256 of the signed token without its KB-JWT: the JWS and
 // the disclosures it carries, in the order it carries them, each after a "~",
 // then the final "~". Adding a KB-JWT leaves it unchanged; presenting fewer
 // disclosures, or the same ones in another order, changes it.
 func (j *JOSEPresentation) Hash() (string, error) {
-	return j.tok.Hash("presentation")
+	return j.tok.Hash(presentationProfile.Kind)
 }
 
 func (j *JOSEPresentation) GetContents() ([]byte, error) {
@@ -577,11 +545,7 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	// KB-JWT verification, after the presentation's JWT is verified, as RFC
 	// 9901 §7.3 step 5 specifies.
 	if options.kb.Required {
-		bound, err := j.tok.KeyBinding()
-		if err == nil {
-			err = options.kb.Verify(bound)
-		}
-		if err != nil {
+		if err := options.kb.Verify(j.tok); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 	}

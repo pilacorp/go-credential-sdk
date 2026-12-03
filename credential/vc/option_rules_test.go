@@ -248,3 +248,38 @@ func TestCredentialSDHashAlgorithmWithSomethingToHash(t *testing.T) {
 		}
 	}
 }
+
+// A key binding policy that cannot be applied is the caller's mistake, not
+// the token's: it is refused, and never as ErrKeyBinding, which reports a
+// token.
+func TestCredentialKeyBindingBadPolicyIsNotATokenRefusal(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-bad-policy"
+	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+	cred := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
+	token, _ := cred.Serialize()
+
+	for name, tc := range map[string]struct {
+		opts []vc.CredentialOpt
+		want string
+	}{
+		"empty audience":      {[]vc.CredentialOpt{vc.WithKBJWT("", "n")}, "WithKBJWT needs a non-empty audience and nonce"},
+		"empty nonce":         {[]vc.CredentialOpt{vc.WithKBJWT("v", "")}, "WithKBJWT needs a non-empty audience and nonce"},
+		"negative max age":    {[]vc.CredentialOpt{vc.WithKBJWT("v", "n"), vc.WithKBJWTMaxAge(-time.Second)}, "WithKBJWTMaxAge cannot be negative"},
+		"negative clock skew": {[]vc.CredentialOpt{vc.WithKBJWT("v", "n"), vc.WithKBJWTClockSkew(-time.Second)}, "WithKBJWTClockSkew cannot be negative"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := append([]vc.CredentialOpt{vc.WithResolver(resolver)}, tc.opts...)
+			for call, run := range map[string]func() error{
+				"parse":  func() error { _, err := vc.ParseJOSECredential(token.(string), opts...); return err },
+				"verify": func() error { return cred.Verify(opts...) },
+			} {
+				err := run()
+				if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, vc.ErrKeyBinding) {
+					t.Errorf("%s: err = %v, want %q and not ErrKeyBinding", call, err, tc.want)
+				}
+			}
+		})
+	}
+}

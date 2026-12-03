@@ -12,7 +12,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose/jwk"
 	josesdjwt "github.com/pilacorp/go-credential-sdk/jose/sdjwt"
 
-	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 )
 
 // ErrKeyBinding is wrapped by every refusal of a token's key binding: a
@@ -20,9 +20,9 @@ import (
 // one that does not verify (step 5).
 var ErrKeyBinding = errors.New("key binding JWT refused")
 
-// DefaultMaxAge is the oldest iat a KB-JWT may carry when the caller sets no
+// defaultMaxAge is the oldest iat a KB-JWT may carry when the caller sets no
 // maximum age.
-const DefaultMaxAge = 5 * time.Minute
+const defaultMaxAge = 5 * time.Minute
 
 // Policy is the verifier's expectation of a KB-JWT. The zero value requires
 // none. WithKBJWT, WithKBJWTMaxAge and WithKBJWTClockSkew set it.
@@ -30,7 +30,7 @@ type Policy struct {
 	Required  bool
 	Audience  string
 	Nonce     string
-	MaxAge    time.Duration // DefaultMaxAge when zero
+	MaxAge    time.Duration // 5 minutes when zero
 	ClockSkew time.Duration
 }
 
@@ -41,13 +41,10 @@ func (p Policy) Set() bool {
 	return p.Required || p.MaxAge != 0 || p.ClockSkew != 0
 }
 
-// Presented is what a KB-JWT is checked against: the payload the issuer's
-// signature covers, the SD-JWT the verifier received without its KB-JWT
-// (RFC 9901 §4.3.1), and the KB-JWT.
-type Presented struct {
-	Signed map[string]interface{}
-	SDJWT  string
-	KBJWT  string
+// BoundsOnly reports a maximum age or clock skew without a requirement: a
+// bound on a KB-JWT nobody asked to check.
+func (p Policy) BoundsOnly() bool {
+	return p.Set() && !p.Required
 }
 
 // Admit runs before the token's signature is checked. Whether a KB-JWT is
@@ -76,17 +73,17 @@ func (p Policy) Admit(kbJWT string) error {
 }
 
 // Verify checks the KB-JWT of t against the holder key in the signed cnf.jwk
-// and the sd_hash of t.SDJWT (RFC 9901 §7.3 step 5). Run it after Admit and
-// after the token's own signature is verified, and only when p.Required.
-// Every refusal wraps ErrKeyBinding.
-func (p Policy) Verify(t Presented) error {
-	holderKey, sdHash, err := Binding(t.Signed, t.SDJWT)
+// and the sd_hash of t (RFC 9901 §7.3 step 5). Run it after Admit and after
+// the token's own signature is verified, and only when p.Required. Every
+// refusal wraps ErrKeyBinding.
+func (p Policy) Verify(t joseenv.Token) error {
+	holderKey, sdHash, err := Binding(t)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyBinding, err)
 	}
 	maxAge := p.MaxAge
 	if maxAge == 0 {
-		maxAge = DefaultMaxAge
+		maxAge = defaultMaxAge
 	}
 	if _, err := josesdjwt.VerifyKBJWT(t.KBJWT, holderKey, josesdjwt.KBVerifyParams{
 		Audience:  p.Audience,
@@ -100,16 +97,20 @@ func (p Policy) Verify(t Presented) error {
 	return nil
 }
 
-// Binding returns what a KB-JWT is bound to: the holder key in cnf.jwk and
-// the sd_hash of sdJWT (RFC 9901 §4.3.1). Both come from signed, the payload
-// the issuer's signature covers, so sd_hash uses the _sd_alg the issuer
-// chose. The holder signs and the verifier checks with the same two values.
-func Binding(signed map[string]interface{}, sdJWT string) (crypto.PublicKey, string, error) {
+// Binding returns what a KB-JWT on t is bound to: the holder key in cnf.jwk
+// and t's sd_hash (RFC 9901 §4.3.1). Both come from the payload the issuer's
+// signature covers, so sd_hash uses the _sd_alg the issuer chose. The holder
+// signs and the verifier checks with the same two values.
+func Binding(t joseenv.Token) (crypto.PublicKey, string, error) {
+	signed, err := t.Signed()
+	if err != nil {
+		return nil, "", err
+	}
 	holderKey, err := cnfKey(signed)
 	if err != nil {
 		return nil, "", err
 	}
-	sdHash, err := josesdjwt.SDHashWith(sdJWT, sdclaims.HashAlg(signed))
+	sdHash, err := t.SDHash()
 	if err != nil {
 		return nil, "", fmt.Errorf("sd_hash: %w", err)
 	}

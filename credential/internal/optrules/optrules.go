@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ErrNotApplicable is wrapped by every refusal a Table returns.
@@ -29,6 +30,21 @@ const (
 )
 
 func (e Entry) String() string {
+	switch e {
+	case Build:
+		return "Build"
+	case Sign:
+		return "Sign"
+	case Attach:
+		return "Attach"
+	case Verify:
+		return "Verify"
+	}
+	return fmt.Sprintf("Entry(%d)", uint8(e))
+}
+
+// phrase is e as the refusal text reads it, before "a <format> <kind>".
+func (e Entry) phrase() string {
 	switch e {
 	case Build:
 		return "when building"
@@ -70,7 +86,7 @@ func (f Format) String() string {
 // or Formats means every entry or every format. One option may have several
 // rules, each with its own reason.
 type Rule[O any] struct {
-	Option  string       // the option's name as the caller wrote it, or its family (WithSD*)
+	Options []string     // the options' names as the caller writes them, or a family (WithSD*)
 	Set     func(O) bool // whether the caller passed the option
 	Entries []Entry
 	Formats []Format
@@ -98,9 +114,19 @@ func (t Table[O]) Check(o O, at Entry, f Format) error {
 		if !r.Set(o) {
 			continue
 		}
-		return &refusal{text: fmt.Sprintf("%s cannot be used %s a %s %s: %s", r.Option, at, f, t.Kind, r.Why), err: r.Err}
+		return &refusal{text: fmt.Sprintf("%s cannot be used %s a %s %s: %s", r.name(), at.phrase(), f, t.Kind, r.Why), err: r.Err}
 	}
 	return nil
+}
+
+// name lists the rule's options as a sentence does: "A", "A or B",
+// "A, B or C".
+func (r Rule[O]) name() string {
+	n := len(r.Options)
+	if n < 2 {
+		return strings.Join(r.Options, "")
+	}
+	return strings.Join(r.Options[:n-1], ", ") + " or " + r.Options[n-1]
 }
 
 type refusal struct {

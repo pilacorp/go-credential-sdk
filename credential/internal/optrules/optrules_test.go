@@ -11,8 +11,8 @@ func TestCheck(t *testing.T) {
 	table := Table[int]{
 		Kind: "thing",
 		Rules: []Rule[int]{
-			{Option: "A", Set: func(o int) bool { return o == 1 }, Entries: []Entry{Sign}, Formats: []Format{JOSE}, Why: "first"},
-			{Option: "A", Set: func(o int) bool { return o == 1 }, Why: "anywhere else", Err: errExtra},
+			{Options: []string{"A"}, Set: func(o int) bool { return o == 1 }, Entries: []Entry{Sign}, Formats: []Format{JOSE}, Why: "first"},
+			{Options: []string{"A"}, Set: func(o int) bool { return o == 1 }, Why: "anywhere else", Err: errExtra},
 		},
 	}
 	for _, tc := range []struct {

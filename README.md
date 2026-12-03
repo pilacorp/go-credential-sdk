@@ -973,7 +973,7 @@ if err != nil {
 presented, err := holderCred.Present([]string{discs[0].Disclosure})
 ```
 
-A disclosure nested inside another concealed claim (issued with both `credentialSubject.address` and `credentialSubject.address.city`) can only be presented together with that claim's disclosure, which reveals the claim's other members. `Present` refuses such a selection with a `*vc.ParentDisclosureError`, which matches `vc.ErrParentDisclosureNotSelected`; `vp.JOSEPresentation.Present` runs the same check on a `vp+sd-jwt`. Its `Missing` field holds every disclosure the selection lacks, each chain innermost first, and the message names their claims; presenting again with them added passes this check.
+A disclosure nested inside another concealed claim (issued with both `credentialSubject.address` and `credentialSubject.address.city`) can only be presented together with that claim's disclosure, which reveals the claim's other members. `Present` refuses such a selection with a `*vc.ParentDisclosureError`, which matches `vc.ErrParentDisclosureNotSelected`; `vp.JOSEPresentation.Present` runs the same check on a `vp+sd-jwt` and refuses with the same type, also named `*vp.ParentDisclosureError` and `vp.ErrParentDisclosureNotSelected`. Its `Missing` field holds every disclosure the selection lacks, each chain innermost first, and the message names their claims; presenting again with them added passes this check.
 
 What this path enforces that the 1.1 path does not:
 

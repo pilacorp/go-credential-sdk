@@ -259,3 +259,35 @@ func TestPresentationReservedCustomFieldsRefusalIsStable(t *testing.T) {
 		}
 	}
 }
+
+// A KB policy the verifier cannot apply is its own mistake, not the token's,
+// so the refusal names the option and does not wrap ErrKeyBinding.
+func TestPresentationKeyBindingBadPolicyIsNotATokenRefusal(t *testing.T) {
+	token, _, resolver := vpSDJWTFixture(t)
+	pres, err := vp.ParseJOSEPresentation(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		opts []vp.PresentationOpt
+		want string
+	}{
+		"empty audience":      {[]vp.PresentationOpt{vp.WithKBJWT("", "n")}, "WithKBJWT needs a non-empty audience and nonce"},
+		"empty nonce":         {[]vp.PresentationOpt{vp.WithKBJWT("v", "")}, "WithKBJWT needs a non-empty audience and nonce"},
+		"negative max age":    {[]vp.PresentationOpt{vp.WithKBJWT("v", "n"), vp.WithKBJWTMaxAge(-time.Second)}, "WithKBJWTMaxAge cannot be negative"},
+		"negative clock skew": {[]vp.PresentationOpt{vp.WithKBJWT("v", "n"), vp.WithKBJWTClockSkew(-time.Second)}, "WithKBJWTClockSkew cannot be negative"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := append([]vp.PresentationOpt{vp.WithResolver(resolver)}, tc.opts...)
+			for call, run := range map[string]func() error{
+				"parse":  func() error { _, err := vp.ParseJOSEPresentation(token, opts...); return err },
+				"verify": func() error { return pres.Verify(opts...) },
+			} {
+				err := run()
+				if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, vp.ErrKeyBinding) {
+					t.Errorf("%s: err = %v, want %q and not ErrKeyBinding", call, err, tc.want)
+				}
+			}
+		})
+	}
+}
