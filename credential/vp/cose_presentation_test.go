@@ -1383,3 +1383,38 @@ func TestCOSEPresentation_UnparsableRefusedBeforeResolving(t *testing.T) {
 		t.Fatalf("err = %v after %d resolver calls, want a parse-back refusal before resolving", err, r.calls)
 	}
 }
+
+// The caller's checks run when the presentation is built and again once it is
+// signed, as on vp+jwt: WithCheckExpiration on a presentation past its
+// validUntil is refused at both calls, and the refused signing leaves nothing
+// signed.
+func TestCOSEPresentation_OptionsRunAtBuildAndSign(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := "did:example:cose-vp-options"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	contents := coseVPContents(did)
+	contents.ValidUntil = time.Now().Add(-time.Hour)
+
+	_, err = vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithCheckExpiration())
+	if err == nil || !strings.Contains(err.Error(), "check expiration") {
+		t.Fatalf("build: err = %v, want the expiry check to refuse it", err)
+	}
+
+	pres, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(provider, vp.WithCheckExpiration()); err == nil || !strings.Contains(err.Error(), "check expiration") {
+		t.Fatalf("sign: err = %v, want the expiry check to refuse it", err)
+	}
+	if _, err := pres.Serialize(); err == nil {
+		t.Fatal("a refused signing left a signed presentation")
+	}
+}

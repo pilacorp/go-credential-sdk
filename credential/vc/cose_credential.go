@@ -93,11 +93,12 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 		return nil, err
 	}
 
-	return &COSECredential{
+	c := &COSECredential{
 		payloadData: CredentialData(vcMap),
 		payloadJSON: payloadJSON,
 		signingKey:  signingKey,
-	}, nil
+	}
+	return c, c.executeOptions(opts...)
 }
 
 // credentialProtected is the protected header of a vc+cose message
@@ -191,6 +192,11 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 			"no verification method is bound: the credential was parsed, not built — use NewCOSECredential to sign it")
 	}
 	if err := refuseOverwrite(string(c.raw), o); err != nil {
+		return err
+	}
+	// Signing does not change the payload, so the caller's checks run on what
+	// will be signed, before the signer does, as on vc+jwt.
+	if err := c.executeOptions(signingOptions(opts)...); err != nil {
 		return err
 	}
 

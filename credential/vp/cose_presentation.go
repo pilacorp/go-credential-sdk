@@ -106,11 +106,12 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		return nil, err
 	}
 
-	return &COSEPresentation{
+	p := &COSEPresentation{
 		payloadData: payloadData,
 		payloadJSON: payloadJSON,
 		signingKey:  signingKey,
-	}, nil
+	}
+	return p, p.executeOptions(opts...)
 }
 
 // presentationProtected is the protected header of a vp+cose message
@@ -234,9 +235,15 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 			errtext.Clip(p.signingKey.ID), verr)
 	}
 
-	p.raw = coseBytes
-	p.protected = prot
-	p.signed = true
+	// Commit only once there is a signature to commit, and undo it if the
+	// caller's checks reject what was signed, so a failed call leaves the
+	// presentation as it found it, as on vp+jwt.
+	prevRaw, prevProtected, prevSigned := p.raw, p.protected, p.signed
+	p.raw, p.protected, p.signed = coseBytes, prot, true
+	if err := p.executeOptions(signingOptions(opts)...); err != nil {
+		p.raw, p.protected, p.signed = prevRaw, prevProtected, prevSigned
+		return err
+	}
 
 	return nil
 }

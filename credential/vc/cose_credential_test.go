@@ -1430,3 +1430,37 @@ func TestCOSECredential_ForgedSignatureSaidOnce(t *testing.T) {
 		t.Fatalf("err = %q says the signature failed %d times, want once", err, n)
 	}
 }
+
+// The caller's checks run when the credential is built and again when it is
+// signed, as on vc+jwt: WithSchemaValidation on a credential with no
+// credentialSchema is refused at both calls, and the refused signing leaves
+// nothing signed.
+func TestCOSECredential_OptionsRunAtBuildAndSign(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := "did:example:cose-options"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	contents := coseContents(did)
+
+	_, err = vc.NewCOSECredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver), vc.WithSchemaValidation())
+	if err == nil || !strings.Contains(err.Error(), "credentialSchema is required") {
+		t.Fatalf("build: err = %v, want credentialSchema is required", err)
+	}
+
+	cred, err := vc.NewCOSECredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(provider, vc.WithSchemaValidation()); err == nil || !strings.Contains(err.Error(), "credentialSchema is required") {
+		t.Fatalf("sign: err = %v, want credentialSchema is required", err)
+	}
+	if _, err := cred.Serialize(); err == nil {
+		t.Fatal("a refused signing left a signed credential")
+	}
+}
