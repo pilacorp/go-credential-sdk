@@ -13,6 +13,8 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
@@ -59,7 +61,7 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 
 	payloadData := PresentationData(m)
 
-	if err := requireJOSEPresentation(payloadData); err != nil {
+	if err := requireV2Presentation(payloadData, TypeVPCOSE); err != nil {
 		return nil, err
 	}
 
@@ -79,10 +81,24 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		payloadData["aud"] = options.domain
 	}
 
-	delete(payloadData, "vc")
-	delete(payloadData, "vp")
-
 	jwtutil.SetIssuedAt(payloadData, time.Now())
+
+	payloadJSON, err := json.Marshal(payloadData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	// The parser's rules run on the bytes that will be signed before the DID
+	// is resolved, as joseenv.Seal does for vp+jwt: a payload the parser
+	// refuses, a vc or vp claim among the caller's fields included, is
+	// refused here rather than signed.
+	placeholder, err := cose.Placeholder(presentationProtected(cose.AlgES256, options.verificationMethodKey), payloadJSON)
+	if err != nil {
+		return nil, fmt.Errorf("COSE_Sign1 encoding failed: %w", err)
+	}
+	if _, err := ParseCOSEPresentation(placeholder); err != nil {
+		return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
+	}
 
 	signingKey, err := jwt.ResolveSigningKey(context.Background(), vpc.Holder,
 		"authentication", options.verificationMethodKey, options.resolver)
@@ -90,16 +106,22 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		return nil, err
 	}
 
-	payloadJSON, err := json.Marshal(payloadData)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
 	return &COSEPresentation{
 		payloadData: payloadData,
 		payloadJSON: payloadJSON,
 		signingKey:  signingKey,
 	}, nil
+}
+
+// presentationProtected is the protected header of a vp+cose message
+// (VC-JOSE-COSE §3.3.2): the key's algorithm and ID, content type and typ.
+func presentationProtected(alg int, kid string) cose.Protected {
+	return cose.Protected{
+		Alg:         alg,
+		ContentType: "application/vp",
+		Kid:         kid,
+		Typ:         "application/" + TypeVPCOSE,
+	}
 }
 
 // ParseCOSEPresentation parses a COSE_Sign1 presentation. The input is raw
@@ -129,14 +151,11 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 		return nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
 	}
 
-	if _, hasVC := payloadMap["vc"]; hasVC {
-		return nil, fmt.Errorf("invalid vc-jose-cose: 'vc' claim MUST NOT be present in payload")
-	}
-	if _, hasVP := payloadMap["vp"]; hasVP {
-		return nil, fmt.Errorf("invalid vc-jose-cose: 'vp' claim MUST NOT be present in payload")
+	if err := joseenv.RefuseVCVPClaims(payloadMap); err != nil {
+		return nil, err
 	}
 
-	if err := requireCOSEPresentation(PresentationData(payloadMap)); err != nil {
+	if err := requireV2Presentation(PresentationData(payloadMap), TypeVPCOSE); err != nil {
 		return nil, err
 	}
 	if err := refuseEmptyCredentialList(PresentationData(payloadMap)); err != nil {
@@ -161,18 +180,6 @@ func isCOSEPresentationTyp(typ string) bool {
 	return vcdm.TypIs(typ, TypeVPCOSE)
 }
 
-// requireCOSEPresentation checks the payload is a VC 2.0 presentation.
-func requireCOSEPresentation(m PresentationData) error {
-	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
-		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
-			TypeVPCOSE, vcdm.ContextV2, first)
-	}
-	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
-		return fmt.Errorf("%s payload must have type %s", TypeVPCOSE, typeVerifiablePresentation)
-	}
-	return nil
-}
-
 // Deprecated: prefer AddProofByProvider.
 func (p *COSEPresentation) AddProof(priv string, opts ...PresentationOpt) error {
 	defaultSigner, err := signer.NewDefaultProvider(priv)
@@ -195,9 +202,8 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return fmt.Errorf(
 			"no verification method is bound: the presentation was parsed, not built — use NewCOSEPresentation to sign it")
 	}
-	if p.signed && !options.replaceProof {
-		return fmt.Errorf(
-			"presentation is already signed; pass WithReplaceProof to do so deliberately")
+	if err := refuseOverwrite(string(p.raw), options); err != nil {
+		return err
 	}
 
 	coseAlg, err := cose.COSEAlgForJOSE(p.signingKey.Alg)
@@ -205,12 +211,7 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return err
 	}
 
-	prot := cose.Protected{
-		Alg:         coseAlg,
-		ContentType: "application/vp",
-		Kid:         p.signingKey.ID,
-		Typ:         "application/" + TypeVPCOSE,
-	}
+	prot := presentationProtected(coseAlg, p.signingKey.ID)
 
 	signFn := func(digest []byte) ([]byte, error) {
 		raw, err := signerProvider.Sign(digest)
@@ -226,11 +227,11 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return fmt.Errorf("COSE_Sign1 signing failed: %w", err)
 	}
 
-	if p.signingKey.PublicKey != nil {
-		if _, _, verr := cose.Verify1(coseBytes, p.signingKey.PublicKey, []int{coseAlg}); verr != nil {
-			return fmt.Errorf("the signature does not verify against verification method %.64q: %w",
-				p.signingKey.ID, verr)
-		}
+	// Verify the signature against the signing key's public key to catch
+	// signer/key mismatches early, as jwt.SigningKey.Accept does for JOSE.
+	if _, _, verr := cose.Verify1(coseBytes, p.signingKey.PublicKey, []int{coseAlg}); verr != nil {
+		return fmt.Errorf("the signature does not verify against verification method %q: %w",
+			errtext.Clip(p.signingKey.ID), verr)
 	}
 
 	p.raw = coseBytes

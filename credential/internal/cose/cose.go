@@ -207,6 +207,15 @@ func Sign1(prot Protected, payload []byte, sign SignFunc) ([]byte, error) {
 	return encMode.Marshal(msg)
 }
 
+// Placeholder is the message Sign1 would build for prot and payload, with a
+// zero signature of the final 64-byte size. A builder parses it back before
+// resolving the signer's key, so a payload or header the parser refuses is
+// refused before any DID is resolved. prot may be provisional: the signed
+// message carries the alg and kid of the key resolved after this check.
+func Placeholder(prot Protected, payload []byte) ([]byte, error) {
+	return Sign1(prot, payload, func([]byte) ([]byte, error) { return make([]byte, 64), nil })
+}
+
 // Verify1 parses and verifies a COSE_Sign1 message, returning the protected
 // header and payload on success. The message is decoded once.
 func Verify1(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Protected, []byte, error) {

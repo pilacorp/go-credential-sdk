@@ -1,11 +1,13 @@
 package vp_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -1355,5 +1357,29 @@ func TestCOSEPresentation_EmptyCredentialListRefused(t *testing.T) {
 		if _, err := vp.ParseCOSEPresentation(msg); err == nil || !strings.Contains(err.Error(), "null or empty") {
 			t.Errorf("%s: err = %v, want verifiableCredential refused", name, err)
 		}
+	}
+}
+
+type coseDownResolver struct{ calls int }
+
+func (r *coseDownResolver) ResolveDocument(context.Context, string) (*vmpkg.DIDDocument, error) {
+	r.calls++
+	return nil, errors.New("resolver down")
+}
+
+// A presentation the parser would refuse is refused at build, before the
+// holder's DID is resolved and before anything is signed: nesting past the
+// JSON depth limit.
+func TestCOSEPresentation_UnparsableRefusedBeforeResolving(t *testing.T) {
+	deep := interface{}("leaf")
+	for i := 0; i < 70; i++ {
+		deep = map[string]interface{}{"n": deep}
+	}
+	contents := coseVPContents("did:example:cose-vp-parse-back")
+	contents.CustomFields = map[string]interface{}{"deep": deep}
+	r := &coseDownResolver{}
+	_, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(r))
+	if err == nil || !strings.Contains(err.Error(), "cannot parse back") || r.calls != 0 {
+		t.Fatalf("err = %v after %d resolver calls, want a parse-back refusal before resolving", err, r.calls)
 	}
 }

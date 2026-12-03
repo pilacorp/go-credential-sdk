@@ -1284,49 +1284,21 @@ func TestCOSECredential_DuplicatePayloadMemberRefused(t *testing.T) {
 // As NewJOSECredential does, a COSE credential the SDK could not parse back
 // is refused before the signer is called: here a claim nested past
 // jose.MaxJSONDepth.
-func TestCOSECredential_UnparsableRefusedBeforeSigning(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen P-256: %v", err)
-	}
-	did := "did:example:cose-parse-back"
-	vm := mustP256VM(t, did, "key-1", &key.PublicKey)
-	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
+// A credential the parser would refuse is refused at build, before the
+// issuer's DID is resolved, as joseenv.Seal does for vc+jwt: nesting past the
+// JSON depth limit.
+func TestCOSECredential_UnparsableRefusedBeforeResolving(t *testing.T) {
 	deep := interface{}("leaf")
 	for i := 0; i < 70; i++ {
 		deep = map[string]interface{}{"n": deep}
 	}
-	contents := coseContents(did)
+	contents := coseContents("did:example:cose-parse-back")
 	contents.Subject[0].CustomFields["deep"] = deep
-	cred, err := vc.NewCOSECredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
-	if err != nil {
-		return // refused at build: nothing is signed either
+	r := &downResolver{}
+	_, err := vc.NewCOSECredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(r))
+	if err == nil || !strings.Contains(err.Error(), "cannot parse back") || r.calls != 0 {
+		t.Fatalf("err = %v after %d resolver calls, want a parse-back refusal before resolving", err, r.calls)
 	}
-	calls := 0
-	provider := passThroughCountingSigner{inner: mustP256Provider(t, key), calls: &calls}
-	err = cred.AddProofByProvider(provider)
-	if err == nil || calls != 0 {
-		t.Fatalf("err = %v, signer calls = %d; want a refusal before signing", err, calls)
-	}
-}
-
-type passThroughCountingSigner struct {
-	inner signer.SignerProvider
-	calls *int
-}
-
-func (c passThroughCountingSigner) Sign(digest []byte) ([]byte, error) {
-	*c.calls++
-	return c.inner.Sign(digest)
-}
-
-func mustP256Provider(t *testing.T, key *ecdsa.PrivateKey) signer.SignerProvider {
-	t.Helper()
-	p, err := signer.NewP256Provider(key)
-	if err != nil {
-		t.Fatalf("p256 provider: %v", err)
-	}
-	return p
 }
 
 // VC-JOSE-COSE §4.1.2: "When issuer value is a string, iss value, if present,

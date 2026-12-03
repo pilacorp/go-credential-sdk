@@ -64,7 +64,7 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	// Refuse before signing what ParseJOSEPresentation would refuse after. The
 	// caller's own @context survives the default above, so a v1 document used to
 	// be signed under a vp+jwt label with nothing objecting.
-	if err := requireJOSEPresentation(payloadData); err != nil {
+	if err := requireV2Presentation(payloadData, TypeVPJWT); err != nil {
 		return nil, err
 	}
 
@@ -153,7 +153,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	// so they are not gated behind WithVCValidation, which asks for the
 	// embedded credentials to be verified, a far more expensive question.
 	vpMap := PresentationData(claims)
-	if err := requireJOSEPresentation(vpMap); err != nil {
+	if err := requireV2Presentation(vpMap, TypeVPJWT); err != nil {
 		return nil, err
 	}
 	if err := refuseEmptyCredentialList(vpMap); err != nil {
@@ -222,8 +222,8 @@ func isJOSEPresentationTyp(typ string) bool {
 	return presentationProfile.Accepts(typ)
 }
 
-// requireJOSEPresentation checks the payload really is the VC 2.0 presentation
-// its vp+jwt media type claims.
+// requireV2Presentation checks the payload really is the VC 2.0 presentation
+// its media type, presentationType (vp+jwt or vp+cose), claims.
 //
 // A signature proves who produced the bytes, not what the bytes are, and
 // vc-jose-cose § Validation requires the document handed back after verification
@@ -232,13 +232,13 @@ func isJOSEPresentationTyp(typ string) bool {
 // as a presentation, and a VC 1.1 document could be signed under a 2.0 label.
 // The credential side has had requireJOSECredential all along; this is its
 // counterpart.
-func requireJOSEPresentation(m PresentationData) error {
+func requireV2Presentation(m PresentationData, presentationType string) error {
 	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
 		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
-			TypeVPJWT, vcdm.ContextV2, first)
+			presentationType, vcdm.ContextV2, first)
 	}
 	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
-		return fmt.Errorf("%s payload must have type %s", TypeVPJWT, typeVerifiablePresentation)
+		return fmt.Errorf("%s payload must have type %s", presentationType, typeVerifiablePresentation)
 	}
 
 	return nil
