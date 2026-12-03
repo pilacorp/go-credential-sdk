@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
@@ -257,16 +258,22 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 	return nil
 }
 
-// AddCustomProof is not supported for COSE presentations.
+// AddCustomProof is not supported for COSE presentations: there is no signing
+// input to hand out (see GetSigningInput). Sign with AddProofByProvider, whose
+// SignerProvider can delegate to an HSM.
 func (p *COSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if _, err := checkOptions(opts, optrules.Attach, optrules.COSE); err != nil {
 		return err
 	}
-	return fmt.Errorf("AddCustomProof is not supported for COSE presentations; use AddProofByProvider")
+	return fmt.Errorf("%w: AddCustomProof is not supported for COSE presentations; use AddProofByProvider", errors.ErrUnsupported)
 }
 
+// GetSigningInput returns an error. A COSE_Sign1 signature covers the encoded
+// Sig_structure (RFC 9052 §4.4), not the payload, and nothing outside the SDK
+// can attach one (AddCustomProof is not supported). Sign with
+// AddProofByProvider, whose SignerProvider can delegate to an HSM.
 func (p *COSEPresentation) GetSigningInput() ([]byte, error) {
-	return p.payloadJSON, nil
+	return nil, fmt.Errorf("%w: a COSE presentation has no signing input to sign outside the SDK; sign it with AddProofByProvider", errors.ErrUnsupported)
 }
 
 func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {

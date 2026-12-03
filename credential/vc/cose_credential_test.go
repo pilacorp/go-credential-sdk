@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
@@ -1462,5 +1464,26 @@ func TestCOSECredential_OptionsRunAtBuildAndSign(t *testing.T) {
 	}
 	if _, err := cred.Serialize(); err == nil {
 		t.Fatal("a refused signing left a signed credential")
+	}
+}
+
+// RFC 9052 §4.4 signs the encoded Sig_structure, not the payload, so a COSE
+// credential has no signing input to hand to an outside signer.
+func TestCOSECredential_NoSigningInput(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := "did:example:cose-no-input"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	cred, err := vc.NewCOSECredential(coseContents(did), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, err := cred.GetSigningInput(); !errors.Is(err, errors.ErrUnsupported) || in != nil {
+		t.Fatalf("GetSigningInput = %q, %v; want no bytes and errors.ErrUnsupported", in, err)
+	}
+	if err := cred.AddCustomProof(&dto.Proof{}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("AddCustomProof = %v, want errors.ErrUnsupported", err)
 	}
 }

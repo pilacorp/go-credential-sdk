@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
@@ -1466,5 +1467,26 @@ func TestCOSEPresentation_ChallengeAndDomainAtSigning(t *testing.T) {
 	}
 	if err := parsed.Verify(expect...); err != nil {
 		t.Fatalf("nonce and aud given at signing: %v", err)
+	}
+}
+
+// RFC 9052 §4.4 signs the encoded Sig_structure, not the payload, so a COSE
+// presentation has no signing input to hand to an outside signer.
+func TestCOSEPresentation_NoSigningInput(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := "did:example:cose-vp-no-input"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	pres, err := vp.NewCOSEPresentation(coseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, err := pres.GetSigningInput(); !errors.Is(err, errors.ErrUnsupported) || in != nil {
+		t.Fatalf("GetSigningInput = %q, %v; want no bytes and errors.ErrUnsupported", in, err)
+	}
+	if err := pres.AddCustomProof(&dto.Proof{}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("AddCustomProof = %v, want errors.ErrUnsupported", err)
 	}
 }

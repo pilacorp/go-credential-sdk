@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -235,21 +236,22 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 	return nil
 }
 
-// AddCustomProof attaches a pre-built COSE_Sign1 message. The raw bytes must
-// be a valid COSE_Sign1 whose payload matches this credential.
+// AddCustomProof is not supported for COSE credentials: there is no signing
+// input to hand out (see GetSigningInput). Sign with AddProofByProvider, whose
+// SignerProvider can delegate to an HSM.
 func (c *COSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Attach, optrules.COSE); err != nil {
 		return err
 	}
-	return fmt.Errorf("AddCustomProof is not supported for COSE credentials; use AddProofByProvider")
+	return fmt.Errorf("%w: AddCustomProof is not supported for COSE credentials; use AddProofByProvider", errors.ErrUnsupported)
 }
 
-// GetSigningInput returns the payload JSON that the COSE_Sign1 signature
-// covers (via the Sig_structure). For COSE the caller cannot build a
-// Sig_structure without the protected header, so external signing uses
-// AddProofByProvider with a SignerProvider that delegates to an HSM.
+// GetSigningInput returns an error. A COSE_Sign1 signature covers the encoded
+// Sig_structure (RFC 9052 §4.4), not the payload, and nothing outside the SDK
+// can attach one (AddCustomProof is not supported). Sign with
+// AddProofByProvider, whose SignerProvider can delegate to an HSM.
 func (c *COSECredential) GetSigningInput() ([]byte, error) {
-	return c.payloadJSON, nil
+	return nil, fmt.Errorf("%w: a COSE credential has no signing input to sign outside the SDK; sign it with AddProofByProvider", errors.ErrUnsupported)
 }
 
 func (c *COSECredential) Verify(opts ...CredentialOpt) error {
