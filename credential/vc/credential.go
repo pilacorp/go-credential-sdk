@@ -57,7 +57,9 @@ func Init(baseURL string) {
 // and selective disclosure live on the concrete credential types.
 type Credential interface {
 	Verify(opts ...CredentialOpt) error
-	// Serialize returns the JWT string (JWT) or the JSON object with proof (JSON).
+	// Serialize returns the signed credential in its native format: the token
+	// string (JWT, JOSE), the JSON object with proof (JSON), or the COSE_Sign1
+	// bytes as a []byte (COSE). GetType names the format.
 	Serialize() (any, error)
 
 	// Hash returns the SHA-256 hash (hex-encoded) of the full credential,

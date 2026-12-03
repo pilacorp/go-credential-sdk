@@ -19,6 +19,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
   - [SD-JWT (Selective Disclosure)](#sd-jwt-selective-disclosure)
   - [vc-jose-cose (VC 2.0 secured as a JWT)](#vc-jose-cose)
   - [Presentations secured as a JWT (vp+jwt)](#vp-jose-cose)
+  - [Credentials and presentations secured with COSE (vc+cose, vp+cose)](#vc-cose)
   - [ecdsa-sd-2023 (Selective Disclosure for JSON-LD)](#ecdsa-sd-2023)
   - [Render methods](#render-methods)
   - [Example](#vc-example)
@@ -197,9 +198,10 @@ summary := vc.RenderMethod{
 
 - Create W3C Verifiable Credentials in both JSON and JWT formats
 - **SD-JWT** (RFC 9901): issue and parse credentials with selective disclosure; Holder can reveal only chosen claims to Verifiers
+- **COSE** (`vc+cose`, RFC 9052 COSE_Sign1): issue and parse VC 2.0 credentials secured with COSE
 - Add ECDSA cryptographic proofs via pluggable signer providers (Vault/HSM/local)
 - Support for credential status (revocation/suspension)
-- Serialize credentials to their native format (JSON object or JWT string)
+- Serialize credentials to their native format (JSON object, JWT string, or COSE_Sign1 bytes)
 - Parse and verify credentials with DID resolution
 - Custom field support in credential subjects
 - Flexible options for validation and verification
@@ -994,7 +996,7 @@ pres, err := vp.NewJOSEPresentation(vp.PresentationContents{
     Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
     Types:                 []string{"VerifiablePresentation"},
     Holder:                holderDID,
-    VerifiableCredentials: []vc.Credential{joseCred}, // must be a *vc.JOSECredential
+    VerifiableCredentials: []vc.Credential{joseCred}, // a *vc.JOSECredential or *vc.COSECredential
 }, vp.WithVerificationMethodKey("key-1"))
 if err != nil {
     return err
@@ -1005,8 +1007,9 @@ err = pres.AddProofByProvider(holderSigner,
 ```
 
 Each credential appears as an `EnvelopedVerifiableCredential` whose `id` is a data URL —
-`data:application/vc+jwt,<token>` or `data:application/vc+sd-jwt,<token>`. A bare
-credential, or a Data Integrity one, is refused: it is not an enveloping scheme.
+`data:application/vc+jwt,<token>`, `data:application/vc+sd-jwt,<token>` or, for a
+`*vc.COSECredential`, `data:application/vc+cose;base64,<bytes>`. A bare credential, or a
+Data Integrity one, is refused: it is not an enveloping scheme.
 
 Pass `vp.WithSDSelectivePaths(paths)` (and, if you want another hash than sha-256,
 `vp.WithSDHashAlgorithm`) to `NewJOSEPresentation` to issue a `vp+sd-jwt` instead. A
@@ -1044,6 +1047,99 @@ err = pres.Verify(
 configuration error and verification fails with `WithRequireAudience needs
 WithExpectedDomain` — checking that *some* audience exists checks nothing worth having,
 because a presentation minted for a different verifier carries one too.
+
+### <a name="vc-cose"></a>Credentials and presentations secured with COSE (`vc+cose`, `vp+cose`)
+
+`NewCOSECredential` and `NewCOSEPresentation` secure a VC 2.0 document as a COSE_Sign1
+message ([vc-jose-cose](https://www.w3.org/TR/vc-jose-cose/) §3.3, RFC 9052). The document
+is the payload, as on `vc+jwt`; the protected header carries `alg` (ES256 for P-256,
+ES256K for secp256k1), the verification method as `kid`, the content type
+`application/vc` or `application/vp`, and `typ` `application/vc+cose` or
+`application/vp+cose`. `Serialize` returns the message as a `[]byte` (CBOR tag 18), and
+`GetType` reports `vc.TypeCOSE` / `vp.TypeCOSE`.
+
+```go
+cred, err := vc.NewCOSECredential(vc.CredentialContents{
+    Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+    ID:        "urn:uuid:" + uuid.NewString(),
+    Issuer:    issuerDID,
+    Types:     []string{"VerifiableCredential"},
+    ValidFrom: time.Now(),
+    Subject:   []vc.Subject{{ID: holderDID, CustomFields: map[string]interface{}{"name": "A"}}},
+}, vc.WithVerificationMethodKey("key-1"))
+if err != nil {
+    return err
+}
+if err := cred.AddProofByProvider(signerProvider); err != nil {
+    return err
+}
+serialized, err := cred.Serialize()
+if err != nil {
+    return err
+}
+msg := serialized.([]byte) // COSE_Sign1 bytes
+
+// Verifying: ParseCredential recognises COSE_Sign1 input by its tag.
+parsed, err := vc.ParseCredential(msg)
+if err != nil {
+    return err
+}
+err = parsed.Verify()
+```
+
+A presentation carries its credentials enveloped, as on `vp+jwt`: a `*vc.COSECredential`
+becomes `data:application/vc+cose;base64,<bytes>` and a `*vc.JOSECredential` its
+`vc+jwt` or `vc+sd-jwt` data URL. `WithChallenge` and `WithDomain` go into the signed
+payload as `nonce` and `aud`, passed to `NewCOSEPresentation` or to `AddProofByProvider`:
+
+```go
+pres, err := vp.NewCOSEPresentation(vp.PresentationContents{
+    Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+    Types:                 []string{"VerifiablePresentation"},
+    Holder:                holderDID,
+    VerifiableCredentials: []vc.Credential{cred},
+}, vp.WithVerificationMethodKey("key-1"))
+if err != nil {
+    return err
+}
+err = pres.AddProofByProvider(holderSigner,
+    vp.WithChallenge(nonceFromVerifier),
+    vp.WithDomain("https://verifier.example"))
+if err != nil {
+    return err
+}
+serializedVP, err := pres.Serialize()
+if err != nil {
+    return err
+}
+
+// Verifier: Verify checks the holder's proof, then every enclosed credential.
+parsedVP, err := vp.ParsePresentation(serializedVP.([]byte))
+if err != nil {
+    return err
+}
+err = parsedVP.Verify(
+    vp.WithExpectedChallenge(nonceFromVerifier),
+    vp.WithExpectedDomain("https://verifier.example"))
+```
+
+What these routes enforce:
+
+- The payload must be a **VC 2.0** credential or presentation, as on `vc+jwt` and
+  `vp+jwt`, and carry no `vc` or `vp` claim (vc-jose-cose §1.1.2.1). The builders run
+  the parser on the message before resolving the DID, so a document the parser would
+  refuse is refused at build.
+- The key is looked up as on the JWT routes: the resolved document must be the
+  issuer's (or holder's) DID document, and the `kid` must be granted `assertionMethod`
+  (or `authentication`) there.
+- A protected-header label this SDK does not read, integer or text, is ignored
+  (vc-jose-cose §3.3.3); a `crit` label it does not process is refused (RFC 9052 §3.1).
+- `Hash` is the SHA-256 of the COSE_Sign1 bytes, so a re-encoded message is another
+  credential.
+- Selective disclosure, `WithKBJWT` and `WithConfirmationKey` are JOSE-only and are
+  refused here. `GetSigningInput` and `AddCustomProof` return an error: a COSE signature
+  covers the `Sig_structure` (RFC 9052 §4.4), not the payload. To sign with a key held
+  in an HSM, pass a `signer.SignerProvider` that calls it to `AddProofByProvider`.
 
 ### <a name="ecdsa-sd-2023"></a>ecdsa-sd-2023 (Selective Disclosure for JSON-LD)
 
@@ -1266,7 +1362,7 @@ func main() {
 
 ## <a name="vp-features"></a>Features
 
-- Create W3C Verifiable Presentations in both JSON and JWT formats
+- Create W3C Verifiable Presentations in both JSON and JWT formats, and as COSE_Sign1 (`vp+cose`)
 - Add ECDSA cryptographic proofs using holder's private key
 - Parse and verify presentation structure and proofs
 - Support for custom contexts and presentation types

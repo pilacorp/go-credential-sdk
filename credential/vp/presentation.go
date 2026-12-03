@@ -34,8 +34,9 @@ func Init(baseURL string) {
 type Presentation interface {
 	Verify(opts ...PresentationOpt) error
 
-	// Serialize returns the presentation in its native format:
-	// the JWT string (JWT) or the JSON object with proof (JSON).
+	// Serialize returns the presentation in its native format: the token
+	// string (JWT, JOSE), the JSON object with proof (JSON), or the COSE_Sign1
+	// bytes as a []byte (COSE). GetType names the format.
 	Serialize() (any, error)
 
 	GetContents() ([]byte, error)
