@@ -737,6 +737,37 @@ func signP256COSE(key *ecdsa.PrivateKey) func([]byte) ([]byte, error) {
 	}
 }
 
+// A payload whose type names a presentation and a credential has no single
+// proofPurpose; the JWT route refuses it, and so does vp+cose.
+func TestCOSEPresentation_TypeNamingBothKindsRefused(t *testing.T) {
+	const did = "did:example:cose-vp-both-kinds"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	payload, err := json.Marshal(map[string]interface{}{
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":     []interface{}{"VerifiablePresentation", "VerifiableCredential"},
+		"holder":   did,
+		"iat":      time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: did + "#key-1", Typ: "application/vp+cose"}, payload, signP256COSE(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := vp.ParseCOSEPresentation(msg)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
+		t.Fatalf("Verify = %v, want the ambiguous type refused", err)
+	}
+}
+
 func TestCOSEPresentation_RelativeKid_NoIss_Rejected(t *testing.T) {
 	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1231,5 +1262,69 @@ func TestCOSEPresentation_AbsoluteKid_IssNotHolder_Rejected(t *testing.T) {
 	}
 	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "does not match holder") {
 		t.Fatalf("Verify error = %v, want iss/holder mismatch", err)
+	}
+}
+
+// cosePresentedBy signs a minimal presentation naming holder with key under kid.
+func cosePresentedBy(t *testing.T, holder, kid string, key *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	payload, err := json.Marshal(map[string]interface{}{
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":     []interface{}{"VerifiablePresentation"},
+		"holder":   holder,
+		"iat":      time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: kid, Typ: "application/vp+cose"}, payload, signP256COSE(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+// The holder twin of the credential check: answered with another DID's
+// document for the holder, that DID's key must not sign for the holder.
+func TestCOSEPresentation_DocumentOfAnotherDIDRefused(t *testing.T) {
+	const victim, attacker = "did:example:cose-vp-victim", "did:example:cose-vp-attacker"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attackerDoc := vmpkg.NewDIDDocument(attacker, mustP256VM(t, attacker, "key-1", &key.PublicKey))
+	// Registered under the victim's DID, then given back its own id: the
+	// resolver answers the victim's DID with the attacker's document.
+	attackerDoc.ID = victim
+	resolver := vmpkg.NewStaticResolver(attackerDoc)
+	attackerDoc.ID = attacker
+
+	msg := cosePresentedBy(t, victim, attacker+"#key-1", key)
+	_, err = vp.ParseCOSEPresentation(msg, vp.WithVerifyProof(), vp.WithResolver(resolver))
+	if err == nil || !strings.Contains(err.Error(), "is not the DID") {
+		t.Fatalf("err = %v, want the attacker's document refused for the holder's DID", err)
+	}
+}
+
+// A key embedded under authentication signs the holder's presentations.
+func TestCOSEPresentation_EmbeddedAuthenticationAccepted(t *testing.T) {
+	const did = "did:example:cose-vp-embedded"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vmJSON, err := json.Marshal(mustP256VM(t, did, "key-e", &key.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc vmpkg.DIDDocument
+	if err := json.Unmarshal([]byte(`{"@context":["https://www.w3.org/ns/did/v1"],"id":"`+did+
+		`","authentication":[`+string(vmJSON)+`]}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := cosePresentedBy(t, did, did+"#key-e", key)
+	if _, err := vp.ParseCOSEPresentation(msg, vp.WithVerifyProof(), vp.WithResolver(vmpkg.NewStaticResolver(&doc))); err != nil {
+		t.Fatalf("presentation signed with an embedded authentication key refused: %v", err)
 	}
 }

@@ -419,51 +419,6 @@ func generateSecp256k1Key() (*ecdsa.PrivateKey, error) {
 	return crypto.GenerateKey()
 }
 
-// TestVerifyECDSA_ES256K_StrictSecp256k1 verifies that ES256K (-47) accepts
-// only secp256k1, not any 256-bit curve that happens not to be P-256.
-// RFC 8812 §3.2: secp256k1 MUST be used only with ES256K.
-func TestVerifyECDSA_ES256K_StrictSecp256k1(t *testing.T) {
-	// stubCurve256 is a 256-bit elliptic curve that is NOT secp256k1.
-	// It wraps P-256 with a different name to prove the implementation
-	// checks curve identity, not just bit size.
-	stub := &stubCurve256{Curve: elliptic.P256()}
-	key, err := ecdsa.GenerateKey(stub, rand.Reader)
-	if err != nil {
-		t.Fatalf("gen key on stub curve: %v", err)
-	}
-
-	// Build a fake 64-byte signature (content doesn't matter — we expect
-	// rejection before the crypto check).
-	digest := sha256.Sum256([]byte("test"))
-	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	sig := make([]byte, 64)
-	r.FillBytes(sig[:32])
-	s.FillBytes(sig[32:])
-
-	err = verifyECDSA(&key.PublicKey, digest[:], sig, AlgES256K)
-	if err == nil {
-		t.Fatal("expected verifyECDSA to reject a non-secp256k1 256-bit key with ES256K")
-	}
-	if !strings.Contains(err.Error(), "secp256k1") {
-		t.Fatalf("expected secp256k1 error, got: %v", err)
-	}
-}
-
-// stubCurve256 wraps an elliptic.Curve with a different Params().Name
-// to create a distinct 256-bit curve that is not secp256k1.
-type stubCurve256 struct {
-	elliptic.Curve
-}
-
-func (c *stubCurve256) Params() *elliptic.CurveParams {
-	p := *c.Curve.Params()
-	p.Name = "stub-256"
-	return &p
-}
-
 // --- crit header tests (Finding 2: RFC 9052 §3.1) ---
 
 // encodeCBORMap is a helper that encodes a CBOR map for protected headers.

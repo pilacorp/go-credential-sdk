@@ -747,6 +747,38 @@ func signP256COSE(key *ecdsa.PrivateKey) func([]byte) ([]byte, error) {
 	}
 }
 
+// A payload whose type names a credential and a presentation has no single
+// proofPurpose; the JWT route refuses it, and so does vc+cose.
+func TestCOSECredential_TypeNamingBothKindsRefused(t *testing.T) {
+	const did = "did:example:cose-both-kinds"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	payload, err := json.Marshal(map[string]interface{}{
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":              []interface{}{"VerifiableCredential", "VerifiablePresentation"},
+		"issuer":            did,
+		"iat":               time.Now().Unix(),
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: did + "#key-1", Typ: "application/vc+cose"}, payload, signP256COSE(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := vc.ParseCOSECredential(msg)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
+		t.Fatalf("Verify = %v, want the ambiguous type refused", err)
+	}
+}
+
 func TestCOSECredential_RelativeKid_NoIss_Rejected(t *testing.T) {
 	// A COSE VC with a relative kid (#fragment) and no iss claim in the
 	// payload must be rejected per VC-JOSE-COSE §4.1.2.
@@ -1329,5 +1361,100 @@ func TestCOSECredential_AbsoluteKid_IssNotIssuer_Rejected(t *testing.T) {
 	}
 	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "does not match issuer") {
 		t.Fatalf("Verify error = %v, want iss/issuer mismatch", err)
+	}
+}
+
+// coseIssuedBy signs a minimal credential naming issuer with key under kid.
+func coseIssuedBy(t *testing.T, issuer, kid string, key *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	payload, err := json.Marshal(map[string]interface{}{
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":              []interface{}{"VerifiableCredential"},
+		"issuer":            issuer,
+		"validFrom":         time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		"iat":               time.Now().Unix(),
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: kid, Typ: "application/vc+cose"}, payload, signP256COSE(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+// VC-JOSE-COSE §4.1.2 makes the issuer the signer, so the key has to come from
+// the issuer's document. A resolver answering the issuer's DID with another
+// DID's document must not let that DID sign for the issuer, as the JWT route
+// refuses through RequireDocumentOf.
+func TestCOSECredential_DocumentOfAnotherDIDRefused(t *testing.T) {
+	const victim, attacker = "did:example:cose-victim", "did:example:cose-attacker"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attackerDoc := vmpkg.NewDIDDocument(attacker, mustP256VM(t, attacker, "key-1", &key.PublicKey))
+	// StaticResolver keys a document by its id when added: registering the
+	// attacker's document under the victim's DID makes it answer the victim's
+	// DID with the attacker's document, as a stale or poisoned cache would.
+	attackerDoc.ID = victim
+	resolver := vmpkg.NewStaticResolver(attackerDoc)
+	attackerDoc.ID = attacker
+
+	msg := coseIssuedBy(t, victim, attacker+"#key-1", key)
+	_, err = vc.ParseCOSECredential(msg, vc.WithVerifyProof(), vc.WithResolver(resolver))
+	if err == nil || !strings.Contains(err.Error(), "is not the DID") {
+		t.Fatalf("err = %v, want the attacker's document refused for the victim's DID", err)
+	}
+}
+
+// DID Core §5.3 lets a verification relationship embed the method itself. A
+// key embedded under assertionMethod signs the issuer's credentials, as on the
+// JWT route.
+func TestCOSECredential_EmbeddedAssertionMethodAccepted(t *testing.T) {
+	const did = "did:example:cose-embedded"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vmJSON, err := json.Marshal(mustP256VM(t, did, "key-e", &key.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc vmpkg.DIDDocument
+	if err := json.Unmarshal([]byte(`{"@context":["https://www.w3.org/ns/did/v1"],"id":"`+did+
+		`","assertionMethod":[`+string(vmJSON)+`]}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := coseIssuedBy(t, did, did+"#key-e", key)
+	if _, err := vc.ParseCOSECredential(msg, vc.WithVerifyProof(), vc.WithResolver(vmpkg.NewStaticResolver(&doc))); err != nil {
+		t.Fatalf("credential signed with an embedded assertionMethod key refused: %v", err)
+	}
+}
+
+// A forged signature is reported once: the caller's wrapping does not repeat
+// what the COSE check already says.
+func TestCOSECredential_ForgedSignatureSaidOnce(t *testing.T) {
+	const did = "did:example:cose-forged"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+
+	msg := coseIssuedBy(t, did, did+"#key-1", other)
+	_, err = vc.ParseCOSECredential(msg, vc.WithVerifyProof(), vc.WithResolver(resolver))
+	if err == nil {
+		t.Fatal("forged signature accepted")
+	}
+	if n := strings.Count(err.Error(), "signature verification failed"); n != 1 {
+		t.Fatalf("err = %q says the signature failed %d times, want once", err, n)
 	}
 }

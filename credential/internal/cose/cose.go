@@ -8,12 +8,10 @@ package cose
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"fmt"
 	"math/big"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/fxamacker/cbor/v2"
 )
 
@@ -235,7 +233,7 @@ func Verify1(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Protected, [
 
 	digest := sha256.Sum256(sigStructure)
 
-	if err := verifyECDSA(key, digest[:], sig, prot.Alg); err != nil {
+	if err := verifyECDSA(key, digest[:], sig); err != nil {
 		return Protected{}, nil, err
 	}
 
@@ -322,30 +320,14 @@ func buildSigStructure(protectedBytes, payload []byte) ([]byte, error) {
 }
 
 // verifyECDSA verifies a 64-byte r||s ECDSA signature over a SHA-256 digest.
-func verifyECDSA(key *ecdsa.PublicKey, digest, sig []byte, alg int) error {
+// The key's curve is not matched against alg here: callers take both from the
+// verification method through signerkey.JOSEAlg, the one owner of that rule.
+func verifyECDSA(key *ecdsa.PublicKey, digest, sig []byte) error {
 	if key == nil {
 		return fmt.Errorf("public key is nil")
 	}
 	if len(sig) != 64 {
 		return fmt.Errorf("COSE signature must be 64 bytes (r||s), got %d", len(sig))
-	}
-
-	// Check the algorithm matches the key's curve.
-	switch alg {
-	case AlgES256:
-		if key.Curve != elliptic.P256() {
-			return fmt.Errorf("alg ES256 (-7) requires a P-256 key, got %s", key.Curve.Params().Name)
-		}
-	case AlgES256K:
-		// RFC 8812 §3.2: ES256K needs key type EC2 and curve secp256k1;
-		// secp256k1 MUST be used only with ES256K. Exact curve comparison
-		// against the go-ethereum singleton avoids accepting any other
-		// 256-bit curve that just happens not to be P-256.
-		if key.Curve != ethcrypto.S256() {
-			return fmt.Errorf("alg ES256K (-47) requires a secp256k1 key")
-		}
-	default:
-		return fmt.Errorf("unsupported COSE algorithm: %d", alg)
 	}
 
 	r := new(big.Int).SetBytes(sig[:32])

@@ -2,6 +2,7 @@ package vc
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,13 +10,12 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
-	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
-	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"golang.org/x/sync/errgroup"
 )
@@ -350,83 +350,33 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 	if err != nil {
 		return fmt.Errorf("parse COSE_Sign1: %w", err)
 	}
-
-	kid := prot.Kid
-	if kid == "" {
+	if prot.Kid == "" {
 		return fmt.Errorf("COSE protected header has no kid")
 	}
+	// Refuse an algorithm the SDK does not verify with before resolving any
+	// DID, as the JWT route does.
+	if _, err := coseinternal.JOSEAlgForCOSE(prot.Alg); err != nil {
+		return err
+	}
 
-	// Determine purpose and signer from the payload, same as the JOSE path.
 	body, err := jwtutil.DecodeJSONObject(c.payloadJSON)
 	if err != nil {
 		return fmt.Errorf("invalid payload JSON: %w", err)
 	}
 
-	issuer, _ := jsonmap.DIDFromField(body["issuer"])
-	if issuer == "" {
-		return fmt.Errorf("COSE credential has no issuer")
-	}
-
-	// VC-JOSE-COSE §4.1.2, by the rule the JWT route applies: iss, if
-	// present, matches issuer, whatever form the kid takes, and a relative kid
-	// is read against iss.
-	if _, kid, err = jwt.SignerAndKid(body, "assertionMethod", kid); err != nil {
-		return err
-	}
-
-	if options.resolver == nil {
-		return fmt.Errorf("document resolver is not configured")
-	}
-
-	doc, err := options.resolver.ResolveDocument(context.Background(), issuer)
-	if err != nil {
-		return fmt.Errorf("failed to resolve DID document for issuer %.64q: %w", issuer, err)
-	}
-
-	vm, err := verificationmethod.FindVerificationMethod(doc, kid)
-	if err != nil {
-		return fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	// CID 1.0 §3.3, as the JWT and Data Integrity routes check it: the method
-	// and the document both belong to the DID the kid names.
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return err
-	}
-
-	joseAlg, err := coseinternal.JOSEAlgForCOSE(prot.Alg)
+	// The route declares the kind; a payload whose type names the other kind,
+	// or both, is refused as on the JWT route.
+	purpose, err := signerkey.Settle(signerkey.AssertionMethod, fmt.Sprintf("COSE typ %q", prot.Typ), "COSE", body)
 	if err != nil {
 		return err
 	}
-	kind, ok := verificationmethod.VMKeyKind(vm)
-	if !ok {
-		return fmt.Errorf("verification method %.64q has an unrecognized key type", vm.ID)
-	}
-	wantAlg, err := jwt.AlgForKeyKind(kind)
-	if err != nil {
-		return fmt.Errorf("verification method %.64q: %w", vm.ID, err)
-	}
-	if joseAlg != wantAlg {
-		return fmt.Errorf("COSE alg %d (JOSE %s) does not match verification method key kind (wants %s)",
-			prot.Alg, joseAlg, wantAlg)
-	}
-
-	publicKey, err := verificationmethod.ECPubFromVM(vm)
-	if err != nil {
-		return fmt.Errorf("invalid public key: %w", err)
-	}
-
-	if _, _, verr := coseinternal.Verify1(c.raw, publicKey, []int{prot.Alg}); verr != nil {
-		return fmt.Errorf("COSE signature verification failed: %w", verr)
-	}
-
-	// Same post-crypto checks as the JOSE path: purpose and revocation.
-	issuedAt, ierr := jwt.IssuedAtFromPayload(body)
-	if ierr != nil {
-		return ierr
-	}
-	if err := jwt.StrictPurposeCheck(doc, vm, "assertionMethod", issuedAt); err != nil {
+	signed := signerkey.Signed{Format: "COSE", Claims: body, Purpose: purpose, Kid: prot.Kid}
+	return signerkey.Verify(context.Background(), options.resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
+		coseAlg, err := coseinternal.COSEAlgForJOSE(alg)
+		if err != nil {
+			return err
+		}
+		_, _, err = coseinternal.Verify1(c.raw, publicKey, []int{coseAlg})
 		return err
-	}
-
-	return nil
+	})
 }

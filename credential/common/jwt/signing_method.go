@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 )
 
 // JOSE algorithms this package signs and verifies.
@@ -20,13 +21,11 @@ const (
 // AlgForKeyKind returns the JOSE algorithm for the key a verification method
 // holds. RSA is rejected: the JWT path signs a 64-byte R||S signature.
 func AlgForKeyKind(kind verificationmethod.KeyKind) (string, error) {
-	switch kind {
-	case verificationmethod.KeySecp256k1:
-		return AlgES256K, nil
-	case verificationmethod.KeyP256:
-		return AlgES256, nil
+	alg, ok := signerkey.JOSEAlg(kind)
+	if !ok {
+		return "", fmt.Errorf("key kind %v is not supported for JWT", kind)
 	}
-	return "", fmt.Errorf("key kind %v is not supported for JWT", kind)
+	return alg, nil
 }
 
 // SigningMethodES256K implements ES256K signing.
