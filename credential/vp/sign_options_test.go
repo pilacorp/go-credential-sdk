@@ -2,6 +2,7 @@ package vp_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -156,8 +157,8 @@ func externalJSONProof(t *testing.T, c vp.PresentationContents, s signer.SignerP
 // would set them instead of dropping them, and attach nothing.
 func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 	const (
-		wantVM        = "WithVerificationMethodKey cannot be applied when signing a JWT"
-		wantChallenge = "pass them to NewJWTPresentation before GetSigningInput"
+		wantVM        = "WithVerificationMethodKey"
+		wantChallenge = "WithChallenge or WithDomain"
 	)
 	resolver := testResolver(t)
 	p256 := mustP256Signer(t)
@@ -188,8 +189,8 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 			t.Run(path.name+"/"+tc.name, func(t *testing.T) {
 				s := &jwttest.Counting{SignerProvider: p256}
 				_, attached, err := path.sign(t, jwtVPContents(), s, tc.opt)
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("err = %v, want a refusal containing %q", err, tc.want)
+				if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want ErrOptionNotApplicable naming %q", err, tc.want)
 				}
 				if s.Calls != wantCalls {
 					t.Fatalf("signer called %d time(s), want %d: refuse before signing", s.Calls, wantCalls)
@@ -210,8 +211,8 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 		}
 		before, _ := p.GetSigningInput()
 		err = p.AddProofByProvider(p256, vp.WithVerificationMethodKey("key-2"), vp.WithChallenge("n"))
-		if err == nil || !strings.Contains(err.Error(), wantVM) {
-			t.Fatalf("err = %v, want %q", err, wantVM)
+		if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), wantVM) {
+			t.Fatalf("err = %v, want ErrOptionNotApplicable naming %q", err, wantVM)
 		}
 		if after, _ := p.Serialize(); after.(string) != string(before) {
 			t.Fatal("a refused call must leave the presentation unsigned and its payload unchanged")

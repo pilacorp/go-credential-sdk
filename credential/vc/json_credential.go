@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -16,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -26,6 +26,9 @@ type JSONCredential struct {
 var _ Credential = (*JSONCredential)(nil)
 
 func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCredential, error) {
+	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
+		return nil, err
+	}
 	m, err := serializeCredentialContents(&vcc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize credential contents: %w", err)
@@ -38,6 +41,9 @@ func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCred
 }
 
 func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return nil, err
+	}
 	if !isJSONCredential(rawJSON) {
 		return nil, fmt.Errorf("invalid JSON format")
 	}
@@ -92,158 +98,6 @@ func requireJOSECredential(m CredentialData) error {
 		return err
 	}
 	return requireCredentialType(m["type"])
-}
-
-// securedClaims are the payload properties a verifier decides on: what the
-// credential is (@context, type), who issued it, when it is valid, where to
-// look up revocation and which schema it follows (vc-jose-cose (W3C REC
-// 2026-10-13) §3.2.1 names @context, type, credentialStatus, credentialSchema
-// and relatedResource), plus the JWT claims RFC 9901 §9.7 calls security
-// critical (iss, aud, exp, nbf, cnf). Both the 1.1 and the 2.0 spelling of the
-// validity window are listed, whichever one a payload uses. The sources ask
-// issuers not to conceal them (a SHOULD, over lists that are not closed);
-// refusing a vc+sd-jwt that does is this SDK's policy as a verifier.
-var securedClaims = []string{
-	"@context", "type",
-	"issuer", "iss",
-	"validFrom", "validUntil",
-	"issuanceDate", "expirationDate",
-	"exp", "nbf",
-	"credentialStatus", "credentialSchema", "relatedResource",
-	"aud", "cnf",
-}
-
-// requireSecuredClaimsSigned refuses a token whose reconstruction introduced one
-// of those properties.
-//
-// Selective disclosure moves a property outside the signature: it is the
-// digest that is signed, and the value arrives separately, under the holder's
-// control. For a claim nobody checks that is the point. For these claims it is
-// not:
-//
-//   - Hiding issuer let an attacker sign with its own key and name itself in
-//     iss — which matched, because the signed payload had no issuer to compare
-//     against — and the credential handed back named the victim as issuer.
-//   - Withholding the disclosure for expirationDate or credentialStatus made an
-//     expired or revoked credential verify as neither, since the checks run on
-//     the reconstructed payload and found nothing to check.
-//
-// A disclosure the holder attached can be named, and is refused here. One the
-// holder withheld cannot: the digest left behind does not record what it stood
-// for. A withheld issuer, @context or type leaves a payload that is not a
-// credential; a withheld optional one is caught by requireClaimsNotWithheld
-// when a check that reads it runs.
-//
-// A disclosed name that differs from one of them only by case is refused too:
-// encoding/json matches struct fields case-insensitively, folding ſ to s, so a
-// consumer decoding the contents would read "iſſuer" as issuer. vc and vp
-// must not be present at all (vc-jose-cose §1.1.2.1), in any case.
-func requireSecuredClaimsSigned(signed, reconstructed map[string]interface{}) error {
-	added := make([]string, 0, len(reconstructed))
-	for k := range reconstructed {
-		if _, ok := signed[k]; !ok {
-			added = append(added, k)
-		}
-	}
-	sort.Strings(added) // the same input fails with the same error
-	for _, k := range added {
-		if strings.EqualFold(k, "vc") || strings.EqualFold(k, "vp") {
-			return fmt.Errorf("%q was selectively disclosed; the JWT claim names vc and vp must not be present", k)
-		}
-		for _, claim := range securedClaims {
-			switch {
-			case k == claim:
-				return fmt.Errorf(
-					"%q was selectively disclosed; a verifier decides on it, so it must be part of the signed payload",
-					claim)
-			case strings.EqualFold(k, claim):
-				return fmt.Errorf("disclosed claim %.64q differs from %q only by case; a consumer may read it as %s", k, claim, claim)
-			}
-		}
-	}
-	return nil
-}
-
-// requireSecuredClaimsNotConcealed refuses a vc+sd-jwt payload in which one of
-// securedClaims holds concealed parts (an _sd array or a {"...": digest}
-// array element), at any depth. Withholding them changes what the verifier
-// decides on: an issuer that made every field of credentialStatus disclosable
-// left a holder able to withhold all of them, and reconstruction produced
-// credentialStatus: {}, which checkRevocation reads as "this credential does
-// not use revocation". Concealed aud array entries are allowed, as RFC 9901
-// §9.7 lets an issuer make them disclosable. Runs before Reconstruct, which removes the evidence.
-//
-// Every other property, the payload root included, may be concealed (RFC
-// 9901 §4.2).
-func requireSecuredClaimsNotConcealed(m map[string]interface{}) error {
-	for _, name := range securedClaims {
-		v, ok := m[name]
-		if !ok {
-			continue
-		}
-		if name == "aud" {
-			v = audWithoutEntryPlaceholders(v)
-		}
-		if carriesSDMachinery(v) {
-			return fmt.Errorf("selective disclosure is not permitted inside %q; a verifier decides on it, so all of it must be part of the signed payload", name)
-		}
-	}
-	return nil
-}
-
-// audWithoutEntryPlaceholders drops the {"...": digest} entries of an aud
-// array, which RFC 9901 §9.7 lets an issuer conceal; anything else stays to
-// be checked, an aud object with _sd included.
-func audWithoutEntryPlaceholders(v interface{}) interface{} {
-	arr, ok := v.([]interface{})
-	if !ok {
-		return v
-	}
-	out := make([]interface{}, 0, len(arr))
-	for _, el := range arr {
-		if m, ok := el.(map[string]interface{}); ok && len(m) == 1 {
-			if _, ok := m["..."]; ok {
-				continue
-			}
-		}
-		out = append(out, el)
-	}
-	return out
-}
-
-// carriesSDMachinery reports whether value holds anything the SD-JWT layer puts
-// in a payload, at any depth: an _sd digest array, or the {"...": digest}
-// placeholder that stands for a withheld array element.
-//
-// The placeholder is only looked for inside arrays, which is the only place
-// RFC 9901 §4.2.4.2 defines it and the only
-// place Reconstruct acts on it. A map value of that shape elsewhere reconstructs
-// to nothing, so it is not machinery to refuse.
-func carriesSDMachinery(value interface{}) bool {
-	switch v := value.(type) {
-	case map[string]interface{}:
-		if _, ok := v["_sd"]; ok {
-			return true
-		}
-		for _, child := range v {
-			if carriesSDMachinery(child) {
-				return true
-			}
-		}
-	case []interface{}:
-		for _, child := range v {
-			if elem, ok := child.(map[string]interface{}); ok && len(elem) == 1 {
-				if _, ok := elem["..."]; ok {
-					return true
-				}
-			}
-			if carriesSDMachinery(child) {
-				return true
-			}
-		}
-	}
-
-	return false
 }
 
 // requireV2Context enforces VCDM 2.0 §4.3: the v2 URL comes first. The data
@@ -324,7 +178,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
 		return err
 	}
 
@@ -420,7 +274,8 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	options, err := checkOptions(opts, optrules.Attach, optrules.JSONLD)
+	if err != nil {
 		return err
 	}
 
@@ -428,13 +283,6 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
 	}
-	options := getOptions(opts...)
-	// The proof arrives signed: its verificationMethod is part of the proof
-	// configuration the signature covers, so an option cannot change it here.
-	if options.verificationMethodKey != "" {
-		return fmt.Errorf("WithVerificationMethodKey cannot be applied by AddCustomProof: set proof.VerificationMethod on the proof you sign")
-	}
-
 	m := (*jsonmap.JSONMap)(&e.credentialData)
 
 	// Before the content options, because this is the question the caller just
@@ -457,6 +305,9 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 }
 
 func (e *JSONCredential) Verify(opts ...CredentialOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return err
+	}
 	opts = append(opts, WithVerifyProof())
 
 	return e.executeOptions(opts...)

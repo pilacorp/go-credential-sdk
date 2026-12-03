@@ -1,0 +1,37 @@
+package joseenv
+
+import (
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// SDHash computes sd_hash only under an algorithm Recreate would accept, so
+// a holder and a verifier never agree on a digest the token's own
+// disclosures could not be checked with.
+func TestSDHashRefusesAnAlgorithmRecreateDoesNot(t *testing.T) {
+	seg := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	for _, alg := range []string{`"md5"`, `"SHA-256"`, `256`} {
+		tok := Token{SigningInput: seg(`{"alg":"ES256"}`) + "." + seg(`{"_sd_alg":`+alg+`}`), Signature: "c2ln"}
+		if _, err := tok.SDHash(); err == nil || !strings.Contains(err.Error(), "_sd_alg") {
+			t.Errorf("_sd_alg %s: err = %v, want it refused", alg, err)
+		}
+	}
+	tok := Token{SigningInput: seg(`{"alg":"ES256"}`) + "." + seg(`{"_sd_alg":"sha-384"}`), Signature: "c2ln"}
+	if _, err := tok.SDHash(); err != nil {
+		t.Errorf("_sd_alg sha-384: %v", err)
+	}
+}
+
+// The refusal quotes the token's _sd_alg, which an attacker chooses, so it
+// is cut to a bounded length.
+func TestSDHashRefusalBoundsTheEchoedValue(t *testing.T) {
+	seg := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	long := strings.Repeat("a", 10000)
+	tok := Token{SigningInput: seg(`{"alg":"ES256"}`) + "." + seg(`{"_sd_alg":"`+long+`"}`), Signature: "c2ln"}
+	_, err := tok.SDHash()
+	if err == nil || len(err.Error()) > 512 {
+		t.Fatalf("err = %d bytes, want a refusal under 512 bytes", len(fmt.Sprint(err)))
+	}
+}

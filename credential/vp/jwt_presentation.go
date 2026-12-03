@@ -2,9 +2,8 @@ package vp
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -13,6 +12,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -27,6 +27,10 @@ type JWTPresentation struct {
 var _ Presentation = (*JWTPresentation)(nil)
 
 func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWTPresentation, error) {
+	options, err := checkOptions(opts, optrules.Build, optrules.JWT11)
+	if err != nil {
+		return nil, err
+	}
 	// Convert PresentationContents to PresentationData
 	m, err := serializePresentationContents(&vpc)
 	if err != nil {
@@ -61,16 +65,7 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 		payload[key] = value
 	}
 
-	options := getOptions(opts...)
-
-	// Challenge/domain map to the standard JWT claims used by OpenID4VP and
-	// VC-JWT: nonce (replay protection) and aud (intended verifier).
-	if options.challenge != "" {
-		payload["nonce"] = options.challenge
-	}
-	if options.domain != "" {
-		payload["aud"] = options.domain
-	}
+	maps.Copy(payload, challengeDomainClaims(options))
 
 	// Resolve the VM so alg reflects the key it actually holds, and so a kid
 	// that does not exist or is not granted authentication is caught here.
@@ -116,6 +111,9 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 }
 
 func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentation, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+		return nil, err
+	}
 	if !isJWTPresentation(rawJWT) {
 		return nil, fmt.Errorf("invalid JWT format")
 	}
@@ -193,8 +191,8 @@ func (j *JWTPresentation) AddProofByProvider(provider signer.SignerProvider, opt
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o, false); err != nil {
+	o, err := checkOptions(opts, optrules.Sign, optrules.JWT11)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.signature, o); err != nil {
@@ -241,8 +239,8 @@ func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationO
 		return fmt.Errorf("proof signature cannot be empty")
 	}
 
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o, true); err != nil {
+	o, err := checkOptions(opts, optrules.Attach, optrules.JWT11)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.signature, o); err != nil {
@@ -262,6 +260,9 @@ func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationO
 }
 
 func (j *JWTPresentation) Verify(opts ...PresentationOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+		return err
+	}
 	opts = append(verifyOptions(opts), WithVerifyProof())
 
 	return j.executeOptions(opts...)
@@ -361,23 +362,31 @@ func (j *JWTPresentation) pendingChallengeDomain(options *presentationOptions) (
 		return nil, "", fmt.Errorf("presentation has no JWT claims to update")
 	}
 
-	claims := make(map[string]interface{}, len(j.jwtClaims)+2)
-	for k, v := range j.jwtClaims {
-		claims[k] = v
+	set := challengeDomainClaims(options)
+	claims := make(map[string]interface{}, len(j.jwtClaims)+len(set))
+	maps.Copy(claims, j.jwtClaims)
+	maps.Copy(claims, set)
+
+	signingInput, err := jwtutil.SetPayloadClaims(j.signingInput, set)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to set nonce and aud: %w", err)
 	}
+	return claims, signingInput, nil
+}
+
+// challengeDomainClaims maps WithChallenge and WithDomain to the JWT claims
+// OpenID4VP and VC-JWT use for them: nonce (replay protection) and aud (the
+// intended verifier). Constructors and signing calls of both JWT formats write
+// them from here.
+func challengeDomainClaims(options *presentationOptions) map[string]interface{} {
+	claims := map[string]interface{}{}
 	if options.challenge != "" {
 		claims["nonce"] = options.challenge
 	}
 	if options.domain != "" {
 		claims["aud"] = options.domain
 	}
-
-	payloadJSON, err := json.Marshal(claims)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to marshal payload: %w", err)
-	}
-	header, _, _ := strings.Cut(j.signingInput, ".")
-	return claims, header + "." + base64.RawURLEncoding.EncodeToString(payloadJSON), nil
+	return claims
 }
 
 // checkChallengeAndDomain enforces WithExpectedChallenge / WithExpectedDomain
@@ -434,17 +443,4 @@ func audContains(aud interface{}, domain string) bool {
 		}
 	}
 	return false
-}
-
-// rejectBuildTimeOptions refuses options a signing call can no longer apply:
-// the header's kid always; nonce/aud too when the signature was made outside
-// the SDK (signedOutside), since it already covers the signing input.
-func rejectBuildTimeOptions(o *presentationOptions, signedOutside bool) error {
-	if o.verificationMethodKey != "" {
-		return fmt.Errorf("WithVerificationMethodKey cannot be applied when signing a JWT: the header's kid was fixed when the token was built — pass the option to NewJWTPresentation")
-	}
-	if signedOutside && (o.challenge != "" || o.domain != "") {
-		return fmt.Errorf("WithChallenge / WithDomain cannot be applied by AddCustomProof: the signature already covers the signing input — pass them to NewJWTPresentation before GetSigningInput, or sign with AddProofByProvider")
-	}
-	return nil
 }

@@ -3,7 +3,9 @@ package vp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -154,6 +156,13 @@ func serializePresentationContents(vpc *PresentationContents) (PresentationData,
 	if !vpc.ValidUntil.IsZero() {
 		vpJSON["validUntil"] = vpc.ValidUntil.Format(time.RFC3339)
 	}
+	if err := validateCustomFields(vpc.CustomFields); err != nil {
+		return nil, err
+	}
+	for k, v := range vpc.CustomFields {
+		vpJSON[k] = v
+	}
+
 	if len(vpc.VerifiableCredentials) > 0 {
 		// Serialize credentials for presentation storage
 		credentialList := make([]interface{}, len(vpc.VerifiableCredentials))
@@ -353,6 +362,49 @@ func openEnvelopedEntries(m PresentationData) error {
 		}
 		if _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// vpReservedKeys are the VCDM 2.0 and JWT structural properties that
+// serializePresentationContents already writes from typed fields. Letting a
+// CustomFields entry silently overwrite one of them would either discard the
+// typed value or produce a presentation that serializes with two conflicting
+// sources of truth.
+var vpReservedKeys = map[string]bool{
+	"@context":             true,
+	"type":                 true,
+	"id":                   true,
+	"holder":               true,
+	"validFrom":            true,
+	"validUntil":           true,
+	"verifiableCredential": true,
+	"proof":                true,
+	// JWT claims the JOSE formats write themselves (nonce and aud from
+	// WithChallenge and WithDomain), and vc/vp, which VC-JOSE-COSE §1.1.2.1
+	// forbids in the claims set.
+	"nonce": true,
+	"aud":   true,
+	"iat":   true,
+	"exp":   true,
+	"nbf":   true,
+	"iss":   true,
+	"vc":    true,
+	"vp":    true,
+}
+
+// validateCustomFields refuses a CustomFields entry whose key clashes with a
+// structural property the SDK writes from typed fields.
+func validateCustomFields(fields map[string]interface{}) error {
+	// In key order, so two reserved keys always name the same one.
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		// Case-insensitively, as encoding/json matches a key to a field: a
+		// "Holder" entry would be read as the holder by a consumer.
+		for reserved := range vpReservedKeys {
+			if strings.EqualFold(k, reserved) {
+				return fmt.Errorf("CustomFields key %.64q is a reserved presentation property (%s); set it via PresentationContents instead", k, reserved)
+			}
 		}
 	}
 	return nil
