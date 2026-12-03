@@ -672,3 +672,39 @@ func TestParse1_DuplicateKeyQuotedAndClipped(t *testing.T) {
 		}
 	}
 }
+
+// The unprotected header is not signed, so anyone can fill it. Its values are
+// never read: decoding the message must not build them as Go values. 131072
+// empty maps under one label cost Verify1 524,402 allocations when the tag
+// was decoded into cbor.Tag; kept as bytes, they cost a handful.
+func TestVerify1_UnprotectedValuesNotBuilt(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prot, err := Protected{Alg: AlgES256, Typ: "application/vc+cose"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 131072
+	msg := []byte{0xd2, 0x84}
+	msg = append(msg, cborHead(2, len(prot))...)
+	msg = append(msg, prot...)
+	msg = append(msg, 0xa1, 0x00) // {0: [n x {}]}
+	msg = append(msg, cborHead(4, n)...)
+	msg = append(msg, make([]byte, n)...)
+	for i := len(msg) - n; i < len(msg); i++ {
+		msg[i] = 0xa0
+	}
+	msg = append(msg, 0x40)                                            // payload h''
+	msg = append(msg, append(cborHead(2, 64), make([]byte, 64)...)...) // signature
+
+	allocs := testing.AllocsPerRun(1, func() {
+		if _, _, err := Verify1(msg, &key.PublicKey, []int{AlgES256}); err == nil {
+			t.Fatal("zero signature verified")
+		}
+	})
+	if allocs > 1000 {
+		t.Fatalf("Verify1 made %.0f allocations for %d unsigned empty maps, want them left as bytes", allocs, n)
+	}
+}

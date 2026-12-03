@@ -159,7 +159,7 @@ type SignFunc func(digest []byte) ([]byte, error)
 type cborSign1 struct {
 	_           struct{} `cbor:",toarray"`
 	Protected   []byte
-	Unprotected map[interface{}]interface{}
+	Unprotected map[interface{}]cbor.RawMessage // unsigned; values kept as bytes, never read
 	Payload     []byte
 	Signature   []byte
 }
@@ -197,15 +197,19 @@ func Sign1(prot Protected, payload []byte, sign SignFunc) ([]byte, error) {
 
 	msg := cbor.Tag{
 		Number:  18,
-		Content: cborSign1{Protected: protBytes, Unprotected: map[interface{}]interface{}{}, Payload: payload, Signature: sig},
+		Content: cborSign1{Protected: protBytes, Unprotected: map[interface{}]cbor.RawMessage{}, Payload: payload, Signature: sig},
 	}
 	return encMode.Marshal(msg)
 }
 
 // Verify1 parses and verifies a COSE_Sign1 message, returning the protected
-// header and payload on success.
+// header and payload on success. The message is decoded once.
 func Verify1(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Protected, []byte, error) {
-	prot, payload, sig, err := Parse1(data)
+	raw, err := parseRaw(data)
+	if err != nil {
+		return Protected{}, nil, err
+	}
+	prot, err := decodeProtected(raw.Protected)
 	if err != nil {
 		return Protected{}, nil, err
 	}
@@ -222,12 +226,6 @@ func Verify1(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Protected, [
 		return Protected{}, nil, fmt.Errorf("COSE alg %d is not in the allowed set %v", prot.Alg, allowedAlgs)
 	}
 
-	// Get the raw protected bytes and payload for the Sig_structure.
-	raw, rerr := parseRaw(data)
-	if rerr != nil {
-		return Protected{}, nil, rerr
-	}
-
 	sigStructure, err := buildSigStructure(raw.Protected, raw.Payload)
 	if err != nil {
 		return Protected{}, nil, fmt.Errorf("build Sig_structure: %w", err)
@@ -235,11 +233,11 @@ func Verify1(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Protected, [
 
 	digest := sha256.Sum256(sigStructure)
 
-	if err := verifyECDSA(key, digest[:], sig); err != nil {
+	if err := verifyECDSA(key, digest[:], raw.Signature); err != nil {
 		return Protected{}, nil, err
 	}
 
-	return prot, payload, nil
+	return prot, raw.Payload, nil
 }
 
 // Parse1 parses a COSE_Sign1 message without verifying the signature.
@@ -263,37 +261,20 @@ func parseRaw(data []byte) (cborSign1, error) {
 	if len(data) == 0 {
 		return cborSign1{}, fmt.Errorf("empty COSE_Sign1 input")
 	}
-
-	// Decode the outer structure. The cbor library may decode the tag content
-	// as either cbor.RawMessage or []interface{} depending on the dec mode.
-	// We use a two-step approach: first strip the tag, then decode the array.
-	var tagged cbor.Tag
+	// RawTag keeps the content as bytes: cbor.Tag would build the whole
+	// message, the unsigned unprotected header included, as an interface
+	// tree, then re-encode it to decode the array.
+	var tagged cbor.RawTag
 	if err := decMode.Unmarshal(data, &tagged); err != nil {
 		return cborSign1{}, decodeError("decode COSE_Sign1 tag", err)
 	}
 	if tagged.Number != 18 {
 		return cborSign1{}, fmt.Errorf("expected CBOR tag 18 (COSE_Sign1), got %d", tagged.Number)
 	}
-
-	// The tag content is the CBOR-encoded 4-element array. Try RawMessage first,
-	// then fall back to re-encoding if the library decoded it eagerly.
 	var raw cborSign1
-	switch content := tagged.Content.(type) {
-	case cbor.RawMessage:
-		if err := decMode.Unmarshal(content, &raw); err != nil {
-			return cborSign1{}, decodeError("decode COSE_Sign1 array", err)
-		}
-	default:
-		// Re-encode the content to CBOR, then decode as the struct.
-		reEncoded, err := encMode.Marshal(content)
-		if err != nil {
-			return cborSign1{}, fmt.Errorf("re-encode COSE_Sign1 content: %w", err)
-		}
-		if err := decMode.Unmarshal(reEncoded, &raw); err != nil {
-			return cborSign1{}, decodeError("decode COSE_Sign1 array from re-encoded", err)
-		}
+	if err := decMode.Unmarshal(tagged.Content, &raw); err != nil {
+		return cborSign1{}, decodeError("decode COSE_Sign1 array", err)
 	}
-
 	return raw, nil
 }
 

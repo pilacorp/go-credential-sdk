@@ -28,6 +28,7 @@ import (
 // carries typ: "application/vp+cose".
 type COSEPresentation struct {
 	raw         []byte           // Full COSE_Sign1 bytes (nil until signed)
+	protected   cose.Protected   // raw's protected header, decoded once
 	payloadData PresentationData // Unsecured VP as PresentationData
 	payloadJSON []byte           // JSON encoding of the payload
 	signed      bool             // Whether a signature is attached
@@ -178,6 +179,7 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 
 	p := &COSEPresentation{
 		raw:         append([]byte(nil), data...),
+		protected:   prot,
 		payloadData: PresentationData(payloadMap),
 		payloadJSON: payload,
 		signed:      true,
@@ -263,6 +265,7 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 	}
 
 	p.raw = coseBytes
+	p.protected = prot
 	p.signed = true
 
 	return nil
@@ -365,10 +368,7 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 		return fmt.Errorf("presentation is not signed")
 	}
 
-	prot, _, _, err := cose.Parse1(p.raw)
-	if err != nil {
-		return fmt.Errorf("parse COSE_Sign1: %w", err)
-	}
+	prot := p.protected
 	if prot.Kid == "" {
 		return fmt.Errorf("COSE protected header has no kid")
 	}

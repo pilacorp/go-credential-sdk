@@ -25,11 +25,12 @@ import (
 // COSE_Sign1 payload (JSON bytes), and the protected header carries
 // typ: "application/vc+cose".
 type COSECredential struct {
-	raw         []byte         // Full COSE_Sign1 bytes (nil until signed)
-	payloadData CredentialData // Unsecured VC as CredentialData
-	payloadJSON []byte         // JSON encoding of the payload
-	signed      bool           // Whether a signature is attached
-	signingKey  jwt.SigningKey // Verification method; zero for a parsed credential
+	raw         []byte                 // Full COSE_Sign1 bytes (nil until signed)
+	protected   coseinternal.Protected // raw's protected header, decoded once
+	payloadData CredentialData         // Unsecured VC as CredentialData
+	payloadJSON []byte                 // JSON encoding of the payload
+	signed      bool                   // Whether a signature is attached
+	signingKey  jwt.SigningKey         // Verification method; zero for a parsed credential
 }
 
 var _ Credential = (*COSECredential)(nil)
@@ -133,6 +134,7 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 
 	c := &COSECredential{
 		raw:         append([]byte(nil), data...),
+		protected:   prot,
 		payloadData: CredentialData(payloadMap),
 		payloadJSON: payload,
 		signed:      true,
@@ -227,6 +229,7 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 	}
 
 	c.raw = coseBytes
+	c.protected = prot
 	c.signed = true
 
 	return nil
@@ -346,10 +349,7 @@ func (c *COSECredential) verifyCOSEProof(options *credentialOptions) error {
 		return fmt.Errorf("credential is not signed")
 	}
 
-	prot, _, _, err := coseinternal.Parse1(c.raw)
-	if err != nil {
-		return fmt.Errorf("parse COSE_Sign1: %w", err)
-	}
+	prot := c.protected
 	if prot.Kid == "" {
 		return fmt.Errorf("COSE protected header has no kid")
 	}
