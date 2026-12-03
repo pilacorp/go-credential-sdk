@@ -97,11 +97,11 @@ func OpenEnvelope(entry map[string]interface{}) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("enveloped credential token: %w", err)
 		}
-		prot, _, _, err := cose.Parse1(raw)
+		msg, err := cose.Parse1(raw)
 		if err != nil {
 			return "", fmt.Errorf("enveloped credential token: invalid COSE_Sign1: %w", err)
 		}
-		typ = prot.Typ
+		typ = msg.Protected.Typ
 	} else {
 		headerSeg, _, _ := strings.Cut(token, ".")
 		header, err := jwtutil.DecodeHeaderSegment(headerSeg)

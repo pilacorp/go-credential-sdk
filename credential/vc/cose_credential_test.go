@@ -275,10 +275,11 @@ func TestCOSECredential_ProtectedHeader(t *testing.T) {
 	}
 	coseBytes := serialized.([]byte)
 
-	prot, _, _, err := cose.Parse1(coseBytes)
+	msg, err := cose.Parse1(coseBytes)
 	if err != nil {
 		t.Fatalf("parse1: %v", err)
 	}
+	prot := msg.Protected
 
 	if prot.Alg != cose.AlgES256 {
 		t.Errorf("alg = %d, want %d (ES256)", prot.Alg, cose.AlgES256)
@@ -952,7 +953,11 @@ func TestCOSECredential_DisallowedAlg(t *testing.T) {
 	}
 
 	// Allow only ES256K (-47), not ES256 (-7) → should reject
-	_, _, err = cose.Verify1(coseBytes, &p256Key.PublicKey, []int{cose.AlgES256K})
+	msg, err := cose.Parse1(coseBytes)
+	if err != nil {
+		t.Fatalf("parse1: %v", err)
+	}
+	err = msg.Verify(&p256Key.PublicKey, []int{cose.AlgES256K})
 	if err == nil {
 		t.Fatal("expected rejection for disallowed alg")
 	}

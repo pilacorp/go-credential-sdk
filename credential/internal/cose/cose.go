@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -32,8 +33,10 @@ const (
 	AlgES256K = -47 // ECDSA w/ SHA-256, secp256k1 (RFC 8812)
 )
 
-// Protected carries the COSE protected header fields the credential layer
-// uses. It maps 1:1 to the CBOR map inside the protected-header bstr.
+// Protected carries the protected header parameters the credential layer
+// uses. Sign1 writes exactly these; a parsed header may carry other labels,
+// which are ignored (VC-JOSE-COSE §3.3.3). A content type or typ sent as an
+// integer (a CoAP Content-Format) is kept as its decimal text.
 type Protected struct {
 	Alg         int    // Label 1: algorithm identifier
 	ContentType string // Label 3: e.g. "application/vc"
@@ -59,116 +62,61 @@ func (p Protected) encode() ([]byte, error) {
 	return encMode.Marshal(m)
 }
 
-// decode parses a CBOR-encoded protected header map.
-func decodeProtected(data []byte) (Protected, error) {
-	// RFC 9052 §3: a label is an int or a tstr. Only the int labels below are
-	// read; any other label is ignored, as VC-JOSE-COSE §3.3.3 requires.
-	// Positive CBOR ints decode to uint64 as interface map keys.
-	var raw map[interface{}]cbor.RawMessage
-	if err := decMode.Unmarshal(data, &raw); err != nil {
-		return Protected{}, decodeError("decode protected header", err)
-	}
-
-	var p Protected
-
-	if v, ok := raw[uint64(HeaderAlg)]; ok {
-		var alg int
-		if err := decMode.Unmarshal(v, &alg); err != nil {
-			return Protected{}, fmt.Errorf("decode alg: %w", err)
-		}
-		p.Alg = alg
-	}
-
-	if v, ok := raw[uint64(HeaderContentType)]; ok {
-		var ct string
-		if err := decMode.Unmarshal(v, &ct); err != nil {
-			return Protected{}, fmt.Errorf("decode content_type: %w", err)
-		}
-		p.ContentType = ct
-	}
-
-	if v, ok := raw[uint64(HeaderKid)]; ok {
-		// kid may be encoded as bstr or tstr; accept both.
-		var kidBytes []byte
-		if err := decMode.Unmarshal(v, &kidBytes); err != nil {
-			// Try text string.
-			var kidStr string
-			if err2 := decMode.Unmarshal(v, &kidStr); err2 != nil {
-				return Protected{}, fmt.Errorf("decode kid: %w", err)
-			}
-			p.Kid = kidStr
-		} else {
-			p.Kid = string(kidBytes)
-		}
-	}
-
-	if v, ok := raw[uint64(HeaderTyp)]; ok {
-		var typ string
-		if err := decMode.Unmarshal(v, &typ); err != nil {
-			return Protected{}, fmt.Errorf("decode typ: %w", err)
-		}
-		p.Typ = typ
-	}
-
-	// RFC 9052 §3.1: if crit (label 2) is present, every listed label must
-	// be present in the protected bucket AND processed by this implementation.
-	// An empty or malformed crit is a fatal error.
-	if v, ok := raw[uint64(HeaderCrit)]; ok {
-		if err := validateCrit(v, raw); err != nil {
-			return Protected{}, err
-		}
-	}
-
-	return p, nil
-}
-
-// processedLabels is the set of protected-header labels this implementation
-// processes. Used by validateCrit to enforce RFC 9052 §3.1.
-var processedLabels = map[int]bool{
-	HeaderAlg:         true,
-	HeaderCrit:        true,
-	HeaderContentType: true,
-	HeaderKid:         true,
-	HeaderTyp:         true,
-}
-
-// validateCrit enforces RFC 9052 §3.1 for the crit parameter: the value must
-// be a non-empty array of labels; every listed label must be present in the
-// protected bucket and processed by this implementation. A tstr or negative
-// label is never processed here, so listing one is refused.
-func validateCrit(critRaw cbor.RawMessage, protMap map[interface{}]cbor.RawMessage) error {
-	var labels []interface{}
-	if err := decMode.Unmarshal(critRaw, &labels); err != nil {
-		return decodeError("crit (label 2): must be an array of labels", err)
-	}
-	if len(labels) == 0 {
-		return fmt.Errorf("crit (label 2): empty array is not valid (RFC 9052 §3.1)")
-	}
-	for _, label := range labels {
-		n, isUint := label.(uint64)
-		if !isUint || n > HeaderTyp || !processedLabels[int(n)] {
-			return fmt.Errorf("crit (label 2): label %q is not processed by this implementation", errtext.Clip(fmt.Sprint(label)))
-		}
-		if _, present := protMap[n]; !present {
-			return fmt.Errorf("crit (label 2): label %d is listed but not present in the protected header", n)
-		}
-	}
-	return nil
-}
-
 // SignFunc signs a SHA-256 digest and returns the signature as 64-byte r||s.
 // The credential layer passes signerkey.Accept's result, which trims a
 // recovery id and folds s low.
 type SignFunc func(digest []byte) ([]byte, error)
 
-// COSE_Sign1 is the CBOR structure: Tag(18, [protected, unprotected, payload, signature]).
-// cborSign1 is the untagged array inside the tag.
+// cborSign1 is the array Sign1 writes inside tag 18: [protected,
+// unprotected, payload, signature] (RFC 9052 §4.2).
 type cborSign1 struct {
 	_           struct{} `cbor:",toarray"`
 	Protected   []byte
-	Unprotected map[interface{}]cbor.RawMessage // unsigned; values kept as bytes, never read
+	Unprotected map[int]interface{}
 	Payload     []byte
 	Signature   []byte
+}
+
+// Message is a parsed COSE_Sign1. Payload and the bytes it verifies with are
+// views of the input, which the caller must not change while it holds the
+// Message.
+type Message struct {
+	Protected Protected
+	Payload   []byte // nil when the payload is detached
+
+	// UnprotectedKid is the kid of the unsigned bucket. RFC 9052 §3 reads a
+	// parameter from it only when the protected bucket does not carry it.
+	UnprotectedKid string
+
+	hasProtectedKid bool
+	protected       []byte // the protected bstr's content, as signed
+	signature       []byte
+}
+
+// Kid is the key ID the message names. VC-JOSE-COSE §4.1.1 puts kid in "the
+// COSE Header", which RFC 9052 §3 splits into two buckets: the protected kid
+// is used, and the unprotected one only when the protected bucket has none
+// (protected wins when both are present). An unprotected kid is not signed,
+// so it is a hint: the key it names is still bound to the payload's signer
+// and purpose (signerkey.Verify) before any signature is accepted.
+func (m *Message) Kid() string {
+	if m.hasProtectedKid {
+		return m.Protected.Kid
+	}
+	return m.UnprotectedKid
+}
+
+// Verify checks the signature with key, under an alg in allowedAlgs.
+func (m *Message) Verify(key *ecdsa.PublicKey, allowedAlgs []int) error {
+	if !slices.Contains(allowedAlgs, m.Protected.Alg) {
+		return fmt.Errorf("COSE alg %d is not in the allowed set %v", m.Protected.Alg, allowedAlgs)
+	}
+	sigStructure, err := buildSigStructure(m.protected, m.Payload)
+	if err != nil {
+		return fmt.Errorf("build Sig_structure: %w", err)
+	}
+	digest := sha256.Sum256(sigStructure)
+	return verifyECDSA(key, digest[:], m.signature)
 }
 
 // Sign1 builds a COSE_Sign1 message: CBOR tag 18 wrapping
@@ -200,7 +148,7 @@ func Sign1(prot Protected, payload []byte, sign SignFunc) ([]byte, error) {
 
 	msg := cbor.Tag{
 		Number:  18,
-		Content: cborSign1{Protected: protBytes, Unprotected: map[interface{}]cbor.RawMessage{}, Payload: payload, Signature: sig},
+		Content: cborSign1{Protected: protBytes, Unprotected: map[int]interface{}{}, Payload: payload, Signature: sig},
 	}
 	return encMode.Marshal(msg)
 }
@@ -214,80 +162,84 @@ func Placeholder(prot Protected, payload []byte) ([]byte, error) {
 	return Sign1(prot, payload, func([]byte) ([]byte, error) { return make([]byte, 64), nil })
 }
 
-// Verify1 parses and verifies a COSE_Sign1 message, returning the protected
-// header and payload on success. The message is decoded once.
-func Verify1(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Protected, []byte, error) {
-	raw, err := parseRaw(data)
+// Parse1 parses a COSE_Sign1 message (RFC 9052 §4.2) without verifying the
+// signature: tag 18 over [protected bstr, unprotected map, payload bstr or
+// nil, signature bstr]. Both header buckets are held to RFC 9052 §3: labels
+// are ints or tstrs, unique within their map, and crit is protected. The
+// unprotected values are not decoded, but for kid.
+func Parse1(data []byte) (*Message, error) {
+	parts, err := splitSign1(data)
 	if err != nil {
-		return Protected{}, nil, err
+		return nil, err
 	}
-	prot, err := decodeProtected(raw.Protected)
-	if err != nil {
-		return Protected{}, nil, err
+	m := &Message{Payload: parts.payload, protected: parts.protected, signature: parts.signature}
+	if m.Protected, m.hasProtectedKid, err = decodeProtected(parts.protected); err != nil {
+		return nil, err
 	}
-
-	// Check the algorithm is one the caller allows.
-	allowed := false
-	for _, a := range allowedAlgs {
-		if prot.Alg == a {
-			allowed = true
-			break
-		}
+	if m.UnprotectedKid, _, err = decodeUnprotected(parts.unprotected); err != nil {
+		return nil, err
 	}
-	if !allowed {
-		return Protected{}, nil, fmt.Errorf("COSE alg %d is not in the allowed set %v", prot.Alg, allowedAlgs)
-	}
-
-	sigStructure, err := buildSigStructure(raw.Protected, raw.Payload)
-	if err != nil {
-		return Protected{}, nil, fmt.Errorf("build Sig_structure: %w", err)
-	}
-
-	digest := sha256.Sum256(sigStructure)
-
-	if err := verifyECDSA(key, digest[:], raw.Signature); err != nil {
-		return Protected{}, nil, err
-	}
-
-	return prot, raw.Payload, nil
+	return m, nil
 }
 
-// Parse1 parses a COSE_Sign1 message without verifying the signature.
-// Returns the protected header, payload, and raw signature.
-func Parse1(data []byte) (Protected, []byte, []byte, error) {
-	raw, err := parseRaw(data)
-	if err != nil {
-		return Protected{}, nil, nil, err
-	}
-
-	prot, err := decodeProtected(raw.Protected)
-	if err != nil {
-		return Protected{}, nil, nil, err
-	}
-
-	return prot, raw.Payload, raw.Signature, nil
+// sign1Parts are the four elements of a COSE_Sign1, as views of the message.
+type sign1Parts struct {
+	protected   []byte // content of the protected bstr
+	unprotected []byte // the unprotected map, encoded
+	payload     []byte // nil when detached
+	signature   []byte
 }
 
-// parseRaw extracts the raw COSE_Sign1 fields from CBOR bytes.
-func parseRaw(data []byte) (cborSign1, error) {
+// splitSign1 checks data is one well-formed CBOR item, tag 18 over a
+// four-element array of the types RFC 9052 §4.2 gives, and returns the
+// elements without copying them.
+func splitSign1(data []byte) (sign1Parts, error) {
 	if len(data) == 0 {
-		return cborSign1{}, fmt.Errorf("empty COSE_Sign1 input")
+		return sign1Parts{}, fmt.Errorf("empty COSE_Sign1 input")
 	}
-	// RawTag keeps the content as bytes: cbor.Tag would build the whole
-	// message, the unsigned unprotected header included, as an interface
-	// tree, then re-encode it to decode the array.
-	var tagged cbor.RawTag
-	if err := decMode.Unmarshal(data, &tagged); err != nil {
-		return cborSign1{}, decodeError("decode COSE_Sign1 tag", err)
+	if err := decMode.Wellformed(data); err != nil {
+		return sign1Parts{}, decodeError("decode COSE_Sign1", err)
 	}
-	if tagged.Number != 18 {
-		return cborSign1{}, fmt.Errorf("expected CBOR tag 18 (COSE_Sign1), got %d", tagged.Number)
+	h := readHead(data, 0)
+	if h.major != majorTag || h.arg != 18 {
+		return sign1Parts{}, fmt.Errorf("expected CBOR tag 18 (COSE_Sign1), got %s", majorName(h.major))
 	}
-	var raw cborSign1
-	if err := decMode.Unmarshal(tagged.Content, &raw); err != nil {
-		return cborSign1{}, decodeError("decode COSE_Sign1 array", err)
+	off := h.size
+	h = readHead(data, off)
+	if h.major != majorArray || !h.indefinite && h.arg != 4 {
+		return sign1Parts{}, fmt.Errorf("COSE_Sign1 must be an array of 4 elements")
 	}
-	return raw, nil
+	off += h.size
+	var elem [4][]byte
+	for i := range elem {
+		if h.indefinite && data[off] == cborBreak {
+			return sign1Parts{}, fmt.Errorf("COSE_Sign1 must be an array of 4 elements")
+		}
+		end := skipItem(data, off)
+		elem[i], off = data[off:end], end
+	}
+	if h.indefinite && data[off] != cborBreak {
+		return sign1Parts{}, fmt.Errorf("COSE_Sign1 must be an array of 4 elements")
+	}
+
+	var parts sign1Parts
+	if readHead(elem[0], 0).major != majorBytes {
+		return sign1Parts{}, fmt.Errorf("COSE_Sign1 protected header must be a byte string")
+	}
+	parts.protected, _ = readString(elem[0], 0)
+	parts.unprotected = elem[1] // decodeUnprotected checks it is a map
+	switch {
+	case elem[2][0] == cborNull:
+	case readHead(elem[2], 0).major == majorBytes:
+		parts.payload, _ = readString(elem[2], 0)
+	default:
+		return sign1Parts{}, fmt.Errorf("COSE_Sign1 payload must be a byte string or nil")
+	}
+	if readHead(elem[3], 0).major != majorBytes {
+		return sign1Parts{}, fmt.Errorf("COSE_Sign1 signature must be a byte string")
+	}
+	parts.signature, _ = readString(elem[3], 0)
+	return parts, nil
 }
 
 // decodeError reports a CBOR decode failure. cbor.DupMapKeyError prints the

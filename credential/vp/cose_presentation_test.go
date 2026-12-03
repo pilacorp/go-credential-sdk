@@ -129,10 +129,11 @@ func TestCOSEPresentation_ProtectedHeader(t *testing.T) {
 	}
 	coseBytes := serialized.([]byte)
 
-	prot, _, _, err := cose.Parse1(coseBytes)
+	msg, err := cose.Parse1(coseBytes)
 	if err != nil {
 		t.Fatalf("parse1: %v", err)
 	}
+	prot := msg.Protected
 
 	if prot.Alg != cose.AlgES256 {
 		t.Errorf("alg = %d, want %d (ES256)", prot.Alg, cose.AlgES256)

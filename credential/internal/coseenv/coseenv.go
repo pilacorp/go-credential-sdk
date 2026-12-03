@@ -39,11 +39,10 @@ type Profile struct {
 // Message is a COSE_Sign1 message of a profile: its bytes and what was read
 // from them. The zero Message is an unsigned document.
 type Message struct {
-	profile   Profile
-	raw       []byte
-	claims    map[string]interface{} // the payload, decoded once by Open or Seal
-	protected cose.Protected
-	payload   []byte
+	profile Profile
+	raw     []byte
+	claims  map[string]interface{} // the payload, decoded once by Open or Seal
+	msg     *cose.Message          // parse of raw, a view of it
 }
 
 // Open parses data as a message of p and returns it with its payload, a JSON
@@ -55,22 +54,22 @@ func (p Profile) Open(data []byte) (Message, map[string]interface{}, error) {
 		return Message{}, nil, fmt.Errorf("input is not a COSE_Sign1 message")
 	}
 	raw := bytes.Clone(data)
-	prot, payload, _, err := cose.Parse1(raw)
+	msg, err := cose.Parse1(raw)
 	if err != nil {
 		return Message{}, nil, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
 	}
-	if !vcdm.TypIs(prot.Typ, p.MediaType) {
+	if !vcdm.TypIs(msg.Protected.Typ, p.MediaType) {
 		return Message{}, nil, fmt.Errorf("invalid COSE typ for %s: got %.64q, want %q",
-			p.Kind, prot.Typ, "application/"+p.MediaType)
+			p.Kind, msg.Protected.Typ, "application/"+p.MediaType)
 	}
-	claims, err := jwtutil.DecodeJSONObject(payload)
+	claims, err := jwtutil.DecodeJSONObject(msg.Payload)
 	if err != nil {
 		return Message{}, nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
 	}
 	if err := joseenv.RefuseVCVPClaims(claims); err != nil {
 		return Message{}, nil, err
 	}
-	return Message{profile: p, raw: raw, protected: prot, payload: payload, claims: claims}, claims, nil
+	return Message{profile: p, raw: raw, msg: msg, claims: claims}, claims, nil
 }
 
 // protected is the protected header of a message of p (vc-jose-cose
@@ -105,8 +104,7 @@ func (p Profile) Seal(payload []byte, key jwt.SigningKey, sp signer.SignerProvid
 	if err != nil {
 		return Message{}, err
 	}
-	prot := p.protected(alg, key.ID)
-	raw, err := cose.Sign1(prot, payload, func(digest []byte) ([]byte, error) {
+	raw, err := cose.Sign1(p.protected(alg, key.ID), payload, func(digest []byte) ([]byte, error) {
 		sig, err := sp.Sign(digest)
 		if err != nil {
 			return nil, err
@@ -122,13 +120,17 @@ func (p Profile) Seal(payload []byte, key jwt.SigningKey, sp signer.SignerProvid
 	if err != nil {
 		return Message{}, fmt.Errorf("COSE_Sign1 signing failed: %w", err)
 	}
+	msg, err := cose.Parse1(raw)
+	if err != nil {
+		return Message{}, fmt.Errorf("the SDK cannot parse back this %s: %w", p.Kind, err)
+	}
 	// Decoded here, as Open does, so Verify reads the payload once
 	// whichever of the two made the message.
 	claims, err := jwtutil.DecodeJSONObject(payload)
 	if err != nil {
 		return Message{}, fmt.Errorf("the SDK cannot parse back this %s: %w", p.Kind, err)
 	}
-	return Message{profile: p, raw: raw, protected: prot, payload: payload, claims: claims}, nil
+	return Message{profile: p, raw: raw, msg: msg, claims: claims}, nil
 }
 
 // Bytes is the message as signed. It is the Message's own slice: a caller
@@ -139,33 +141,35 @@ func (m Message) Bytes() []byte { return m.raw }
 func (m Message) Signed() bool { return len(m.raw) > 0 }
 
 // Verify checks the signature with the key the payload's signer binds under
-// the profile's purpose: the signer's DID document, the method kid names in
-// it, and what that method must still allow (signerkey.Verify). A payload
+// the profile's purpose: the signer's DID document, the method the message's
+// kid names in it (cose.Message.Kid: protected, else unprotected), and what
+// that method must still allow (signerkey.Verify). A payload
 // whose type names the other kind, or both, is refused as on the JWT route.
 func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
 	if !m.Signed() {
 		return fmt.Errorf("%s is not signed", m.profile.Kind)
 	}
-	if m.protected.Kid == "" {
-		return fmt.Errorf("COSE protected header has no kid")
+	prot := m.msg.Protected
+	kid := m.msg.Kid()
+	if kid == "" {
+		return fmt.Errorf("COSE message has no kid in either header bucket")
 	}
 	// Refuse an algorithm the SDK does not verify with before resolving any
 	// DID, as the JWT route does.
-	if _, err := cose.JOSEAlgForCOSE(m.protected.Alg); err != nil {
+	if _, err := cose.JOSEAlgForCOSE(prot.Alg); err != nil {
 		return err
 	}
 	body := m.claims
-	purpose, err := signerkey.Settle(m.profile.Purpose, fmt.Sprintf("COSE typ %q", m.protected.Typ), "COSE", body)
+	purpose, err := signerkey.Settle(m.profile.Purpose, fmt.Sprintf("COSE typ %q", prot.Typ), "COSE", body)
 	if err != nil {
 		return err
 	}
-	signed := signerkey.Signed{Format: "COSE", Claims: body, Purpose: purpose, Kid: m.protected.Kid}
+	signed := signerkey.Signed{Format: "COSE", Claims: body, Purpose: purpose, Kid: kid}
 	return signerkey.Verify(context.Background(), resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
 		coseAlg, err := cose.COSEAlgForJOSE(alg)
 		if err != nil {
 			return err
 		}
-		_, _, err = cose.Verify1(m.raw, publicKey, []int{coseAlg})
-		return err
+		return m.msg.Verify(publicKey, []int{coseAlg})
 	})
 }

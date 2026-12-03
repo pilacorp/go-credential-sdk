@@ -1132,8 +1132,15 @@ What these routes enforce:
 - The key is looked up as on the JWT routes: the resolved document must be the
   issuer's (or holder's) DID document, and the `kid` must be granted `assertionMethod`
   (or `authentication`) there.
-- A protected-header label this SDK does not read, integer or text, is ignored
-  (vc-jose-cose §3.3.3); a `crit` label it does not process is refused (RFC 9052 §3.1).
+- The `kid`, a byte string, is read from the protected header, or from the unprotected
+  header when the protected one has none (RFC 9052 §3.1 allows either). An unprotected
+  `kid` is only a hint: the key it names must still pass the lookup above.
+- `alg` must be in the protected header, so the signature covers it: a message without
+  it there, or with `alg` in the unprotected header, is refused (RFC 9052 §3.1).
+- A header label this SDK does not read, integer or text, is ignored
+  (vc-jose-cose §3.3.3). A label of another CBOR type, a repeated label, a `crit` or
+  `typ` in the unprotected header, or a `crit` label it does not process is refused
+  (RFC 9052 §3, §3.1; RFC 9596 §2).
 - `Hash` is the SHA-256 of the COSE_Sign1 bytes, so a re-encoded message is another
   credential.
 - Selective disclosure, `WithKBJWT` and `WithConfirmationKey` are JOSE-only and are

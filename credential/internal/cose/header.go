@@ -1,0 +1,327 @@
+package cose
+
+import (
+	"bytes"
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+	"unicode/utf8"
+
+	"github.com/fxamacker/cbor/v2"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+)
+
+// label is one label of a header map (RFC 9052 §3: label = int / tstr),
+// kept in 16 bytes so a map of many labels costs one slice for the
+// uniqueness check, not a Go map entry each.
+type label struct {
+	major byte   // majorUint, majorNint or majorText
+	moved bool   // text only: v points into the joined chunks, not the map
+	entry uint32 // position in the map, for the duplicate error
+	v     uint64 // the integer's argument, or the text's offset<<32 | length
+}
+
+// labelSet collects the labels of one header map and finds a repeated one.
+type labelSet struct {
+	src    []byte // the encoded map: text labels point into it
+	joined []byte // indefinite-length text labels, joined
+	labels []label
+}
+
+func (s *labelSet) text(l label) []byte {
+	buf := s.src
+	if l.moved {
+		buf = s.joined
+	}
+	off, n := l.v>>32, l.v&math.MaxUint32
+	return buf[off : off+n]
+}
+
+func (s *labelSet) compare(a, b label) int {
+	if c := cmp.Compare(a.major, b.major); c != 0 {
+		return c
+	}
+	if a.major == majorText {
+		return bytes.Compare(s.text(a), s.text(b))
+	}
+	return cmp.Compare(a.v, b.v)
+}
+
+// key is the label as fxamacker/cbor reports a map key: uint64, int64 or
+// string.
+func (s *labelSet) key(l label) interface{} {
+	switch l.major {
+	case majorUint:
+		return l.v
+	case majorNint:
+		if l.v < 1<<63 {
+			return -1 - int64(l.v)
+		}
+		return intText(head{major: majorNint, arg: l.v})
+	}
+	return string(s.text(l))
+}
+
+// duplicate returns the error for the first entry whose label an earlier
+// entry already has, as fxamacker/cbor's DupMapKeyEnforcedAPF reports it,
+// or nil. RFC 9052 §3: "Labels in each of the maps MUST be unique".
+func (s *labelSet) duplicate() error {
+	slices.SortFunc(s.labels, func(a, b label) int {
+		if c := s.compare(a, b); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.entry, b.entry)
+	})
+	var dup *label
+	for i := 1; i < len(s.labels); i++ {
+		if s.compare(s.labels[i-1], s.labels[i]) == 0 && (dup == nil || s.labels[i].entry < dup.entry) {
+			dup = &s.labels[i]
+		}
+	}
+	if dup == nil {
+		return nil
+	}
+	return &cbor.DupMapKeyError{Key: s.key(*dup), Index: int(dup.entry)}
+}
+
+// scanHeaderMap walks the header map m, which Wellformed accepted, and
+// calls visit with each label and the encoded value under it. A label that
+// is neither an int nor a tstr, or a repeated label, is refused. Values are
+// not decoded unless visit decodes them, so an unsigned header of many
+// entries costs no Go value per entry.
+func scanHeaderMap(m []byte, what string, visit func(l label, value []byte) error) error {
+	h := readHead(m, 0)
+	if h.major != majorMap {
+		return fmt.Errorf("%s must be a map, got %s", what, majorName(h.major))
+	}
+	if uint64(len(m)) > math.MaxUint32 {
+		return fmt.Errorf("%s is over 4 GiB", what)
+	}
+	s := labelSet{src: m}
+	if !h.indefinite {
+		s.labels = make([]label, 0, h.arg)
+	}
+	off := h.size
+	for entry := uint32(0); ; entry++ {
+		if h.indefinite && m[off] == cborBreak || !h.indefinite && uint64(entry) == h.arg {
+			break
+		}
+		lh := readHead(m, off)
+		l := label{major: lh.major, entry: entry}
+		switch lh.major {
+		case majorUint, majorNint:
+			l.v = lh.arg
+			off += lh.size
+		case majorText:
+			start := off + lh.size
+			var text []byte
+			text, off = readString(m, off)
+			if !utf8.Valid(text) {
+				return fmt.Errorf("%s: the label of entry %d is not valid UTF-8", what, entry)
+			}
+			if lh.indefinite {
+				l.moved, start = true, len(s.joined)
+				s.joined = append(s.joined, text...)
+			}
+			l.v = uint64(start)<<32 | uint64(len(text))
+		default:
+			return fmt.Errorf("%s: the label of entry %d is %s; RFC 9052 §3 allows an integer or a text string",
+				what, entry, majorName(lh.major))
+		}
+		end := skipItem(m, off)
+		if err := visit(l, m[off:end]); err != nil {
+			return err
+		}
+		off = end
+		s.labels = append(s.labels, l)
+	}
+	if err := s.duplicate(); err != nil {
+		return decodeError("decode "+what, err)
+	}
+	return nil
+}
+
+// errNoProtectedAlg refuses a COSE_Sign1 whose alg is not authenticated.
+var errNoProtectedAlg = fmt.Errorf("protected header has no alg (RFC 9052 §3.1)")
+
+// processedLabels are the protected-header labels this implementation
+// processes. crit may list only these (RFC 9052 §3.1).
+var processedLabels = [...]int{HeaderAlg, HeaderCrit, HeaderContentType, HeaderKid, HeaderTyp}
+
+func isProcessed(n uint64) bool {
+	return slices.Contains(processedLabels[:], int(min(n, math.MaxInt32)))
+}
+
+// decodeProtected reads the protected header (RFC 9052 §3), the content of
+// the protected bstr: empty, or a header map. Only the labels in
+// processedLabels are read; any other label is ignored, as VC-JOSE-COSE
+// §3.3.3 requires. hasKid reports whether kid (label 4) is present.
+//
+// alg must be here: RFC 9052 §3.1 says it "MUST be authenticated where the
+// ability to do so exists", and a COSE_Sign1 can authenticate it. An empty
+// protected header has no alg and is refused with the rest.
+func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
+	if len(data) == 0 {
+		return Protected{}, false, errNoProtectedAlg
+	}
+	if err := decMode.Wellformed(data); err != nil {
+		return Protected{}, false, decodeError("decode protected header", err)
+	}
+	var present []uint64
+	var crit []byte
+	err = scanHeaderMap(data, "protected header", func(l label, v []byte) error {
+		if l.major != majorUint || !isProcessed(l.v) {
+			return nil
+		}
+		present = append(present, l.v)
+		var err error
+		switch l.v {
+		case HeaderAlg:
+			p.Alg, err = decodeAlg(v)
+		case HeaderCrit:
+			crit = v
+		case HeaderContentType:
+			p.ContentType, err = decodeTextOrInt(v, "content type (label 3)", true)
+		case HeaderKid:
+			p.Kid, err = decodeKid(v)
+			hasKid = true
+		case HeaderTyp:
+			p.Typ, err = decodeTextOrInt(v, "typ (label 16)", false)
+		}
+		return err
+	})
+	if err != nil {
+		return Protected{}, false, err
+	}
+	if !slices.Contains(present, HeaderAlg) {
+		return Protected{}, false, errNoProtectedAlg
+	}
+	// RFC 9052 §3.1: every label crit lists must be present in the protected
+	// bucket and processed by this implementation.
+	if crit != nil {
+		if err := validateCrit(crit, present); err != nil {
+			return Protected{}, false, err
+		}
+	}
+	return p, hasKid, nil
+}
+
+// decodeUnprotected reads the unprotected header (RFC 9052 §3) and returns
+// its kid, if any. Labels and their uniqueness are checked as in the
+// protected header; values are left as bytes except kid's. alg, crit and typ
+// may not be here (RFC 9052 §3.1, RFC 9596 §2).
+func decodeUnprotected(m []byte) (kid string, hasKid bool, err error) {
+	err = scanHeaderMap(m, "unprotected header", func(l label, v []byte) error {
+		if l.major != majorUint {
+			return nil
+		}
+		switch l.v {
+		case HeaderAlg:
+			return fmt.Errorf("alg (label 1) is in the unprotected header; RFC 9052 §3.1 requires it authenticated, in the protected one")
+		case HeaderCrit:
+			return fmt.Errorf("crit (label 2) is in the unprotected header; RFC 9052 §3.1 requires it in the protected one")
+		case HeaderTyp:
+			return fmt.Errorf("typ (label 16) is in the unprotected header; RFC 9596 §2 requires it in the protected one")
+		case HeaderKid:
+			var err error
+			kid, err = decodeKid(v)
+			hasKid = true
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return kid, hasKid, nil
+}
+
+// decodeAlg reads alg (label 1): int / tstr (RFC 9052 §3.1). The SDK
+// verifies only the ES256 and ES256K identifiers, so a tstr algorithm is
+// refused here rather than carried on.
+func decodeAlg(v []byte) (int, error) {
+	h := readHead(v, 0)
+	switch h.major {
+	case majorUint:
+		if h.arg <= math.MaxInt32 {
+			return int(h.arg), nil
+		}
+	case majorNint:
+		if h.arg < math.MaxInt32 {
+			return -1 - int(h.arg), nil
+		}
+	case majorText:
+		return 0, fmt.Errorf("alg (label 1) is a text string; this SDK verifies ES256 (%d) and ES256K (%d) only", AlgES256, AlgES256K)
+	default:
+		return 0, fmt.Errorf("alg (label 1) must be an integer or a text string, got %s", majorName(h.major))
+	}
+	return 0, fmt.Errorf("alg (label 1) %s is no algorithm this SDK verifies", intText(h))
+}
+
+// decodeKid reads kid (label 4), which RFC 9052 §3.1 types bstr.
+func decodeKid(v []byte) (string, error) {
+	if h := readHead(v, 0); h.major != majorBytes {
+		return "", fmt.Errorf("kid (label 4) must be a byte string, got %s", majorName(h.major))
+	}
+	kid, _ := readString(v, 0)
+	return string(kid), nil
+}
+
+// decodeTextOrInt reads a value typed tstr / int (content type, RFC 9052
+// §3.1 CDDL) or tstr / uint (typ, RFC 9596 §2). An integer, a CoAP
+// Content-Format, is kept as its decimal text.
+func decodeTextOrInt(v []byte, what string, signed bool) (string, error) {
+	h := readHead(v, 0)
+	switch {
+	case h.major == majorText:
+		text, _ := readString(v, 0)
+		if !utf8.Valid(text) {
+			return "", fmt.Errorf("%s is not valid UTF-8", what)
+		}
+		return string(text), nil
+	case h.major == majorUint, h.major == majorNint && signed:
+		return intText(h), nil
+	}
+	want := "a text string or an unsigned integer"
+	if signed {
+		want = "a text string or an integer"
+	}
+	return "", fmt.Errorf("%s must be %s, got %s", what, want, majorName(h.major))
+}
+
+// validateCrit enforces RFC 9052 §3.1 for crit: a non-empty array of labels,
+// each present in the protected bucket and processed by this implementation.
+// A tstr or negative label is never processed here, so listing one is
+// refused.
+func validateCrit(v []byte, present []uint64) error {
+	h := readHead(v, 0)
+	if h.major != majorArray {
+		return fmt.Errorf("crit (label 2): must be an array of labels, got %s", majorName(h.major))
+	}
+	off, n := h.size, 0
+	for ; h.indefinite && v[off] != cborBreak || !h.indefinite && uint64(n) < h.arg; n++ {
+		eh := readHead(v, off)
+		switch eh.major {
+		case majorUint:
+			if !isProcessed(eh.arg) {
+				return fmt.Errorf("crit (label 2): label %q is not processed by this implementation", intText(eh))
+			}
+			if !slices.Contains(present, eh.arg) {
+				return fmt.Errorf("crit (label 2): label %d is listed but not present in the protected header", eh.arg)
+			}
+		case majorNint:
+			return fmt.Errorf("crit (label 2): label %q is not processed by this implementation", intText(eh))
+		case majorText:
+			text, _ := readString(v, off)
+			return fmt.Errorf("crit (label 2): label %q is not processed by this implementation", errtext.Clip(string(text)))
+		default:
+			return fmt.Errorf("crit (label 2): must be an array of labels, entry %d is %s", n, majorName(eh.major))
+		}
+		off = skipItem(v, off)
+	}
+	if n == 0 {
+		return fmt.Errorf("crit (label 2): empty array is not valid (RFC 9052 §3.1)")
+	}
+	return nil
+}

@@ -15,7 +15,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-func TestSign1Verify1_ES256_RoundTrip(t *testing.T) {
+func TestSign1Verify_ES256_RoundTrip(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -40,9 +40,9 @@ func TestSign1Verify1_ES256_RoundTrip(t *testing.T) {
 		t.Fatalf("IsCOSESign1 = false, want true")
 	}
 
-	gotProt, gotPayload, err := Verify1(data, &key.PublicKey, []int{AlgES256})
+	gotProt, gotPayload, err := parseAndVerify(data, &key.PublicKey, []int{AlgES256})
 	if err != nil {
-		t.Fatalf("Verify1: %v", err)
+		t.Fatalf("verify: %v", err)
 	}
 
 	if gotProt.Alg != AlgES256 {
@@ -62,7 +62,7 @@ func TestSign1Verify1_ES256_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestSign1Verify1_ES256K_RoundTrip(t *testing.T) {
+func TestSign1Verify_ES256K_RoundTrip(t *testing.T) {
 	// Use a secp256k1 key. go-ethereum's S256() is secp256k1.
 	// We generate a random key on secp256k1 manually.
 	key, err := generateSecp256k1Key()
@@ -95,9 +95,9 @@ func TestSign1Verify1_ES256K_RoundTrip(t *testing.T) {
 		t.Fatalf("Sign1: %v", err)
 	}
 
-	gotProt, gotPayload, err := Verify1(data, &key.PublicKey, []int{AlgES256K})
+	gotProt, gotPayload, err := parseAndVerify(data, &key.PublicKey, []int{AlgES256K})
 	if err != nil {
-		t.Fatalf("Verify1: %v", err)
+		t.Fatalf("verify: %v", err)
 	}
 
 	if gotProt.Alg != AlgES256K {
@@ -108,7 +108,7 @@ func TestSign1Verify1_ES256K_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestVerify1_TamperedPayload(t *testing.T) {
+func TestVerify_TamperedPayload(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	payload := []byte(`{"issuer":"did:example:1"}`)
 
@@ -125,12 +125,12 @@ func TestVerify1_TamperedPayload(t *testing.T) {
 	copy(tampered, data)
 	tampered[len(tampered)/2] ^= 0xff
 
-	if _, _, err := Verify1(tampered, &key.PublicKey, []int{AlgES256}); err == nil {
+	if _, _, err := parseAndVerify(tampered, &key.PublicKey, []int{AlgES256}); err == nil {
 		t.Fatal("expected verification failure on tampered payload")
 	}
 }
 
-func TestVerify1_WrongKey(t *testing.T) {
+func TestVerify_WrongKey(t *testing.T) {
 	key1, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	key2, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	payload := []byte(`{"issuer":"did:example:1"}`)
@@ -142,12 +142,12 @@ func TestVerify1_WrongKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := Verify1(data, &key2.PublicKey, []int{AlgES256}); err == nil {
+	if _, _, err := parseAndVerify(data, &key2.PublicKey, []int{AlgES256}); err == nil {
 		t.Fatal("expected verification failure with wrong key")
 	}
 }
 
-func TestVerify1_DisallowedAlg(t *testing.T) {
+func TestVerify_DisallowedAlg(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	payload := []byte(`{"issuer":"did:example:1"}`)
 
@@ -159,16 +159,16 @@ func TestVerify1_DisallowedAlg(t *testing.T) {
 	}
 
 	// Only allow ES256K.
-	if _, _, err := Verify1(data, &key.PublicKey, []int{AlgES256K}); err == nil {
+	if _, _, err := parseAndVerify(data, &key.PublicKey, []int{AlgES256K}); err == nil {
 		t.Fatal("expected rejection for disallowed alg")
 	}
 }
 
 func TestParse1_Empty(t *testing.T) {
-	if _, _, _, err := Parse1(nil); err == nil {
+	if _, err := Parse1(nil); err == nil {
 		t.Fatal("expected error on nil input")
 	}
-	if _, _, _, err := Parse1([]byte{}); err == nil {
+	if _, err := Parse1([]byte{}); err == nil {
 		t.Fatal("expected error on empty input")
 	}
 }
@@ -253,10 +253,11 @@ func TestW3CTestVector_CredentialCOSEMinimal(t *testing.T) {
 		t.Fatal("test vector is not recognised as COSE_Sign1")
 	}
 
-	prot, payload, _, err := Parse1(data)
+	m, err := Parse1(data)
 	if err != nil {
 		t.Fatalf("Parse1: %v", err)
 	}
+	prot, payload := m.Protected, m.Payload
 
 	if prot.Alg != AlgES256 {
 		t.Errorf("alg = %d, want %d (ES256)", prot.Alg, AlgES256)
@@ -281,9 +282,9 @@ func TestW3CTestVector_CredentialCOSEMinimal(t *testing.T) {
 	}
 
 	// S1: Verify the signature against the test suite's P-256 public key.
-	_, _, err = Verify1(data, pubKey, []int{AlgES256})
+	_, _, err = parseAndVerify(data, pubKey, []int{AlgES256})
 	if err != nil {
-		t.Fatalf("Verify1 against W3C test suite P-256 key: %v", err)
+		t.Fatalf("verify against W3C test suite P-256 key: %v", err)
 	}
 }
 
@@ -299,12 +300,12 @@ func TestW3CTestVector_CredentialCOSEBadSignature(t *testing.T) {
 	pubKey := w3cP256PubKey(t)
 	data := decodeTestVector(t, vectorB64)
 
-	// S1: Verify1 must fail — either the alg is not in the allowed set, or
+	// S1: verifying must fail — either the alg is not in the allowed set, or
 	// the signature itself fails because this vector was signed with a
 	// different key / alg (-8 = EdDSA).
-	_, _, err := Verify1(data, pubKey, []int{AlgES256})
+	_, _, err := parseAndVerify(data, pubKey, []int{AlgES256})
 	if err == nil {
-		t.Fatal("expected Verify1 to fail on credential-cose-bad-signature vector")
+		t.Fatal("expected verifying to fail on credential-cose-bad-signature vector")
 	}
 }
 
@@ -339,10 +340,11 @@ func TestW3CTestVector_BadMediaType(t *testing.T) {
 
 	data := decodeTestVector(t, vectorB64)
 
-	prot, _, _, err := Parse1(data)
+	m, err := Parse1(data)
 	if err != nil {
 		t.Fatalf("Parse1: %v", err)
 	}
+	prot := m.Protected
 
 	// The vector should parse structurally but have wrong media types.
 	if prot.Typ != "really/bad" {
@@ -443,7 +445,7 @@ func TestDecodeProtected_CritKnownAndPresent(t *testing.T) {
 		HeaderCrit:        []interface{}{HeaderContentType, HeaderTyp},
 	}
 	data := encodeCBORMap(t, m)
-	prot, err := decodeProtected(data)
+	prot, _, err := decodeProtected(data)
 	if err != nil {
 		t.Fatalf("expected success, got: %v", err)
 	}
@@ -460,7 +462,7 @@ func TestDecodeProtected_CritUnknownLabel(t *testing.T) {
 		99:         "some-extension",
 	}
 	data := encodeCBORMap(t, m)
-	_, err := decodeProtected(data)
+	_, _, err := decodeProtected(data)
 	if err == nil {
 		t.Fatal("expected rejection for crit naming an unprocessed label")
 	}
@@ -476,7 +478,7 @@ func TestDecodeProtected_CritLabelMissingFromProtected(t *testing.T) {
 		HeaderCrit: []interface{}{HeaderContentType},
 	}
 	data := encodeCBORMap(t, m)
-	_, err := decodeProtected(data)
+	_, _, err := decodeProtected(data)
 	if err == nil {
 		t.Fatal("expected rejection for crit naming a label not in the protected header")
 	}
@@ -492,7 +494,7 @@ func TestDecodeProtected_CritEmptyArray(t *testing.T) {
 		HeaderCrit: []interface{}{},
 	}
 	data := encodeCBORMap(t, m)
-	_, err := decodeProtected(data)
+	_, _, err := decodeProtected(data)
 	if err == nil {
 		t.Fatal("expected rejection for empty crit array")
 	}
@@ -508,7 +510,7 @@ func TestDecodeProtected_CritNotArray(t *testing.T) {
 		HeaderCrit: "not-an-array",
 	}
 	data := encodeCBORMap(t, m)
-	_, err := decodeProtected(data)
+	_, _, err := decodeProtected(data)
 	if err == nil {
 		t.Fatal("expected rejection for non-array crit")
 	}
@@ -518,18 +520,18 @@ func TestDecodeProtected_CritNotArray(t *testing.T) {
 }
 
 // The minimal W3C vector with one bit of its signature flipped must fail
-// Verify1 with the published key: the bad-signature vector of the test suite
+// Verifying with the published key: the bad-signature vector of the test suite
 // fails on its alg (-8) before any signature is compared, so it does not show
 // that a wrong ES256 signature is refused.
 func TestW3CTestVector_FlippedSignatureBitRefused(t *testing.T) {
 	data := decodeTestVector(t, w3cCOSEMinimalVector)
-	if _, _, err := Verify1(data, w3cP256PubKey(t), []int{AlgES256}); err != nil {
+	if _, _, err := parseAndVerify(data, w3cP256PubKey(t), []int{AlgES256}); err != nil {
 		t.Fatalf("unmodified vector: %v", err)
 	}
 	tampered := append([]byte(nil), data...)
 	tampered[len(tampered)-1] ^= 0x01 // last byte of the 64-byte signature bstr
-	if _, _, err := Verify1(tampered, w3cP256PubKey(t), []int{AlgES256}); err == nil {
-		t.Fatal("Verify1 accepted the W3C vector with a flipped signature bit")
+	if _, _, err := parseAndVerify(tampered, w3cP256PubKey(t), []int{AlgES256}); err == nil {
+		t.Fatal("verifying accepted the W3C vector with a flipped signature bit")
 	}
 }
 
@@ -551,7 +553,7 @@ func TestDecodeProtected_DuplicateLabel_Rejected(t *testing.T) {
 		0x04, 0x44, 0x6b, 0x69, 0x64, 0x32, // 4: h'kid2'
 	}
 
-	_, err := decodeProtected(dupHeader)
+	_, _, err := decodeProtected(dupHeader)
 	if err == nil {
 		t.Fatal("expected decodeProtected to reject a header with duplicate labels")
 	}
@@ -575,7 +577,7 @@ func TestParse1_DuplicateLabelInProtected_Rejected(t *testing.T) {
 	}
 
 	// Verify the valid one works.
-	if _, _, _, err := Parse1(validData); err != nil {
+	if _, err := Parse1(validData); err != nil {
 		t.Fatalf("Parse1 valid: %v", err)
 	}
 
@@ -612,7 +614,7 @@ func TestParse1_DuplicateLabelInProtected_Rejected(t *testing.T) {
 	// Wrap in CBOR tag 18. Tag 18 = 0xd2 followed by the content.
 	tagged := append([]byte{0xd2}, innerBytes...)
 
-	_, _, _, err = Parse1(tagged)
+	_, err = Parse1(tagged)
 	if err == nil {
 		t.Fatal("expected Parse1 to reject a COSE_Sign1 with duplicate labels in the protected header")
 	}
@@ -646,8 +648,8 @@ func TestParse1_DuplicateKeyQuotedAndClipped(t *testing.T) {
 		dupMap = append(dupMap, key...)
 		dupMap = append(dupMap, 0x00)
 	}
-	empty := []byte{0x40}                  // bstr ""
-	protOK := append(cborHead(2, 1), 0xa0) // bstr wrapping {}
+	empty := []byte{0x40}                              // bstr ""
+	protOK := append(cborHead(2, 3), 0xa1, 0x01, 0x26) // bstr wrapping {1: -7}
 
 	inUnprotected := []byte{0xd2, 0x84}
 	inUnprotected = append(inUnprotected, protOK...)
@@ -655,7 +657,7 @@ func TestParse1_DuplicateKeyQuotedAndClipped(t *testing.T) {
 	inUnprotected = append(append(inUnprotected, empty...), empty...)
 
 	for name, msg := range map[string][]byte{"unprotected": inUnprotected} {
-		_, _, _, err := Parse1(msg)
+		_, err := Parse1(msg)
 		if err == nil {
 			t.Fatalf("%s: duplicate key accepted", name)
 		}
@@ -675,9 +677,9 @@ func TestParse1_DuplicateKeyQuotedAndClipped(t *testing.T) {
 
 // The unprotected header is not signed, so anyone can fill it. Its values are
 // never read: decoding the message must not build them as Go values. 131072
-// empty maps under one label cost Verify1 524,402 allocations when the tag
+// empty maps under one label cost Parse1 524,402 allocations when the tag
 // was decoded into cbor.Tag; kept as bytes, they cost a handful.
-func TestVerify1_UnprotectedValuesNotBuilt(t *testing.T) {
+func TestVerify_UnprotectedValuesNotBuilt(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -700,12 +702,12 @@ func TestVerify1_UnprotectedValuesNotBuilt(t *testing.T) {
 	msg = append(msg, append(cborHead(2, 64), make([]byte, 64)...)...) // signature
 
 	allocs := testing.AllocsPerRun(1, func() {
-		if _, _, err := Verify1(msg, &key.PublicKey, []int{AlgES256}); err == nil {
+		if _, _, err := parseAndVerify(msg, &key.PublicKey, []int{AlgES256}); err == nil {
 			t.Fatal("zero signature verified")
 		}
 	})
 	if allocs > 1000 {
-		t.Fatalf("Verify1 made %.0f allocations for %d unsigned empty maps, want them left as bytes", allocs, n)
+		t.Fatalf("parsing and verifying made %.0f allocations for %d unsigned empty maps, want them left as bytes", allocs, n)
 	}
 }
 
@@ -727,7 +729,7 @@ func signWithProtected(t *testing.T, key *ecdsa.PrivateKey, header map[interface
 		t.Fatal(err)
 	}
 	msg, err := encMode.Marshal(cbor.Tag{Number: 18, Content: cborSign1{
-		Protected: prot, Unprotected: map[interface{}]cbor.RawMessage{}, Payload: payload, Signature: sig}})
+		Protected: prot, Unprotected: map[int]interface{}{}, Payload: payload, Signature: sig}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +739,7 @@ func signWithProtected(t *testing.T, key *ecdsa.PrivateKey, header map[interface
 // RFC 9052 §3 defines a label as int / tstr, and VC-JOSE-COSE §3.3.3 says a
 // header parameter that is not understood MUST be ignored: a signed message
 // whose protected header carries a tstr label verifies.
-func TestVerify1_TextLabelIgnored(t *testing.T) {
+func TestVerify_TextLabelIgnored(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -746,7 +748,7 @@ func TestVerify1_TextLabelIgnored(t *testing.T) {
 		HeaderAlg: AlgES256, HeaderKid: []byte("did:example:1#key-1"), HeaderTyp: "application/vc+cose",
 		"x-extension": "ignored",
 	}, []byte(`{}`))
-	prot, _, err := Verify1(msg, &key.PublicKey, []int{AlgES256})
+	prot, _, err := parseAndVerify(msg, &key.PublicKey, []int{AlgES256})
 	if err != nil {
 		t.Fatalf("message with a tstr label refused: %v", err)
 	}
@@ -766,7 +768,7 @@ func TestDecodeProtected_TextLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decodeProtected(data); err == nil || !strings.Contains(err.Error(), `label "x-extension" is not processed`) {
+	if _, _, err := decodeProtected(data); err == nil || !strings.Contains(err.Error(), `label "x-extension" is not processed`) {
 		t.Fatalf("crit naming a tstr label: err = %v, want it refused as not processed", err)
 	}
 
@@ -776,7 +778,7 @@ func TestDecodeProtected_TextLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err := decodeProtected(data); err != nil || p.Alg != AlgES256 {
+	if p, _, err := decodeProtected(data); err != nil || p.Alg != AlgES256 {
 		t.Fatalf("crit of an int label beside a tstr label: p = %+v, err = %v, want accepted", p, err)
 	}
 
@@ -787,9 +789,217 @@ func TestDecodeProtected_TextLabels(t *testing.T) {
 		dup = append(dup, key...)
 		dup = append(dup, 0x00)
 	}
-	_, err = decodeProtected(dup)
+	_, _, err = decodeProtected(dup)
 	if err == nil || len(err.Error()) > 1024 || strings.ContainsAny(err.Error(), "\n\x1b") ||
 		!strings.Contains(err.Error(), "duplicate map key") {
 		t.Fatalf("duplicate tstr label: err is %.120q, want a short quoted duplicate-key error", err)
 	}
+}
+
+// rawSign1 wraps the given encoded parts in a COSE_Sign1: tag 18 over
+// [bstr(prot), unprot, bstr(payload), bstr(64 zero bytes)]. unprot is an
+// encoded map, written as is, so a test can carry what an encoder refuses.
+func rawSign1(prot, unprot, payload []byte) []byte {
+	msg := []byte{0xd2, 0x84}
+	msg = append(append(msg, cborHead(2, len(prot))...), prot...)
+	msg = append(msg, unprot...)
+	msg = append(append(msg, cborHead(2, len(payload))...), payload...)
+	return append(append(msg, cborHead(2, 64)...), make([]byte, 64)...)
+}
+
+// RFC 9052 §3: label = int / tstr. A float, bstr, array or other label is
+// not a header parameter in either bucket, and the message is refused.
+func TestParse1_LabelNotIntOrText_Refused(t *testing.T) {
+	prot, err := Protected{Alg: AlgES256, Typ: "application/vc+cose"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withLabel := func(m, l []byte) []byte { // m with one more entry l: 0
+		out := append([]byte{m[0] + 1}, m[1:]...)
+		return append(append(out, l...), 0x00)
+	}
+	labels := map[string][]byte{
+		"float": {0xf9, 0x3e, 0x00}, // 1.5
+		"bstr":  {0x41, 0x04},       // h'04'
+		"array": {0x81, 0x04},       // [4]
+		"true":  {0xf5},
+		"tag":   {0xc1, 0x04}, // 1(4)
+	}
+	for name, l := range labels {
+		for _, bucket := range []string{"protected", "unprotected"} {
+			msg := rawSign1(withLabel(prot, l), []byte{0xa0}, []byte(`{}`))
+			if bucket == "unprotected" {
+				msg = rawSign1(prot, withLabel([]byte{0xa0}, l), []byte(`{}`))
+			}
+			_, err := Parse1(msg)
+			if err == nil || !strings.Contains(err.Error(), "RFC 9052 §3 allows an integer or a text string") {
+				t.Errorf("%s label in the %s header: err = %v, want it refused", name, bucket, err)
+			}
+		}
+	}
+}
+
+// RFC 9052 §3.1: crit "MUST be placed in the protected-header-parameters
+// bucket". RFC 9596 §2: "The typ parameter MUST NOT be present in unprotected
+// headers." Either in the unprotected bucket is refused, whatever it holds
+// and whether or not the protected bucket has it too.
+func TestParse1_CritOrTypInUnprotected_Refused(t *testing.T) {
+	prot, err := Protected{Alg: AlgES256, Typ: "application/vc+cose"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noTyp, err := Protected{Alg: AlgES256}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ := append([]byte{0xa1, 0x10, 0x73}, "application/vc+cose"...) // {16: "application/vc+cose"}
+	for _, tc := range []struct {
+		name         string
+		prot, unprot []byte
+		want         string
+	}{
+		{"crit", prot, []byte{0xa1, 0x02, 0x81, 0x01}, "crit (label 2) is in the unprotected header"}, // {2: [1]}
+		{"typ in both buckets", prot, typ, "typ (label 16) is in the unprotected header"},
+		{"typ only unprotected", noTyp, typ, "typ (label 16) is in the unprotected header"},
+	} {
+		_, err = Parse1(rawSign1(tc.prot, tc.unprot, []byte(`{}`)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s in the unprotected header: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// RFC 9052 §3.1: alg "MUST be authenticated where the ability to do so
+// exists", and a COSE_Sign1 can: alg belongs in the protected bucket. A
+// protected header without alg, or alg in the unprotected one, is refused.
+func TestParse1_AlgNotProtected_Refused(t *testing.T) {
+	prot, err := Protected{Alg: AlgES256, Typ: "application/vc+cose"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noAlg, err := encMode.Marshal(map[int]interface{}{HeaderTyp: "application/vc+cose"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alg := []byte{0xa1, 0x01, 0x26} // {1: -7}
+	const notProtected = "protected header has no alg (RFC 9052 §3.1)"
+	for _, tc := range []struct {
+		name         string
+		prot, unprot []byte
+		want         string
+	}{
+		{"alg only unprotected", noAlg, alg, notProtected},
+		{"no alg anywhere", noAlg, []byte{0xa0}, notProtected},
+		{"empty protected header", nil, alg, notProtected},
+		{"alg in both buckets", prot, alg, "alg (label 1) is in the unprotected header"},
+	} {
+		msg := rawSign1(tc.prot, tc.unprot, []byte(`{}`))
+		if _, err := Parse1(msg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Parse1 err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// RFC 9052 §3.1 types kid bstr; a kid of any other type, a tstr included, is
+// refused in either bucket.
+func TestParse1_KidNotBstr_Refused(t *testing.T) {
+	textKid, err := encMode.Marshal(map[int]interface{}{HeaderAlg: AlgES256, HeaderKid: "did:example:a#k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noKid, err := Protected{Alg: AlgES256}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unprotText := append([]byte{0xa1, 0x04, 0x6f}, "did:example:a#k"...) // {4: "did:example:a#k"}
+	for name, msg := range map[string][]byte{
+		"protected tstr":   rawSign1(textKid, []byte{0xa0}, []byte(`{}`)),
+		"unprotected tstr": rawSign1(noKid, unprotText, []byte(`{}`)),
+		"unprotected int":  rawSign1(noKid, []byte{0xa1, 0x04, 0x05}, []byte(`{}`)),
+	} {
+		if _, err := Parse1(msg); err == nil || !strings.Contains(err.Error(), "kid (label 4) must be a byte string") {
+			t.Errorf("%s kid: err = %v, want it refused", name, err)
+		}
+	}
+}
+
+// RFC 9052 §3.1 types content type (label 3) tstr / int, and RFC 9596 §2
+// types typ (label 16) tstr / uint: an integer is a CoAP Content-Format and
+// is accepted, kept as its decimal text. A negative typ is not a uint.
+func TestDecodeProtected_IntegerContentTypeAndTyp(t *testing.T) {
+	cases := []struct {
+		name    string
+		header  map[interface{}]interface{}
+		want    Protected
+		wantErr string
+	}{
+		{"uint cty", map[interface{}]interface{}{HeaderAlg: AlgES256, HeaderContentType: 50}, Protected{Alg: AlgES256, ContentType: "50"}, ""},
+		{"nint cty", map[interface{}]interface{}{HeaderAlg: AlgES256, HeaderContentType: -3}, Protected{Alg: AlgES256, ContentType: "-3"}, ""},
+		{"uint typ", map[interface{}]interface{}{HeaderAlg: AlgES256, HeaderTyp: 11050}, Protected{Alg: AlgES256, Typ: "11050"}, ""},
+		{"nint typ", map[interface{}]interface{}{HeaderAlg: AlgES256, HeaderTyp: -1}, Protected{}, "typ (label 16) must be a text string or an unsigned integer"},
+		{"bstr cty", map[interface{}]interface{}{HeaderAlg: AlgES256, HeaderContentType: []byte("x")}, Protected{}, "content type (label 3) must be a text string or an integer"},
+	}
+	for _, tc := range cases {
+		data, err := encMode.Marshal(tc.header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _, err := decodeProtected(data)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s: err = %v, want %q", tc.name, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil || p != tc.want {
+			t.Errorf("%s: p = %+v, err = %v, want %+v", tc.name, p, err, tc.want)
+		}
+	}
+}
+
+// RFC 9052 §3.1 allows kid in either bucket. The protected kid is the one
+// named; without it the unprotected kid is the hint. A kid in both buckets
+// is read from the protected one.
+func TestMessageKid_ProtectedThenUnprotected(t *testing.T) {
+	withKid, err := Protected{Alg: AlgES256, Kid: "did:example:a#p"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noKid, err := Protected{Alg: AlgES256}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unprot := append([]byte{0xa1, 0x04, 0x4f}, "did:example:a#u"...) // {4: h'...'}
+	cases := []struct {
+		name         string
+		prot, unprot []byte
+		want         string
+	}{
+		{"protected only", withKid, []byte{0xa0}, "did:example:a#p"},
+		{"unprotected only", noKid, unprot, "did:example:a#u"},
+		{"both", withKid, unprot, "did:example:a#p"},
+		{"neither", noKid, []byte{0xa0}, ""},
+	}
+	for _, tc := range cases {
+		m, err := Parse1(rawSign1(tc.prot, tc.unprot, []byte(`{}`)))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := m.Kid(); got != tc.want {
+			t.Errorf("%s: Kid() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// parseAndVerify takes the path a reader takes (internal/coseenv): Parse1,
+// then Message.Verify, and returns what was read once it verifies.
+func parseAndVerify(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Protected, []byte, error) {
+	m, err := Parse1(data)
+	if err != nil {
+		return Protected{}, nil, err
+	}
+	if err := m.Verify(key, allowedAlgs); err != nil {
+		return Protected{}, nil, err
+	}
+	return m.Protected, m.Payload, nil
 }
