@@ -68,6 +68,8 @@ const (
 	JWT11
 	// JOSE is VC-JOSE-COSE: vc+jwt, vc+sd-jwt, vp+jwt, vp+sd-jwt.
 	JOSE
+	// COSE is VC-JOSE-COSE §3.3: vc+cose, vp+cose.
+	COSE
 )
 
 func (f Format) String() string {
@@ -78,6 +80,8 @@ func (f Format) String() string {
 		return "VCDM 1.1 JWT"
 	case JOSE:
 		return "VC-JOSE-COSE"
+	case COSE:
+		return "COSE_Sign1"
 	}
 	return fmt.Sprintf("format %d", uint8(f))
 }

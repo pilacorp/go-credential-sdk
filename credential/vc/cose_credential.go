@@ -45,6 +45,10 @@ const (
 // W3C vc-jose-cose §3.3.1. The credential is not signed until AddProofByProvider
 // is called.
 func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECredential, error) {
+	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
+	if err != nil {
+		return nil, err
+	}
 	if len(vcc.Context) == 0 {
 		vcc.Context = []interface{}{credentialsV2Context}
 	} else if err := requireV2Context(vcc.Context); err != nil {
@@ -69,8 +73,6 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 
 	payloadData := CredentialData(vcMap)
 
-	options := getOptions(opts...)
-
 	signingKey, err := jwt.ResolveSigningKey(context.Background(), vcc.Issuer,
 		"assertionMethod", options.verificationMethodKey, options.resolver)
 	if err != nil {
@@ -92,6 +94,9 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 // ParseCOSECredential parses a COSE_Sign1 credential. The input is raw CBOR
 // bytes (CBOR tag 18).
 func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+		return nil, err
+	}
 	if !coseinternal.IsCOSESign1(data) {
 		return nil, fmt.Errorf("input is not a COSE_Sign1 message")
 	}
@@ -159,7 +164,7 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 		return fmt.Errorf("signer provider cannot be nil")
 	}
 
-	o, err := checkOptions(opts, optrules.Sign, optrules.JOSE)
+	o, err := checkOptions(opts, optrules.Sign, optrules.COSE)
 	if err != nil {
 		return err
 	}
@@ -230,6 +235,9 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 // AddCustomProof attaches a pre-built COSE_Sign1 message. The raw bytes must
 // be a valid COSE_Sign1 whose payload matches this credential.
 func (c *COSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
+	if _, err := checkOptions(opts, optrules.Attach, optrules.COSE); err != nil {
+		return err
+	}
 	return fmt.Errorf("AddCustomProof is not supported for COSE credentials; use AddProofByProvider")
 }
 
@@ -242,6 +250,9 @@ func (c *COSECredential) GetSigningInput() ([]byte, error) {
 }
 
 func (c *COSECredential) Verify(opts ...CredentialOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+		return err
+	}
 	opts = append(opts, WithVerifyProof())
 	return c.executeOptions(opts...)
 }

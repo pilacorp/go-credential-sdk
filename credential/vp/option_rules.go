@@ -27,6 +27,13 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Why:     "the header's kid was fixed when the token was built; pass it to NewJWTPresentation or NewJOSEPresentation",
 		},
 		{
+			Options: []string{"WithVerificationMethodKey"},
+			Set:     (*presentationOptions).hasKid,
+			Entries: []optrules.Entry{optrules.Sign, optrules.Attach},
+			Formats: []optrules.Format{optrules.COSE},
+			Why:     "the protected header's kid was fixed when the presentation was built; pass it to NewCOSEPresentation",
+		},
+		{
 			Options: []string{"WithChallenge", "WithDomain"},
 			Set:     (*presentationOptions).hasChallengeOrDomain,
 			Entries: []optrules.Entry{optrules.Attach},
@@ -57,13 +64,13 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Options: []string{"WithSDSelectivePaths", "WithSDHashAlgorithm"},
 			Set:     (*presentationOptions).hasSDOptions,
 			Entries: []optrules.Entry{optrules.Verify},
-			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11},
+			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.COSE},
 			Why:     "they shape a vp+sd-jwt the holder builds, and this presentation carries no disclosures; drop them",
 		},
 		{
 			Options: []string{"WithSDSelectivePaths", "WithSDHashAlgorithm"},
 			Set:     (*presentationOptions).hasSDOptions,
-			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11},
+			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.COSE},
 			Why:     "selective disclosure of a presentation is issued only as vp+sd-jwt; use NewJOSEPresentation",
 		},
 		{
@@ -90,7 +97,7 @@ var presentationRules = optrules.Table[*presentationOptions]{
 		{
 			Options: []string{"WithKBJWT", "WithKBJWTMaxAge", "WithKBJWTClockSkew"},
 			Set:     (*presentationOptions).hasKBOptions,
-			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11},
+			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.COSE},
 			Why:     "only vp+sd-jwt carries a key binding JWT",
 		},
 		{

@@ -28,6 +28,13 @@ var credentialRules = optrules.Table[*credentialOptions]{
 		{
 			Options: []string{"WithVerificationMethodKey"},
 			Set:     (*credentialOptions).hasKid,
+			Entries: []optrules.Entry{optrules.Sign, optrules.Attach},
+			Formats: []optrules.Format{optrules.COSE},
+			Why:     "the protected header's kid was fixed when the credential was built; pass it to NewCOSECredential",
+		},
+		{
+			Options: []string{"WithVerificationMethodKey"},
+			Set:     (*credentialOptions).hasKid,
 			Entries: []optrules.Entry{optrules.Attach},
 			Formats: []optrules.Format{optrules.JSONLD},
 			Why:     "the proof arrives signed and its verificationMethod is part of what the signature covers; set proof.VerificationMethod on the proof you sign",
@@ -36,14 +43,14 @@ var credentialRules = optrules.Table[*credentialOptions]{
 			Options: []string{"WithSD*"},
 			Set:     (*credentialOptions).hasSDOptions,
 			Entries: []optrules.Entry{optrules.Verify},
-			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11},
+			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.COSE},
 			Why:     "they shape a vc+sd-jwt the issuer builds, and this credential carries no disclosures; drop them",
 			Err:     ErrSDJWTRequiresJOSE,
 		},
 		{
 			Options: []string{"WithSD*"},
 			Set:     (*credentialOptions).hasSDOptions,
-			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11},
+			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.COSE},
 			Why:     "selective disclosure is issued only as vc+sd-jwt; use NewJOSECredential",
 			Err:     ErrSDJWTRequiresJOSE,
 		},
@@ -74,7 +81,7 @@ var credentialRules = optrules.Table[*credentialOptions]{
 		{
 			Options: []string{"WithKBJWT", "WithKBJWTMaxAge", "WithKBJWTClockSkew"},
 			Set:     (*credentialOptions).hasKBOptions,
-			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11},
+			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.COSE},
 			Why:     "only vc+sd-jwt carries a key binding JWT",
 		},
 		{
@@ -94,7 +101,7 @@ var credentialRules = optrules.Table[*credentialOptions]{
 		{
 			Options: []string{"WithConfirmationKey"},
 			Set:     (*credentialOptions).bindsHolder,
-			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11},
+			Formats: []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.COSE},
 			Why:     "only vc+sd-jwt binds a holder key; issue the credential with NewJOSECredential",
 		},
 		{

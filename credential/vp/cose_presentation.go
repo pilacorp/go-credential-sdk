@@ -16,6 +16,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"golang.org/x/sync/errgroup"
@@ -45,6 +46,10 @@ const (
 // NewCOSEPresentation creates a new Verifiable Presentation secured with COSE
 // per W3C vc-jose-cose §3.3.2.
 func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*COSEPresentation, error) {
+	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
+	if err != nil {
+		return nil, err
+	}
 	if len(vpc.Context) == 0 {
 		vpc.Context = []interface{}{"https://www.w3.org/ns/credentials/v2"}
 	}
@@ -55,7 +60,6 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	}
 
 	payloadData := PresentationData(m)
-	options := getOptions(opts...)
 
 	if err := requireJOSEPresentation(payloadData); err != nil {
 		return nil, err
@@ -134,6 +138,9 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 // ParseCOSEPresentation parses a COSE_Sign1 presentation. The input is raw
 // CBOR bytes (CBOR tag 18).
 func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentation, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+		return nil, err
+	}
 	if !cose.IsCOSESign1(data) {
 		return nil, fmt.Errorf("input is not a COSE_Sign1 message")
 	}
@@ -209,7 +216,10 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return fmt.Errorf("signer provider cannot be nil")
 	}
 
-	options := getOptions(opts...)
+	options, err := checkOptions(opts, optrules.Sign, optrules.COSE)
+	if err != nil {
+		return err
+	}
 	if p.signingKey.PublicKey == nil {
 		return fmt.Errorf(
 			"no verification method is bound: the presentation was parsed, not built — use NewCOSEPresentation to sign it")
@@ -260,6 +270,9 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 
 // AddCustomProof is not supported for COSE presentations.
 func (p *COSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
+	if _, err := checkOptions(opts, optrules.Attach, optrules.COSE); err != nil {
+		return err
+	}
 	return fmt.Errorf("AddCustomProof is not supported for COSE presentations; use AddProofByProvider")
 }
 
@@ -268,6 +281,9 @@ func (p *COSEPresentation) GetSigningInput() ([]byte, error) {
 }
 
 func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+		return err
+	}
 	opts = append(opts, WithVerifyProof())
 	return p.executeOptions(opts...)
 }
