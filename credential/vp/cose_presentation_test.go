@@ -1418,3 +1418,53 @@ func TestCOSEPresentation_OptionsRunAtBuildAndSign(t *testing.T) {
 		t.Fatal("a refused signing left a signed presentation")
 	}
 }
+
+// WithChallenge and WithDomain passed when signing go into the signed payload
+// as nonce and aud, as on vp+jwt, which the README tells holders to do. A
+// signing call that fails leaves neither behind for the next call.
+func TestCOSEPresentation_ChallengeAndDomainAtSigning(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := "did:example:cose-vp-sign-nonce"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := coseVPContents(did)
+	contents.ValidUntil = time.Now().Add(-time.Hour)
+	pres, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := []vp.PresentationOpt{vp.WithResolver(resolver), vp.WithExpectedChallenge("n-0001"), vp.WithExpectedDomain("https://rp.example")}
+
+	// Refused by WithCheckExpiration after signing: the nonce must not stay.
+	if err := pres.AddProofByProvider(provider, vp.WithChallenge("n-0001"), vp.WithDomain("https://rp.example"), vp.WithCheckExpiration()); err == nil {
+		t.Fatal("signing an expired presentation under WithCheckExpiration succeeded")
+	}
+	if err := pres.AddProofByProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := pres.Serialize()
+	parsed, err := vp.ParseCOSEPresentation(raw.([]byte))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parsed.Verify(expect...); err == nil || !strings.Contains(err.Error(), `nonce ""`) {
+		t.Fatalf("after a failed call with WithChallenge: err = %v, want nonce \"\" refused", err)
+	}
+
+	if err := pres.AddProofByProvider(provider, vp.WithReplaceProof(), vp.WithChallenge("n-0001"), vp.WithDomain("https://rp.example")); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = pres.Serialize()
+	if parsed, err = vp.ParseCOSEPresentation(raw.([]byte)); err != nil {
+		t.Fatal(err)
+	}
+	if err := parsed.Verify(expect...); err != nil {
+		t.Fatalf("nonce and aud given at signing: %v", err)
+	}
+}

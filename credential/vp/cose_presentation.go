@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -73,13 +74,7 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		payloadData["verifiableCredential"] = enveloped
 	}
 
-	// Challenge/domain → nonce and aud.
-	if options.challenge != "" {
-		payloadData["nonce"] = options.challenge
-	}
-	if options.domain != "" {
-		payloadData["aud"] = options.domain
-	}
+	maps.Copy(payloadData, challengeDomainClaims(options))
 
 	jwtutil.SetIssuedAt(payloadData, time.Now())
 
@@ -214,6 +209,19 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 
 	prot := presentationProtected(coseAlg, p.signingKey.ID)
 
+	// WithChallenge and WithDomain passed here go into the signed payload as
+	// nonce and aud, as on vp+jwt. The presentation takes the new payload only
+	// once signing succeeds, so a failed call leaves no nonce behind.
+	payloadData, payloadJSON := p.payloadData, p.payloadJSON
+	if set := challengeDomainClaims(options); len(set) > 0 {
+		payloadData = make(PresentationData, len(p.payloadData)+len(set))
+		maps.Copy(payloadData, p.payloadData)
+		maps.Copy(payloadData, set)
+		if payloadJSON, err = json.Marshal(payloadData); err != nil {
+			return fmt.Errorf("failed to marshal payload: %w", err)
+		}
+	}
+
 	signFn := func(digest []byte) ([]byte, error) {
 		raw, err := signerProvider.Sign(digest)
 		if err != nil {
@@ -223,7 +231,7 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return signer.LowSSignature(p.signingKey.PublicKey.Curve, sig), nil
 	}
 
-	coseBytes, err := cose.Sign1(prot, p.payloadJSON, signFn)
+	coseBytes, err := cose.Sign1(prot, payloadJSON, signFn)
 	if err != nil {
 		return fmt.Errorf("COSE_Sign1 signing failed: %w", err)
 	}
@@ -238,10 +246,11 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 	// Commit only once there is a signature to commit, and undo it if the
 	// caller's checks reject what was signed, so a failed call leaves the
 	// presentation as it found it, as on vp+jwt.
-	prevRaw, prevProtected, prevSigned := p.raw, p.protected, p.signed
+	prev := *p
 	p.raw, p.protected, p.signed = coseBytes, prot, true
+	p.payloadData, p.payloadJSON = payloadData, payloadJSON
 	if err := p.executeOptions(signingOptions(opts)...); err != nil {
-		p.raw, p.protected, p.signed = prevRaw, prevProtected, prevSigned
+		*p = prev
 		return err
 	}
 
