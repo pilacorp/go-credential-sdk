@@ -2,6 +2,7 @@ package vcdm
 
 import (
 	"encoding/base64"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -158,6 +159,9 @@ func TestOpenEnvelope_COSE(t *testing.T) {
 		{"line break in the base64", good[:8] + "\n" + good[8:], "line break"},
 		{"not base64", "!!!!", "base64"},
 		{"a JWS under vc+cose", base64.StdEncoding.EncodeToString([]byte("eyJhbGciOiJFUzI1NiJ9.e30.c2ln")), "COSE_Sign1"},
+		{"cut inside the protected header", good[:16], "COSE_Sign1"},
+		{"indefinite-length protected bstr", indefiniteProtected(t, "application/vc+cose"), ""},
+		{"indefinite-length protected bstr, vp+cose", indefiniteProtected(t, "application/vp+cose"), "typ is not application/vc+cose"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := OpenEnvelope(entry(tc.token))
@@ -171,5 +175,48 @@ func TestOpenEnvelope_COSE(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// indefiniteProtected is the base64 of a COSE_Sign1 whose protected bstr is
+// written in indefinite length, one chunk, with typ.
+func indefiniteProtected(t *testing.T, typ string) string {
+	t.Helper()
+	raw, err := cose.Sign1(cose.Protected{Alg: -7, Typ: typ}, []byte(`{}`), func([]byte) ([]byte, error) { return make([]byte, 64), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// raw is d2 84 58 <n> <protected> ...: the protected map is 24 to 255
+	// bytes, so its bstr head is two bytes. It becomes one chunk of an
+	// indefinite-length bstr.
+	if raw[2] != 0x58 {
+		t.Fatalf("protected bstr head %#x, want 0x58", raw[2])
+	}
+	end := 4 + int(raw[3])
+	out := append([]byte{0xd2, 0x84, 0x5f}, raw[2:end]...)
+	out = append(append(out, 0xff), raw[end:]...)
+	return base64.StdEncoding.EncodeToString(out)
+}
+
+// The typ is in the protected header, at the start of the message: opening a
+// vc+cose envelope decodes that much of the base64, as a JWS envelope decodes
+// only its header segment, so a large credential is decoded once, by its
+// parser, not also here.
+func TestOpenEnvelope_COSEDecodesOnlyTheHeader(t *testing.T) {
+	raw, err := cose.Sign1(cose.Protected{Alg: -7, Typ: "application/vc+cose"}, make([]byte, 10<<20),
+		func([]byte) ([]byte, error) { return make([]byte, 64), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := map[string]interface{}{"@context": ContextV2, "type": TypeEnvelopedVC,
+		"id": "data:application/vc+cose;base64," + base64.StdEncoding.EncodeToString(raw)}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := OpenEnvelope(entry); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+		t.Fatalf("OpenEnvelope allocated %d bytes for a 10 MB credential, want only its header decoded", n)
 	}
 }

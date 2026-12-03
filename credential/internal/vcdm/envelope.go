@@ -71,7 +71,9 @@ func IsEnvelope(entry map[string]interface{}) bool {
 //     another context or an inline object is refused rather than checked;
 //   - id is a data: URL (CutEnvelopedDataURL) with a token;
 //   - the token's typ is the media type the URL names, so a vc+jwt is not read
-//     under a vc+sd-jwt label or the reverse.
+//     under a vc+sd-jwt label or the reverse. Only the header is decoded, the
+//     JWS header segment or the COSE protected header (coseTyp); the parser of
+//     the credential reads the rest.
 //
 // Errors do not quote the refused values: they come from the document and are
 // not verified yet.
@@ -93,15 +95,10 @@ func OpenEnvelope(entry map[string]interface{}) (string, error) {
 	}
 	var typ string
 	if mediaType == MediaTypeVCCOSE {
-		raw, err := DecodeCOSEToken(token)
-		if err != nil {
+		var err error
+		if typ, err = coseTyp(token); err != nil {
 			return "", fmt.Errorf("enveloped credential token: %w", err)
 		}
-		msg, err := cose.Parse1(raw)
-		if err != nil {
-			return "", fmt.Errorf("enveloped credential token: invalid COSE_Sign1: %w", err)
-		}
-		typ = msg.Protected.Typ
 	} else {
 		headerSeg, _, _ := strings.Cut(token, ".")
 		header, err := jwtutil.DecodeHeaderSegment(headerSeg)
@@ -122,6 +119,53 @@ func OpenEnvelope(entry map[string]interface{}) (string, error) {
 // COSE routes use the same rule.
 func TypIs(typ, mediaType string) bool {
 	return jws.Header{"typ": typ}.TypIs(mediaType)
+}
+
+// coseTyp returns the typ of the vc+cose token, the base64 of a COSE_Sign1.
+// It decodes the base64 only as far as the end of the protected header, as
+// the JWS route decodes only the header segment, so a presentation carrying
+// many large credentials is not decoded twice over (once here, once by the
+// credential's parser). A token that does not start as a COSE_Sign1 with a
+// definite-length protected bstr, or ends inside it, is decoded whole and
+// parsed, so its error is the parser's.
+func coseTyp(token string) (string, error) {
+	head, err := decodeCOSETokenPrefix(token, cose.ProtectedHeadLen)
+	if err != nil {
+		return "", err
+	}
+	if end, ok := cose.ProtectedEnd(head); ok {
+		prefix, err := decodeCOSETokenPrefix(token, end)
+		if err != nil {
+			return "", err
+		}
+		if len(prefix) >= end {
+			p, err := cose.ReadProtected(prefix)
+			if err != nil {
+				return "", fmt.Errorf("invalid COSE_Sign1: %w", err)
+			}
+			return p.Typ, nil
+		}
+	}
+	raw, err := DecodeCOSEToken(token)
+	if err != nil {
+		return "", err
+	}
+	msg, err := cose.Parse1(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid COSE_Sign1: %w", err)
+	}
+	return msg.Protected.Typ, nil
+}
+
+// decodeCOSETokenPrefix decodes the whole base64 quanta of token that hold
+// its first n bytes, by DecodeCOSEToken's rules, or all of token when they
+// reach its end.
+func decodeCOSETokenPrefix(token string, n int) ([]byte, error) {
+	if n >= len(token)/4*3 {
+		return DecodeCOSEToken(token)
+	}
+	chars := (n + 2) / 3 * 4
+	return DecodeCOSEToken(token[:chars])
 }
 
 // DecodeCOSEToken decodes the base64 of a data:application/vc+cose;base64,

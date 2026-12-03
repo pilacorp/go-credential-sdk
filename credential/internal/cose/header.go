@@ -325,3 +325,56 @@ func validateCrit(v []byte, present []uint64) error {
 	}
 	return nil
 }
+
+// ProtectedHeadLen is how many leading bytes of a message ProtectedEnd needs:
+// the heads of the tag, the array and the protected bstr, each at most 9
+// bytes (RFC 8949 §3).
+const ProtectedHeadLen = 27
+
+// ProtectedEnd returns how many leading bytes of a COSE_Sign1 message hold
+// its protected header, so a reader that needs only the header decodes no
+// more. head is the message's first ProtectedHeadLen bytes, or all of it if
+// shorter. ok is false when head is not tag 18 over an array of 4 whose first
+// element is a definite-length bstr; Parse1 then says why.
+func ProtectedEnd(head []byte) (end int, ok bool) {
+	_, end, ok = protectedSpan(head)
+	return end, ok
+}
+
+// ReadProtected reads the protected header of a COSE_Sign1 message from its
+// first bytes, at least the ProtectedEnd of them, by the rules Parse1 reads
+// it with. Nothing after the protected bstr is read or checked: a caller that
+// needs the message parses it with Parse1.
+func ReadProtected(prefix []byte) (Protected, error) {
+	start, end, ok := protectedSpan(prefix)
+	if !ok || end > len(prefix) {
+		return Protected{}, fmt.Errorf("COSE_Sign1 ends before its protected header does")
+	}
+	p, _, err := decodeProtected(prefix[start:end])
+	return p, err
+}
+
+// protectedSpan finds the content of the protected bstr in the first bytes of
+// a COSE_Sign1 message, which Wellformed has not seen: each head is checked
+// to fit before it is read.
+func protectedSpan(data []byte) (start, end int, ok bool) {
+	tag, ok := readHeadWithin(data, 0)
+	if !ok || tag.major != majorTag || tag.arg != 18 {
+		return 0, 0, false
+	}
+	off := tag.size
+	arr, ok := readHeadWithin(data, off)
+	if !ok || arr.major != majorArray || !arr.indefinite && arr.arg != 4 {
+		return 0, 0, false
+	}
+	off += arr.size
+	prot, ok := readHeadWithin(data, off)
+	if !ok || prot.major != majorBytes || prot.indefinite {
+		return 0, 0, false
+	}
+	start = off + prot.size
+	if prot.arg > uint64(math.MaxInt-start) {
+		return 0, 0, false
+	}
+	return start, start + int(prot.arg), true
+}

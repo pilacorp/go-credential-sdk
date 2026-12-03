@@ -56,6 +56,32 @@ func readHead(data []byte, off int) head {
 	return h
 }
 
+// readHeadWithin reads the head at data[off] like readHead, for bytes
+// Wellformed has not seen: ok is false when the head does not fit in data or
+// uses a reserved additional information value (28 to 30).
+func readHeadWithin(data []byte, off int) (h head, ok bool) {
+	if off >= len(data) {
+		return head{}, false
+	}
+	size := 1
+	switch ai := data[off] & 0x1f; {
+	case ai == 24:
+		size = 2
+	case ai == 25:
+		size = 3
+	case ai == 26:
+		size = 5
+	case ai == 27:
+		size = 9
+	case ai >= 28 && ai <= 30:
+		return head{}, false
+	}
+	if size > len(data)-off {
+		return head{}, false
+	}
+	return readHead(data, off), true
+}
+
 // skipItem returns the offset just past the item at data[off].
 func skipItem(data []byte, off int) int {
 	h := readHead(data, off)
@@ -104,6 +130,24 @@ func readString(data []byte, off int) ([]byte, int) {
 		joined = append(joined, chunk...)
 	}
 	return joined, off + 1
+}
+
+// appendHead appends the head of an item of the given major type and
+// argument in its shortest form, as deterministic encoding requires (RFC 8949
+// §4.2.1).
+func appendHead(b []byte, major byte, arg uint64) []byte {
+	m := major << 5
+	switch {
+	case arg < 24:
+		return append(b, m|byte(arg))
+	case arg <= 0xff:
+		return append(b, m|24, byte(arg))
+	case arg <= 0xffff:
+		return binary.BigEndian.AppendUint16(append(b, m|25), uint16(arg))
+	case arg <= 0xffffffff:
+		return binary.BigEndian.AppendUint32(append(b, m|26), uint32(arg))
+	}
+	return binary.BigEndian.AppendUint64(append(b, m|27), arg)
 }
 
 // intText is the decimal text of the integer a uint or nint head carries.

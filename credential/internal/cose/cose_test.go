@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -719,7 +720,7 @@ func signWithProtected(t *testing.T, key *ecdsa.PrivateKey, header map[interface
 	if err != nil {
 		t.Fatal(err)
 	}
-	sigStructure, err := buildSigStructure(prot, payload)
+	sigStructure, err := encMode.Marshal([]interface{}{"Signature1", prot, []byte{}, payload})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -871,7 +872,9 @@ func TestParse1_CritOrTypInUnprotected_Refused(t *testing.T) {
 
 // RFC 9052 §3.1: alg "MUST be authenticated where the ability to do so
 // exists", and a COSE_Sign1 can: alg belongs in the protected bucket. A
-// protected header without alg, or alg in the unprotected one, is refused.
+// protected header without alg, or alg in the unprotected one, is refused
+// by Parse1 and by ReadProtected alike, so the vcdm header peek and the full
+// parse give the same answer.
 func TestParse1_AlgNotProtected_Refused(t *testing.T) {
 	prot, err := Protected{Alg: AlgES256, Typ: "application/vc+cose"}.encode()
 	if err != nil {
@@ -896,6 +899,12 @@ func TestParse1_AlgNotProtected_Refused(t *testing.T) {
 		msg := rawSign1(tc.prot, tc.unprot, []byte(`{}`))
 		if _, err := Parse1(msg); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Parse1 err = %v, want %q", tc.name, err, tc.want)
+		}
+		if tc.want != notProtected {
+			continue // ReadProtected reads only the protected bucket
+		}
+		if _, err := ReadProtected(msg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: ReadProtected err = %v, want %q", tc.name, err, tc.want)
 		}
 	}
 }
@@ -988,6 +997,51 @@ func TestMessageKid_ProtectedThenUnprotected(t *testing.T) {
 		if got := m.Kid(); got != tc.want {
 			t.Errorf("%s: Kid() = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// The Sig_structure is hashed as fxamacker/cbor encodes it deterministically
+// (RFC 9052 §4.4, §9), at every length where a bstr head changes size.
+func TestSigStructureDigest_MatchesEncoder(t *testing.T) {
+	for _, n := range []int{0, 1, 23, 24, 255, 256, 65535, 65536} {
+		prot := make([]byte, n%300)
+		payload := make([]byte, n)
+		for i := range payload {
+			payload[i] = byte(i)
+		}
+		enc, err := encMode.Marshal([]interface{}{"Signature1", prot, []byte{}, payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := sigStructureDigest(prot, payload), sha256.Sum256(enc); got != want {
+			t.Errorf("payload of %d bytes: digest %x, want %x", n, got, want)
+		}
+	}
+}
+
+// Verify hashes the Sig_structure without building it: checking a message
+// with a 10 MB payload allocates far less than the payload.
+func TestMessageVerify_PayloadNotCopied(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := Sign1(Protected{Alg: AlgES256}, make([]byte, 10<<20), signP256(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse1(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := m.Verify(&key.PublicKey, []int{AlgES256}); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+		t.Fatalf("Verify allocated %d bytes for a 10 MB payload, want the Sig_structure hashed without a copy", n)
 	}
 }
 

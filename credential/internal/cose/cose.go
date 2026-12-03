@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"slices"
 
@@ -111,11 +112,7 @@ func (m *Message) Verify(key *ecdsa.PublicKey, allowedAlgs []int) error {
 	if !slices.Contains(allowedAlgs, m.Protected.Alg) {
 		return fmt.Errorf("COSE alg %d is not in the allowed set %v", m.Protected.Alg, allowedAlgs)
 	}
-	sigStructure, err := buildSigStructure(m.protected, m.Payload)
-	if err != nil {
-		return fmt.Errorf("build Sig_structure: %w", err)
-	}
-	digest := sha256.Sum256(sigStructure)
+	digest := sigStructureDigest(m.protected, m.Payload)
 	return verifyECDSA(key, digest[:], m.signature)
 }
 
@@ -131,12 +128,7 @@ func Sign1(prot Protected, payload []byte, sign SignFunc) ([]byte, error) {
 		return nil, fmt.Errorf("encode protected header: %w", err)
 	}
 
-	sigStructure, err := buildSigStructure(protBytes, payload)
-	if err != nil {
-		return nil, fmt.Errorf("build Sig_structure: %w", err)
-	}
-
-	digest := sha256.Sum256(sigStructure)
+	digest := sigStructureDigest(protBytes, payload)
 
 	sig, err := sign(digest[:])
 	if err != nil {
@@ -279,18 +271,28 @@ func IsCOSESign1(data []byte) bool {
 	return data[0] == 0xd2 && data[1] == 0x84
 }
 
-// buildSigStructure builds the Sig_structure1 per RFC 9052 §4.4:
-// Sig_structure1 = ["Signature1", protectedBytes, externalAAD, payload]
-// externalAAD is empty (no external additional authenticated data).
-func buildSigStructure(protectedBytes, payload []byte) ([]byte, error) {
-	sigStructure := []interface{}{
-		"Signature1",
-		protectedBytes,
-		[]byte{}, // external_aad
-		payload,
-	}
-	return encMode.Marshal(sigStructure)
+// sigStructureDigest is the SHA-256 of the Sig_structure of RFC 9052 §4.4
+// for a COSE_Sign1: "Signature1", the protected bstr, an empty external AAD
+// and the payload, in the deterministic encoding §9 asks for. It is written
+// straight into the hash, so the payload, which can be large, is not copied.
+func sigStructureDigest(protected, payload []byte) [sha256.Size]byte {
+	h := sha256.New()
+	var head [9]byte
+	h.Write(append(head[:0], majorArray<<5|4, majorText<<5|byte(len(sigContext))))
+	io.WriteString(h, sigContext)
+	h.Write(appendHead(head[:0], majorBytes, uint64(len(protected))))
+	h.Write(protected)
+	h.Write(append(head[:0], majorBytes<<5)) // external_aad: empty bstr
+	h.Write(appendHead(head[:0], majorBytes, uint64(len(payload))))
+	h.Write(payload)
+	var digest [sha256.Size]byte
+	h.Sum(digest[:0])
+	return digest
 }
+
+// sigContext is the context string of a COSE_Sign1 Sig_structure (RFC 9052
+// §4.4).
+const sigContext = "Signature1"
 
 // VerifyDigest checks a 64-byte r||s signature over the SHA-256 digest of a
 // Sig_structure, so a signer can check its signature against its key without
