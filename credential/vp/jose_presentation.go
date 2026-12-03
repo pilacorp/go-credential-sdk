@@ -74,40 +74,11 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	// Integrity secures the document from the inside, so there is nothing to
 	// envelope and no media type for it; those belong in a JSON presentation.
 	if len(vpc.VerifiableCredentials) > 0 {
-		envelopedList := make([]interface{}, len(vpc.VerifiableCredentials))
-		for i, cred := range vpc.VerifiableCredentials {
-			// No nil check here: serializePresentationContents ran above and
-			// refuses both a nil interface and an interface holding a nil pointer,
-			// so nothing nil reaches this loop.
-			joseCred, ok := cred.(*vc.JOSECredential)
-			if !ok {
-				return nil, fmt.Errorf("credential at index %d is %T: a vp+jwt presentation can only carry "+
-					"enveloping-secured credentials; use a JSON presentation for Data Integrity credentials", i, cred)
-			}
-			serialized, err := joseCred.Serialize()
-			if err != nil {
-				return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
-			}
-			// The assertion cannot be skipped here: signingInput and signature
-			// belong to vc.JOSECredential and are not reachable from this package.
-			// Swallowing a failed assertion left credStr empty, and the error then
-			// came out of envelopeMediaType as "credential is not signed" — right
-			// by accident, about the wrong thing.
-			credStr, ok := serialized.(string)
-			if !ok {
-				return nil, fmt.Errorf("credential at index %d serialized to %T, want a token string", i, serialized)
-			}
-			mediaType, err := envelopeMediaType(credStr)
-			if err != nil {
-				return nil, fmt.Errorf("credential at index %d: %w", i, err)
-			}
-			envelopedList[i] = map[string]interface{}{
-				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
-				"type":     []interface{}{vc.TypeEnvelopedVC},
-				"id":       fmt.Sprintf("data:application/%s,%s", mediaType, credStr),
-			}
+		enveloped, err := envelopeCredentials(vpc.VerifiableCredentials, TypeVPJWT)
+		if err != nil {
+			return nil, err
 		}
-		payloadData["verifiableCredential"] = envelopedList
+		payloadData["verifiableCredential"] = enveloped
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))

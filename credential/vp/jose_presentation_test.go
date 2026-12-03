@@ -412,7 +412,46 @@ func TestJOSEPresentation_RejectsNonEnvelopingCredential(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "can only carry enveloping-secured credentials") {
 				t.Fatalf("error = %v, want a refusal of a non-enveloping credential", err)
 			}
+			// vp+cose envelopes by the same rule, before the holder signs: a
+			// VC 1.1 JWT serializes to a string, but is not a vc+jwt.
+			_, err = vp.NewCOSEPresentation(contents,
+				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			if err == nil || !strings.Contains(err.Error(), "can only carry enveloping-secured credentials") {
+				t.Fatalf("vp+cose: error = %v, want a refusal of a non-enveloping credential", err)
+			}
 		})
+	}
+}
+
+// ParseJOSEPresentation accepts a vc+cose envelope (VCDM 2.0 §4.13 names no
+// restriction on the enveloped media type), so the builder takes a COSE
+// credential too, and the presentation verifies with its credential.
+func TestJOSEPresentation_CarriesCOSECredential(t *testing.T) {
+	const did = "did:example:jose-vp-cose"
+	resolver, prov := joseVPFixture(t, did)
+	cred, err := vc.NewCOSECredential(joseVPCredentialContents(did),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(prov); err != nil {
+		t.Fatal(err)
+	}
+	contents := joseVPContents(did)
+	contents.VerifiableCredentials = []vc.Credential{cred}
+	pres, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("vp+jwt with a vc+cose credential refused: %v", err)
+	}
+	if err := pres.AddProofByProvider(prov); err != nil {
+		t.Fatal(err)
+	}
+	token, err := pres.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vp.ParseJOSEPresentation(token.(string), vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithVCValidation()); err != nil {
+		t.Fatalf("parse back: %v", err)
 	}
 }
 

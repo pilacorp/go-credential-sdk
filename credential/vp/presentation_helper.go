@@ -1,6 +1,7 @@
 package vp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -53,6 +54,59 @@ func checkChallengeAndDomain(claims map[string]interface{}, options *presentatio
 		}
 	}
 	return checkAudience(claims["aud"], options)
+}
+
+// envelopeCredentials wraps each credential as the EnvelopedVerifiableCredential
+// a vp+jwt or vp+cose presentation carries, vc-jose-cose requiring that
+// "Verifiable Credentials secured in verifiable presentations MUST use the
+// Enveloped Verifiable Credential type". The credential's Go type picks the
+// data: URL, not what Serialize returns: a VC 1.1 JWT also serializes to a
+// string, and enveloped as vc+jwt it would be refused by the verifier after
+// the holder had signed. Data Integrity secures the document from the inside,
+// so there is nothing to envelope; those belong in a JSON presentation.
+//
+// No nil check: serializePresentationContents runs first in both builders and
+// refuses a nil interface and an interface holding a nil pointer.
+func envelopeCredentials(creds []vc.Credential, presentationType string) ([]interface{}, error) {
+	enveloped := make([]interface{}, len(creds))
+	for i, cred := range creds {
+		var id string
+		switch c := cred.(type) {
+		case *vc.JOSECredential:
+			serialized, err := c.Serialize()
+			if err != nil {
+				return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
+			}
+			token, ok := serialized.(string)
+			if !ok {
+				return nil, fmt.Errorf("credential at index %d serialized to %T, want a token string", i, serialized)
+			}
+			mediaType, err := envelopeMediaType(token)
+			if err != nil {
+				return nil, fmt.Errorf("credential at index %d: %w", i, err)
+			}
+			id = fmt.Sprintf("data:application/%s,%s", mediaType, token)
+		case *vc.COSECredential:
+			serialized, err := c.Serialize()
+			if err != nil {
+				return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
+			}
+			msg, ok := serialized.([]byte)
+			if !ok {
+				return nil, fmt.Errorf("credential at index %d serialized to %T, want COSE_Sign1 bytes", i, serialized)
+			}
+			id = fmt.Sprintf("data:application/%s;base64,%s", vc.TypeVCCOSE, base64.StdEncoding.EncodeToString(msg))
+		default:
+			return nil, fmt.Errorf("credential at index %d is %T: a %s presentation can only carry "+
+				"enveloping-secured credentials; use a JSON presentation for Data Integrity credentials", i, cred, presentationType)
+		}
+		enveloped[i] = map[string]interface{}{
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":     []interface{}{vc.TypeEnvelopedVC},
+			"id":       id,
+		}
+	}
+	return enveloped, nil
 }
 
 // verifyCredentials verifies every embedded credential's proof, plus whatever

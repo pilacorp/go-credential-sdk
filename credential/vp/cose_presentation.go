@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
-	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
 // COSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations
@@ -65,43 +63,12 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		return nil, err
 	}
 
-	// Envelope credentials. COSE-secured VCs use data:application/vc+cose;base64,<b64>.
-	// JOSE-secured VCs still use data:application/vc+jwt,<token> (or vc+sd-jwt).
 	if len(vpc.VerifiableCredentials) > 0 {
-		envelopedList := make([]interface{}, len(vpc.VerifiableCredentials))
-		for i, cred := range vpc.VerifiableCredentials {
-			serialized, err := cred.Serialize()
-			if err != nil {
-				return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
-			}
-
-			var envelope map[string]interface{}
-			switch s := serialized.(type) {
-			case string:
-				// JOSE credential: data:application/vc+jwt,<token> or vc+sd-jwt
-				mediaType, merr := envelopeMediaType(s)
-				if merr != nil {
-					return nil, fmt.Errorf("credential at index %d: %w", i, merr)
-				}
-				envelope = map[string]interface{}{
-					"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
-					"type":     []interface{}{vc.TypeEnvelopedVC},
-					"id":       fmt.Sprintf("data:application/%s,%s", mediaType, s),
-				}
-			case []byte:
-				// COSE credential: data:application/vc+cose;base64,<b64>
-				b64 := base64.StdEncoding.EncodeToString(s)
-				envelope = map[string]interface{}{
-					"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
-					"type":     []interface{}{vc.TypeEnvelopedVC},
-					"id":       fmt.Sprintf("data:application/%s;base64,%s", vc.TypeVCCOSE, b64),
-				}
-			default:
-				return nil, fmt.Errorf("credential at index %d serialized to %T, want string or []byte", i, serialized)
-			}
-			envelopedList[i] = envelope
+		enveloped, err := envelopeCredentials(vpc.VerifiableCredentials, TypeVPCOSE)
+		if err != nil {
+			return nil, err
 		}
-		payloadData["verifiableCredential"] = envelopedList
+		payloadData["verifiableCredential"] = enveloped
 	}
 
 	// Challenge/domain → nonce and aud.
