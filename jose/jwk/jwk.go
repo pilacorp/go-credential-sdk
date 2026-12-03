@@ -19,9 +19,9 @@ import (
 // key of a type ToPublicKey converts, or fails the RFC 8812 §3.2 checks, or the key given
 // to FromPublicKey is nil or not on its curve. No standard defines it.
 //
-// jose.ErrUnsupportedKey: ToPublicKey got a JWK that carries no d and whose
-// kty, or crv of an EC key, is a string it does not convert, or
-// FromPublicKey got a key that is not an ECDSA key on P-256 or secp256k1.
+// jose.ErrUnsupportedKey: ToPublicKey got a JWK that carries no private
+// member and whose kty, or crv of an EC key, is a string it does not convert,
+// or FromPublicKey got a key that is not an ECDSA key on P-256 or secp256k1.
 // Other key types and curves can be registered (RFC 7517 §4.1, RFC 7518
 // §6.2.1.1), so the JWK may be valid: it never also matches ErrBadKey.
 var ErrBadKey = errors.New("jwk: bad key")
@@ -35,7 +35,8 @@ const (
 // ToPublicKey reads an EC public key from a JWK. Only kty "EC" with crv
 // "P-256" or "secp256k1" is accepted; x and y must decode to exactly 32 bytes
 // (no stripped leading zeros) and the point must be on the curve. A JWK
-// carrying "d" is rejected. On crv "secp256k1" it makes the checks of RFC
+// carrying a private member (IsPrivateMember), such as "d", is rejected. On
+// crv "secp256k1" it makes the checks of RFC
 // 8812 §3.2, here rather than in the caller, which no longer sees the JWK: alg,
 // if present, is "ES256K"; use, if present, is "sig"; key_ops, if present,
 // includes "verify", the operation the returned key is for. RFC 7517 and RFC
@@ -45,7 +46,7 @@ const (
 // array is []any: on crv secp256k1 a key_ops built in Go as []string is not
 // that []any, so the key is refused; P-256 does not read key_ops.
 //
-// A JWK carrying d is ErrBadKey whatever its kty. Otherwise a kty other than
+// A JWK carrying a private member is ErrBadKey whatever its kty. Otherwise a kty other than
 // "EC", or a crv other than those two, the empty string included, is
 // jose.ErrUnsupportedKey; a missing or non-string kty or crv is ErrBadKey.
 //
@@ -57,10 +58,10 @@ func ToPublicKey(m map[string]any) (crypto.PublicKey, error) {
 		return nil, fmt.Errorf("%w: nil JWK", ErrBadKey)
 	}
 	// Stricter than RFC 7517, which lets a JWK carry the private key: this is
-	// the path for public keys (cnf, issuer metadata), and accepting d here
+	// the path for public keys (cnf, issuer metadata), and accepting one here
 	// invites callers to pass, store or log private keys through it.
-	if _, ok := m["d"]; ok {
-		return nil, fmt.Errorf("%w: JWK carries a private key (d)", ErrBadKey)
+	if err := checkPrivateMembers(m); err != nil {
+		return nil, err
 	}
 	// RFC 7517 §4.1: kty MUST be present, a case-sensitive string; RFC 7518
 	// §6.2.1 and §6.2.1.1: so is crv of an EC key. Both come from the JWK's
@@ -138,6 +139,41 @@ func coordinate(m map[string]any, name string) ([32]byte, error) {
 	}
 	new(big.Int).SetBytes(b).FillBytes(out[:])
 	return out, nil
+}
+
+// privateMembers is the private information class of the IANA "JSON Web
+// Key Parameters" registry (RFC 7517 §8.1.1): the parameters that carry a
+// private or secret key.
+var privateMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"}
+
+// IsPrivateMember reports whether name is a parameter of the private
+// information class of the IANA "JSON Web Key Parameters" registry (RFC 7517
+// §8.1.1), such as d. Member names are case-sensitive.
+func IsPrivateMember(name string) bool {
+	return slices.Contains(privateMembers, name)
+}
+
+// CheckMembers makes the checks ToPublicKey makes on a JWK besides reading
+// its key: no private member, and on crv "secp256k1" those of RFC 8812 §3.2.
+// It holds a reader that decodes the key material itself to the same rule.
+// Its errors wrap ErrBadKey.
+func CheckMembers(m map[string]any) error {
+	if err := checkPrivateMembers(m); err != nil {
+		return err
+	}
+	if m["crv"] == crvSecp256k1 {
+		return checkES256KMembers(m)
+	}
+	return nil
+}
+
+func checkPrivateMembers(m map[string]any) error {
+	for _, name := range privateMembers {
+		if _, ok := m[name]; ok {
+			return fmt.Errorf("%w: JWK carries a private key member (%s)", ErrBadKey, name)
+		}
+	}
+	return nil
 }
 
 // checkES256KMembers makes the RFC 8812 §3.2 checks on a secp256k1 JWK. A

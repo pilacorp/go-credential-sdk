@@ -41,6 +41,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - **Verifiable Credential (VC) Package**: Create, sign, serialize, and verify W3C Verifiable Credentials in Go.
 - **Verifiable Presentation (VP) Package**: Create, sign, serialize, and verify W3C Verifiable Presentations containing one or more VCs.
 - **DIDComm Package**: Cryptographic utilities for key derivation, message encryption, and decryption using DIDComm and JWE standards.
+- **DID keys for digital credentials (didkeys) Package**: Turns a `verificationmethod.ResolverProvider` into the `issuerkey.Resolver` the `digitalcredential` module verifies with, reading the document by `didresolver`'s rules.
 - **On-Chain VC Verification (vccontract) Package**: Read-only client to verify that a VC hash is anchored on-chain in the Credential Registry smart contract (no private key, no gas).
 
 ## Prerequisites
@@ -451,7 +452,8 @@ SHA-256 of the canonical document, so `proofPurpose`, `created`, `challenge`
 and `domain` are signed. The algorithm is ES256 or PS256, the two of the
 suite's table this SDK implements; RS256/384/512 and PS384/512 are refused. The
 signer DID must expose a `JsonWebKey2020` verification method with a P-256 or
-RSA (2048 bits or more) `publicKeyJwk` that carries no `d`.
+RSA (2048 bits or more) `publicKeyJwk` that carries no private member (`d`,
+`p`, `k` or another of the IANA private class, CID 1.0 §2.2.3).
 
 > **Breaking change.** Before this, the SDK signed only the document hash, and
 > defaulted to RS256. A `JsonWebSignature2020` proof made by an older SDK does
@@ -516,7 +518,13 @@ The VC package provides several options to customize behavior:
 
 #### **vc.WithSchemaValidation()**
 
-Enables schema validation during credential creation and parsing.
+Enables schema validation during credential creation and parsing. Entries of
+type `JsonSchema` or `JsonSchemaValidator2018` are validated; an entry of
+another type is skipped, as VC-JOSE-COSE §5.4 requires for a type the
+verifier does not understand, so a credential whose every entry has such a
+type passes. An entry with no type, an empty one (which this SDK writes when
+`vc.Schema.Type` is empty, as earlier versions did) or one that is not a
+string or array of strings is validated as a JSON Schema, as before.
 
 ```go
 // Create credential with schema validation
@@ -619,7 +627,28 @@ if errors.Is(err, credentialstatus.ErrStatusRetrieval) {
 
 #### **vc.WithBaseURL(url)**
 
-Sets a custom DID resolver base URL for proof verification.
+Sets a custom DID resolver base URL for proof verification. Unless
+`vc.WithResolver` sets another, the resolver is `verificationmethod.HTTPResolver`,
+which reads the HTTP(S) binding of DID Resolution v1.0 (CRD 28 November 2026) §9.1:
+
+- 404, 410, a deactivated DID and `NOT_FOUND` are `ErrDIDNotFound`; 400, 501 and
+  their error types are `ErrDIDNotSupported`; any other status or error type,
+  and a body over 1 MiB, are a failed retrieval.
+- A body that breaks the rule of `didresolver.CheckDocument` (CID 1.0 §2.2,
+  §2.3: each method with `id`, `type` and `controller` strings, `revoked` and
+  `expires` as XML Schema dateTimeStamps but for 24:00:00 and years outside
+  0000-9999, at most one material; lists given as arrays, not null; an empty
+  `authentication` or `assertionMethod` read as no method, looser than CID
+  §2.3.1 and §2.3.2; no two different methods of one id within one list) is
+  `ErrInvalidDocument`, and no VC of that DID verifies. So is a document whose
+  `id` is not the DID asked.
+- A method embedded in `authentication` or `assertionMethod` is read as written
+  for that relationship (`DIDDocument.MethodFor`), whatever `verificationMethod`
+  holds for its id: CID 1.0 §3.4 leaves two methods of one id undefined, and
+  this is the reading `didresolver` takes.
+- A JWK's `x`, `y`, `n` and `e` are read as module jose reads them: a line
+  break, padding or non-zero pad bits refuse the key.
+- A key past its `expires` time does not verify.
 
 ```go
 // Use custom DID resolver
@@ -858,13 +887,13 @@ if err != nil {
 contents, _ := cred.GetContents()
 ```
 
-- **Detection:** `vc.ParseCredential` accepts JSON credentials, plain JWTs, and `vc+jwt` / `vc+sd-jwt`. A `vc+jwt` that carries SD-JWT machinery is refused, and so is a VC 1.1 JWT that does (see the note at the top of this section).
+- **Detection:** `vc.ParseCredential` accepts JSON credentials, plain JWTs, and `vc+jwt` / `vc+sd-jwt`. A `vc+jwt` followed by disclosures (`~`) is refused, and so is a VC 1.1 JWT that carries SD-JWT machinery (see the note at the top of this section). In a `vc+jwt` payload, `_sd` and `_sd_alg` are ordinary claims.
 - **Verification:** Signature and standard claims (`exp`, `nbf`, etc.) are verified on the issuer-signed JWT. Schema validation, if enabled, runs on the **reconstructed** payload (disclosed claims only).
 - **Validation:** The SDK validates:
   - Duplicate digest detection
   - Disclosure context validation (object vs array)
   - Hash algorithm support
-- **No Key Binding:** the SDK does not verify a Key Binding JWT (KB-JWT) yet, so a token that carries one is refused rather than accepted with a binding nobody checked.
+- **Key Binding (RFC 9901 §4.3):** the issuer binds a holder with `vc.WithConfirmationKey(holderPub)` (written as `cnf.jwk`). The credential is issued as `vc+sd-jwt` even when no path is disclosable, since a KB-JWT rides only on an SD-JWT; the other formats refuse the option. The holder presents with `cred.PresentWithKBJWT(ctx, disclosures, holderSigner, audience, nonce)`, where `holderSigner` is a `jws.Signer` (from `jose/jws`; `jws.PrivateKeySigner(holderPriv)` wraps a private key); the holder key is read from `cnf.jwk`, so a signer for another key is refused. A credential that already carries a KB-JWT cannot be presented again: `Present` and `PresentWithKBJWT` refuse it, as a holder that receives an SD-JWT+KB rejects it (RFC 9901 §7.2). The verifier checks it with `cred.Verify(vc.WithResolver(r), vc.WithKBJWT(audience, nonce))`, or passes the same options to `vc.ParseCredential`. Whether binding is required is the verifier's choice, not the token's (§7.3 step 1): without `WithKBJWT` a KB-JWT the token carries is not checked and is no reason to refuse it; with it, a token without one is refused before any DID is resolved. `vp.WithKBJWT` does the same for a `vp+sd-jwt`. Every refusal of the KB-JWT itself (missing, bad signature, wrong `aud`, `nonce` or `sd_hash`) wraps `vc.ErrKeyBinding` (`vp.ErrKeyBinding` for a presentation). `WithKBJWT`, `WithKBJWTMaxAge` and `WithKBJWTClockSkew` belong to verification: a constructor, a signing call, or a format that carries no KB-JWT (VC/VP 1.1 JWT, JSON-LD) refuses them with `ErrOptionNotApplicable` instead of returning success without key binding; a `vc+jwt` or `vp+jwt` verified with `WithKBJWT` fails with `ErrKeyBinding`, since the presenter picks that format and it carries no KB-JWT. A non-zero `WithKBJWTMaxAge` or `WithKBJWTClockSkew` without `WithKBJWT` is refused with `ErrOptionNotApplicable` too; zero is the default and is accepted. `Hash()` leaves the KB-JWT out: a presented token hashes the same as the SD-JWT without a KB-JWT that carries the same disclosures in the same order. Presenting fewer disclosures, or reordering them, changes the hash.
 
 #### Summary
 
@@ -944,15 +973,15 @@ if err != nil {
 presented, err := holderCred.Present([]string{discs[0].Disclosure})
 ```
 
-A disclosure nested inside another concealed claim (issued with both `credentialSubject.address` and `credentialSubject.address.city`) can only be presented together with that claim's disclosure, which reveals the claim's other members. `Present` refuses such a selection with a `*vc.ParentDisclosureError`, which matches `vc.ErrParentDisclosureNotSelected`. Its `Missing` field holds every disclosure the selection lacks, each chain innermost first, and the message names their claims; presenting again with them added passes this check.
+A disclosure nested inside another concealed claim (issued with both `credentialSubject.address` and `credentialSubject.address.city`) can only be presented together with that claim's disclosure, which reveals the claim's other members. `Present` refuses such a selection with a `*vc.ParentDisclosureError`, which matches `vc.ErrParentDisclosureNotSelected`; `vp.JOSEPresentation.Present` runs the same check on a `vp+sd-jwt` and refuses with the same type, also named `*vp.ParentDisclosureError` and `vp.ErrParentDisclosureNotSelected`. Its `Missing` field holds every disclosure the selection lacks, each chain innermost first, and the message names their claims; presenting again with them added passes this check.
 
 What this path enforces that the 1.1 path does not:
 
 - The payload must really be a **VC 2.0** credential — `@context` naming
   `https://www.w3.org/ns/credentials/v2` first, and a `type` that names a credential.
   A signature proves who wrote the bytes, not that the bytes are a credential.
-- The `typ` header must match the format: a `vc+jwt` carrying SD-JWT disclosures is
-  refused, and so is a `vc+sd-jwt` whose payload has none of the machinery.
+- The `typ` header must match the format: a `vc+jwt` followed by disclosures is
+  refused, and so is a `vc+sd-jwt` that does not end in `~`.
 - `vc` and `vp` claims are forbidden in the payload (vc-jose-cose §1.1.2.1).
 
 ### <a name="vp-jose-cose"></a>Presentations secured as a JWT (`vp+jwt`)
@@ -978,6 +1007,20 @@ err = pres.AddProofByProvider(holderSigner,
 Each credential appears as an `EnvelopedVerifiableCredential` whose `id` is a data URL —
 `data:application/vc+jwt,<token>` or `data:application/vc+sd-jwt,<token>`. A bare
 credential, or a Data Integrity one, is refused: it is not an enveloping scheme.
+
+Pass `vp.WithSDSelectivePaths(paths)` (and, if you want another hash than sha-256,
+`vp.WithSDHashAlgorithm`) to `NewJOSEPresentation` to issue a `vp+sd-jwt` instead. A
+path to a claim the verifier decides on is refused (`@context`, `type`, `holder`,
+`verifiableCredential`, `iss`, `aud`, `exp`, `nbf`, `cnf`, `nonce`, `iat`, the validity
+window, `credentialStatus`, `credentialSchema`, `relatedResource`). A parsed token is
+refused when a disclosure supplies `type`, `holder`, `iss` or `cnf`, which the proof and
+key-binding checks read from the signed payload. The holder reveals a subset with
+`pres.Present(disclosures)`. A verifier requires a KB-JWT with `vp.WithKBJWT(audience,
+nonce)`, checked against the `cnf.jwk` in the signed payload; the SDK has no option to
+write that `cnf` nor a call to sign a KB-JWT for a presentation, so the holder puts
+`cnf` in `CustomFields` and signs the KB-JWT with `jose/sdjwt.NewKBJWT`. Without
+`vp.WithKBJWT`, `WithExpectedChallenge` and `WithExpectedDomain` bind the presentation
+to the verifier through `nonce` and `aud`.
 
 #### Binding a presentation to the verifier
 
@@ -1283,6 +1326,15 @@ forwarded to each credential's `Verify`, so the same checks available on a
 standalone credential apply here — schema, revocation, expiration, and so on.
 The presentation's resolver is forwarded automatically.
 
+`Presentation.Verify` verifies the embedded credentials' proofs by default,
+after the holder's proof; `vp.WithSkipVCValidation()` turns that off. On
+`ParsePresentation` and the `New*Presentation` constructors they are verified
+only when `WithVCValidation` is passed. A presentation without
+`verifiableCredential` is accepted (VCDM 2.0 §4.13: the property MAY be
+present); `"verifiableCredential": []` or `null` is refused when parsed, since
+a present value MUST hold one or more credentials. `vp.WithMaxCredentials`
+bounds how many are verified.
+
 ```go
 // Proof only
 presentation, err := vp.ParsePresentation(data, vp.WithVCValidation())
@@ -1309,6 +1361,23 @@ err := presentation.Verify(vp.WithResolver(resolver), vp.WithMaxProofs(1),
     vp.WithVCValidation(vc.WithMaxProofs(2)))
 ```
 
+#### **vp.WithMaxCredentials(n)**
+
+Refuses a presentation that holds more than `n` credentials with
+`vp.ErrTooManyCredentials`, before the holder's proof is checked, any DID is
+resolved or any enclosed credential is parsed as a credential. It applies only
+where the enclosed credentials are verified: `Presentation.Verify` unless
+`vp.WithSkipVCValidation()` is passed, and `ParsePresentation` or a
+`New*Presentation` constructor with `vp.WithVCValidation`. VCDM 2.0 sets no
+limit, so none is set by default; `n <= 0` leaves the count unbounded.
+
+```go
+err := presentation.Verify(vp.WithResolver(resolver), vp.WithMaxCredentials(10))
+if errors.Is(err, vp.ErrTooManyCredentials) {
+    // refuse the request: the holder sent more credentials than this verifier accepts
+}
+```
+
 #### **vp.WithVerifyProof()**
 
 Enables proof verification during presentation parsing.
@@ -1330,7 +1399,8 @@ err := presentation.AddCustomProof(proof, vp.WithVerifyProof(), vp.WithResolver(
 
 #### **vp.WithBaseURL(url)**
 
-Sets a custom DID resolver base URL for proof verification.
+Sets a custom DID resolver base URL for proof verification. It reads the resolver's answers as
+`vc.WithBaseURL` describes.
 
 ```go
 // Verify presentation using custom resolver

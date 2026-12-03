@@ -7,6 +7,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseadapter"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -33,15 +34,15 @@ func ResolveSigningKey(ctx context.Context, did, purpose, pinnedKey string, reso
 	}
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return SigningKey{}, fmt.Errorf("verification method %q has an unrecognized key type", kid)
+		return SigningKey{}, fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(kid))
 	}
 	alg, err := AlgForKeyKind(kind)
 	if err != nil {
-		return SigningKey{}, fmt.Errorf("verification method %q: %w", kid, err)
+		return SigningKey{}, fmt.Errorf("verification method %q: %w", errtext.Clip(kid), err)
 	}
 	pub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
-		return SigningKey{}, fmt.Errorf("verification method %q: %w", kid, err)
+		return SigningKey{}, fmt.Errorf("verification method %q: %w", errtext.Clip(kid), err)
 	}
 	return SigningKey{ID: kid, Alg: alg, PublicKey: pub}, nil
 }
@@ -78,7 +79,7 @@ func (k SigningKey) Accept(signingInput string, signature []byte) (string, error
 	encoded := jose.EncodeSegment(signature)
 	compact := signingInput + "." + encoded
 	if _, _, err := jws.Verify(compact, k.PublicKey, []string{k.Alg}); err != nil {
-		return "", fmt.Errorf("the signature does not verify against verification method %.64q: it was made by another key or over data other than the signing input — to sign with another key, pass WithVerificationMethodKey to NewJWTCredential / NewJWTPresentation: %w", k.ID, err)
+		return "", fmt.Errorf("the signature does not verify against verification method %q: it was made by another key or over data other than the signing input — to sign with another key, pass WithVerificationMethodKey to NewJWTCredential / NewJWTPresentation: %w", errtext.Clip(k.ID), err)
 	}
 	return encoded, nil
 }

@@ -2,6 +2,7 @@ package vc_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -162,8 +163,8 @@ func externalJSONProof(t *testing.T, c vc.CredentialContents, s signer.SignerPro
 func TestJWT_SigningRefusesBuildTimeOptions(t *testing.T) {
 	const (
 		did    = "did:example:sign-opts"
-		wantVM = "WithVerificationMethodKey cannot be applied when signing a JWT"
-		wantSD = "SD-JWT options cannot be applied when signing"
+		wantVM = "WithVerificationMethodKey"
+		wantSD = "WithSD*"
 	)
 	resolver, _, p256 := dualCurveDID(t, did)
 
@@ -192,8 +193,8 @@ func TestJWT_SigningRefusesBuildTimeOptions(t *testing.T) {
 			t.Run(path.name+"/"+o.name, func(t *testing.T) {
 				s := &jwttest.Counting{SignerProvider: p256}
 				_, attached, err := path.sign(t, jwtMultikeyContents(did), s, o.opt)
-				if err == nil || !strings.Contains(err.Error(), o.want) {
-					t.Fatalf("sign err = %v, want a refusal containing %q", err, o.want)
+				if !errors.Is(err, vc.ErrOptionNotApplicable) || !strings.Contains(err.Error(), o.want) {
+					t.Fatalf("sign err = %v, want ErrOptionNotApplicable naming %q", err, o.want)
 				}
 				if s.Calls != wantCalls {
 					t.Fatalf("signer called %d time(s), want %d: refuse before signing", s.Calls, wantCalls)

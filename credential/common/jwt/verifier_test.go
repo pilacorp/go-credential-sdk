@@ -2,8 +2,12 @@ package jwt
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -504,4 +508,83 @@ func mustPayload(t *testing.T, b64 string) map[string]interface{} {
 		t.Fatal(err)
 	}
 	return body
+}
+
+// TC-03 (jwt path): a verification method whose Expires is at or before the
+// verification time is refused; one still ahead is accepted.
+func TestStrictPurposeCheckExpiredVM(t *testing.T) {
+	did := "did:example:purpose"
+	vmID := did + "#key-1"
+	iat := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name    string
+		expires string
+		wantErr string
+	}{
+		{"expired VM is refused", "2020-01-01T00:00:00Z", "expired at"},
+		{"VM not yet expired is accepted", "2099-01-01T00:00:00Z", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, err := time.Parse(time.RFC3339, tc.expires)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vm := verificationmethod.VerificationMethodEntry{
+				ID:         vmID,
+				Type:       "EcdsaSecp256k1VerificationKey2019",
+				Controller: did,
+				Expires:    &exp,
+			}
+			doc := &verificationmethod.DIDDocument{
+				ID:                 did,
+				VerificationMethod: []verificationmethod.VerificationMethodEntry{vm},
+				AssertionMethod:    []string{"#key-1"},
+			}
+			err = StrictPurposeCheck(doc, &vm, "assertionMethod", &iat)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("accepted proof was refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("accepted, want an error mentioning %q", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// docResolver answers every DID with one document.
+type docResolver struct {
+	doc *verificationmethod.DIDDocument
+}
+
+func (r docResolver) ResolveDocument(context.Context, string) (*verificationmethod.DIDDocument, error) {
+	return r.doc, nil
+}
+
+// A resolver that answers for iss with the document of another DID gives no
+// key for iss, even when the kid names a method of that other document.
+func TestVerifyJWT_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := verificationmethod.NewP256VM("did:example:other", "key-1", &priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT","kid":"did:example:other#key-1"}`))
+	payload := encodePayload(t, map[string]interface{}{
+		"iss": "did:example:issuer", "vc": map[string]interface{}{"issuer": "did:example:issuer"},
+	})
+	token := header + "." + payload + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	err = NewJWTVerifier(docResolver{verificationmethod.NewDIDDocument("did:example:other", vm)}).VerifyJWT(token)
+	if !errors.Is(err, verificationmethod.ErrInvalidDocument) {
+		t.Fatalf("err = %v, want ErrInvalidDocument", err)
+	}
 }

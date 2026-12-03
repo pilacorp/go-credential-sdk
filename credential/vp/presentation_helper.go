@@ -3,7 +3,9 @@ package vp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,17 +43,22 @@ func checkExpiration(c PresentationData, leeway time.Duration) error {
 // verifyCredentials verifies every embedded credential's proof, plus whatever
 // vc options WithVCValidation forwarded. The presentation resolver and leeway
 // go first so a caller-supplied vc.WithResolver or vc.WithLeeway overrides them.
+//
+// An absent verifiableCredential is accepted: VCDM 2.0 §4.13 says the
+// property MAY be present. A present but null or empty value is rejected:
+// §4.13 requires "one or more verifiable credential … objects" when the
+// property exists.
 func verifyCredentials(jsonPresentation PresentationData, options *presentationOptions) error {
+	if err := refuseEmptyCredentialList(jsonPresentation); err != nil {
+		return err
+	}
+
 	contents, err := parsePresentationContents(jsonPresentation)
 	if err != nil {
 		return fmt.Errorf("failed to parse presentation contents: %w", err)
 	}
 
 	vcs := contents.VerifiableCredentials
-
-	if vcs == nil {
-		return fmt.Errorf("credential input is nil")
-	}
 
 	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
@@ -68,6 +75,51 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 		}
 	}
 	return nil
+}
+
+// refuseEmptyCredentialList refuses a verifiableCredential that is present
+// but null or an empty array: VCDM 2.0 §4.13 lets the property be absent, and when
+// present its value MUST be one or more credentials. Every parse route and
+// verifyCredentials call it, so the rule does not depend on an option.
+func refuseEmptyCredentialList(m PresentationData) error {
+	v, present := m["verifiableCredential"]
+	if !present {
+		return nil
+	}
+	if arr, ok := v.([]interface{}); v == nil || ok && len(arr) == 0 {
+		return fmt.Errorf("verifiableCredential is present but null or empty: " +
+			"send at least one credential or leave the property out")
+	}
+	return nil
+}
+
+// checkCredentialCount applies WithMaxCredentials when the enclosed
+// credentials are to be verified. Every route calls it before the holder's
+// proof, so a presentation over the cap costs no signature check, DID
+// resolution or credential parse.
+func checkCredentialCount(m PresentationData, options *presentationOptions) error {
+	n := options.maxCredentials
+	if !options.isValidateVC || n <= 0 {
+		return nil
+	}
+	if count := credentialCount(m); count > n {
+		return fmt.Errorf("%w: the presentation holds %d credentials, at most %d are accepted",
+			ErrTooManyCredentials, count, n)
+	}
+	return nil
+}
+
+// credentialCount is the number of credentials verifiableCredential holds:
+// VCDM 2.0 lets it be one value or an array.
+func credentialCount(m PresentationData) int {
+	switch v := m["verifiableCredential"].(type) {
+	case nil:
+		return 0
+	case []interface{}:
+		return len(v)
+	default:
+		return 1
+	}
 }
 
 // serializePresentationContents serializes PresentationContents into a JSON map.
@@ -104,6 +156,13 @@ func serializePresentationContents(vpc *PresentationContents) (PresentationData,
 	if !vpc.ValidUntil.IsZero() {
 		vpJSON["validUntil"] = vpc.ValidUntil.Format(time.RFC3339)
 	}
+	if err := validateCustomFields(vpc.CustomFields); err != nil {
+		return nil, err
+	}
+	for k, v := range vpc.CustomFields {
+		vpJSON[k] = v
+	}
+
 	if len(vpc.VerifiableCredentials) > 0 {
 		// Serialize credentials for presentation storage
 		credentialList := make([]interface{}, len(vpc.VerifiableCredentials))
@@ -303,6 +362,49 @@ func openEnvelopedEntries(m PresentationData) error {
 		}
 		if _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// vpReservedKeys are the VCDM 2.0 and JWT structural properties that
+// serializePresentationContents already writes from typed fields. Letting a
+// CustomFields entry silently overwrite one of them would either discard the
+// typed value or produce a presentation that serializes with two conflicting
+// sources of truth.
+var vpReservedKeys = map[string]bool{
+	"@context":             true,
+	"type":                 true,
+	"id":                   true,
+	"holder":               true,
+	"validFrom":            true,
+	"validUntil":           true,
+	"verifiableCredential": true,
+	"proof":                true,
+	// JWT claims the JOSE formats write themselves (nonce and aud from
+	// WithChallenge and WithDomain), and vc/vp, which VC-JOSE-COSE §1.1.2.1
+	// forbids in the claims set.
+	"nonce": true,
+	"aud":   true,
+	"iat":   true,
+	"exp":   true,
+	"nbf":   true,
+	"iss":   true,
+	"vc":    true,
+	"vp":    true,
+}
+
+// validateCustomFields refuses a CustomFields entry whose key clashes with a
+// structural property the SDK writes from typed fields.
+func validateCustomFields(fields map[string]interface{}) error {
+	// In key order, so two reserved keys always name the same one.
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		// Case-insensitively, as encoding/json matches a key to a field: a
+		// "Holder" entry would be read as the holder by a consumer.
+		for reserved := range vpReservedKeys {
+			if strings.EqualFold(k, reserved) {
+				return fmt.Errorf("CustomFields key %.64q is a reserved presentation property (%s); set it via PresentationContents instead", k, reserved)
+			}
 		}
 	}
 	return nil

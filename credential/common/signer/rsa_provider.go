@@ -25,10 +25,15 @@ type RSAProvider struct {
 }
 
 // minRSABits is the smallest RSA key RFC 7518 §3.5 and JsonWebSignature2020
-// §3.1 allow.
-const minRSABits = 2048
+// §3.1 allow. maxRSABits, which neither of them sets, is the largest a
+// verifier of this SDK reads (verificationmethod.RSAPubKeyFromJWK), so no key
+// signs what none verifies.
+const (
+	minRSABits = 2048
+	maxRSABits = 8192
+)
 
-// NewRSAProvider creates a PS256 signer from an in-memory key of at least 2048
+// NewRSAProvider creates a PS256 signer from an in-memory key of 2048 to 8192
 // bits. alg, when given, must be "PS256".
 func NewRSAProvider(priv *rsa.PrivateKey, alg ...string) (*RSAProvider, error) {
 	if priv == nil {
@@ -39,6 +44,8 @@ func NewRSAProvider(priv *rsa.PrivateKey, alg ...string) (*RSAProvider, error) {
 	}
 	if bits := priv.N.BitLen(); bits < minRSABits {
 		return nil, fmt.Errorf("rsa key is %d bits; at least %d are required", bits, minRSABits)
+	} else if bits > maxRSABits {
+		return nil, fmt.Errorf("rsa key is %d bits; at most %d are accepted", bits, maxRSABits)
 	}
 	a, err := jwsAlg(alg...)
 	if err != nil {

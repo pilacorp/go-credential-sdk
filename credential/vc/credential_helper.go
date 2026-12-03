@@ -483,9 +483,7 @@ func parseStatusEntry(status map[string]interface{}) (Status, error) {
 		s.ID = id
 	}
 
-	if t, ok := status["type"].(string); ok {
-		s.Type = t
-	}
+	s.Type = typeName(status["type"], "BitstringStatusListEntry")
 
 	if purpose, ok := status["statusPurpose"].(string); ok {
 		s.StatusPurpose = purpose
@@ -502,6 +500,35 @@ func parseStatusEntry(status map[string]interface{}) (Status, error) {
 	return s, nil
 }
 
+// typeName reads a type written as a string or as an array of strings (VCDM
+// 2.0 §4.10, §4.11 allow both): of an array, the first type in known, or else
+// its first string, so Contents shows the type checkRevocation and
+// validateCredential act on.
+func typeName(v interface{}, known ...string) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []interface{}:
+		first := ""
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				continue
+			}
+			for _, k := range known {
+				if s == k {
+					return s
+				}
+			}
+			if first == "" {
+				first = s
+			}
+		}
+		return first
+	}
+	return ""
+}
+
 // parseSchemaID parses a Schema from a value.
 func parseSchemaID(value interface{}) (Schema, error) {
 	var schema Schema
@@ -512,9 +539,7 @@ func parseSchemaID(value interface{}) (Schema, error) {
 		if id, ok := v["id"].(string); ok {
 			schema.ID = id
 		}
-		if t, ok := v["type"].(string); ok {
-			schema.Type = t
-		}
+		schema.Type = typeName(v["type"], "JsonSchema", "JsonSchemaValidator2018")
 	default:
 		return schema, fmt.Errorf("invalid schema format: %T", v)
 	}
@@ -544,7 +569,37 @@ func parseStringField(obj CredentialData, fieldName string) (string, error) {
 	return "", nil
 }
 
+// wellFormedType reports whether t is a type as VCDM 2.0 §4.5 writes one: a
+// non-empty string, or a non-empty array of non-empty strings.
+func wellFormedType(t interface{}) bool {
+	switch v := t.(type) {
+	case string:
+		return v != ""
+	case []interface{}:
+		for _, e := range v {
+			if s, ok := e.(string); !ok || s == "" {
+				return false
+			}
+		}
+		return len(v) > 0
+	}
+	return false
+}
+
+// knownSchemaType reports whether the SDK implements a credentialSchema type.
+func knownSchemaType(t interface{}) bool {
+	return hasType(t, "JsonSchema") || hasType(t, "JsonSchemaValidator2018")
+}
+
 // validateCredential validates the Credential against its schema.
+// Only schema entries with a type the SDK implements (JsonSchema,
+// JsonSchemaValidator2018) are validated; an entry of another type is
+// skipped. VC-JOSE-COSE §5.4 requires that for a JOSE- or COSE-secured
+// credential: "If the extension mechanism type is not understood, this
+// property MUST be ignored." VC Data Model 2.0 §4.11 does not say what a
+// verifier of a Data Integrity credential does with such a type, and the SDK
+// skips it the same way; checkRevocation does the same for credentialStatus.
+// If every entry has such a type, validation succeeds.
 func validateCredential(m CredentialData, opts *credentialOptions) error {
 	copyMap := util.ShallowCopyObj(m)
 
@@ -571,6 +626,18 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 		err = json.Unmarshal(marshalJsonMap, &schemaMap)
 		if err != nil {
 			return fmt.Errorf("failed to unmarshal schema: %w", err)
+		}
+
+		// VC-JOSE-COSE §5.4 lets a verifier ignore a type it does not
+		// understand; type may be a string or an array. An entry with no
+		// type, an empty one or one of another JSON kind (VCDM 2.0 §4.11
+		// requires one) is not a type the verifier failed to understand, so
+		// it is validated as a JSON Schema, as every entry was before
+		// unknown types were skipped: credentials signed with "type": "",
+		// which this SDK writes for an empty vc.Schema.Type as earlier versions
+		// did, keep the check they had.
+		if wellFormedType(schemaMap["type"]) && !knownSchemaType(schemaMap["type"]) {
+			continue
 		}
 
 		if schemaMap["id"] == nil {

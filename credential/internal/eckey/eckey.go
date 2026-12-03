@@ -37,7 +37,10 @@ func UncompressedBytes(pub *ecdsa.PublicKey) ([]byte, error) {
 		return pub.Bytes()
 	}
 	// go-ethereum truncates or panics on a coordinate outside [0, 2^256)
-	// before it checks the point, so such a value is refused here.
+	// before it checks the point, and its on-curve check reduces mod p, so a
+	// coordinate in [p, 2^256) passes it and later panics CompressPubkey.
+	// SEC 1 v2.0 §2.3.4 step 3.3 reads each coordinate as a field element,
+	// which §2.3.6 bounds to [0, p-1].
 	if !fitsSecp256k1(pub.X) || !fitsSecp256k1(pub.Y) { //nolint:staticcheck // see above
 		return nil, errors.New("secp256k1 public key coordinate out of range")
 	}
@@ -50,7 +53,7 @@ func UncompressedBytes(pub *ecdsa.PublicKey) ([]byte, error) {
 }
 
 func fitsSecp256k1(c *big.Int) bool {
-	return c.Sign() >= 0 && c.BitLen() <= 256
+	return c.Sign() >= 0 && c.Cmp(crypto.S256().Params().P) < 0
 }
 
 // ParseUncompressed reads a SEC 1 uncompressed point (0x04 || X || Y) on
@@ -63,7 +66,16 @@ func ParseUncompressed(curve elliptic.Curve, point []byte) (*ecdsa.PublicKey, er
 	if curve != crypto.S256() {
 		return nil, errors.New("unsupported curve")
 	}
-	return crypto.UnmarshalPubkey(point)
+	pub, err := crypto.UnmarshalPubkey(point)
+	if err != nil {
+		return nil, err
+	}
+	// UnmarshalPubkey checks the curve equation mod p only; see
+	// UncompressedBytes. It took 65 bytes: 0x04 || X || Y.
+	if !fitsSecp256k1(new(big.Int).SetBytes(point[1:33])) || !fitsSecp256k1(new(big.Int).SetBytes(point[33:])) {
+		return nil, errors.New("secp256k1 public key coordinate out of range")
+	}
+	return pub, nil
 }
 
 // ParseP256PrivateKey reads a P-256 private key from its 32-byte scalar.

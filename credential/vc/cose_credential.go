@@ -15,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"golang.org/x/sync/errgroup"
 )
@@ -158,8 +159,8 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 		return fmt.Errorf("signer provider cannot be nil")
 	}
 
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o); err != nil {
+	o, err := checkOptions(opts, optrules.Sign, optrules.JOSE)
+	if err != nil {
 		return err
 	}
 	if c.signingKey.PublicKey == nil {

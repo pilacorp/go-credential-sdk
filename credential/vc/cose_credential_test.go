@@ -1271,19 +1271,19 @@ func TestCOSECredential_UnparsableRefusedBeforeSigning(t *testing.T) {
 		return // refused at build: nothing is signed either
 	}
 	calls := 0
-	provider := countingSigner{inner: mustP256Provider(t, key), calls: &calls}
+	provider := passThroughCountingSigner{inner: mustP256Provider(t, key), calls: &calls}
 	err = cred.AddProofByProvider(provider)
 	if err == nil || calls != 0 {
 		t.Fatalf("err = %v, signer calls = %d; want a refusal before signing", err, calls)
 	}
 }
 
-type countingSigner struct {
+type passThroughCountingSigner struct {
 	inner signer.SignerProvider
 	calls *int
 }
 
-func (c countingSigner) Sign(digest []byte) ([]byte, error) {
+func (c passThroughCountingSigner) Sign(digest []byte) ([]byte, error) {
 	*c.calls++
 	return c.inner.Sign(digest)
 }

@@ -1,0 +1,47 @@
+package vp
+
+import (
+	"testing"
+	"time"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules/optrulestest"
+)
+
+// Every exported option either has rows in presentationRules or is listed
+// here as accepted everywhere, with the reason.
+func TestEveryPresentationOptionIsDecided(t *testing.T) {
+	samples := map[string]*presentationOptions{
+		"WithVerificationMethodKey": getOptions(WithVerificationMethodKey("key-1")),
+		"WithChallenge":             getOptions(WithChallenge("c")),
+		"WithDomain":                getOptions(WithDomain("d")),
+		"WithSDSelectivePaths":      getOptions(WithSDSelectivePaths([]string{"termsOfAgreement"})),
+		"WithSDHashAlgorithm":       getOptions(WithSDHashAlgorithm("sha-256")),
+		"WithKBJWT":                 getOptions(WithKBJWT("verifier", "nonce")),
+		"WithKBJWTMaxAge":           getOptions(WithKBJWTMaxAge(time.Minute)),
+		"WithKBJWTClockSkew":        getOptions(WithKBJWTClockSkew(time.Second)),
+		"WithReplaceProof":          getOptions(WithReplaceProof()),
+	}
+	const (
+		verifying = "a verifier's check or limit; building and signing never read it, and it was accepted there before the option table"
+		embedded  = "decides how the embedded credentials are checked, which constructors and parsers both do"
+		resolving = "used wherever a DID or a remote document is resolved, which every entry may do"
+	)
+	unrestricted := map[string]string{
+		"WithExpectedProofPurpose":    verifying,
+		"WithProofVerificationMethod": verifying,
+		"WithMaxProofs":               verifying,
+		"WithVerifyProof":             verifying,
+		"WithCheckExpiration":         verifying,
+		"WithLeeway":                  verifying,
+		"WithExpectedChallenge":       verifying,
+		"WithExpectedDomain":          verifying,
+		"WithRequireAudience":         verifying,
+		"WithJSONLDLimits":            verifying,
+		"WithMaxCredentials":          embedded,
+		"WithVCValidation":            embedded,
+		"WithSkipVCValidation":        embedded,
+		"WithResolver":                resolving,
+		"WithBaseURL":                 resolving,
+	}
+	optrulestest.Covered(t, presentationRules, "PresentationOpt", samples, unrestricted)
+}

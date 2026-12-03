@@ -13,6 +13,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -61,6 +62,11 @@ type PresentationContents struct {
 	ValidFrom             time.Time       `json:"validFrom,omitempty"`  // validFrom; zero when absent
 	ValidUntil            time.Time       `json:"validUntil,omitempty"` // validUntil; zero when absent
 	VerifiableCredentials []vc.Credential `json:"verifiableCredential,omitempty"`
+	// CustomFields are additional presentation-level claims, written when the
+	// presentation is built. A key that names a property or JWT claim the SDK
+	// writes itself is refused. Parsing does not fill it: read such a claim
+	// with ExtractField.
+	CustomFields map[string]interface{} `json:"customFields,omitempty"`
 }
 
 // ErrAudienceUnbound is returned by Verify when WithRequireAudience is set
@@ -82,15 +88,18 @@ var ErrCredentialNotObject = errors.New("a JSON presentation holds JSON credenti
 
 // PresentationOpt configures presentation processing options.
 //
-// TODO(opts): one option type is reused across constructors, Parse, signing
-// and verification, so some options are meaningless in some call sites and
-// are silently ignored there (e.g. WithVerificationMethodKey on
-// NewJSONPresentation, which only signing reads). Splitting into
-// per-operation option sets is planned; until then each option documents
-// where it applies. On the signing calls a verify-only option (WithVerifyProof,
-// WithExpected*) is ignored. JWT signing refuses the kid, which NewJWTPresentation
-// fixes; AddCustomProof refuses what the signed proof already carries (kid, and
-// challenge/domain). JSON-LD AddProofByProvider applies kid, challenge, domain.
+// One option type serves constructors, Parse, signing and verification. Where
+// an option cannot take effect and dropping it would give the caller something
+// other than what they asked for, the call refuses it with
+// ErrOptionNotApplicable before doing any work: the kid once a JWT is built,
+// what a signature made outside the SDK already covers (kid, challenge,
+// domain), the SD-JWT options outside NewJOSEPresentation, the KB-JWT options
+// outside verification of a vp+sd-jwt, WithReplaceProof on JSON-LD. Other
+// options are still ignored where they do not apply (e.g. WithVerifyProof and
+// WithExpected* when signing); refusing them now could break running callers.
+// JSON-LD AddProofByProvider applies kid, challenge and domain.
+//
+// TODO(opts): split into per-operation option sets.
 type PresentationOpt func(*presentationOptions)
 
 // presentationOptions holds configuration for presentation processing.
@@ -121,8 +130,16 @@ type presentationOptions struct {
 	replaceProof bool
 	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
 	maxProofs int
+	// maxCredentials caps the credentials a presentation may hold when they
+	// are verified; 0 means no cap.
+	maxCredentials int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
 	jsonldLimits processor.JSONLDLimits
+	// SD-JWT options (vp+sd-jwt): paths that become selectively disclosable.
+	sdSelectivePaths []string
+	sdAlg            string
+	// kb is the KB-JWT policy WithKBJWT and its companions set (RFC 9901 §7.3).
+	kb kbjwt.Policy
 }
 
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
@@ -166,6 +183,23 @@ func WithMaxProofs(n int) PresentationOpt {
 	}
 }
 
+// ErrTooManyCredentials is returned when a presentation holds more credentials
+// than WithMaxCredentials allows. Use errors.Is to test.
+var ErrTooManyCredentials = errors.New("too many credentials in the presentation")
+
+// WithMaxCredentials refuses a presentation that holds more than n
+// credentials with ErrTooManyCredentials, before the holder's proof is checked,
+// any DID is resolved or any credential is parsed as a credential. It applies
+// only where the enclosed credentials are verified: Verify unless
+// WithSkipVCValidation is passed, and ParsePresentation or a constructor with
+// WithVCValidation. VCDM 2.0 sets no limit, so n <= 0 leaves the count
+// unbounded, which is the default.
+func WithMaxCredentials(n int) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.maxCredentials = n
+	}
+}
+
 // WithVCValidation verifies every credential embedded in the presentation.
 // With no arguments only each credential's proof is verified; pass vc options
 // to add checks, which are forwarded to vc.Credential.Verify as given, e.g.
@@ -174,10 +208,26 @@ func WithMaxProofs(n int) PresentationOpt {
 //
 // The presentation's resolver is passed along, so callers do not repeat
 // vc.WithResolver unless they want a different one for the credentials.
+//
+// Presentation.Verify verifies the embedded credentials by default, so there
+// WithVCValidation() with no arguments changes nothing and serves to forward vc
+// options. ParsePresentation, the New*Presentation constructors and AddProof
+// verify no embedded credential unless this option is passed.
 func WithVCValidation(opts ...vc.CredentialOpt) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isValidateVC = true
 		p.vcOpts = append(p.vcOpts, opts...)
+	}
+}
+
+// WithSkipVCValidation opts out of the embedded-credential verification that
+// Presentation.Verify does by default. Use it when the caller verifies each
+// credential separately with its own options. ParsePresentation and the
+// constructors verify credentials only on request; passed there with
+// WithVCValidation, the later of the two options wins.
+func WithSkipVCValidation() PresentationOpt {
+	return func(p *presentationOptions) {
+		p.isValidateVC = false
 	}
 }
 
@@ -253,6 +303,9 @@ func WithLeeway(d time.Duration) PresentationOpt {
 // of the proof configuration (Data Integrity § 3.2.5). JWT: nonce claim, set by
 // NewJWTPresentation or AddProofByProvider. AddCustomProof (JWT or JSON) refuses
 // it: the proof arrives signed — for JSON set proof.Challenge before signing.
+// NewJSONPresentation refuses it too, since the JSON-LD proof is written when
+// signing, and so do Parse and Verify: to check the nonce pass
+// WithExpectedChallenge.
 func WithChallenge(challenge string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.challenge = challenge
@@ -260,7 +313,8 @@ func WithChallenge(challenge string) PresentationOpt {
 }
 
 // WithDomain (signing) binds the presentation proof to the relying party it is
-// intended for. Signed alongside challenge; JWT: aud claim, same placement rule.
+// intended for. Signed alongside challenge; JWT: aud claim, same placement rule,
+// and refused where WithChallenge is. To check it pass WithExpectedDomain.
 func WithDomain(domain string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.domain = domain
@@ -296,19 +350,6 @@ func refuseOverwrite(current string, options *presentationOptions) error {
 	}
 	return fmt.Errorf(
 		"presentation is already signed; signing again would replace that signature — pass WithReplaceProof to do so deliberately")
-}
-
-// refuseReplaceOnJSONLD stops WithReplaceProof from reaching a JSON-LD signing
-// call. Those calls append to the proof set, so honouring the option would mean
-// silently appending when the caller asked to replace. Refused rather than
-// ignored: with several proofs in a set, "replace" has no settled meaning yet,
-// and refusing now leaves room to define one later without breaking anyone.
-func refuseReplaceOnJSONLD(options *presentationOptions) error {
-	if !options.replaceProof {
-		return nil
-	}
-	return fmt.Errorf(
-		"WithReplaceProof does not apply to JSON-LD: proofs are appended to the proof set, not replaced; build a new presentation without the proof to re-sign")
 }
 
 // WithExpectedChallenge (verifying) requires every verified proof to carry this
@@ -384,6 +425,75 @@ func WithJSONLDLimits(limits processor.JSONLDLimits) PresentationOpt {
 	}
 }
 
+// WithSDSelectivePaths (issuing, vp+sd-jwt) makes the named fields selectively
+// disclosable in a vp+sd-jwt presentation. A path to, or into, a claim a
+// verifier decides on is refused: @context, type, credentialStatus,
+// credentialSchema, relatedResource, iss, aud, exp, nbf, cnf, holder,
+// verifiableCredential, nonce, iat, validFrom and validUntil. Only
+// NewJOSEPresentation takes it; other calls refuse it with
+// ErrOptionNotApplicable.
+func WithSDSelectivePaths(paths []string) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.sdSelectivePaths = paths
+	}
+}
+
+// WithSDHashAlgorithm (issuing, vp+sd-jwt) selects the hash algorithm for
+// SD-JWT digests: sha-256 (the default, RFC 9901 §4.1.1), sha-384 or sha-512.
+// It needs WithSDSelectivePaths; on its own, or passed to any call but
+// NewJOSEPresentation, it is refused with ErrOptionNotApplicable.
+func WithSDHashAlgorithm(alg string) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.sdAlg = alg
+	}
+}
+
+// ErrKeyBinding is wrapped by the error Verify returns when the presentation's
+// key binding is refused: WithKBJWT was given and the KB-JWT is missing or
+// does not verify (RFC 9901 §7.3 steps 2 and 5).
+var ErrKeyBinding = kbjwt.ErrKeyBinding
+
+// WithKBJWT (verifying) requires a Key Binding JWT (RFC 9901 §7.3) on a
+// vp+sd-jwt presentation. The audience is this verifier's identifier, the nonce
+// was given to the holder for this transaction. Pass it to Verify, or to
+// ParseJOSEPresentation with the token. Whether Key Binding is required is the
+// verifier's choice, never the token's (§7.3 step 1): without WithKBJWT a
+// KB-JWT the token carries is not checked and is no reason to refuse it.
+// With it, a missing KB-JWT or one that does not verify is refused with an
+// error wrapping ErrKeyBinding.
+//
+// Implies WithVerifyProof. A constructor, a signing call, a JSON-LD or a
+// VCDM 1.1 JWT presentation refuses it with ErrOptionNotApplicable. A vp+jwt
+// carries no KB-JWT, so verifying one with it fails with ErrKeyBinding.
+func WithKBJWT(audience, nonce string) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.kb.Required = true
+		p.kb.Audience = audience
+		p.kb.Nonce = nonce
+		p.isVerifyProof = true
+	}
+}
+
+// WithKBJWTMaxAge sets the maximum age of the iat claim in the KB-JWT. The
+// default is 5 minutes; a negative age is refused. It goes with WithKBJWT:
+// a non-zero age without it is refused with ErrOptionNotApplicable, and zero
+// means the default.
+func WithKBJWTMaxAge(d time.Duration) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.kb.MaxAge = d
+	}
+}
+
+// WithKBJWTClockSkew sets the clock skew tolerance for KB-JWT time checks (iat,
+// exp, nbf). The default is zero; a negative skew is refused. It goes with
+// WithKBJWT: a non-zero skew without it is refused with
+// ErrOptionNotApplicable.
+func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.kb.ClockSkew = d
+	}
+}
+
 // signingOptions returns opts for a signing call, minus proof verification:
 // there is no signature to verify before signing, and the signing paths check
 // the fresh signature against the verification method's key. The other
@@ -393,6 +503,14 @@ func WithJSONLDLimits(limits processor.JSONLDLimits) PresentationOpt {
 // so the caller's slice is never written to.
 func signingOptions(opts []PresentationOpt) []PresentationOpt {
 	return append(opts[:len(opts):len(opts)], func(p *presentationOptions) { p.isVerifyProof = false })
+}
+
+// verifyOptions prepends WithVCValidation() so that inner credentials are
+// verified by default. The caller's options run after the default, so
+// WithSkipVCValidation() overrides it. WithVerifyProof is added by each
+// Verify method itself.
+func verifyOptions(opts []PresentationOpt) []PresentationOpt {
+	return append([]PresentationOpt{WithVCValidation()}, opts...)
 }
 
 func getOptions(opts ...PresentationOpt) *presentationOptions {
@@ -459,7 +577,11 @@ func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 	}
 
 	if isSDJWTShaped(valStr) {
-		return nil, fmt.Errorf("presentation carries SD-JWT disclosures, which are not supported for presentations")
+		p, err := ParseJOSEPresentation(valStr, opts...)
+		if err != nil {
+			return nil, err
+		}
+		return p, nil
 	}
 
 	return nil, fmt.Errorf("failed to parse presentation: not a valid JSON, JWT, or COSE presentation")

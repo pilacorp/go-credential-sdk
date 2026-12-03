@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -138,7 +139,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 		vmPub.Curve.Params().N.Cmp(ethcrypto.S256().Params().N) != 0 {
 		return fmt.Errorf(
 			"jsonmap: %s needs a secp256k1 key, but verification method %q holds a %s key",
-			EcdsaSecp256k1Signature2019, verificationMethod, vmPub.Curve.Params().Name)
+			EcdsaSecp256k1Signature2019, errtext.Clip(verificationMethod), vmPub.Curve.Params().Name)
 	}
 
 	proof := &dto.Proof{
@@ -172,7 +173,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if vmPub := options.vmPub; vmPub != nil {
 		if !crypto.VerifyECDSA(vmPub, signDigest[:], signature) {
-			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", verificationMethod)
+			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", errtext.Clip(verificationMethod))
 		}
 	}
 
@@ -185,7 +186,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 // verifyEcdsaSecp256k1Proof verifies an EcdsaSecp256k1Signature2019 proof,
 // rebuilding the signing input exactly as the signer did.
 func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
@@ -198,7 +199,7 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 	if !verificationmethod.VMIsSecp256k1(vm) {
 		return false, fmt.Errorf(
 			"%s: verification method %q does not hold a secp256k1 key",
-			EcdsaSecp256k1Signature2019, proof.VerificationMethod)
+			EcdsaSecp256k1Signature2019, errtext.Clip(proof.VerificationMethod))
 	}
 	pub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {

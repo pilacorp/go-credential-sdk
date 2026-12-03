@@ -136,14 +136,14 @@ func TestWithVCValidation_TamperedVCRejected(t *testing.T) {
 	}
 }
 
-// Without WithVCValidation embedded credentials are not inspected at all:
+// With WithSkipVCValidation embedded credentials are not inspected:
 // only the presentation proof is checked.
-func TestWithoutVCValidation_VCsNotChecked(t *testing.T) {
+func TestWithSkipVCValidation_VCsNotChecked(t *testing.T) {
 	pres, resolver := vpWithSignedVC(t, func(vcMap map[string]interface{}) {
 		vcMap["credentialSubject"].(map[string]interface{})["id"] = "did:example:someone-else"
 	})
-	if err := pres.Verify(WithResolver(resolver)); err != nil {
-		t.Fatalf("VC should not have been checked without WithVCValidation: %v", err)
+	if err := pres.Verify(WithResolver(resolver), WithSkipVCValidation()); err != nil {
+		t.Fatalf("VC should not have been checked with WithSkipVCValidation: %v", err)
 	}
 }
 
@@ -169,6 +169,65 @@ func TestAudContains(t *testing.T) {
 				t.Fatalf("audContains(%v) = %v, want %v", tc.aud, got, tc.want)
 			}
 		})
+	}
+}
+
+// S3: CustomFields must reject reserved VCDM 2.0 keys.
+func TestValidateCustomFields_RejectsReserved(t *testing.T) {
+	for _, key := range []string{
+		"@context", "type", "id", "holder",
+		"validFrom", "validUntil", "verifiableCredential", "proof",
+	} {
+		t.Run(key, func(t *testing.T) {
+			err := validateCustomFields(map[string]interface{}{key: "anything"})
+			if err == nil {
+				t.Fatalf("expected error for reserved key %q", key)
+			}
+			if !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "reserved") {
+				t.Fatalf("error should mention %q and reserved: %v", key, err)
+			}
+		})
+	}
+}
+
+// A key that differs from a reserved one only by case is refused too:
+// encoding/json reads "Holder" into a holder field, so a consumer would take
+// the custom value for the holder.
+func TestValidateCustomFields_RejectsCaseVariantsOfReserved(t *testing.T) {
+	for _, key := range []string{"Holder", "TYPE", "Id", "VerifiableCredential", "@Context", "validuntil"} {
+		t.Run(key, func(t *testing.T) {
+			if err := validateCustomFields(map[string]interface{}{key: "anything"}); err == nil {
+				t.Fatalf("accepted CustomFields key %q", key)
+			}
+		})
+	}
+}
+
+// S3: CustomFields with non-reserved keys must be accepted.
+func TestValidateCustomFields_AcceptsCustom(t *testing.T) {
+	err := validateCustomFields(map[string]interface{}{
+		"termsOfAgreement": "value",
+		"customClaim":      42,
+	})
+	if err != nil {
+		t.Fatalf("expected no error for custom keys: %v", err)
+	}
+}
+
+// S3: serializePresentationContents propagates the reserved-key error.
+func TestSerializePresentationContents_RejectsReservedCustomFields(t *testing.T) {
+	vpc := &PresentationContents{
+		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:        []string{"VerifiablePresentation"},
+		Holder:       "did:example:holder",
+		CustomFields: map[string]interface{}{"holder": "did:example:attacker"},
+	}
+	_, err := serializePresentationContents(vpc)
+	if err == nil {
+		t.Fatal("expected error for reserved CustomFields key 'holder'")
+	}
+	if !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("error should mention reserved: %v", err)
 	}
 }
 

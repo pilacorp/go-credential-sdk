@@ -90,9 +90,12 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 
 	doc, derr := v.docResolver.ResolveDocument(context.Background(), issuer)
 	if derr != nil {
-		return fmt.Errorf("failed to resolve DID document for issuer %.64q: %w", issuer, derr)
+		return fmt.Errorf("failed to resolve DID document for issuer %q: %w", errtext.Clip(issuer), derr)
 	}
-	vm, verr := verificationmethod.FindVerificationMethod(doc, kid)
+	if err := verificationmethod.RequireDocumentOf(doc, issuer); err != nil {
+		return err
+	}
+	vm, verr := doc.MethodFor(purpose, kid)
 	if verr != nil {
 		return fmt.Errorf("failed to resolve verification method: %w", verr)
 	}
@@ -179,15 +182,15 @@ func jwtProofPurpose(header map[string]interface{}, body map[string]interface{})
 // got through while only the parser knew it. Teaching a parser a new media type
 // means teaching this function the same one.
 //
-// vp+sd-jwt is absent because vp.isJOSEPresentationTyp does not accept it
-// either: a presentation secured as an SD-JWT needs a key binding JWT, which
-// this package does not check, so neither end claims support it.
+// vp+sd-jwt (vc-jose-cose §3.2.2) is a presentation like vp+jwt. This
+// function and jwtSigner read the signed payload, so the vp parser refuses
+// type, holder and iss from a disclosure (vp.vpSignedReadClaims).
 func purposeFromTyp(header map[string]interface{}) string {
 	h := jws.Header(header)
 	switch {
 	case h.TypIs("vc+jwt"), h.TypIs("vc+sd-jwt"):
 		return "assertionMethod"
-	case h.TypIs("vp+jwt"):
+	case h.TypIs("vp+jwt") || h.TypIs("vp+sd-jwt"):
 		return "authentication"
 	}
 	return ""
@@ -314,7 +317,7 @@ func jwtSigner(body map[string]interface{}, purpose string) (string, error) {
 	iss, _ := body["iss"].(string)
 	switch {
 	case iss != "" && claimed != "" && iss != claimed:
-		return "", fmt.Errorf("JWT iss %.64q does not match %s %.64q", iss, field, claimed)
+		return "", fmt.Errorf("JWT iss %q does not match %s %q", errtext.Clip(iss), field, errtext.Clip(claimed))
 	case iss != "":
 		return iss, nil
 	case claimed != "":
@@ -411,6 +414,9 @@ func IssuedAtFromPayload(body map[string]interface{}) (*time.Time, error) {
 // Exported for reuse by the COSE verification path, which applies the same
 // revocation and purpose-relationship rules.
 func StrictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose string, issuedAt *time.Time) error {
+	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
+		return err
+	}
 	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
 		return fmt.Errorf("verification method %q revoked with hard reason %q", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason))
 	}
@@ -425,25 +431,7 @@ func StrictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 		}
 	}
 
-	var arr []string
-	switch proofPurpose {
-	case "authentication":
-		arr = doc.Authentication
-	case "assertionMethod":
-		arr = doc.AssertionMethod
-	default:
-		return fmt.Errorf("unsupported proofPurpose '%s'", proofPurpose)
-	}
-	frag := vm.ID
-	if i := len(doc.ID); len(vm.ID) > i && vm.ID[:i] == doc.ID && vm.ID[i] == '#' {
-		frag = vm.ID[i:]
-	}
-	for _, ref := range arr {
-		if ref == vm.ID || ref == frag {
-			return nil
-		}
-	}
-	return fmt.Errorf("verification method %q is not granted purpose '%s' on DID %q", errtext.Clip(vm.ID), proofPurpose, errtext.Clip(doc.ID))
+	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)
 }
 
 // decodePayload reads the JWS payload as module jose does: base64url without

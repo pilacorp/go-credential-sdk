@@ -9,6 +9,7 @@ import (
 	commoncrypto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
 )
 
@@ -58,7 +59,7 @@ func verifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 	for i, nq := range nonMandatory {
 		d := sha256.Sum256([]byte(nq))
 		if !commoncrypto.VerifyP256(ephPub, d[:], bp.Signatures[i]) {
-			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %s", nq)
+			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %q", errtext.Clip(nq))
 		}
 	}
 	return nil
@@ -149,7 +150,7 @@ func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]i
 	for i, nq := range nonMandatory {
 		d := sha256.Sum256([]byte(nq))
 		if !commoncrypto.VerifyP256(ephPub, d[:], dp.Signatures[i]) {
-			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %s", nq)
+			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %q", errtext.Clip(nq))
 		}
 	}
 	return nil
