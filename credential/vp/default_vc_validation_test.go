@@ -251,3 +251,106 @@ func TestVerify_MaxCredentials(t *testing.T) {
 		}
 	}
 }
+
+// coseVPFixture builds a vp+cose presentation holding n vc+cose credentials,
+// signed with issuerKey and holderKey, and returns it with those keys.
+func coseVPFixture(t *testing.T, issuer, holder string, n int) (*COSEPresentation, *ecdsa.PrivateKey, *ecdsa.PrivateKey) {
+	t.Helper()
+	issuerKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuerProv, _ := signer.NewP256Provider(issuerKey)
+	holderProv, _ := signer.NewP256Provider(holderKey)
+	signing := vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
+	)
+	creds := make([]vc.Credential, n)
+	for i := range creds {
+		cred, err := vc.NewCOSECredential(vc.CredentialContents{
+			Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ID:      "urn:uuid:cose-order-" + string(rune('a'+i)),
+			Types:   []string{"VerifiableCredential"},
+			Issuer:  issuer,
+			Subject: []vc.Subject{{ID: "did:example:subject"}},
+		}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(signing))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cred.AddProofByProvider(issuerProv); err != nil {
+			t.Fatal(err)
+		}
+		creds[i] = cred
+	}
+	pres, err := NewCOSEPresentation(PresentationContents{
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:                 []string{"VerifiablePresentation"},
+		Holder:                holder,
+		VerifiableCredentials: creds,
+	}, WithVerificationMethodKey("key-1"), WithResolver(signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(holderProv); err != nil {
+		t.Fatal(err)
+	}
+	return pres, issuerKey, holderKey
+}
+
+// Verify() checks the enclosed credentials on vp+cose as on every other
+// route: a credential its issuer's key does not verify fails the presentation
+// unless the caller passes WithSkipVCValidation.
+func TestDefaultVCValidation_VPCOSE(t *testing.T) {
+	const issuer, holder = "did:example:default-cose-issuer", "did:example:default-cose-holder"
+	pres, _, holderKey := coseVPFixture(t, issuer, holder, 1)
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	verifying := vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &otherKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
+	)
+	err := pres.Verify(WithResolver(verifying))
+	if err == nil || !strings.Contains(err.Error(), "verify credentials") {
+		t.Fatalf("credential signed with another key: Verify() = %v, want the credential refused", err)
+	}
+	if err := pres.Verify(WithResolver(verifying), WithSkipVCValidation()); err != nil {
+		t.Fatalf("Verify(WithSkipVCValidation) = %v, want nil", err)
+	}
+}
+
+// The same on the vp+cose route: the holder's proof first, so a presentation
+// it refuses resolves no credential issuer.
+func TestVerify_HolderProofBeforeCredentials_VPCOSE(t *testing.T) {
+	const issuer, holder = "did:example:order-cose-issuer", "did:example:order-cose-holder"
+	pres, issuerKey, _ := coseVPFixture(t, issuer, holder, 3)
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	verifying := &countingResolver{calls: map[string]int{}, inner: vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &otherKey.PublicKey)),
+	)}
+	if err := pres.Verify(WithResolver(verifying), WithVCValidation()); err == nil {
+		t.Fatal("a presentation signed with another key verified")
+	}
+	if n := verifying.calls[issuer]; n != 0 {
+		t.Errorf("the credential issuer was resolved %d times before the holder's proof was refused", n)
+	}
+}
+
+// WithMaxCredentials on vp+cose, as TestVerify_MaxCredentials on the other
+// routes: refused before any DID is resolved, one at the cap let through.
+func TestVerify_MaxCredentials_VPCOSE(t *testing.T) {
+	const issuer, holder = "did:example:cap-cose-issuer", "did:example:cap-cose-holder"
+	pres, issuerKey, holderKey := coseVPFixture(t, issuer, holder, 3)
+	docs := vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
+	)
+	counting := &countingResolver{calls: map[string]int{}, inner: docs}
+	if err := pres.Verify(WithResolver(counting), WithMaxCredentials(2)); !errors.Is(err, ErrTooManyCredentials) {
+		t.Errorf("3 credentials under WithMaxCredentials(2): err = %v, want ErrTooManyCredentials", err)
+	}
+	if len(counting.calls) != 0 {
+		t.Errorf("resolved %v before the count was refused", counting.calls)
+	}
+	if err := pres.Verify(WithResolver(docs), WithMaxCredentials(3)); err != nil {
+		t.Errorf("3 credentials under WithMaxCredentials(3): %v", err)
+	}
+}

@@ -19,7 +19,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
-	"golang.org/x/sync/errgroup"
 )
 
 // COSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations
@@ -287,7 +286,7 @@ func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return err
 	}
-	opts = append(opts, WithVerifyProof())
+	opts = append(verifyOptions(opts), WithVerifyProof())
 	return p.executeOptions(opts...)
 }
 
@@ -321,37 +320,32 @@ func (p *COSEPresentation) ExtractField(path string) any {
 func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
-	g := &errgroup.Group{}
+	if err := checkCredentialCount(p.payloadData, options); err != nil {
+		return fmt.Errorf("presentation verification failed: %w", err)
+	}
+
+	// The holder's proof first, then the enclosed credentials, as on vp+jwt:
+	// each credential costs a DID resolution and a proof check, so a
+	// presentation the holder's own proof refuses costs none.
+	if options.isVerifyProof {
+		if err := p.verifyCOSEProof(options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		// exp and nbf bound the signature, not the presentation, so they
+		// belong to this check and not to the optional expiry check on
+		// validFrom/validUntil.
+		if err := jwtutil.CheckTimeClaims(map[string]interface{}(p.payloadData), options.leeway); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		if err := checkChallengeAndDomain(p.payloadData, options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+	}
 
 	if options.isValidateVC {
-		g.Go(func() error {
-			if err := verifyCredentials(p.payloadData, options); err != nil {
-				return fmt.Errorf("verify credentials: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if options.isVerifyProof {
-		g.Go(func() error {
-			if err := p.verifyCOSEProof(options); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			if err := checkChallengeAndDomain(p.payloadData, options); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			// exp and nbf bound the signature, not the presentation, so they
-			// belong to this check and not to the optional expiry check on
-			// validFrom/validUntil.
-			if err := jwtutil.CheckTimeClaims(map[string]interface{}(p.payloadData), options.leeway); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		return fmt.Errorf("presentation verification failed: %w", err)
+		if err := verifyCredentials(p.payloadData, options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify credentials: %w", err)
+		}
 	}
 
 	if options.isCheckExpiration {
