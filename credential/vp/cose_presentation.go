@@ -337,7 +337,7 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 			if err := p.verifyCOSEProof(options); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
-			if err := p.checkChallengeAndDomain(options); err != nil {
+			if err := checkChallengeAndDomain(p.payloadData, options); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
 			// exp and nbf bound the signature, not the presentation, so they
@@ -398,17 +398,4 @@ func (p *COSEPresentation) verifyCOSEProof(options *presentationOptions) error {
 		_, _, err = cose.Verify1(p.raw, publicKey, []int{coseAlg})
 		return err
 	})
-}
-
-// checkChallengeAndDomain enforces the nonce/aud values in the payload against
-// the expected challenge/domain the verifier supplied. Same logic as the JOSE
-// presentation's checkChallengeAndDomain.
-func (p *COSEPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	if options.expectedChallenge != "" {
-		nonce, _ := p.payloadData["nonce"].(string)
-		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %.64q does not match expected challenge %.64q", nonce, options.expectedChallenge)
-		}
-	}
-	return checkAudience(p.payloadData["aud"], options)
 }

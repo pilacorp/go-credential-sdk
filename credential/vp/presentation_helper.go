@@ -40,6 +40,21 @@ func checkExpiration(c PresentationData, leeway time.Duration) error {
 	return vcdm.CheckValidity("presentation", c, leeway)
 }
 
+// checkChallengeAndDomain enforces WithExpectedChallenge / WithExpectedDomain
+// against the nonce and aud claims, which challengeDomainClaims writes. Every
+// presentation that carries them as claims (vp+jwt, VC 1.1 JWT, vp+cose) calls
+// it after the signature is verified, so the values compared are the signed
+// ones.
+func checkChallengeAndDomain(claims map[string]interface{}, options *presentationOptions) error {
+	if options.expectedChallenge != "" {
+		nonce, _ := claims["nonce"].(string)
+		if nonce != options.expectedChallenge {
+			return fmt.Errorf("nonce %.64q does not match expected challenge %q", nonce, options.expectedChallenge)
+		}
+	}
+	return checkAudience(claims["aud"], options)
+}
+
 // verifyCredentials verifies every embedded credential's proof, plus whatever
 // vc options WithVCValidation forwarded. The presentation resolver and leeway
 // go first so a caller-supplied vc.WithResolver or vc.WithLeeway overrides them.

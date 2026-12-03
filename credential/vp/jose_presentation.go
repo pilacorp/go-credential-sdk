@@ -538,7 +538,7 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
-		if err := j.checkChallengeAndDomain(options); err != nil {
+		if err := checkChallengeAndDomain(j.payloadData, options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
 	}
@@ -592,14 +592,4 @@ func (j *JOSEPresentation) pendingChallengeDomain(options *presentationOptions) 
 		return nil, "", fmt.Errorf("failed to set nonce and aud: %w", err)
 	}
 	return payload, signingInput, nil
-}
-
-func (j *JOSEPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	if options.expectedChallenge != "" {
-		nonce, _ := j.payloadData["nonce"].(string)
-		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %.64q does not match expected challenge %q", nonce, options.expectedChallenge)
-		}
-	}
-	return checkAudience(j.payloadData["aud"], options)
 }
