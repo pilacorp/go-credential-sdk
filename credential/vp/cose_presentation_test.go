@@ -1328,3 +1328,32 @@ func TestCOSEPresentation_EmbeddedAuthenticationAccepted(t *testing.T) {
 		t.Fatalf("presentation signed with an embedded authentication key refused: %v", err)
 	}
 }
+
+// VCDM 2.0 §4.13 lets verifiableCredential be absent; when present it MUST
+// hold one or more credentials, so null and [] are refused at parse, as on
+// the other routes.
+func TestCOSEPresentation_EmptyCredentialListRefused(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]interface{}{"null": nil, "empty array": []interface{}{}} {
+		payload, err := json.Marshal(map[string]interface{}{
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":                 []interface{}{"VerifiablePresentation"},
+			"holder":               "did:example:empty-list",
+			"verifiableCredential": value,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: "did:example:empty-list#key-1",
+			Typ: "application/vp+cose"}, payload, signP256COSE(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := vp.ParseCOSEPresentation(msg); err == nil || !strings.Contains(err.Error(), "null or empty") {
+			t.Errorf("%s: err = %v, want verifiableCredential refused", name, err)
+		}
+	}
+}

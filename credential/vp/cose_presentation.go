@@ -172,6 +172,9 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 	if err := requireCOSEPresentation(PresentationData(payloadMap)); err != nil {
 		return nil, err
 	}
+	if err := refuseEmptyCredentialList(PresentationData(payloadMap)); err != nil {
+		return nil, err
+	}
 	if err := requireEnvelopedCredentials(PresentationData(payloadMap), TypeVPCOSE); err != nil {
 		return nil, err
 	}
