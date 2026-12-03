@@ -9,10 +9,12 @@ package cose
 import (
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math/big"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // COSE header labels (RFC 9052 §3.1, IANA COSE Header Parameters).
@@ -61,7 +63,7 @@ func (p Protected) encode() ([]byte, error) {
 func decodeProtected(data []byte) (Protected, error) {
 	var raw map[int]cbor.RawMessage
 	if err := decMode.Unmarshal(data, &raw); err != nil {
-		return Protected{}, fmt.Errorf("decode protected header: %w", err)
+		return Protected{}, decodeError("decode protected header", err)
 	}
 
 	var p Protected
@@ -267,7 +269,7 @@ func parseRaw(data []byte) (cborSign1, error) {
 	// We use a two-step approach: first strip the tag, then decode the array.
 	var tagged cbor.Tag
 	if err := decMode.Unmarshal(data, &tagged); err != nil {
-		return cborSign1{}, fmt.Errorf("decode COSE_Sign1 tag: %w", err)
+		return cborSign1{}, decodeError("decode COSE_Sign1 tag", err)
 	}
 	if tagged.Number != 18 {
 		return cborSign1{}, fmt.Errorf("expected CBOR tag 18 (COSE_Sign1), got %d", tagged.Number)
@@ -279,7 +281,7 @@ func parseRaw(data []byte) (cborSign1, error) {
 	switch content := tagged.Content.(type) {
 	case cbor.RawMessage:
 		if err := decMode.Unmarshal(content, &raw); err != nil {
-			return cborSign1{}, fmt.Errorf("decode COSE_Sign1 array: %w", err)
+			return cborSign1{}, decodeError("decode COSE_Sign1 array", err)
 		}
 	default:
 		// Re-encode the content to CBOR, then decode as the struct.
@@ -288,12 +290,38 @@ func parseRaw(data []byte) (cborSign1, error) {
 			return cborSign1{}, fmt.Errorf("re-encode COSE_Sign1 content: %w", err)
 		}
 		if err := decMode.Unmarshal(reEncoded, &raw); err != nil {
-			return cborSign1{}, fmt.Errorf("decode COSE_Sign1 array from re-encoded: %w", err)
+			return cborSign1{}, decodeError("decode COSE_Sign1 array from re-encoded", err)
 		}
 	}
 
 	return raw, nil
 }
+
+// decodeError reports a CBOR decode failure. cbor.DupMapKeyError prints the
+// key raw, and the key comes from the input: a megabyte key or control bytes
+// would reach the caller's logs, so it is quoted and clipped here, as the JSON
+// routes quote input with errtext. The cbor error stays reachable through
+// errors.As.
+func decodeError(what string, err error) error {
+	var dup *cbor.DupMapKeyError
+	if errors.As(err, &dup) {
+		return &clippedError{
+			msg:   fmt.Sprintf("%s: duplicate map key %q at entry %d", what, errtext.Clip(fmt.Sprint(dup.Key)), dup.Index),
+			cause: err,
+		}
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+// clippedError is an error whose text is written apart from its cause, so the
+// cause's own text, which may echo input raw, is not printed.
+type clippedError struct {
+	msg   string
+	cause error
+}
+
+func (e *clippedError) Error() string { return e.msg }
+func (e *clippedError) Unwrap() error { return e.cause }
 
 // IsCOSESign1 reports whether data looks like a COSE_Sign1 message: it starts
 // with CBOR tag 18 (0xd2) followed by a 4-element array.

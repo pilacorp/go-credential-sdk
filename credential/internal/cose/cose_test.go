@@ -7,10 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/fxamacker/cbor/v2"
 )
 
 func TestSign1Verify1_ES256_RoundTrip(t *testing.T) {
@@ -618,3 +620,55 @@ func TestParse1_DuplicateLabelInProtected_Rejected(t *testing.T) {
 
 // w3cCOSEMinimalVector is credential-cose-minimal.txt of the w3c/vc-jose-cose-test-suite.
 const w3cCOSEMinimalVector = "0oRYVqQBJgNuYXBwbGljYXRpb24vdmMEWCs3M3ZvTVhGTm1ObE9FcHVZQ1NKbGg4ZU4wZHNjeWtvTzZnQnVrZ1JTMXVVEHNhcHBsaWNhdGlvbi92Yytjb3NloFkB8nsiQGNvbnRleHQiOlsiaHR0cHM6Ly93d3cudzMub3JnL25zL2NyZWRlbnRpYWxzL3YyIiwiaHR0cHM6Ly93d3cudzMub3JnL25zL2NyZWRlbnRpYWxzL2V4YW1wbGVzL3YyIl0sInR5cGUiOlsiVmVyaWZpYWJsZUNyZWRlbnRpYWwiLCJFeGFtcGxlQWx1bW5pQ3JlZGVudGlhbCJdLCJpZCI6Imh0dHA6Ly91bml2ZXJzaXR5LmV4YW1wbGUvY3JlZGVudGlhbHMvMTg3MiIsImlzc3VlciI6Imh0dHBzOi8vZXhhbXBsZS5pc3N1ZXIvdmMtam9zZS1jb3NlIiwidmFsaWRGcm9tIjoiMjAxMC0wMS0wMVQxOToyMzoyNFoiLCJjcmVkZW50aWFsU3ViamVjdCI6eyJkZWdyZWUiOnsibmFtZSI6IkJhY2hlbG9yIG9mIFNjaWVuY2UgYW5kIEFydHMiLCJ0eXBlIjoiQmFjaGVsb3JEZWdyZWUifSwiaWQiOiJkaWQ6ZXhhbXBsZToxMjMifSwiY3JlZGVudGlhbFNjaGVtYSI6eyJpZCI6Imh0dHBzOi8vZXhhbXBsZS5vcmcvZXhhbXBsZXMvZGVncmVlLmpzb24iLCJ0eXBlIjoiSnNvblNjaGVtYSJ9fVhAs3W1WN83yVu/HoEyYMy7Tcmub9zL55PDnfcx5yG42BTe0gdQ+E0V9B3B1gMZyt9dDEGZVJynd8vztWVr7d4Kkw"
+
+// cborHead writes a CBOR head of the given major type and length.
+func cborHead(major byte, n int) []byte {
+	switch {
+	case n < 24:
+		return []byte{major<<5 | byte(n)}
+	case n < 256:
+		return []byte{major<<5 | 24, byte(n)}
+	case n < 65536:
+		return []byte{major<<5 | 25, byte(n >> 8), byte(n)}
+	}
+	return []byte{major<<5 | 26, byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
+}
+
+// cbor.DupMapKeyError prints the key raw, and the key comes from the input:
+// a duplicate key in a header map reaches the error quoted and clipped,
+// so a 100 KB key or a control byte does not reach the caller's logs.
+func TestParse1_DuplicateKeyQuotedAndClipped(t *testing.T) {
+	key := append([]byte(strings.Repeat("A", 100000)), "\nlevel=error \x1b[31m"...)
+	var dupMap []byte
+	dupMap = append(dupMap, 0xa2) // map(2), the same tstr key twice
+	for i := 0; i < 2; i++ {
+		dupMap = append(dupMap, cborHead(3, len(key))...)
+		dupMap = append(dupMap, key...)
+		dupMap = append(dupMap, 0x00)
+	}
+	empty := []byte{0x40}                  // bstr ""
+	protOK := append(cborHead(2, 1), 0xa0) // bstr wrapping {}
+
+	inUnprotected := []byte{0xd2, 0x84}
+	inUnprotected = append(inUnprotected, protOK...)
+	inUnprotected = append(inUnprotected, dupMap...)
+	inUnprotected = append(append(inUnprotected, empty...), empty...)
+
+	for name, msg := range map[string][]byte{"unprotected": inUnprotected} {
+		_, _, _, err := Parse1(msg)
+		if err == nil {
+			t.Fatalf("%s: duplicate key accepted", name)
+		}
+		e := err.Error()
+		if len(e) > 1024 || strings.ContainsAny(e, "\n\x1b") || !strings.Contains(e, "duplicate map key") {
+			t.Errorf("%s: error is %d bytes, raw control bytes %v, want a short quoted duplicate-key error; starts %.120q",
+				name, len(e), strings.ContainsAny(e, "\n\x1b"), e)
+		}
+		// The text is clipped, the cause is not lost: a caller can still
+		// tell a duplicate key from another malformed message.
+		var dup *cbor.DupMapKeyError
+		if !errors.As(err, &dup) {
+			t.Errorf("%s: errors.As finds no *cbor.DupMapKeyError in %T", name, err)
+		}
+	}
+}
