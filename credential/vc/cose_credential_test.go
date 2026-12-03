@@ -1487,3 +1487,13 @@ func TestCOSECredential_NoSigningInput(t *testing.T) {
 		t.Fatalf("AddCustomProof = %v, want errors.ErrUnsupported", err)
 	}
 }
+
+// Verify on a nil *COSECredential, what ParseCOSECredential returns for input
+// it cannot parse, returns an error rather than panicking on the goroutine
+// that checks the proof, which no caller can recover.
+func TestCOSECredential_NilVerifyRefused(t *testing.T) {
+	var c *vc.COSECredential
+	if err := c.Verify(); err == nil {
+		t.Fatal("Verify on a nil credential returned nil")
+	}
+}

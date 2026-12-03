@@ -1490,3 +1490,12 @@ func TestCOSEPresentation_NoSigningInput(t *testing.T) {
 		t.Fatalf("AddCustomProof = %v, want errors.ErrUnsupported", err)
 	}
 }
+
+// Verify on a nil *COSEPresentation returns an error, as on a nil
+// *COSECredential, rather than panicking.
+func TestCOSEPresentation_NilVerifyRefused(t *testing.T) {
+	var p *vp.COSEPresentation
+	if err := p.Verify(); err == nil {
+		t.Fatal("Verify on a nil presentation returned nil")
+	}
+}

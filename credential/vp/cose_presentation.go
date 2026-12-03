@@ -122,7 +122,9 @@ func presentationProtected(alg int, kid string) cose.Protected {
 }
 
 // ParseCOSEPresentation parses a COSE_Sign1 presentation. The input is raw
-// CBOR bytes (CBOR tag 18).
+// CBOR bytes (CBOR tag 18). Input it cannot parse returns a nil
+// *COSEPresentation; when a check an option asks for fails, the parsed presentation
+// comes back with the error, as from every other parser in this package.
 func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentation, error) {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return nil, err
@@ -277,6 +279,10 @@ func (p *COSEPresentation) GetSigningInput() ([]byte, error) {
 }
 
 func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
+	// As on COSECredential: a nil presentation is an error, not a panic.
+	if p == nil {
+		return fmt.Errorf("presentation is nil")
+	}
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return err
 	}

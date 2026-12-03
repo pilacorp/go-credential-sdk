@@ -113,8 +113,10 @@ func credentialProtected(alg int, kid string) coseinternal.Protected {
 	}
 }
 
-// ParseCOSECredential parses a COSE_Sign1 credential. The input is raw CBOR
-// bytes (CBOR tag 18).
+// ParseCOSECredential parses a COSE_Sign1 credential. The input is raw
+// CBOR bytes (CBOR tag 18). Input it cannot parse returns a nil
+// *COSECredential; when a check an option asks for fails, the parsed credential
+// comes back with the error, as from every other parser in this package.
 func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, error) {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return nil, err
@@ -255,6 +257,11 @@ func (c *COSECredential) GetSigningInput() ([]byte, error) {
 }
 
 func (c *COSECredential) Verify(opts ...CredentialOpt) error {
+	// Before executeOptions: it checks the proof on another goroutine, where a
+	// nil dereference would end the process instead of the caller's call.
+	if c == nil {
+		return fmt.Errorf("credential is nil")
+	}
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return err
 	}
