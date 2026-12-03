@@ -1,6 +1,7 @@
 package vp
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -290,11 +291,13 @@ func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 	return p.executeOptions(opts...)
 }
 
+// Serialize returns a copy of the full COSE_Sign1 bytes, so changing it does
+// not change what Hash and Verify read.
 func (p *COSEPresentation) Serialize() (any, error) {
 	if !p.signed {
 		return nil, fmt.Errorf("presentation must be signed before serializing")
 	}
-	return p.raw, nil
+	return bytes.Clone(p.raw), nil
 }
 
 func (p *COSEPresentation) Hash() (string, error) {

@@ -1499,3 +1499,43 @@ func TestCOSEPresentation_NilVerifyRefused(t *testing.T) {
 		t.Fatal("Verify on a nil presentation returned nil")
 	}
 }
+
+// Serialize hands out a copy: a caller writing into it changes neither the
+// presentation's Hash nor what Verify checks.
+func TestCOSEPresentation_SerializeReturnsACopy(t *testing.T) {
+	const did = "did:example:cose-vp-serialize-copy"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pres, err := vp.NewCOSEPresentation(coseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := pres.Hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pres.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := out.([]byte)
+	for i := range msg {
+		msg[i] ^= 0xff
+	}
+	if after, _ := pres.Hash(); after != hash {
+		t.Fatalf("Hash changed from %s to %s after the caller wrote into Serialize's result", hash, after)
+	}
+	if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+		t.Fatalf("Verify after the caller wrote into Serialize's result: %v", err)
+	}
+}

@@ -1,6 +1,7 @@
 package vc
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -269,12 +270,13 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 	return c.executeOptions(opts...)
 }
 
-// Serialize returns the full COSE_Sign1 bytes.
+// Serialize returns a copy of the full COSE_Sign1 bytes, so changing it does
+// not change what Hash and Verify read.
 func (c *COSECredential) Serialize() (any, error) {
 	if !c.signed {
 		return nil, fmt.Errorf("credential must be signed before serializing")
 	}
-	return c.raw, nil
+	return bytes.Clone(c.raw), nil
 }
 
 // Hash returns SHA-256 of the full COSE_Sign1 bytes, hex-encoded.

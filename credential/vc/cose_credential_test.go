@@ -1497,3 +1497,43 @@ func TestCOSECredential_NilVerifyRefused(t *testing.T) {
 		t.Fatal("Verify on a nil credential returned nil")
 	}
 }
+
+// Serialize hands out a copy: a caller writing into it changes neither the
+// credential's Hash nor what Verify checks.
+func TestCOSECredential_SerializeReturnsACopy(t *testing.T) {
+	const did = "did:example:cose-serialize-copy"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := vc.NewCOSECredential(coseContents(did), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := cred.Hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cred.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := out.([]byte)
+	for i := range msg {
+		msg[i] ^= 0xff
+	}
+	if after, _ := cred.Hash(); after != hash {
+		t.Fatalf("Hash changed from %s to %s after the caller wrote into Serialize's result", hash, after)
+	}
+	if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("Verify after the caller wrote into Serialize's result: %v", err)
+	}
+}
