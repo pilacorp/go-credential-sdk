@@ -27,7 +27,7 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
 		return nil, err
 	}
-	m, err := serializePresentationContents(&vpc)
+	m, err := serializePresentationContents(&vpc, carrySerialized)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
@@ -54,10 +54,16 @@ func refuseNonObjectCredentials(m PresentationData) error {
 		list = []interface{}{value}
 	}
 	for i, entry := range list {
-		if _, isObject := entry.(map[string]interface{}); !isObject {
-			return fmt.Errorf("%w: credential at index %d is a %T; "+
-				"present JWT credentials with NewJWTPresentation or NewJOSEPresentation",
-				ErrCredentialNotObject, i, entry)
+		// A nil map is no object: it encodes as null.
+		if object, isObject := entry.(map[string]interface{}); !isObject || object == nil {
+			kind := fmt.Sprintf("a %T", entry)
+			if isObject {
+				kind = "a nil map, which encodes as null"
+			}
+			return fmt.Errorf("%w: credential at index %d is %s; a JSON presentation carries credentials as objects: "+
+				"present a VC 1.1 JWT with NewJWTPresentation, and a vc+jwt, vc+sd-jwt or vc+cose "+
+				"with NewJOSEPresentation or NewCOSEPresentation",
+				ErrCredentialNotObject, i, kind)
 		}
 	}
 	return nil

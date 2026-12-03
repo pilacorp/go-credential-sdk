@@ -1539,3 +1539,378 @@ func TestCOSEPresentation_SerializeReturnsACopy(t *testing.T) {
 		t.Fatalf("Verify after the caller wrote into Serialize's result: %v", err)
 	}
 }
+
+// A vc+cose credential only travels enveloped. The builders that carry
+// credentials by value (JSON and VC 1.1 JWT) refuse the SDK's own one before
+// anything is signed, instead of storing its bytes where no verifier can read
+// them back.
+func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
+	const issuerDID = "did:example:cose-by-value-issuer"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(issuerDID, mustP256VM(t, issuerDID, "key-1", &key.PublicKey)))
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := vc.NewCOSECredential(vc.CredentialContents{
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:   []string{"VerifiableCredential"},
+		Issuer:  issuerDID,
+		Subject: []vc.Subject{{ID: "did:example:subject"}},
+	}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+
+	builders := map[string]func(vp.PresentationContents) error{
+		"NewJWTPresentation": func(c vp.PresentationContents) error {
+			_, err := vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			return err
+		},
+		"NewJSONPresentation": func(c vp.PresentationContents) error {
+			_, err := vp.NewJSONPresentation(c, vp.WithResolver(resolver))
+			return err
+		},
+	}
+	// The JSON builder embeds objects only, so a caller's type wrapping the
+	// credential is refused as the credential is. The JWT builder refuses
+	// *vc.COSECredential by type; a caller's type is held to its JSON form,
+	// as on any other credential (TestNewJWTPresentation_CarriesStringOrObjectForms).
+	creds := map[string]map[string]vc.Credential{
+		"NewJWTPresentation":  {"vc+cose": cred},
+		"NewJSONPresentation": {"vc+cose": cred, "wrapped vc+cose": wrappedCredential{cred}},
+	}
+	guidance := map[string]string{
+		"NewJWTPresentation":  "a vc+cose credential travels enveloped, so present it with NewCOSEPresentation or NewJOSEPresentation",
+		"NewJSONPresentation": "a vc+jwt, vc+sd-jwt or vc+cose with NewJOSEPresentation or NewCOSEPresentation",
+	}
+	for name, build := range builders {
+		for credName, c := range creds[name] {
+			t.Run(name+"/"+credName, func(t *testing.T) {
+				err := build(vp.PresentationContents{
+					Context:               []interface{}{"https://www.w3.org/2018/credentials/v1"},
+					Types:                 []string{"VerifiablePresentation"},
+					Holder:                issuerDID,
+					VerifiableCredentials: []vc.Credential{c},
+				})
+				if err == nil || !strings.Contains(err.Error(), guidance[name]) {
+					t.Fatalf("%s with a %s credential: err = %v, want a refusal saying %q", name, credName, err, guidance[name])
+				}
+				if name == "NewJSONPresentation" && !errors.Is(err, vp.ErrCredentialNotObject) {
+					t.Fatalf("NewJSONPresentation with a %s credential: err = %v, want vp.ErrCredentialNotObject", credName, err)
+				}
+			})
+		}
+	}
+
+	// The enveloping builders pick the data: URL by Go type: a wrapper is
+	// refused with the types they accept named.
+	_, err = vp.NewCOSEPresentation(vp.PresentationContents{
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:                 []string{"VerifiablePresentation"},
+		Holder:                issuerDID,
+		VerifiableCredentials: []vc.Credential{wrappedCredential{cred}},
+	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err == nil || !strings.Contains(err.Error(), "carries only *vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)") {
+		t.Fatalf("NewCOSEPresentation with a wrapped credential: err = %v, want the accepted types named", err)
+	}
+}
+
+// wrappedCredential is a caller's type embedding a credential.
+type wrappedCredential struct{ vc.Credential }
+
+// shapedCredential returns out from Serialize: a caller's credential type
+// whose serialized form is not one of the SDK's own Go types.
+type shapedCredential struct {
+	vc.Credential
+	out interface{}
+}
+
+func (c shapedCredential) Serialize() (interface{}, error) { return c.out, nil }
+
+type namedToken string
+
+// textToken is a byte slice that marshals itself as text, so JSON writes it as
+// the string it holds rather than as base64.
+type textToken []byte
+
+func (t textToken) MarshalText() ([]byte, error) { return t, nil }
+
+// byValueShapes signs a VC 1.1 JWT credential and returns it with its token,
+// its contents as a map, and the resolver holding the issuer's and holder's
+// keys (key-1 of each).
+func byValueShapes(t *testing.T) (cred *vc.JWTCredential, token string, contents map[string]interface{}, holderDID string, holder signer.SignerProvider, resolver *vmpkg.StaticResolver) {
+	t.Helper()
+	const issuerDID = "did:example:by-value-issuer"
+	holderDID = "did:example:by-value-holder"
+	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holderKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver = vmpkg.NewStaticResolver(
+		vmpkg.NewDIDDocument(issuerDID, mustP256VM(t, issuerDID, "key-1", &issuerKey.PublicKey)),
+		vmpkg.NewDIDDocument(holderDID, mustP256VM(t, holderDID, "key-1", &holderKey.PublicKey)))
+	issuer, err := signer.NewP256Provider(issuerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder, err = signer.NewP256Provider(holderKey); err != nil {
+		t.Fatal(err)
+	}
+	cred, err = vc.NewJWTCredential(vc.CredentialContents{
+		Context:   []interface{}{"https://www.w3.org/2018/credentials/v1"},
+		Types:     []string{"VerifiableCredential"},
+		Issuer:    issuerDID,
+		ValidFrom: time.Now().Add(-time.Hour),
+		Subject:   []vc.Subject{{ID: "did:example:subject"}},
+	}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(issuer); err != nil {
+		t.Fatal(err)
+	}
+	serialized, err := cred.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token = serialized.(string)
+	raw, err := cred.GetContents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &contents); err != nil {
+		t.Fatal(err)
+	}
+	return cred, token, contents, holderDID, holder, resolver
+}
+
+// A VC 1.1 presentation carries a credential as a token string or a JSON
+// object. The JWT builder accepts every Go value whose JSON form is one of
+// the two, as it did before vc+cose existed, and signs the entry as that
+// form. A token entry is the credential's own JWT, so the presentation
+// verifies with it. A caller's []byte is a base64 string in JSON, so it is
+// carried as one, as before; for that row the test checks only the signed
+// entry, since the string is not the token.
+func TestNewJWTPresentation_CarriesStringOrObjectForms(t *testing.T) {
+	cred, token, contents, holderDID, holder, resolver := byValueShapes(t)
+	quoted, err := json.Marshal(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		out  interface{}
+		want interface{} // the entry as the signed payload holds it
+	}{
+		{"*string", &token, token},
+		{"named string", namedToken(token), token},
+		{"json.RawMessage", json.RawMessage(quoted), token},
+		{"encoding.TextMarshaler bytes", textToken(token), token},
+		{"vc.CredentialData", vc.CredentialData(contents), contents},
+		{"[]byte", []byte(token), base64.StdEncoding.EncodeToString([]byte(token))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pres, err := vp.NewJWTPresentation(vp.PresentationContents{
+				Context:               []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Types:                 []string{"VerifiablePresentation"},
+				Holder:                holderDID,
+				VerifiableCredentials: []vc.Credential{shapedCredential{cred, tc.out}},
+			}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			if err != nil {
+				t.Fatalf("NewJWTPresentation: %v", err)
+			}
+			if err := pres.AddProofByProvider(holder); err != nil {
+				t.Fatalf("AddProofByProvider: %v", err)
+			}
+			serialized, err := pres.Serialize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts := strings.Split(serialized.(string), ".")
+			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var claims struct {
+				VP struct {
+					VerifiableCredential []json.RawMessage `json:"verifiableCredential"`
+				} `json:"vp"`
+			}
+			if err := json.Unmarshal(payload, &claims); err != nil {
+				t.Fatal(err)
+			}
+			want, err := json.Marshal(tc.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := claims.VP.VerifiableCredential; len(got) != 1 || string(got[0]) != string(want) {
+				t.Fatalf("vp.verifiableCredential = %s, want [%s]", got, want)
+			}
+			if entry, _ := tc.want.(string); entry != token {
+				return // only the credential's own token carries a proof to verify
+			}
+			parsed, err := vp.ParsePresentation([]byte(serialized.(string)))
+			if err != nil {
+				t.Fatalf("ParsePresentation: %v", err)
+			}
+			if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+		})
+	}
+}
+
+// numberCredential is a credential whose Serialize returns a number.
+const numberCredential = 42
+
+// The JWT builder refuses a value whose JSON form is neither a string nor an
+// object. Each would be signed into a presentation no verifier reads back.
+func TestNewJWTPresentation_RefusesOtherForms(t *testing.T) {
+	cred, token, _, holderDID, _, resolver := byValueShapes(t)
+	for _, tc := range []struct {
+		name string
+		out  interface{}
+		want string
+	}{
+		{"nil", nil, "JSON null"},
+		{"nil *string", (*string)(nil), "JSON null"},
+		{"nil map", map[string]interface{}(nil), "JSON null"},
+		{"nil []byte", []byte(nil), "JSON null"},
+		{"*[]byte to nil", new([]byte), "JSON null"},
+		{"array", []interface{}{token}, "JSON array"},
+		{"number", numberCredential, "JSON number"},
+		{"bool", true, "JSON boolean"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := vp.NewJWTPresentation(vp.PresentationContents{
+				Context:               []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Types:                 []string{"VerifiablePresentation"},
+				Holder:                holderDID,
+				VerifiableCredentials: []vc.Credential{shapedCredential{cred, tc.out}},
+			}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "token string or a JSON object") {
+				t.Fatalf("err = %v, want a refusal naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A JSON presentation embeds objects only (VCDM 2.0 §4.13). Every credential
+// whose serialized form is not the SDK's object type is refused with
+// vp.ErrCredentialNotObject, whatever its shape, so a caller can test for it.
+func TestNewJSONPresentation_RefusalIsErrCredentialNotObject(t *testing.T) {
+	cred, token, contents, holderDID, _, resolver := byValueShapes(t)
+	quoted, err := json.Marshal(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]vc.Credential{
+		"JWT credential":    cred,
+		"wrapped JWT":       wrappedCredential{cred},
+		"*string":           shapedCredential{cred, &token},
+		"named string":      shapedCredential{cred, namedToken(token)},
+		"json.RawMessage":   shapedCredential{cred, json.RawMessage(quoted)},
+		"[]byte":            shapedCredential{cred, []byte(token)},
+		"vc.CredentialData": shapedCredential{cred, vc.CredentialData(contents)},
+		"array":             shapedCredential{cred, []interface{}{token}},
+		"nil":               shapedCredential{cred, nil},
+		"nil map":           shapedCredential{cred, map[string]interface{}(nil)},
+		"number":            shapedCredential{cred, numberCredential},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := vp.NewJSONPresentation(vp.PresentationContents{
+				Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				Types:                 []string{"VerifiablePresentation"},
+				Holder:                holderDID,
+				VerifiableCredentials: []vc.Credential{c},
+			}, vp.WithResolver(resolver))
+			if !errors.Is(err, vp.ErrCredentialNotObject) {
+				t.Fatalf("err = %v, want vp.ErrCredentialNotObject", err)
+			}
+		})
+	}
+}
+
+// changingCredential encodes as an object the first time and as an array
+// every time after.
+type changingCredential struct{ calls *int }
+
+func (c changingCredential) MarshalJSON() ([]byte, error) {
+	*c.calls++
+	if *c.calls == 1 {
+		return []byte(`{"id":"urn:uuid:first"}`), nil
+	}
+	return []byte(`["urn:uuid:later"]`), nil
+}
+
+// What the JWT builder checks is what it signs: a value is encoded once, and
+// that encoding is the entry, however its MarshalJSON answers a second time.
+func TestNewJWTPresentation_SignsTheEncodingItChecked(t *testing.T) {
+	cred, _, _, holderDID, holder, resolver := byValueShapes(t)
+	calls := 0
+	pres, err := vp.NewJWTPresentation(vp.PresentationContents{
+		Context:               []interface{}{"https://www.w3.org/2018/credentials/v1"},
+		Types:                 []string{"VerifiablePresentation"},
+		Holder:                holderDID,
+		VerifiableCredentials: []vc.Credential{shapedCredential{cred, changingCredential{&calls}}},
+	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("NewJWTPresentation: %v", err)
+	}
+	if err := pres.AddProofByProvider(holder); err != nil {
+		t.Fatalf("AddProofByProvider: %v", err)
+	}
+	serialized, err := pres.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(serialized.(string), ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"verifiableCredential":[{"id":"urn:uuid:first"}]`; !strings.Contains(string(payload), want) {
+		t.Fatalf("signed payload %s, want it to hold %s", payload, want)
+	}
+}
+
+// The vp+jwt and vp+cose builders check the presentation's own context and
+// type before they carry its credentials, as they did before credentials were
+// carried by a carrier: a presentation of the wrong type that also holds a
+// credential they cannot carry is refused for its type.
+func TestEnvelopingBuilders_CheckPresentationTypeFirst(t *testing.T) {
+	const holderDID = "did:example:type-first-holder"
+	resolver := vmpkg.NewStaticResolver()
+	contents := vp.PresentationContents{
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:                 []string{"NotAPresentation"},
+		Holder:                holderDID,
+		VerifiableCredentials: []vc.Credential{wrappedCredential{}},
+	}
+	for name, build := range map[string]func() error{
+		"NewJOSEPresentation": func() error {
+			_, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			return err
+		},
+		"NewCOSEPresentation": func() error {
+			_, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := build(); err == nil || !strings.Contains(err.Error(), "payload must have type VerifiablePresentation") {
+				t.Fatalf("err = %v, want the presentation-type refusal", err)
+			}
+		})
+	}
+}

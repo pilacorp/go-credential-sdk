@@ -409,14 +409,14 @@ func TestJOSEPresentation_RejectsNonEnvelopingCredential(t *testing.T) {
 			contents.VerifiableCredentials = []vc.Credential{tc.cred}
 			_, err := vp.NewJOSEPresentation(contents,
 				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
-			if err == nil || !strings.Contains(err.Error(), "can only carry enveloping-secured credentials") {
+			if err == nil || !strings.Contains(err.Error(), "carries only *vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)") {
 				t.Fatalf("error = %v, want a refusal of a non-enveloping credential", err)
 			}
 			// vp+cose envelopes by the same rule, before the holder signs: a
 			// VC 1.1 JWT serializes to a string, but is not a vc+jwt.
 			_, err = vp.NewCOSEPresentation(contents,
 				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
-			if err == nil || !strings.Contains(err.Error(), "can only carry enveloping-secured credentials") {
+			if err == nil || !strings.Contains(err.Error(), "carries only *vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)") {
 				t.Fatalf("vp+cose: error = %v, want a refusal of a non-enveloping credential", err)
 			}
 		})

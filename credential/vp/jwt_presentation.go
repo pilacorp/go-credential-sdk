@@ -32,7 +32,7 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 		return nil, err
 	}
 	// Convert PresentationContents to PresentationData
-	m, err := serializePresentationContents(&vpc)
+	m, err := serializePresentationContents(&vpc, carryByValue)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}

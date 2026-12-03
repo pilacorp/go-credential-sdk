@@ -22,6 +22,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
 // COSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations
@@ -57,23 +58,21 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		vpc.Context = []interface{}{"https://www.w3.org/ns/credentials/v2"}
 	}
 
-	m, err := serializePresentationContents(&vpc)
+	payloadData, err := serializePresentationFields(&vpc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
 
-	payloadData := PresentationData(m)
-
+	// The document is checked before its credentials are carried, as on
+	// vp+jwt: a presentation of the wrong type is refused as one.
 	if err := requireV2Presentation(payloadData, TypeVPCOSE); err != nil {
 		return nil, err
 	}
-
-	if len(vpc.VerifiableCredentials) > 0 {
-		enveloped, err := envelopeCredentials(vpc.VerifiableCredentials, TypeVPCOSE)
-		if err != nil {
-			return nil, err
-		}
-		payloadData["verifiableCredential"] = enveloped
+	err = carryCredentials(payloadData, vpc.VerifiableCredentials, func(creds []vc.Credential) ([]interface{}, error) {
+		return envelopeCredentials(creds, TypeVPCOSE)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))

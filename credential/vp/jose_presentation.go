@@ -54,12 +54,10 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		vpc.Context = []interface{}{"https://www.w3.org/ns/credentials/v2"}
 	}
 
-	m, err := serializePresentationContents(&vpc)
+	payloadData, err := serializePresentationFields(&vpc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
-
-	payloadData := PresentationData(m)
 
 	// Refuse before signing what ParseJOSEPresentation would refuse after. The
 	// caller's own @context survives the default above, so a v1 document used to
@@ -73,12 +71,11 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	// presentations MUST use the Enveloped Verifiable Credential type"). Data
 	// Integrity secures the document from the inside, so there is nothing to
 	// envelope and no media type for it; those belong in a JSON presentation.
-	if len(vpc.VerifiableCredentials) > 0 {
-		enveloped, err := envelopeCredentials(vpc.VerifiableCredentials, TypeVPJWT)
-		if err != nil {
-			return nil, err
-		}
-		payloadData["verifiableCredential"] = enveloped
+	err = carryCredentials(payloadData, vpc.VerifiableCredentials, func(creds []vc.Credential) ([]interface{}, error) {
+		return envelopeCredentials(creds, TypeVPJWT)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))
