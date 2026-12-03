@@ -708,3 +708,88 @@ func TestVerify1_UnprotectedValuesNotBuilt(t *testing.T) {
 		t.Fatalf("Verify1 made %.0f allocations for %d unsigned empty maps, want them left as bytes", allocs, n)
 	}
 }
+
+// signWithProtected signs payload under a protected header given as a CBOR map,
+// so a test can carry labels Protected does not model.
+func signWithProtected(t *testing.T, key *ecdsa.PrivateKey, header map[interface{}]interface{}, payload []byte) []byte {
+	t.Helper()
+	prot, err := encMode.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigStructure, err := buildSigStructure(prot, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(sigStructure)
+	sig, err := signP256(key)(digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := encMode.Marshal(cbor.Tag{Number: 18, Content: cborSign1{
+		Protected: prot, Unprotected: map[interface{}]cbor.RawMessage{}, Payload: payload, Signature: sig}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+// RFC 9052 §3 defines a label as int / tstr, and VC-JOSE-COSE §3.3.3 says a
+// header parameter that is not understood MUST be ignored: a signed message
+// whose protected header carries a tstr label verifies.
+func TestVerify1_TextLabelIgnored(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := signWithProtected(t, key, map[interface{}]interface{}{
+		HeaderAlg: AlgES256, HeaderKid: []byte("did:example:1#key-1"), HeaderTyp: "application/vc+cose",
+		"x-extension": "ignored",
+	}, []byte(`{}`))
+	prot, _, err := Verify1(msg, &key.PublicKey, []int{AlgES256})
+	if err != nil {
+		t.Fatalf("message with a tstr label refused: %v", err)
+	}
+	if prot.Kid != "did:example:1#key-1" || prot.Typ != "application/vc+cose" {
+		t.Fatalf("protected header read as %+v", prot)
+	}
+}
+
+// RFC 9052 §3.1: crit lists labels the recipient must understand. A tstr
+// entry is a label too; none is processed here, so naming one is refused.
+// A tstr label that crit does not name is ignored, and a duplicate of one is
+// refused with the key quoted and clipped.
+func TestDecodeProtected_TextLabels(t *testing.T) {
+	data, err := encMode.Marshal(map[interface{}]interface{}{
+		HeaderAlg: AlgES256, HeaderCrit: []interface{}{"x-extension"}, "x-extension": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeProtected(data); err == nil || !strings.Contains(err.Error(), `label "x-extension" is not processed`) {
+		t.Fatalf("crit naming a tstr label: err = %v, want it refused as not processed", err)
+	}
+
+	data, err = encMode.Marshal(map[interface{}]interface{}{
+		HeaderAlg: AlgES256, HeaderCrit: []interface{}{HeaderAlg}, "x-extension": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := decodeProtected(data); err != nil || p.Alg != AlgES256 {
+		t.Fatalf("crit of an int label beside a tstr label: p = %+v, err = %v, want accepted", p, err)
+	}
+
+	key := strings.Repeat("A", 100000) + "\n\x1b[31m"
+	dup := []byte{0xa2}
+	for i := 0; i < 2; i++ {
+		dup = append(dup, cborHead(3, len(key))...)
+		dup = append(dup, key...)
+		dup = append(dup, 0x00)
+	}
+	_, err = decodeProtected(dup)
+	if err == nil || len(err.Error()) > 1024 || strings.ContainsAny(err.Error(), "\n\x1b") ||
+		!strings.Contains(err.Error(), "duplicate map key") {
+		t.Fatalf("duplicate tstr label: err is %.120q, want a short quoted duplicate-key error", err)
+	}
+}

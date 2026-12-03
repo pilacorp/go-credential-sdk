@@ -61,14 +61,17 @@ func (p Protected) encode() ([]byte, error) {
 
 // decode parses a CBOR-encoded protected header map.
 func decodeProtected(data []byte) (Protected, error) {
-	var raw map[int]cbor.RawMessage
+	// RFC 9052 §3: a label is an int or a tstr. Only the int labels below are
+	// read; any other label is ignored, as VC-JOSE-COSE §3.3.3 requires.
+	// Positive CBOR ints decode to uint64 as interface map keys.
+	var raw map[interface{}]cbor.RawMessage
 	if err := decMode.Unmarshal(data, &raw); err != nil {
 		return Protected{}, decodeError("decode protected header", err)
 	}
 
 	var p Protected
 
-	if v, ok := raw[HeaderAlg]; ok {
+	if v, ok := raw[uint64(HeaderAlg)]; ok {
 		var alg int
 		if err := decMode.Unmarshal(v, &alg); err != nil {
 			return Protected{}, fmt.Errorf("decode alg: %w", err)
@@ -76,7 +79,7 @@ func decodeProtected(data []byte) (Protected, error) {
 		p.Alg = alg
 	}
 
-	if v, ok := raw[HeaderContentType]; ok {
+	if v, ok := raw[uint64(HeaderContentType)]; ok {
 		var ct string
 		if err := decMode.Unmarshal(v, &ct); err != nil {
 			return Protected{}, fmt.Errorf("decode content_type: %w", err)
@@ -84,7 +87,7 @@ func decodeProtected(data []byte) (Protected, error) {
 		p.ContentType = ct
 	}
 
-	if v, ok := raw[HeaderKid]; ok {
+	if v, ok := raw[uint64(HeaderKid)]; ok {
 		// kid may be encoded as bstr or tstr; accept both.
 		var kidBytes []byte
 		if err := decMode.Unmarshal(v, &kidBytes); err != nil {
@@ -99,7 +102,7 @@ func decodeProtected(data []byte) (Protected, error) {
 		}
 	}
 
-	if v, ok := raw[HeaderTyp]; ok {
+	if v, ok := raw[uint64(HeaderTyp)]; ok {
 		var typ string
 		if err := decMode.Unmarshal(v, &typ); err != nil {
 			return Protected{}, fmt.Errorf("decode typ: %w", err)
@@ -110,7 +113,7 @@ func decodeProtected(data []byte) (Protected, error) {
 	// RFC 9052 §3.1: if crit (label 2) is present, every listed label must
 	// be present in the protected bucket AND processed by this implementation.
 	// An empty or malformed crit is a fatal error.
-	if v, ok := raw[HeaderCrit]; ok {
+	if v, ok := raw[uint64(HeaderCrit)]; ok {
 		if err := validateCrit(v, raw); err != nil {
 			return Protected{}, err
 		}
@@ -130,22 +133,24 @@ var processedLabels = map[int]bool{
 }
 
 // validateCrit enforces RFC 9052 §3.1 for the crit parameter: the value must
-// be a non-empty array of integers; every listed label must be present in the
-// protected bucket and processed by this implementation.
-func validateCrit(critRaw cbor.RawMessage, protMap map[int]cbor.RawMessage) error {
-	var labels []int
+// be a non-empty array of labels; every listed label must be present in the
+// protected bucket and processed by this implementation. A tstr or negative
+// label is never processed here, so listing one is refused.
+func validateCrit(critRaw cbor.RawMessage, protMap map[interface{}]cbor.RawMessage) error {
+	var labels []interface{}
 	if err := decMode.Unmarshal(critRaw, &labels); err != nil {
-		return fmt.Errorf("crit (label 2): must be an array of integers: %w", err)
+		return decodeError("crit (label 2): must be an array of labels", err)
 	}
 	if len(labels) == 0 {
 		return fmt.Errorf("crit (label 2): empty array is not valid (RFC 9052 §3.1)")
 	}
 	for _, label := range labels {
-		if !processedLabels[label] {
-			return fmt.Errorf("crit (label 2): label %d is not processed by this implementation", label)
+		n, isUint := label.(uint64)
+		if !isUint || n > HeaderTyp || !processedLabels[int(n)] {
+			return fmt.Errorf("crit (label 2): label %q is not processed by this implementation", errtext.Clip(fmt.Sprint(label)))
 		}
-		if _, present := protMap[label]; !present {
-			return fmt.Errorf("crit (label 2): label %d is listed but not present in the protected header", label)
+		if _, present := protMap[n]; !present {
+			return fmt.Errorf("crit (label 2): label %d is listed but not present in the protected header", n)
 		}
 	}
 	return nil
