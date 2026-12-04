@@ -1915,3 +1915,44 @@ func TestEnvelopingBuilders_CheckPresentationTypeFirst(t *testing.T) {
 		})
 	}
 }
+
+// VC-JOSE-COSE §3.3.2 secures a presentation whose credentials are
+// enveloped: "Verifiable Credentials secured in verifiable presentations MUST
+// use the Enveloped Verifiable Credential type". A bare credential object, or
+// a bare token string, in a vp+cose is refused at parse.
+func TestCOSEPresentation_BareCredentialRefused(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := map[string]interface{}{
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":              []interface{}{"VerifiableCredential"},
+		"issuer":            "did:example:issuer",
+		"credentialSubject": map[string]interface{}{"id": "did:example:bare-holder"},
+	}
+	for name, value := range map[string]interface{}{
+		"object":          bare,
+		"object in array": []interface{}{bare},
+		"token string":    "eyJhbGciOiJFUzI1NiJ9.e30.c2ln",
+	} {
+		payload, err := json.Marshal(map[string]interface{}{
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":                 []interface{}{"VerifiablePresentation"},
+			"holder":               "did:example:bare-holder",
+			"verifiableCredential": value,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: "did:example:bare-holder#key-1",
+			Typ: "application/vp+cose"}, payload, signP256COSE(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = "credential at index 0 must be an EnvelopedVerifiableCredential; a vp+cose carries credentials enveloped, not bare"
+		if _, err := vp.ParseCOSEPresentation(msg); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+	}
+}

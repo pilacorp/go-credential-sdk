@@ -103,7 +103,11 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 // credentials, authentication for presentations. The typ header declares one
 // and the payload may carry another; signerkey.Settle decides between them.
 func jwtProofPurpose(header map[string]interface{}, body map[string]interface{}) (signerkey.Purpose, error) {
-	purpose, err := signerkey.Settle(purposeFromTyp(header), fmt.Sprintf("JWT typ %q", header["typ"]), "JWT", body)
+	carried, err := signerkey.FromBody("JWT", body)
+	if err != nil {
+		return signerkey.Unstated, err
+	}
+	purpose, err := signerkey.Settle(purposeFromTyp(header), fmt.Sprintf("JWT typ %q", header["typ"]), carried)
 	if err != nil {
 		return signerkey.Unstated, err
 	}

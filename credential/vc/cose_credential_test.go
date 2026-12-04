@@ -1600,3 +1600,34 @@ func TestCOSECredential_SerializeReturnsACopy(t *testing.T) {
 		t.Fatalf("Verify after the caller wrote into Serialize's result: %v", err)
 	}
 }
+
+// vc-jose-cose §1.1.2.1: "The JWT Claim Names vc and vp MUST NOT be present
+// in any JWT Claims Set". The COSE route applies it to the payload when the
+// message is opened, before any DID is resolved.
+func TestCOSECredential_VCVPClaimRefused(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, claim := range []string{"vc", "vp"} {
+		payload, err := json.Marshal(map[string]interface{}{
+			"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":              []interface{}{"VerifiableCredential"},
+			"issuer":            "did:example:cose-vc-claim",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+			claim:               map[string]interface{}{"type": []interface{}{"VerifiableCredential"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: "did:example:cose-vc-claim#key-1",
+			Typ: "application/vc+cose"}, payload, signP256COSE(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "the payload carries a '" + claim + "' claim, which a vc-jose-cose token must not use"
+		if _, err := vc.ParseCOSECredential(msg); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s claim: err = %v, want %q", claim, err, want)
+		}
+	}
+}

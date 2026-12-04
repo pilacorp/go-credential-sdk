@@ -188,12 +188,10 @@ func RequireBound(pub *ecdsa.PublicKey) error {
 // authentication sign a document every consumer then reads as a credential.
 // A declaration contradicting the payload is refused rather than ignored;
 // when only one of the two speaks, that one answers, and Unstated means
-// neither does. declaredBy names the declaration in the error.
-func Settle(declared Purpose, declaredBy, format string, claims map[string]interface{}) (Purpose, error) {
-	carried, err := FromBody(format, claims)
-	if err != nil {
-		return Unstated, err
-	}
+// neither does. declaredBy names the declaration in the error. carried is
+// what the route's reader found in the payload: FromBody on the JWT route,
+// FromType on the COSE route.
+func Settle(declared Purpose, declaredBy string, carried Purpose) (Purpose, error) {
 	switch {
 	case carried != Unstated && declared != Unstated && carried != declared:
 		return Unstated, fmt.Errorf("%s implies proofPurpose %q but its payload is a %s",
@@ -204,10 +202,10 @@ func Settle(declared Purpose, declaredBy, format string, claims map[string]inter
 	return declared, nil
 }
 
-// FromBody reads the kind out of the payload: the vc/vp claim of VC 1.1, or
-// the type property of a vc-jose-cose payload. Carrying both claims is
-// refused: the credential and the presentation parsers would each accept such
-// a document as its own kind, so no single proofPurpose fits it.
+// FromBody reads the kind out of a JWT payload: the vc/vp claim of VC 1.1,
+// else the type property of a vc-jose-cose payload (FromType). Carrying both
+// claims is refused: the credential and the presentation parsers would each
+// accept such a document as its own kind, so no single proofPurpose fits it.
 func FromBody(format string, claims map[string]interface{}) (Purpose, error) {
 	_, hasVC := claims["vc"]
 	_, hasVP := claims["vp"]
@@ -219,7 +217,13 @@ func FromBody(format string, claims map[string]interface{}) (Purpose, error) {
 	case hasVP:
 		return Authentication, nil
 	}
+	return FromType(format, claims)
+}
 
+// FromType reads the kind out of the type property of a vc-jose-cose
+// payload. The COSE route reads only this: a vc or vp claim is refused when
+// the message is opened (joseenv.RefuseVCVPClaims), so it never reaches here.
+func FromType(format string, claims map[string]interface{}) (Purpose, error) {
 	switch t := claims["type"].(type) {
 	case []interface{}:
 		// Every entry has to agree. Returning the first match would let the

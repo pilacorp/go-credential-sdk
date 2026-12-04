@@ -162,7 +162,13 @@ func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
 		return err
 	}
 	body := m.claims
-	purpose, err := signerkey.Settle(m.profile.Purpose, fmt.Sprintf("COSE typ %q", prot.Typ), "COSE", body)
+	// The kind is read from type alone: Open refused a vc or vp claim, the
+	// one rule vc-jose-cose §1.1.2.1 sets for both JOSE and COSE.
+	carried, err := signerkey.FromType("COSE", body)
+	if err != nil {
+		return err
+	}
+	purpose, err := signerkey.Settle(m.profile.Purpose, fmt.Sprintf("COSE typ %q", prot.Typ), carried)
 	if err != nil {
 		return err
 	}
