@@ -1064,3 +1064,27 @@ func parseAndVerify(data []byte, key *ecdsa.PublicKey, allowedAlgs []int) (Prote
 	}
 	return m.Protected, m.Payload, nil
 }
+
+func TestTypIs(t *testing.T) {
+	const vc = "application/vc+cose"
+	for _, tc := range []struct {
+		typ  string
+		want bool
+	}{
+		{"application/vc+cose", true},
+		{"Application/VC+COSE", true},
+		{"application/vc+cose;charset=utf-8", true},
+		{"application/vc+cose \t; a=b; c=d", true},
+		{"vc+cose", false},
+		{"", false},
+		{";a=b", false},
+		{" application/vc+cose", false},
+		{"application/vp+cose", false},
+		{"application/vc+cos", false},
+		{"application/vc+cose+x", false},
+	} {
+		if got := TypIs(tc.typ, vc); got != tc.want {
+			t.Errorf("TypIs(%q) = %v, want %v", tc.typ, got, tc.want)
+		}
+	}
+}

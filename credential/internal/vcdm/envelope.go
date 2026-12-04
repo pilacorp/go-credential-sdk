@@ -71,7 +71,8 @@ func IsEnvelope(entry map[string]interface{}) bool {
 //     another context or an inline object is refused rather than checked;
 //   - id is a data: URL (CutEnvelopedDataURL) with a token;
 //   - the token's typ is the media type the URL names, so a vc+jwt is not read
-//     under a vc+sd-jwt label or the reverse. Only the header is decoded, the
+//     under a vc+sd-jwt label or the reverse; a JWS typ is matched by
+//     jws.Header.TypIs, a COSE typ by cose.TypIs. Only the header is decoded, the
 //     JWS header segment or the COSE protected header (coseTyp); the parser of
 //     the credential reads the rest.
 //
@@ -93,32 +94,25 @@ func OpenEnvelope(entry map[string]interface{}) (string, error) {
 	if token == "" {
 		return "", fmt.Errorf("enveloped credential id is a data: URL with no token")
 	}
-	var typ string
+	var typOK bool
 	if mediaType == MediaTypeVCCOSE {
-		var err error
-		if typ, err = coseTyp(token); err != nil {
+		typ, err := coseTyp(token)
+		if err != nil {
 			return "", fmt.Errorf("enveloped credential token: %w", err)
 		}
+		typOK = cose.TypIs(typ, "application/"+mediaType)
 	} else {
 		headerSeg, _, _ := strings.Cut(token, ".")
 		header, err := jwtutil.DecodeHeaderSegment(headerSeg)
 		if err != nil {
 			return "", fmt.Errorf("enveloped credential token: invalid header: %w", err)
 		}
-		typ = jws.Header(header).Typ()
+		typOK = jws.Header(header).TypIs(mediaType)
 	}
-	if !TypIs(typ, mediaType) {
+	if !typOK {
 		return "", fmt.Errorf("enveloped credential token typ is not application/%s, the media type its data: URL names", mediaType)
 	}
 	return token, nil
-}
-
-// TypIs reports whether a token's typ names mediaType, by the rule of RFC 7515
-// §4.1.9 that jws.Header.TypIs applies: "application/" may be left out and the
-// match ignores case. A COSE typ (RFC 9596 §2) is a media type too, so the
-// COSE routes use the same rule.
-func TypIs(typ, mediaType string) bool {
-	return jws.Header{"typ": typ}.TypIs(mediaType)
 }
 
 // coseTyp returns the typ of the vc+cose token, the base64 of a COSE_Sign1.

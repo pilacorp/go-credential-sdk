@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/fxamacker/cbor/v2"
@@ -235,6 +236,38 @@ func decodeUnprotected(m []byte) (kid string, hasKid bool, err error) {
 		return "", false, err
 	}
 	return kid, hasKid, nil
+}
+
+// TypIs reports whether typ, a COSE typ (label 16) read as text, names
+// mediaType, a full media type such as "application/vc+cose". RFC 9596 §2
+// gives typ the syntax of a content type (RFC 9052 §3.1): "a media type name
+// [MediaTypes] and MAY include media type parameters". So type/subtype must
+// be written in full and compare ignoring ASCII case (RFC 6838 §4.2), and
+// parameters after ';' are ignored. Unlike a JWS typ (RFC 7515 §4.1.9), a
+// COSE typ has no form that leaves "application/" out, so "vc+cose" alone is
+// no media type and does not match. The vc+cose, vp+cose and enveloped
+// vc+cose readers all decide with it.
+func TypIs(typ, mediaType string) bool {
+	name, _, _ := strings.Cut(typ, ";")
+	name = strings.TrimRight(name, " \t") // OWS before ';' (RFC 9110 §8.3.1)
+	if name == "" || len(name) != len(mediaType) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if lowerASCII(name[i]) != lowerASCII(mediaType[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// lowerASCII folds an ASCII letter only, so a non-ASCII typ cannot match
+// through Unicode case folding (U+212A KELVIN SIGN and "k").
+func lowerASCII(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
 }
 
 // decodeAlg reads alg (label 1): int / tstr (RFC 9052 §3.1). The SDK

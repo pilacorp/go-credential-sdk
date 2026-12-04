@@ -19,7 +19,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // Profile is what differs between the credential and the presentation path.
@@ -58,7 +57,10 @@ func (p Profile) Open(data []byte) (Message, map[string]interface{}, error) {
 	if err != nil {
 		return Message{}, nil, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
 	}
-	if !vcdm.TypIs(msg.Protected.Typ, p.MediaType) {
+	// typ is required on purpose. RFC 9596 §2 makes it OPTIONAL and
+	// VC-JOSE-COSE §3.3.1 and §3.3.2 say it SHOULD be the media type; the SDK
+	// requires it so a vc+cose is never read as a vp+cose, or the reverse.
+	if !cose.TypIs(msg.Protected.Typ, "application/"+p.MediaType) {
 		return Message{}, nil, fmt.Errorf("invalid COSE typ for %s: got %.64q, want %q",
 			p.Kind, msg.Protected.Typ, "application/"+p.MediaType)
 	}

@@ -185,3 +185,48 @@ func TestVerify_KidInEitherBucket(t *testing.T) {
 		}
 	}
 }
+
+// Open reads typ by cose.TypIs: the full media type in any case, parameters
+// ignored. A bare "vc+cose", which a JWS typ may be, is no COSE media type,
+// and a message without typ is refused although RFC 9596 §2 makes typ
+// OPTIONAL: the SDK requires it on purpose.
+func TestOpen_TypRule(t *testing.T) {
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	payload := []byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiableCredential"],"issuer":"did:example:issuer"}`)
+	for _, tc := range []struct {
+		name string
+		typ  interface{} // nil: no typ
+		ok   bool
+	}{
+		{"exact", "application/vc+cose", true},
+		{"upper case", "APPLICATION/VC+COSE", true},
+		{"parameter", "application/vc+cose; charset=utf-8", true},
+		{"parameter without space", "application/vc+cose;x=y", true},
+		{"bare subtype", "vc+cose", false},
+		{"vp+cose", "application/vp+cose", false},
+		{"leading space", " application/vc+cose", false},
+		{"suffix", "application/vc+cose+x", false},
+		{"no typ", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prot := map[int]interface{}{1: -7, 4: []byte("did:example:issuer#key-1")}
+			if tc.typ != nil {
+				prot[16] = tc.typ
+			}
+			_, _, err := testProfile.Open(signRaw(t, k, prot, "", payload))
+			if tc.ok && err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if !tc.ok && (err == nil || !strings.Contains(err.Error(), "invalid COSE typ")) {
+				t.Fatalf("err = %v, want the typ refusal", err)
+			}
+		})
+	}
+	// A CoAP Content-Format number names no vc+cose media type.
+	t.Run("uint typ", func(t *testing.T) {
+		prot := map[int]interface{}{1: -7, 4: []byte("did:example:issuer#key-1"), 16: 30}
+		if _, _, err := testProfile.Open(signRaw(t, k, prot, "", payload)); err == nil || !strings.Contains(err.Error(), "invalid COSE typ") {
+			t.Fatalf("err = %v, want the uint typ refusal", err)
+		}
+	})
+}

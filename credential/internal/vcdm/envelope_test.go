@@ -153,7 +153,8 @@ func TestOpenEnvelope_COSE(t *testing.T) {
 		name, token, wantErr string
 	}{
 		{"vc+cose", good, ""},
-		{"typ without application/", sign("vc+cose"), ""},
+		{"typ without application/", sign("vc+cose"), "typ is not application/vc+cose"},
+		{"typ in upper case with a parameter", sign("Application/VC+COSE; x=y"), ""},
 		{"vp+cose token", sign("application/vp+cose"), "typ is not application/vc+cose"},
 		{"no typ", sign(""), "typ is not application/vc+cose"},
 		{"line break in the base64", good[:8] + "\n" + good[8:], "line break"},

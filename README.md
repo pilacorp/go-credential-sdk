@@ -1058,6 +1058,11 @@ ES256K for secp256k1), the verification method as `kid`, the content type
 `application/vp+cose`. `Serialize` returns the message as a `[]byte` (CBOR tag 18), and
 `GetType` reports `vc.TypeCOSE` / `vp.TypeCOSE`.
 
+Readers require `typ`: RFC 9596 §2 makes it OPTIONAL and VC-JOSE-COSE §3.3.1 and §3.3.2
+say it SHOULD be the media type, but the SDK requires it on purpose, so a `vc+cose` is
+never read as a `vp+cose` or the reverse. `typ` must name the full media type
+(`application/vc+cose`, not `vc+cose`), in any case; media type parameters are ignored.
+
 ```go
 cred, err := vc.NewCOSECredential(vc.CredentialContents{
     Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
