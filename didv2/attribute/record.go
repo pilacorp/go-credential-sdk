@@ -99,6 +99,10 @@ func (r *Record) Validate() error {
 
 // Encode validates the record and marshals it to the setAttribute value.
 func (r *Record) Encode() ([]byte, error) {
+	if r.KeyType == KeyTypeJsonWebKey {
+		return nil, errJsonWebKeyNotPublishable
+	}
+
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
@@ -134,6 +138,12 @@ func DecodeRecord(value []byte) (*Record, error) {
 func EncodeVMBundle(records []VMRecord) ([]byte, error) {
 	if err := validateBundle(records); err != nil {
 		return nil, err
+	}
+
+	for _, r := range records {
+		if r.KeyType == KeyTypeJsonWebKey {
+			return nil, fmt.Errorf("verification method %s: %w", r.ID, errJsonWebKeyNotPublishable)
+		}
 	}
 
 	return json.Marshal(records)
@@ -268,19 +278,9 @@ func JWKRecordKey(jwk map[string]any) string {
 	return string(b)
 }
 
-// ErrJsonWebKeyNotPublishable is returned for a JsonWebKey method. The record
-// encoding is defined, but did-registrar refuses kt "JsonWebKey" until
-// pilacorp/did-registrar#348 is deployed; a transaction carrying one would be
-// signed, and its nonce spent, for an update that is refused.
-var ErrJsonWebKeyNotPublishable = errors.New("JsonWebKey records are not accepted by did-registrar yet")
-
-func publishable(vm *did.VerificationMethod) error {
-	if vm.Type == KeyTypeJsonWebKey {
-		return fmt.Errorf("verification method %s: %w", Fragment(vm.Id), ErrJsonWebKeyNotPublishable)
-	}
-
-	return nil
-}
+// errJsonWebKeyNotPublishable goes away once pilacorp/did-registrar#348 is
+// deployed; unexported so that removing it breaks no caller.
+var errJsonWebKeyNotPublishable = errors.New("JsonWebKey records are not accepted by did-registrar yet")
 
 // KeyAttribute is the key/N attribute that publishes one verification method of
 // the document.
@@ -288,10 +288,6 @@ func KeyAttribute(doc *did.DIDDocument, kid string) (string, []byte, error) {
 	vm := doc.FindVerificationMethod(kid)
 	if vm == nil {
 		return "", nil, fmt.Errorf("verification method %q not found", kid)
-	}
-
-	if err := publishable(vm); err != nil {
-		return "", nil, err
 	}
 
 	name, err := NameFor(vm.Id)
@@ -321,10 +317,6 @@ func BundleAttribute(doc *did.DIDDocument) (string, []byte, error) {
 
 	for i := range doc.VerificationMethod {
 		vm := &doc.VerificationMethod[i]
-		if err := publishable(vm); err != nil {
-			return "", nil, err
-		}
-
 		records = append(records, VMRecord{ID: Fragment(vm.Id), Record: *purposes.record(vm)})
 	}
 

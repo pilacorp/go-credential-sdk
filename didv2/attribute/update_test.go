@@ -2,7 +2,6 @@ package attribute_test
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -292,8 +291,8 @@ func TestNameForMapsAMethodIDToItsAttribute(t *testing.T) {
 }
 
 // did-registrar refuses kt "JsonWebKey" until did-registrar#348 is deployed.
-// Building the record anyway would have a client sign, and spend a nonce on,
-// an update that is refused; it is refused here instead, by name.
+// The check lives in Encode and EncodeVMBundle, so every path that produces
+// a value hits it; KeyAttribute and BundleAttribute reach it through Encode.
 func TestAJsonWebKeyMethodIsNotPublishedYet(t *testing.T) {
 	doc := platformDocument(t)
 	doc.VerificationMethod = append(doc.VerificationMethod, did.VerificationMethod{
@@ -301,12 +300,26 @@ func TestAJsonWebKeyMethodIsNotPublishedYet(t *testing.T) {
 		PublicKeyJwk: map[string]any{"kty": "EC", "crv": "P-256", "x": "x", "y": "y"},
 	})
 
-	if _, _, err := attribute.KeyAttribute(doc, "#key-3"); !errors.Is(err, attribute.ErrJsonWebKeyNotPublishable) {
+	const wantMsg = "JsonWebKey records are not accepted by did-registrar yet"
+
+	if _, _, err := attribute.KeyAttribute(doc, "#key-3"); err == nil || !strings.Contains(err.Error(), wantMsg) {
 		t.Errorf("KeyAttribute: %v", err)
 	}
 
-	if _, _, err := attribute.BundleAttribute(doc); !errors.Is(err, attribute.ErrJsonWebKeyNotPublishable) {
+	if _, _, err := attribute.BundleAttribute(doc); err == nil || !strings.Contains(err.Error(), wantMsg) {
 		t.Errorf("BundleAttribute: %v", err)
+	}
+
+	// Encode and EncodeVMBundle refuse it directly, not only through the
+	// higher-level helpers.
+	rec := &attribute.Record{PublicKey: `{"crv":"P-256","kty":"EC","x":"x","y":"y"}`, Purposes: []string{"auth"}, KeyType: attribute.KeyTypeJsonWebKey}
+	if _, err := rec.Encode(); err == nil || !strings.Contains(err.Error(), wantMsg) {
+		t.Errorf("Record.Encode: %v", err)
+	}
+
+	bundle := []attribute.VMRecord{{ID: "#key-3", Record: *rec}}
+	if _, err := attribute.EncodeVMBundle(bundle); err == nil || !strings.Contains(err.Error(), wantMsg) {
+		t.Errorf("EncodeVMBundle: %v", err)
 	}
 
 	// The other methods of the same document still publish.
