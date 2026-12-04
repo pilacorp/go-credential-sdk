@@ -120,6 +120,58 @@ func TestUpdateCapabilityRecoversToTheIssuerOverTheContractsHash(t *testing.T) {
 	}
 }
 
+// UpdateCapability serializes v, r, s as 0x hex, not as JSON numbers (which a
+// JavaScript client would round). The round trip through JSON must preserve the
+// exact signature values.
+func TestUpdateCapabilityJSONRoundTrip(t *testing.T) {
+	issuerSigner := newSigner(t)
+	didSigner := newSigner(t)
+
+	g, err := NewDIDGenerator(WithIssuerSignerProvider(issuerSigner))
+	if err != nil {
+		t.Fatalf("new generator: %v", err)
+	}
+
+	capability, err := g.GenerateUpdateCapability(context.Background(), didSigner.GetAddress(), WithCapID(testCapID), WithEpoch(5))
+	if err != nil {
+		t.Fatalf("GenerateUpdateCapability: %v", err)
+	}
+
+	data, err := json.Marshal(capability)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	// V, R, S must be 0x hex strings.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	for _, field := range []string{"v", "r", "s"} {
+		s := string(raw[field])
+		if len(s) < 4 || s[0] != '"' || s[1] != '0' || s[2] != 'x' {
+			t.Errorf("%s is not a 0x hex string: %s", field, s)
+		}
+	}
+
+	var back UpdateCapability
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if back.IssuerAddress != capability.IssuerAddress || back.DIDAddress != capability.DIDAddress || back.CapID != capability.CapID {
+		t.Errorf("fields differ: %+v vs %+v", back, capability)
+	}
+	if back.Signature.V.Cmp(capability.Signature.V) != 0 ||
+		back.Signature.R.Cmp(capability.Signature.R) != 0 ||
+		back.Signature.S.Cmp(capability.Signature.S) != 0 {
+		t.Errorf("signature differs:\n  V: %s vs %s\n  R: %s vs %s\n  S: %s vs %s",
+			back.Signature.V, capability.Signature.V,
+			back.Signature.R, capability.Signature.R,
+			back.Signature.S, capability.Signature.S)
+	}
+}
+
 // A signer for one address cannot sign a capability naming another as issuer:
 // the payload would claim an authority whose key did not sign it.
 // A capability id the contract cannot read as bytes32 would be signed and then
