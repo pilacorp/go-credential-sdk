@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
@@ -41,7 +42,11 @@ type Message struct {
 	profile Profile
 	raw     []byte
 	claims  map[string]interface{} // the payload, decoded once by Open or Seal
-	msg     *cose.Message          // parse of raw, a view of it
+	// registered holds iss, exp, nbf and iat of the protected CWT Claims
+	// header under their JWT names, the only place a COSE message states
+	// them (registeredClaims).
+	registered map[string]interface{}
+	msg        *cose.Message // parse of raw, a view of it
 }
 
 // Open parses data as a message of p and returns it with its payload, a JSON
@@ -71,16 +76,43 @@ func (p Profile) Open(data []byte) (Message, map[string]interface{}, error) {
 	if err := joseenv.RefuseVCVPClaims(claims); err != nil {
 		return Message{}, nil, err
 	}
-	return Message{profile: p, raw: raw, msg: msg, claims: claims}, claims, nil
+	return Message{profile: p, raw: raw, msg: msg, claims: claims, registered: registeredClaims(msg)}, claims, nil
+}
+
+// registeredClaims returns the protected CWT Claims (RFC 9597 §2) the SDK
+// reads, under the JWT names RFC 8392 §3.1 gives them the meaning of: iss,
+// exp, nbf, iat. VC-JOSE-COSE §3.3.3: "When the iat and/or exp CWT claims
+// are present, they represent the issuance and expiration time of the
+// signature". The payload is the document alone: a member of the same name
+// there is document data, never read as one of these.
+func registeredClaims(msg *cose.Message) map[string]interface{} {
+	c := msg.Protected.Claims
+	if c == nil {
+		return map[string]interface{}{}
+	}
+	r := make(map[string]interface{}, 4)
+	if c.HasIss {
+		r["iss"] = c.Iss
+	}
+	for name, v := range map[string]interface{}{"exp": c.Exp, "nbf": c.Nbf, "iat": c.Iat} {
+		if v != nil {
+			r[name] = v
+		}
+	}
+	return r
 }
 
 // protected is the protected header of a message of p (vc-jose-cose
-// §3.3.1, §3.3.2): the key's algorithm and ID, content type and typ.
-func (p Profile) protected(alg int, kid string) cose.Protected {
+// §3.3.1, §3.3.2): the key's algorithm and ID, content type and typ, and the
+// signing time as iat in CWT Claims (RFC 9597 §2, VC-JOSE-COSE §3.3.3),
+// where a verifier reads it for the soft-revocation check. The payload is
+// left as the builder made it.
+func (p Profile) protected(alg int, kid string, signedAt time.Time) cose.Protected {
 	return cose.Protected{
 		Alg:         alg,
 		ContentType: p.ContentType,
 		Kid:         kid,
+		Claims:      &cose.CWTClaims{Iat: signedAt.Unix()},
 		Typ:         "application/" + p.MediaType,
 	}
 }
@@ -91,7 +123,7 @@ func (p Profile) protected(alg int, kid string) cose.Protected {
 // any DID is resolved. It is not the message Seal signs: that one carries the
 // alg and kid of the key resolved after this check.
 func (p Profile) Placeholder(kid string, payload []byte) ([]byte, error) {
-	msg, err := cose.Placeholder(p.protected(cose.AlgES256, kid), payload)
+	msg, err := cose.Placeholder(p.protected(cose.AlgES256, kid, time.Now()), payload)
 	if err != nil {
 		return nil, fmt.Errorf("COSE_Sign1 encoding failed: %w", err)
 	}
@@ -106,7 +138,7 @@ func (p Profile) Seal(payload []byte, key jwt.SigningKey, sp signer.SignerProvid
 	if err != nil {
 		return Message{}, err
 	}
-	raw, err := cose.Sign1(p.protected(alg, key.ID), payload, func(digest []byte) ([]byte, error) {
+	raw, err := cose.Sign1(p.protected(alg, key.ID, time.Now()), payload, func(digest []byte) ([]byte, error) {
 		sig, err := sp.Sign(digest)
 		if err != nil {
 			return nil, err
@@ -132,7 +164,7 @@ func (p Profile) Seal(payload []byte, key jwt.SigningKey, sp signer.SignerProvid
 	if err != nil {
 		return Message{}, fmt.Errorf("the SDK cannot parse back this %s: %w", p.Kind, err)
 	}
-	return Message{profile: p, raw: raw, msg: msg, claims: claims}, nil
+	return Message{profile: p, raw: raw, msg: msg, claims: claims, registered: registeredClaims(msg)}, nil
 }
 
 // Bytes is the message as signed. It is the Message's own slice: a caller
@@ -172,7 +204,7 @@ func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
 	if err != nil {
 		return err
 	}
-	signed := signerkey.Signed{Format: "COSE", Claims: body, Purpose: purpose, Kid: kid}
+	signed := signerkey.Signed{Format: "COSE", Claims: body, Registered: m.registered, Purpose: purpose, Kid: kid}
 	return signerkey.Verify(context.Background(), resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
 		coseAlg, err := cose.COSEAlgForJOSE(alg)
 		if err != nil {
@@ -180,4 +212,12 @@ func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
 		}
 		return m.msg.Verify(publicKey, []int{coseAlg})
 	})
+}
+
+// CheckSignatureTime enforces exp and nbf of the protected CWT Claims by the
+// rules vc+jwt applies to its exp and nbf (jwtutil.CheckTimeClaims), leeway
+// included: they bound the signature (VC-JOSE-COSE §3.3.3), not the
+// document's validFrom and validUntil.
+func (m Message) CheckSignatureTime(leeway time.Duration) error {
+	return jwtutil.CheckTimeClaims(m.registered, leeway)
 }

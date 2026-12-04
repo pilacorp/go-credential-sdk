@@ -1052,11 +1052,12 @@ because a presentation minted for a different verifier carries one too.
 
 `NewCOSECredential` and `NewCOSEPresentation` secure a VC 2.0 document as a COSE_Sign1
 message ([vc-jose-cose](https://www.w3.org/TR/vc-jose-cose/) §3.3, RFC 9052). The document
-is the payload, as on `vc+jwt`; the protected header carries `alg` (ES256 for P-256,
-ES256K for secp256k1), the verification method as `kid`, the content type
-`application/vc` or `application/vp`, and `typ` `application/vc+cose` or
-`application/vp+cose`. `Serialize` returns the message as a `[]byte` (CBOR tag 18), and
-`GetType` reports `vc.TypeCOSE` / `vp.TypeCOSE`.
+is the payload, as built: the builder adds no claim to it. The protected header carries
+`alg` (ES256 for P-256, ES256K for secp256k1), the verification method as `kid`, the
+content type `application/vc` or `application/vp`, `typ` `application/vc+cose` or
+`application/vp+cose`, and the CWT Claims header (label 15, RFC 9597) with the signing
+time as `iat` (key 6, an integer). `Serialize` returns the message as a `[]byte` (CBOR
+tag 18), and `GetType` reports `vc.TypeCOSE` / `vp.TypeCOSE`.
 
 Readers require `typ`: RFC 9596 §2 makes it OPTIONAL and VC-JOSE-COSE §3.3.1 and §3.3.2
 say it SHOULD be the media type, but the SDK requires it on purpose, so a `vc+cose` is
@@ -1134,6 +1135,16 @@ What these routes enforce:
   `vp+jwt`, and carry no `vc` or `vp` claim (vc-jose-cose §1.1.2.1). The builders run
   the parser on the message before resolving the DID, so a document the parser would
   refuse is refused at build.
+- `iss` (1), `exp` (4), `nbf` (5) and `iat` (6) are read from the CWT Claims header in
+  the protected header only, and play the roles their `vc+jwt` namesakes play: `iss`
+  must match `issuer` (or `issuer.id`; `holder` on a presentation), `exp` and `nbf`
+  bound the signature and are checked by `Verify` with the same leeway, and `iat` is
+  the signing time a soft-revoked key is judged by (vc-jose-cose §3.3.3). Members of
+  those names in the payload are document data and are not read. A CWT Claims header in
+  the unprotected header is not read (RFC 9597 §1); one in both headers is refused
+  (RFC 9597 §2). `iss` must be a text string and `exp`, `nbf`, `iat` an integer or a
+  floating-point number, with no CBOR tag (RFC 8392 §4, §5); other claims are ignored
+  (RFC 8392 §3).
 - The key is looked up as on the JWT routes: the resolved document must be the
   issuer's (or holder's) DID document, and the `kid` must be granted `assertionMethod`
   (or `authentication`) there.

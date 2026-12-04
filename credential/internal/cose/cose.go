@@ -25,7 +25,16 @@ const (
 	HeaderCrit        = 2 // Critical headers (RFC 9052 §3.1)
 	HeaderContentType = 3
 	HeaderKid         = 4
+	HeaderCWTClaims   = 15 // CWT Claims, RFC 9597 §2
 	HeaderTyp         = 16 // CoAP Content-Format / "typ" per RFC 9596
+)
+
+// Claim keys of a CWT Claims header (RFC 8392 §3.1) the SDK reads.
+const (
+	ClaimIss = 1
+	ClaimExp = 4
+	ClaimNbf = 5
+	ClaimIat = 6
 )
 
 // COSE algorithm identifiers (IANA COSE Algorithms).
@@ -39,10 +48,36 @@ const (
 // which are ignored (VC-JOSE-COSE §3.3.3). A content type or typ sent as an
 // integer (a CoAP Content-Format) is kept as its decimal text.
 type Protected struct {
-	Alg         int    // Label 1: algorithm identifier
-	ContentType string // Label 3: e.g. "application/vc"
-	Kid         string // Label 4: verification method DID URL
-	Typ         string // Label 16: e.g. "application/vc+cose"
+	Alg         int        // Label 1: algorithm identifier
+	ContentType string     // Label 3: e.g. "application/vc"
+	Kid         string     // Label 4: verification method DID URL
+	Claims      *CWTClaims // Label 15: nil when absent
+	Typ         string     // Label 16: e.g. "application/vc+cose"
+}
+
+// CWTClaims are the claims of a CWT Claims header parameter (label 15,
+// RFC 9597 §2) the SDK reads: iss (1), exp (4), nbf (5) and iat (6) of
+// RFC 8392 §3.1. A time is a NumericDate (RFC 8392 §2), an integer or a
+// floating-point number: int64 or float64 here, nil when absent. Other claims
+// are not understood and are ignored (RFC 8392 §3).
+type CWTClaims struct {
+	Iss           string
+	HasIss        bool
+	Exp, Nbf, Iat interface{}
+}
+
+// encode returns the claims as the CBOR map of label 15.
+func (c *CWTClaims) encode() map[int]interface{} {
+	m := make(map[int]interface{}, 4)
+	if c.HasIss {
+		m[ClaimIss] = c.Iss
+	}
+	for key, v := range map[int]interface{}{ClaimExp: c.Exp, ClaimNbf: c.Nbf, ClaimIat: c.Iat} {
+		if v != nil {
+			m[key] = v
+		}
+	}
+	return m
 }
 
 // encode serialises the protected header as a deterministic CBOR map.
@@ -56,6 +91,9 @@ func (p Protected) encode() ([]byte, error) {
 	if p.Kid != "" {
 		// W3C test vectors encode kid as a bstr (CBOR byte string).
 		m[HeaderKid] = []byte(p.Kid)
+	}
+	if p.Claims != nil {
+		m[HeaderCWTClaims] = p.Claims.encode()
 	}
 	if p.Typ != "" {
 		m[HeaderTyp] = p.Typ
@@ -159,6 +197,15 @@ func Placeholder(prot Protected, payload []byte) ([]byte, error) {
 // nil, signature bstr]. Both header buckets are held to RFC 9052 §3: labels
 // are ints or tstrs, unique within their map, and crit is protected. The
 // unprotected values are not decoded, but for kid.
+//
+// CWT Claims (label 15) are read from the protected bucket only. RFC 9597 §2
+// RECOMMENDS that bucket and allows the parameter "only once in either the
+// protected or unprotected header", so a message carrying it in both is
+// refused. An unprotected one is not decoded: RFC 9597 §1 says recipients
+// "MUST NOT use the information in the CWT Claims header parameter beyond
+// the integrity protection or authentication afforded to" it, and the
+// unprotected bucket has none, so an unsigned iat cannot answer the
+// soft-revocation check and an unsigned exp bounds nothing.
 func Parse1(data []byte) (*Message, error) {
 	parts, err := splitSign1(data)
 	if err != nil {
@@ -168,9 +215,14 @@ func Parse1(data []byte) (*Message, error) {
 	if m.Protected, m.hasProtectedKid, err = decodeProtected(parts.protected); err != nil {
 		return nil, err
 	}
-	if m.UnprotectedKid, _, err = decodeUnprotected(parts.unprotected); err != nil {
+	unprot, err := decodeUnprotected(parts.unprotected)
+	if err != nil {
 		return nil, err
 	}
+	if unprot.hasCWTClaims && m.Protected.Claims != nil {
+		return nil, fmt.Errorf("CWT Claims (label 15) is in both header buckets; RFC 9597 §2 allows it in one")
+	}
+	m.UnprotectedKid = unprot.kid
 	return m, nil
 }
 

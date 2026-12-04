@@ -93,6 +93,12 @@ func (s *labelSet) duplicate() error {
 // not decoded unless visit decodes them, so an unsigned header of many
 // entries costs no Go value per entry.
 func scanHeaderMap(m []byte, what string, visit func(l label, value []byte) error) error {
+	return scanLabelMap(m, what, "RFC 9052 §3", visit)
+}
+
+// scanLabelMap is scanHeaderMap for any map whose labels are int / tstr;
+// labelRule names the rule that says so in the error.
+func scanLabelMap(m []byte, what, labelRule string, visit func(l label, value []byte) error) error {
 	h := readHead(m, 0)
 	if h.major != majorMap {
 		return fmt.Errorf("%s must be a map, got %s", what, majorName(h.major))
@@ -128,8 +134,8 @@ func scanHeaderMap(m []byte, what string, visit func(l label, value []byte) erro
 			}
 			l.v = uint64(start)<<32 | uint64(len(text))
 		default:
-			return fmt.Errorf("%s: the label of entry %d is %s; RFC 9052 §3 allows an integer or a text string",
-				what, entry, majorName(lh.major))
+			return fmt.Errorf("%s: the label of entry %d is %s; %s allows an integer or a text string",
+				what, entry, majorName(lh.major), labelRule)
 		}
 		end := skipItem(m, off)
 		if err := visit(l, m[off:end]); err != nil {
@@ -149,7 +155,7 @@ var errNoProtectedAlg = fmt.Errorf("protected header has no alg (RFC 9052 §3.1)
 
 // processedLabels are the protected-header labels this implementation
 // processes. crit may list only these (RFC 9052 §3.1).
-var processedLabels = [...]int{HeaderAlg, HeaderCrit, HeaderContentType, HeaderKid, HeaderTyp}
+var processedLabels = [...]int{HeaderAlg, HeaderCrit, HeaderContentType, HeaderKid, HeaderCWTClaims, HeaderTyp}
 
 func isProcessed(n uint64) bool {
 	return slices.Contains(processedLabels[:], int(min(n, math.MaxInt32)))
@@ -203,6 +209,8 @@ func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
 		case HeaderKid:
 			p.Kid, err = decodeKid(v)
 			hasKid = true
+		case HeaderCWTClaims:
+			p.Claims, err = decodeCWTClaims(v)
 		case HeaderTyp:
 			p.Typ, err = decodeTextOrInt(v, "typ (label 16)", false)
 		}
@@ -224,13 +232,19 @@ func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
 	return p, hasKid, nil
 }
 
-// decodeUnprotected reads the unprotected header (RFC 9052 §3) and returns
-// its kid, if any. Labels and their uniqueness are checked as in the
-// protected header; values are left as bytes except kid's. alg, crit and typ
-// may not be here (RFC 9052 §3.1, RFC 9596 §2).
-func decodeUnprotected(m []byte) (kid string, hasKid bool, err error) {
+// unprotected is what Parse1 reads from the unprotected bucket.
+type unprotected struct {
+	kid          string
+	hasCWTClaims bool // label 15 is present; its value is not decoded
+}
+
+// decodeUnprotected reads the unprotected header (RFC 9052 §3): its kid, if
+// any, and whether it carries CWT Claims. Labels and their uniqueness are
+// checked as in the protected header; values are left as bytes except kid's.
+// alg, crit and typ may not be here (RFC 9052 §3.1, RFC 9596 §2).
+func decodeUnprotected(m []byte) (u unprotected, err error) {
 	if err := checkHeaderSize(m, "unprotected header"); err != nil {
-		return "", false, err
+		return unprotected{}, err
 	}
 	err = scanHeaderMap(m, "unprotected header", func(l label, v []byte) error {
 		if l.major != majorUint {
@@ -245,16 +259,88 @@ func decodeUnprotected(m []byte) (kid string, hasKid bool, err error) {
 			return fmt.Errorf("typ (label 16) is in the unprotected header; RFC 9596 §2 requires it in the protected one")
 		case HeaderKid:
 			var err error
-			kid, err = decodeKid(v)
-			hasKid = true
+			u.kid, err = decodeKid(v)
 			return err
+		case HeaderCWTClaims:
+			u.hasCWTClaims = true
 		}
 		return nil
 	})
 	if err != nil {
-		return "", false, err
+		return unprotected{}, err
 	}
-	return kid, hasKid, nil
+	return u, nil
+}
+
+// decodeCWTClaims reads the value of label 15, a map of claims (RFC 9597
+// §2), by the types RFC 8392 §4 registers for the claims the SDK reads: iss
+// a text string, exp, nbf and iat an integer or a floating-point number.
+// RFC 8392 §5: claim values "MUST NOT be prefixed with any CBOR tag", tag 1
+// on a NumericDate included (§2). Any other claim is ignored (RFC 8392 §3).
+func decodeCWTClaims(v []byte) (*CWTClaims, error) {
+	const what = "CWT Claims (label 15)"
+	c := &CWTClaims{}
+	err := scanLabelMap(v, what, "RFC 9597 §2", func(l label, cv []byte) error {
+		if l.major != majorUint {
+			return nil
+		}
+		var err error
+		switch l.v {
+		case ClaimIss:
+			c.Iss, err = decodeClaimText(cv, "iss (1)")
+			c.HasIss = true
+		case ClaimExp:
+			c.Exp, err = decodeNumericDate(cv, "exp (4)")
+		case ClaimNbf:
+			c.Nbf, err = decodeNumericDate(cv, "nbf (5)")
+		case ClaimIat:
+			c.Iat, err = decodeNumericDate(cv, "iat (6)")
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// decodeClaimText reads a claim RFC 8392 §4 types "text string".
+func decodeClaimText(v []byte, claim string) (string, error) {
+	if h := readHead(v, 0); h.major != majorText {
+		return "", fmt.Errorf("%s must be a text string (RFC 8392 §4), got %s", claim, majorName(h.major))
+	}
+	text, _ := readString(v, 0)
+	if !utf8.Valid(text) {
+		return "", fmt.Errorf("%s is not valid UTF-8", claim)
+	}
+	return string(text), nil
+}
+
+// decodeNumericDate reads a NumericDate claim: an integer, as int64, or a
+// floating-point number, as float64 (RFC 8392 §2, §4). Whether the value is
+// a usable time is the reader's check, as for a JWT NumericDate.
+func decodeNumericDate(v []byte, claim string) (interface{}, error) {
+	h := readHead(v, 0)
+	switch {
+	case h.major == majorUint && h.arg <= math.MaxInt64:
+		return int64(h.arg), nil
+	case h.major == majorNint && h.arg <= math.MaxInt64:
+		return -1 - int64(h.arg), nil
+	case h.major == majorUint, h.major == majorNint:
+		return nil, fmt.Errorf("%s %s is out of range", claim, intText(h))
+	case h.major == majorSimple && h.size > 2: // ai 25, 26, 27: half, single, double
+		var f float64
+		if err := decMode.Unmarshal(v, &f); err != nil {
+			return nil, decodeError(claim, err)
+		}
+		return f, nil
+	case h.major == majorTag:
+		return nil, fmt.Errorf("%s is tagged; RFC 8392 §5 forbids a tag on a claim value, tag 1 included", claim)
+	}
+	return nil, fmt.Errorf("%s must be an integer or a floating-point number (RFC 8392 §4), got %s", claim, majorName(h.major))
 }
 
 // TypIs reports whether typ, a COSE typ (label 16) read as text, names

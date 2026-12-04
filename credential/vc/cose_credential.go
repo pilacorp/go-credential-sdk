@@ -8,13 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
@@ -24,7 +22,9 @@ import (
 // COSECredential implements W3C VC 2.0 Securing Verifiable Credentials using
 // COSE (vc-jose-cose). The unsecured Verifiable Credential is the unencoded
 // COSE_Sign1 payload (JSON bytes), and the protected header carries
-// typ: "application/vc+cose".
+// typ: "application/vc+cose" and the CWT Claims header (label 15, RFC 9597).
+// iss, exp, nbf and iat are read from that header only; members of those
+// names in the payload are credential data.
 type COSECredential struct {
 	env         coseenv.Message // the signed message; zero until signed
 	payloadData CredentialData  // Unsecured VC as CredentialData
@@ -52,7 +52,8 @@ const (
 
 // NewCOSECredential creates a new Verifiable Credential secured with COSE per
 // W3C vc-jose-cose §3.3.1. The credential is not signed until AddProofByProvider
-// is called.
+// is called. The payload is the credential as built; the signing time goes in
+// the CWT Claims header as iat when AddProofByProvider signs.
 func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECredential, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -73,8 +74,6 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 	if err := requireJOSECredential(CredentialData(vcMap)); err != nil {
 		return nil, err
 	}
-
-	jwtutil.SetIssuedAt(vcMap, time.Now())
 
 	payloadJSON, err := json.Marshal(vcMap)
 	if err != nil {
@@ -260,10 +259,10 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 			if err := c.env.Verify(options.resolver); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
-			// exp and nbf bound the signature, not the credential, so they
-			// belong to this check and not to the optional expiry check on
-			// validFrom/validUntil.
-			if err := jwtutil.CheckTimeClaims(map[string]interface{}(c.payloadData), options.leeway); err != nil {
+			// exp and nbf of the CWT Claims header bound the signature, not
+			// the credential, so they belong to this check and not to the
+			// optional expiry check on validFrom/validUntil.
+			if err := c.env.CheckSignatureTime(options.leeway); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
 			return nil

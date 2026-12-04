@@ -1152,3 +1152,82 @@ func TestParse1_HeaderBucketSizeBound(t *testing.T) {
 		t.Fatalf("ReadProtected err = %v, want the bound", err)
 	}
 }
+
+// CWT Claims (label 15, RFC 9597 §2) are read from the protected bucket,
+// with the value types RFC 8392 §4 registers for iss, exp, nbf and iat and no
+// CBOR tag on a value (RFC 8392 §5). Claims the SDK does not read are ignored
+// whatever their type (RFC 8392 §3).
+func TestParse1_CWTClaims(t *testing.T) {
+	message := func(t *testing.T, claims interface{}, unprot []byte) []byte {
+		t.Helper()
+		prot, err := encMode.Marshal(map[int]interface{}{HeaderAlg: AlgES256, HeaderTyp: "application/vc+cose", HeaderCWTClaims: claims})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rawSign1(prot, unprot, []byte(`{}`))
+	}
+	empty := []byte{0xa0}
+	for _, tc := range []struct {
+		name    string
+		claims  interface{}
+		want    CWTClaims
+		wantErr string
+	}{
+		{"iss and integer times", map[int]interface{}{1: "did:example:i", 4: 2000000000, 5: 1000, 6: -5},
+			CWTClaims{Iss: "did:example:i", HasIss: true, Exp: int64(2000000000), Nbf: int64(1000), Iat: int64(-5)}, ""},
+		{"float time", map[int]interface{}{6: 1500.5}, CWTClaims{Iat: 1500.5}, ""},
+		{"half-precision float time", map[int]interface{}{6: cbor.RawMessage{0xf9, 0x3c, 0x00}}, CWTClaims{Iat: 1.0}, ""},
+		{"claims not read are ignored", map[interface{}]interface{}{2: 5, 3: []int{1}, 7: "x", 8: true, "iat": "x", -1: 1}, CWTClaims{}, ""},
+		{"iss not text", map[int]interface{}{1: 7}, CWTClaims{}, "iss (1) must be a text string (RFC 8392 §4), got an unsigned integer"},
+		{"iss bytes", map[int]interface{}{1: []byte("did:example:i")}, CWTClaims{}, "iss (1) must be a text string"},
+		{"iss not UTF-8", cbor.RawMessage{0xa1, 0x01, 0x62, 0xff, 0xfe}, CWTClaims{}, "iss (1) is not valid UTF-8"},
+		{"iat text", map[int]interface{}{6: "1500"}, CWTClaims{}, "iat (6) must be an integer or a floating-point number (RFC 8392 §4), got a text string"},
+		{"exp true", map[int]interface{}{4: true}, CWTClaims{}, "exp (4) must be an integer or a floating-point number"},
+		{"iat under tag 1", map[int]interface{}{6: cbor.Tag{Number: 1, Content: 1500}}, CWTClaims{}, "iat (6) is tagged; RFC 8392 §5 forbids a tag"},
+		{"iss under a tag", map[int]interface{}{1: cbor.Tag{Number: 32, Content: "https://x"}}, CWTClaims{}, "iss (1) must be a text string"},
+		{"nbf over int64", map[int]interface{}{5: uint64(1 << 63)}, CWTClaims{}, "nbf (5) 9223372036854775808 is out of range"},
+		{"not a map", []int{6, 1}, CWTClaims{}, "CWT Claims (label 15) must be a map, got an array"},
+		{"byte-string claim label", cbor.RawMessage{0xa1, 0x41, 0x06, 0x01}, CWTClaims{}, "RFC 9597 §2 allows an integer or a text string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Parse1(message(t, tc.claims, empty))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse1: %v", err)
+			}
+			if m.Protected.Claims == nil || *m.Protected.Claims != tc.want {
+				t.Fatalf("claims = %+v, want %+v", m.Protected.Claims, tc.want)
+			}
+		})
+	}
+
+	// RFC 9597 §2: "The header parameter MUST only occur once in either the
+	// protected or unprotected header".
+	unprotClaims := []byte{0xa1, 0x0f, 0xa1, 0x06, 0x01} // {15: {6: 1}}
+	if _, err := Parse1(message(t, map[int]interface{}{6: 1}, unprotClaims)); err == nil ||
+		!strings.Contains(err.Error(), "CWT Claims (label 15) is in both header buckets") {
+		t.Fatalf("label 15 in both buckets: err = %v, want refused", err)
+	}
+	// Unprotected only: accepted, and not read (RFC 9597 §1).
+	prot, err := Protected{Alg: AlgES256, Typ: "application/vc+cose"}.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse1(rawSign1(prot, unprotClaims, []byte(`{}`)))
+	if err != nil || m.Protected.Claims != nil {
+		t.Fatalf("unprotected label 15: claims %+v, err %v; want accepted and not read", m, err)
+	}
+	// A builder's claims are written under label 15 and read back.
+	built, err := Placeholder(Protected{Alg: AlgES256, Typ: "application/vc+cose", Claims: &CWTClaims{Iat: int64(1700000000)}}, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := Parse1(built); err != nil || m.Protected.Claims == nil || m.Protected.Claims.Iat != int64(1700000000) {
+		t.Fatalf("round trip: %+v, %v", m, err)
+	}
+}

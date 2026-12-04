@@ -9,13 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
@@ -25,7 +23,9 @@ import (
 // COSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations
 // using COSE (vc-jose-cose §3.3.2). The unsecured Verifiable Presentation is
 // the unencoded COSE_Sign1 payload (JSON bytes), and the protected header
-// carries typ: "application/vp+cose".
+// carries typ: "application/vp+cose" and the CWT Claims header (label 15,
+// RFC 9597). iss, exp, nbf and iat are read from that header only; members
+// of those names in the payload are presentation data.
 type COSEPresentation struct {
 	env         coseenv.Message  // the signed message; zero until signed
 	payloadData PresentationData // Unsecured VP as PresentationData
@@ -52,7 +52,8 @@ const (
 )
 
 // NewCOSEPresentation creates a new Verifiable Presentation secured with COSE
-// per W3C vc-jose-cose §3.3.2.
+// per W3C vc-jose-cose §3.3.2. The signing time goes in the CWT Claims header
+// as iat when AddProofByProvider signs.
 func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*COSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -80,8 +81,6 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))
-
-	jwtutil.SetIssuedAt(payloadData, time.Now())
 
 	payloadJSON, err := json.Marshal(payloadData)
 	if err != nil {
@@ -275,10 +274,10 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := p.env.Verify(options.resolver); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
-		// exp and nbf bound the signature, not the presentation, so they
-		// belong to this check and not to the optional expiry check on
-		// validFrom/validUntil.
-		if err := jwtutil.CheckTimeClaims(map[string]interface{}(p.payloadData), options.leeway); err != nil {
+		// exp and nbf of the CWT Claims header bound the signature, not
+		// the presentation, so they belong to this check and not to the
+		// optional expiry check on validFrom/validUntil.
+		if err := p.env.CheckSignatureTime(options.leeway); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
 		if err := checkChallengeAndDomain(p.payloadData, options); err != nil {

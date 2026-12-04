@@ -85,7 +85,7 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 
 	// Which DID signed and which of its methods holds the key are signerkey's
 	// rules, shared with the vc+cose and vp+cose routes.
-	signed := signerkey.Signed{Format: "JWT", Claims: body, Purpose: purpose, Kid: kid}
+	signed := signerkey.Signed{Format: "JWT", Claims: body, Registered: body, Purpose: purpose, Kid: kid}
 	return signerkey.Verify(context.Background(), v.docResolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
 		// Cryptographic verification through jose/jws. This enforces crit
 		// rejection (RFC 7515 section 4.1.11), strict base64url (RFC 4648 section 3.5),
