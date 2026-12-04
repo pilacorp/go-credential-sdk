@@ -21,6 +21,10 @@ const (
 	MediaTypeVCCOSE  = "vc+cose"
 )
 
+// MediaTypeVPCOSE is the media type, and the typ, of a presentation secured
+// as a COSE_Sign1 (VC-JOSE-COSE §6.1.6).
+const MediaTypeVPCOSE = "vp+cose"
+
 // TypeEnvelopedVC is the type VCDM 2.0 §4.13 gives an enveloped credential.
 const TypeEnvelopedVC = "EnvelopedVerifiableCredential"
 

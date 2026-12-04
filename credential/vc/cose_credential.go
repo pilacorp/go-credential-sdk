@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -44,7 +45,7 @@ var _ Credential = (*COSECredential)(nil)
 
 // Media types for COSE-secured credentials per vc-jose-cose.
 const (
-	TypeVCCOSE = "vc+cose"
+	TypeVCCOSE = vcdm.MediaTypeVCCOSE
 	// TypeCOSE is what GetType reports for a credential secured with COSE.
 	TypeCOSE = "COSE"
 )

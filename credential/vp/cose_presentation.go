@@ -18,6 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -45,7 +46,7 @@ var _ Presentation = (*COSEPresentation)(nil)
 
 // Media types for COSE-secured presentations per vc-jose-cose.
 const (
-	TypeVPCOSE = "vp+cose"
+	TypeVPCOSE = vcdm.MediaTypeVPCOSE
 	// TypeCOSE is what GetType reports for a presentation secured with COSE.
 	TypeCOSE = "COSE"
 )

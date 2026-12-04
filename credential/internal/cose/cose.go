@@ -341,8 +341,9 @@ func JOSEAlgForCOSE(cose int) (string, error) {
 	return "", fmt.Errorf("unsupported COSE algorithm: %d", cose)
 }
 
-// CBOR encoding/decoding modes. Deterministic encoding for the protected
-// header and Sig_structure ensures Hash() is stable across serialisations.
+// CBOR encoding/decoding modes. encMode writes definite lengths in their
+// shortest form, as RFC 9052 §9 asks, and sorts map keys; decMode refuses a
+// label used twice in one map (RFC 9052 §9).
 var (
 	encMode cbor.EncMode
 	decMode cbor.DecMode
