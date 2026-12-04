@@ -1,6 +1,10 @@
 package didv2
 
 import (
+	"encoding/json"
+	"errors"
+
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/didcontract"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
@@ -48,5 +52,48 @@ type UpdateCapability struct {
 	// CapID is the capability id the signature covers.
 	CapID string `json:"cap_id"`
 	// Signature is the CAP_UPDATE signature.
-	Signature *issuer.Signature `json:"signature"`
+	Signature *issuer.Signature `json:"-"`
+}
+
+// updateCapabilityJSON writes v, r and s as 0x hex. As JSON numbers r and s run
+// to 77 digits, and JSON.parse in a JavaScript client rounds them into another
+// signature.
+type updateCapabilityJSON struct {
+	IssuerAddress string       `json:"issuer_address"`
+	DIDAddress    string       `json:"did_address"`
+	CapID         string       `json:"cap_id"`
+	V             *hexutil.Big `json:"v"`
+	R             *hexutil.Big `json:"r"`
+	S             *hexutil.Big `json:"s"`
+}
+
+// MarshalJSON writes v, r and s as 0x hex strings.
+func (c UpdateCapability) MarshalJSON() ([]byte, error) {
+	if c.Signature == nil || c.Signature.V == nil || c.Signature.R == nil || c.Signature.S == nil {
+		return nil, errors.New("update capability: signature v, r, s are required")
+	}
+
+	return json.Marshal(updateCapabilityJSON{
+		IssuerAddress: c.IssuerAddress, DIDAddress: c.DIDAddress, CapID: c.CapID,
+		V: (*hexutil.Big)(c.Signature.V), R: (*hexutil.Big)(c.Signature.R), S: (*hexutil.Big)(c.Signature.S),
+	})
+}
+
+// UnmarshalJSON reads v, r and s as 0x hex strings.
+func (c *UpdateCapability) UnmarshalJSON(b []byte) error {
+	var w updateCapabilityJSON
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+
+	if w.V == nil || w.R == nil || w.S == nil {
+		return errors.New("update capability: signature v, r, s are required")
+	}
+
+	*c = UpdateCapability{
+		IssuerAddress: w.IssuerAddress, DIDAddress: w.DIDAddress, CapID: w.CapID,
+		Signature: &issuer.Signature{V: w.V.ToInt(), R: w.R.ToInt(), S: w.S.ToInt()},
+	}
+
+	return nil
 }
