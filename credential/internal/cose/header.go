@@ -325,8 +325,10 @@ func decodeClaimText(v []byte, claim string) (string, error) {
 }
 
 // decodeNumericDate reads a NumericDate claim: an integer or a
-// floating-point number (RFC 8392 §2, §4). Whether the value is a usable time
-// is the reader's check, as for a JWT NumericDate.
+// floating-point number (RFC 8392 §2, §4). A value outside the int64 range is
+// refused here in either form, NaN included, so one value never parses as an
+// integer and fails as a float or the reverse. Whether a value in range is a
+// usable time is the reader's check, as for a JWT NumericDate.
 func decodeNumericDate(v []byte, claim string) (NumericDate, error) {
 	h := readHead(v, 0)
 	switch {
@@ -340,6 +342,9 @@ func decodeNumericDate(v []byte, claim string) (NumericDate, error) {
 		var f float64
 		if err := decMode.Unmarshal(v, &f); err != nil {
 			return NumericDate{}, decodeError(claim, err)
+		}
+		if math.IsNaN(f) || f < math.MinInt64 || f >= -math.MinInt64 {
+			return NumericDate{}, fmt.Errorf("%s %v is out of range", claim, f)
 		}
 		return FloatDate(f), nil
 	case h.major == majorTag:

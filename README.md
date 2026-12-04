@@ -1052,8 +1052,9 @@ because a presentation minted for a different verifier carries one too.
 
 `NewCOSECredential` and `NewCOSEPresentation` secure a VC 2.0 document as a COSE_Sign1
 message ([vc-jose-cose](https://www.w3.org/TR/vc-jose-cose/) §3.3, RFC 9052). The document
-is the payload. `iat` and `exp`, which VC-JOSE-COSE §3.3.3 names as CWT claims, go in
-the protected CWT Claims header; on a presentation, `WithChallenge` and `WithDomain` go
+is the payload. The SDK writes the signing time as `iat` (VC-JOSE-COSE §3.3.3) in the
+protected CWT Claims header and no other claim there; it reads `iss`, `exp` and `nbf`
+another issuer puts there. On a presentation, `WithChallenge` and `WithDomain` go
 into the payload as `nonce` and `aud`, as on `vp+jwt` (see below for why). The
 protected header carries
 `alg` (ES256 for P-256, ES256K for secp256k1), the verification method as `kid`, the
@@ -1146,7 +1147,9 @@ err = parsedVP.Verify(
 What these routes enforce:
 
 - The payload must be a **VC 2.0** credential or presentation, as on `vc+jwt` and
-  `vp+jwt`, and carry no `vc` or `vp` claim (vc-jose-cose §1.1.2.1). The builders run
+  `vp+jwt`, and carry no `vc` or `vp` claim. vc-jose-cose §1.1.2.1 forbids them in a JWT
+  Claims Set only; the SDK refuses them in a COSE payload too, because its signer rule
+  reads a nested `vc` or `vp` object as the VC 1.1 document. The builders run
   the parser on the message before resolving the DID, so a document the parser would
   refuse is refused at build.
 - `iss` (1), `exp` (4), `nbf` (5) and `iat` (6) are read from the CWT Claims header in

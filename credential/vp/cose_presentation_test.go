@@ -2001,3 +2001,12 @@ func TestCOSEPresentation_PayloadUntouched_IatInHeader(t *testing.T) {
 		t.Fatalf("verify: %v", err)
 	}
 }
+
+// A zero COSEPresentation holds no message: Verify says so in the words
+// Serialize and Hash use, not with an empty kind.
+func TestCOSEPresentation_ZeroValueVerify(t *testing.T) {
+	err := (&vp.COSEPresentation{}).Verify()
+	if err == nil || err.Error() != "presentation must be signed before verifying" {
+		t.Fatalf("err = %v", err)
+	}
+}

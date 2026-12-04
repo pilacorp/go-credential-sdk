@@ -686,7 +686,7 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		var peek map[string]interface{}
 		if err := json.Unmarshal(rawCredential, &peek); err == nil {
 			if vcdm.IsEnvelope(peek) {
-				token, err := vcdm.OpenEnvelope(peek)
+				mediaType, token, err := vcdm.OpenEnvelope(peek)
 				if err != nil {
 					return nil, err
 				}
@@ -694,8 +694,7 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 				// ParseCredential: the envelope is defined to hold a vc+jwt,
 				// vc+sd-jwt or vc+cose, so this refuses a VC 1.1 JWT hidden
 				// inside a v2 envelope, and keeps the nesting to one level.
-				id, _ := peek["id"].(string)
-				if mediaType, _, _ := vcdm.CutEnvelopedDataURL(id); mediaType == vcdm.MediaTypeVCCOSE {
+				if mediaType == vcdm.MediaTypeVCCOSE {
 					coseBytes, err := vcdm.DecodeCOSEToken(token)
 					if err != nil {
 						return nil, err

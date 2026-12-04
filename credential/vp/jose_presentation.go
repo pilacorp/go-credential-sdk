@@ -276,7 +276,7 @@ func requireEnvelopedCredentials(m PresentationData, presentationType string) er
 				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
 				i, vc.TypeEnvelopedVC, presentationType)
 		}
-		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+		if _, _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)
 		}
 	}

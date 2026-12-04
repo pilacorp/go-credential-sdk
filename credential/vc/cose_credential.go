@@ -202,6 +202,9 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return err
 	}
+	if !c.env.Signed() {
+		return fmt.Errorf("credential must be signed before verifying")
+	}
 	opts = append(opts, WithVerifyProof())
 	return c.executeOptions(opts...)
 }

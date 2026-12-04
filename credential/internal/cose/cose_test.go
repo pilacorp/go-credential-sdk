@@ -1192,6 +1192,13 @@ func TestParse1_CWTClaims(t *testing.T) {
 		{"iat under tag 1", map[int]interface{}{6: cbor.Tag{Number: 1, Content: 1500}}, CWTClaims{}, "iat (6) is tagged; RFC 8392 §5 forbids a tag"},
 		{"iss under a tag", map[int]interface{}{1: cbor.Tag{Number: 32, Content: "https://x"}}, CWTClaims{}, "iss (1) must be a text string"},
 		{"nbf over int64", map[int]interface{}{5: uint64(1 << 63)}, CWTClaims{}, "nbf (5) 9223372036854775808 is out of range"},
+		// A float past the integer range is refused at parse as the integer is,
+		// so one value does not parse in one encoding and fail in the other.
+		{"exp float over int64", map[int]interface{}{4: 1e19}, CWTClaims{}, "exp (4) 1e+19 is out of range"},
+		{"exp float under int64", map[int]interface{}{4: -1e19}, CWTClaims{}, "exp (4) -1e+19 is out of range"},
+		{"iat infinity", map[int]interface{}{6: cbor.RawMessage{0xf9, 0x7c, 0x00}}, CWTClaims{}, "iat (6) +Inf is out of range"},
+		{"iat NaN", map[int]interface{}{6: cbor.RawMessage{0xf9, 0x7e, 0x00}}, CWTClaims{}, "iat (6) NaN is out of range"},
+		{"largest float under 2^63", map[int]interface{}{4: 9223372036854774784.0}, CWTClaims{Exp: FloatDate(9223372036854774784.0)}, ""},
 		{"not a map", []int{6, 1}, CWTClaims{}, "CWT Claims (label 15) must be a map, got an array"},
 		{"a float, not a map", 1.5, CWTClaims{}, "CWT Claims (label 15) must be a map, got a floating-point number"},
 		{"byte-string claim label", cbor.RawMessage{0xa1, 0x41, 0x06, 0x01}, CWTClaims{}, "RFC 9597 §2 allows an integer or a text string"},

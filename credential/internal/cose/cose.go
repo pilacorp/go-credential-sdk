@@ -432,8 +432,9 @@ func JOSEAlgForCOSE(cose int) (string, error) {
 }
 
 // CBOR encoding/decoding modes. encMode writes definite lengths in their
-// shortest form, as RFC 9052 §9 asks, and sorts map keys; decMode refuses a
-// label used twice in one map (RFC 9052 §9).
+// shortest form, as RFC 9052 §9 asks, and sorts map keys. decMode checks that
+// an item is well formed and decodes a float; a label used twice in one map is
+// refused by scanLabelMap, not by decMode.
 var (
 	encMode cbor.EncMode
 	decMode cbor.DecMode

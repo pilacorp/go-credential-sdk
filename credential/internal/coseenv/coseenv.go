@@ -90,6 +90,9 @@ func (p Profile) Open(data []byte) (Message, error) {
 	if err != nil {
 		return Message{}, fmt.Errorf("COSE payload is not valid JSON: %w", err)
 	}
+	// vc-jose-cose §1.1.2.1 forbids vc and vp in a JWT Claims Set only. The
+	// SDK refuses them in a COSE payload too: signerkey reads the signer from a
+	// nested vc or vp object, so one here could name a signer other than issuer.
 	if err := joseenv.RefuseVCVPClaims(claims); err != nil {
 		return Message{}, err
 	}
@@ -271,8 +274,7 @@ func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
 		return err
 	}
 	body := m.claims
-	// The kind is read from type alone: Open refused a vc or vp claim, the
-	// one rule vc-jose-cose §1.1.2.1 sets for both JOSE and COSE.
+	// The kind is read from type alone: Open refused a vc or vp claim.
 	carried, err := signerkey.FromType("COSE", body)
 	if err != nil {
 		return err

@@ -54,9 +54,9 @@ const (
 )
 
 // NewCOSEPresentation creates a new Verifiable Presentation secured with COSE
-// per W3C vc-jose-cose §3.3.2. iat and exp, which VC-JOSE-COSE §3.3.3 names
-// as CWT claims, go in the protected CWT Claims header: the signing time as
-// iat when AddProofByProvider signs. Challenge and domain go into the payload
+// per W3C vc-jose-cose §3.3.2. AddProofByProvider writes the signing time as
+// iat (VC-JOSE-COSE §3.3.3) in the protected CWT Claims header and no other
+// claim there. Challenge and domain go into the payload
 // as nonce and aud, as on vp+jose. nonce stays there because every nonce claim
 // in the CWT registry is a byte string (key 10, RFC 9711 §4.1, 8 to 64 bytes)
 // and WithChallenge is a text string; aud stays beside it so a verifier reads
@@ -177,8 +177,8 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return err
 	}
 
-	// iat and exp, which VC-JOSE-COSE §3.3.3 names as CWT claims, go in the
-	// protected CWT Claims header; challenge and domain go into the payload as
+	// The signing time goes in the protected CWT Claims header as iat;
+	// challenge and domain go into the payload as
 	// nonce and aud, as on vp+jose. Every nonce claim in the CWT registry is a
 	// byte string (key 10, RFC 9711 §4.1, 8 to 64 bytes) and WithChallenge is a
 	// text string; aud stays beside nonce so a verifier reads challenge and
@@ -242,6 +242,9 @@ func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 	}
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return err
+	}
+	if !p.env.Signed() {
+		return fmt.Errorf("presentation must be signed before verifying")
 	}
 	opts = append(verifyOptions(opts), WithVerifyProof())
 	return p.executeOptions(opts...)

@@ -37,16 +37,33 @@ const TypeEnvelopedVC = "EnvelopedVerifiableCredential"
 // never needs (";base64" on vc+jwt or vc+sd-jwt, media type parameters, a
 // percent-encoded token) and a vc+cose URL without ";base64".
 func CutEnvelopedDataURL(id string) (mediaType, token string, ok bool) {
-	for _, mt := range []struct{ name, prefix string }{
-		{MediaTypeVCJWT, "data:application/" + MediaTypeVCJWT + ","},
-		{MediaTypeVCSDJWT, "data:application/" + MediaTypeVCSDJWT + ","},
-		{MediaTypeVCCOSE, "data:application/" + MediaTypeVCCOSE + ";base64,"},
-	} {
+	for _, mt := range envelopePrefixes {
 		if len(id) >= len(mt.prefix) && strings.EqualFold(id[:len(mt.prefix)], mt.prefix) {
 			return mt.name, id[len(mt.prefix):], true
 		}
 	}
 	return "", "", false
+}
+
+// EnvelopedDataURL is the id of an enveloped credential of mediaType carrying
+// token: the JWS for vc+jwt and vc+sd-jwt, the base64 of the COSE_Sign1 for
+// vc+cose. It is the inverse of CutEnvelopedDataURL, written from the same
+// prefixes, and ok is false for a media type no reader opens.
+func EnvelopedDataURL(mediaType, token string) (id string, ok bool) {
+	for _, mt := range envelopePrefixes {
+		if mt.name == mediaType {
+			return mt.prefix + token, true
+		}
+	}
+	return "", false
+}
+
+// envelopePrefixes are the data: URL prefixes of the enveloped credentials
+// the SDK writes and reads.
+var envelopePrefixes = [...]struct{ name, prefix string }{
+	{MediaTypeVCJWT, "data:application/" + MediaTypeVCJWT + ","},
+	{MediaTypeVCSDJWT, "data:application/" + MediaTypeVCSDJWT + ","},
+	{MediaTypeVCCOSE, "data:application/" + MediaTypeVCCOSE + ";base64,"},
 }
 
 // IsEnvelope reports whether entry claims to be an enveloped credential: its
@@ -64,7 +81,8 @@ func IsEnvelope(entry map[string]interface{}) bool {
 }
 
 // OpenEnvelope checks entry is an enveloped credential as VCDM 2.0 §4.13
-// defines one and returns the token it carries. Every place that reads an
+// defines one and returns the media type its data: URL names and the token it
+// carries (still base64 for vc+cose). Every place that reads an
 // envelope calls it, so the presentation that accepts an envelope and the code
 // that opens it apply the same rules:
 //   - type is EnvelopedVerifiableCredential, as a string or a one-element
@@ -82,41 +100,41 @@ func IsEnvelope(entry map[string]interface{}) bool {
 //
 // Errors do not quote the refused values: they come from the document and are
 // not verified yet.
-func OpenEnvelope(entry map[string]interface{}) (string, error) {
+func OpenEnvelope(entry map[string]interface{}) (mediaType, token string, err error) {
 	if !isOnlyEnvelopedType(entry["type"]) {
-		return "", fmt.Errorf("enveloped credential type must be %s and nothing else", TypeEnvelopedVC)
+		return "", "", fmt.Errorf("enveloped credential type must be %s and nothing else", TypeEnvelopedVC)
 	}
 	if !HasType(entry["@context"], ContextV2) {
-		return "", fmt.Errorf("enveloped credential @context must include %s", ContextV2)
+		return "", "", fmt.Errorf("enveloped credential @context must include %s", ContextV2)
 	}
 	id, _ := entry["id"].(string)
 	mediaType, token, ok := CutEnvelopedDataURL(id)
 	if !ok {
-		return "", fmt.Errorf("enveloped credential id must be a data: URL with media type application/%s, application/%s or application/%s",
+		return "", "", fmt.Errorf("enveloped credential id must be a data: URL with media type application/%s, application/%s or application/%s",
 			MediaTypeVCJWT, MediaTypeVCSDJWT, MediaTypeVCCOSE)
 	}
 	if token == "" {
-		return "", fmt.Errorf("enveloped credential id is a data: URL with no token")
+		return "", "", fmt.Errorf("enveloped credential id is a data: URL with no token")
 	}
 	var typOK bool
 	if mediaType == MediaTypeVCCOSE {
 		typ, err := coseTyp(token)
 		if err != nil {
-			return "", fmt.Errorf("enveloped credential token: %w", err)
+			return "", "", fmt.Errorf("enveloped credential token: %w", err)
 		}
 		typOK = cose.TypIs(typ, "application/"+mediaType)
 	} else {
 		headerSeg, _, _ := strings.Cut(token, ".")
 		header, err := jwtutil.DecodeHeaderSegment(headerSeg)
 		if err != nil {
-			return "", fmt.Errorf("enveloped credential token: invalid header: %w", err)
+			return "", "", fmt.Errorf("enveloped credential token: invalid header: %w", err)
 		}
 		typOK = jws.Header(header).TypIs(mediaType)
 	}
 	if !typOK {
-		return "", fmt.Errorf("enveloped credential token typ is not application/%s, the media type its data: URL names", mediaType)
+		return "", "", fmt.Errorf("enveloped credential token typ is not application/%s, the media type its data: URL names", mediaType)
 	}
-	return token, nil
+	return mediaType, token, nil
 }
 
 // coseTyp returns the typ of the vc+cose token, the base64 of a COSE_Sign1.

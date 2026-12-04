@@ -88,7 +88,9 @@ func envelopeCredentials(creds []vc.Credential, presentationType string) ([]inte
 			if err != nil {
 				return nil, fmt.Errorf("credential at index %d: %w", i, err)
 			}
-			id = fmt.Sprintf("data:application/%s,%s", mediaType, token)
+			if id, ok = vcdm.EnvelopedDataURL(mediaType, token); !ok {
+				return nil, fmt.Errorf("credential at index %d: no envelope for media type %q", i, mediaType)
+			}
 		case *vc.COSECredential:
 			serialized, err := c.Serialize()
 			if err != nil {
@@ -98,7 +100,9 @@ func envelopeCredentials(creds []vc.Credential, presentationType string) ([]inte
 			if !ok {
 				return nil, fmt.Errorf("credential at index %d serialized to %T, want COSE_Sign1 bytes", i, serialized)
 			}
-			id = fmt.Sprintf("data:application/%s;base64,%s", vc.TypeVCCOSE, base64.StdEncoding.EncodeToString(msg))
+			if id, ok = vcdm.EnvelopedDataURL(vc.TypeVCCOSE, base64.StdEncoding.EncodeToString(msg)); !ok {
+				return nil, fmt.Errorf("credential at index %d: no envelope for media type %q", i, vc.TypeVCCOSE)
+			}
 		default:
 			return nil, fmt.Errorf("credential at index %d is %T: a %s presentation carries only "+
 				"*vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)", i, cred, presentationType)
@@ -543,7 +547,7 @@ func openEnvelopedEntries(m PresentationData) error {
 		if !ok || !vcdm.IsEnvelope(entry) {
 			continue
 		}
-		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+		if _, _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)
 		}
 	}

@@ -1842,3 +1842,12 @@ func TestCOSECredential_SoftRevocationReadsHeaderIat(t *testing.T) {
 		})
 	}
 }
+
+// A zero COSECredential holds no message: Verify says so in the words
+// Serialize and Hash use, not with an empty kind.
+func TestCOSECredential_ZeroValueVerify(t *testing.T) {
+	err := (&vc.COSECredential{}).Verify()
+	if err == nil || err.Error() != "credential must be signed before verifying" {
+		t.Fatalf("err = %v", err)
+	}
+}

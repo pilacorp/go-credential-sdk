@@ -92,6 +92,22 @@ func TestCutEnvelopedDataURL_COSE(t *testing.T) {
 	}
 }
 
+// The id a presentation writes is the one every reader cuts back.
+func TestEnvelopedDataURL(t *testing.T) {
+	for _, mt := range []string{MediaTypeVCJWT, MediaTypeVCSDJWT, MediaTypeVCCOSE} {
+		id, ok := EnvelopedDataURL(mt, "AAEC")
+		if !ok {
+			t.Fatalf("EnvelopedDataURL(%q) refused", mt)
+		}
+		if gotMT, token, ok := CutEnvelopedDataURL(id); !ok || gotMT != mt || token != "AAEC" {
+			t.Fatalf("CutEnvelopedDataURL(%q) = %q, %q, %v", id, gotMT, token, ok)
+		}
+	}
+	if _, ok := EnvelopedDataURL("vp+cose", "AAEC"); ok {
+		t.Fatal("EnvelopedDataURL wrote an id for a media type no reader opens")
+	}
+}
+
 // VCDM 2.0 §4.13, as both the vp+jwt gate and vc.ParseCredential apply it.
 func TestOpenEnvelope(t *testing.T) {
 	seg := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
@@ -119,7 +135,7 @@ func TestOpenEnvelope(t *testing.T) {
 		{"wrong type", map[string]interface{}{"@context": ContextV2, "type": "VerifiableCredential", "id": "data:application/vc+jwt," + jwtTok}, "type must be"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := OpenEnvelope(tc.entry)
+			_, _, err := OpenEnvelope(tc.entry)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
@@ -165,10 +181,13 @@ func TestOpenEnvelope_COSE(t *testing.T) {
 		{"indefinite-length protected bstr, vp+cose", indefiniteProtected(t, "application/vp+cose"), "typ is not application/vc+cose"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := OpenEnvelope(entry(tc.token))
+			mediaType, _, err := OpenEnvelope(entry(tc.token))
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
+				}
+				if mediaType != MediaTypeVCCOSE {
+					t.Fatalf("media type = %q, want %q", mediaType, MediaTypeVCCOSE)
 				}
 				return
 			}
@@ -213,7 +232,7 @@ func TestOpenEnvelope_COSEDecodesOnlyTheHeader(t *testing.T) {
 		"id": "data:application/vc+cose;base64," + base64.StdEncoding.EncodeToString(raw)}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	if _, err := OpenEnvelope(entry); err != nil {
+	if _, _, err := OpenEnvelope(entry); err != nil {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&after)

@@ -181,7 +181,7 @@ func (p Profile) Reconstruct(signed map[string]interface{}, disclosures, keep []
 // vp MUST NOT be present in any JWT Claims Set", to the claims a reader gets,
 // signed or disclosed. Claim names are case-sensitive (RFC 7519 §10.1.1), so
 // "VC" is another claim and passes. The COSE routes apply it to the payload of
-// a vc+cose or vp+cose message too.
+// a vc+cose or vp+cose message too, as an SDK rule: §1.1.2.1 covers JWT only.
 func RefuseVCVPClaims(claims map[string]interface{}) error {
 	for _, name := range []string{"vc", "vp"} {
 		if _, ok := claims[name]; ok {
