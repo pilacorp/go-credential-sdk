@@ -26,10 +26,11 @@ import (
 // iss, exp, nbf and iat are read from that header only; members of those
 // names in the payload are credential data.
 type COSECredential struct {
-	env         coseenv.Message // the signed message; zero until signed
-	payloadData CredentialData  // Unsecured VC as CredentialData
-	payloadJSON []byte          // Payload to sign; nil for a parsed credential
-	signingKey  jwt.SigningKey  // Verification method; zero for a parsed credential
+	// env is the signed message, or the payload to sign until it is signed,
+	// with the one decode of that payload every check reads. ExtractField
+	// hands out copies of its values only.
+	env        coseenv.Message
+	signingKey jwt.SigningKey // Verification method; zero for a parsed credential
 }
 
 // credentialCOSE is the vc+cose profile (vc-jose-cose §3.3.1): an issuer
@@ -52,8 +53,10 @@ const (
 
 // NewCOSECredential creates a new Verifiable Credential secured with COSE per
 // W3C vc-jose-cose §3.3.1. The credential is not signed until AddProofByProvider
-// is called. The payload is the credential as built; the signing time goes in
-// the CWT Claims header as iat when AddProofByProvider signs.
+// is called. The payload is the credential as built, encoded once: the
+// credential keeps those bytes and a decode of them, not the maps the caller
+// passed. The signing time goes in the CWT Claims header as iat when
+// AddProofByProvider signs.
 func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECredential, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -88,7 +91,8 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 	if err != nil {
 		return nil, err
 	}
-	if _, err := ParseCOSECredential(placeholder); err != nil {
+	parsed, err := ParseCOSECredential(placeholder)
+	if err != nil {
 		return nil, fmt.Errorf("the SDK cannot parse back this credential: %w", err)
 	}
 
@@ -99,9 +103,8 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 	}
 
 	c := &COSECredential{
-		payloadData: CredentialData(vcMap),
-		payloadJSON: payloadJSON,
-		signingKey:  signingKey,
+		env:        parsed.env.Unsigned(),
+		signingKey: signingKey,
 	}
 	return c, c.executeOptions(opts...)
 }
@@ -114,19 +117,16 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return nil, err
 	}
-	env, payloadMap, err := credentialCOSE.Open(data)
+	env, err := credentialCOSE.Open(data)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := requireJOSECredential(CredentialData(payloadMap)); err != nil {
+	if err := requireJOSECredential(CredentialData(env.Document())); err != nil {
 		return nil, err
 	}
 
-	c := &COSECredential{
-		env:         env,
-		payloadData: CredentialData(payloadMap),
-	}
+	c := &COSECredential{env: env}
 
 	return c, c.executeOptions(opts...)
 }
@@ -166,7 +166,7 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 		return err
 	}
 
-	env, err := credentialCOSE.Seal(c.payloadJSON, c.signingKey, signerProvider)
+	env, err := credentialCOSE.Seal(c.env.Payload(), c.signingKey, signerProvider)
 	if err != nil {
 		return err
 	}
@@ -224,20 +224,25 @@ func (c *COSECredential) Hash() (string, error) {
 	return hex.EncodeToString(h[:]), nil
 }
 
+// GetContents returns a copy of the payload as signed, or as it will be
+// signed before AddProofByProvider.
 func (c *COSECredential) GetContents() ([]byte, error) {
-	return json.Marshal(c.payloadData)
+	return bytes.Clone(c.env.Payload()), nil
 }
 
 func (c *COSECredential) GetType() string {
 	return TypeCOSE
 }
 
+// ExtractField returns a copy of the payload value at path: changing it
+// changes neither GetContents nor what Verify decides.
 func (c *COSECredential) ExtractField(path string) any {
-	return extractFieldFromMap(map[string]interface{}(c.payloadData), path)
+	return c.env.Field(path)
 }
 
 func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
+	doc := CredentialData(c.env.Document())
 
 	if options.isCheckRevocation && !options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
@@ -247,7 +252,7 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 
 	if options.isValidateSchema {
 		g.Go(func() error {
-			if err := validateCredential(c.payloadData, options); err != nil {
+			if err := validateCredential(doc, options); err != nil {
 				return fmt.Errorf("validate credential: %w", err)
 			}
 			return nil
@@ -277,13 +282,13 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 	// an unsigned or forged credential must not trigger a GET to the
 	// statusListCredential URL the attacker chose.
 	if options.isCheckRevocation {
-		if err := checkRevocation(c.payloadData, options); err != nil {
+		if err := checkRevocation(doc, options); err != nil {
 			return fmt.Errorf("credential verification failed: check revocation: %w", err)
 		}
 	}
 
 	if options.isCheckExpiration {
-		if err := checkExpiration(c.payloadData, options.leeway); err != nil {
+		if err := checkExpiration(doc, options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
 	}

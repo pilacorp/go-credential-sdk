@@ -175,7 +175,7 @@ func TestVerify_KidInEitherBucket(t *testing.T) {
 	}
 	for _, tc := range cases {
 		msg := signRaw(t, right, prot(tc.protKid), tc.unprotKid, payload)
-		m, _, err := testProfile.Open(msg)
+		m, err := testProfile.Open(msg)
 		if err != nil {
 			t.Fatalf("%s: Open: %v", tc.name, err)
 		}
@@ -213,7 +213,7 @@ func TestOpen_TypRule(t *testing.T) {
 			if tc.typ != nil {
 				prot[16] = tc.typ
 			}
-			_, _, err := testProfile.Open(signRaw(t, k, prot, "", payload))
+			_, err := testProfile.Open(signRaw(t, k, prot, "", payload))
 			if tc.ok && err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -225,7 +225,7 @@ func TestOpen_TypRule(t *testing.T) {
 	// A CoAP Content-Format number names no vc+cose media type.
 	t.Run("uint typ", func(t *testing.T) {
 		prot := map[int]interface{}{1: -7, 4: []byte("did:example:issuer#key-1"), 16: 30}
-		if _, _, err := testProfile.Open(signRaw(t, k, prot, "", payload)); err == nil || !strings.Contains(err.Error(), "invalid COSE typ") {
+		if _, err := testProfile.Open(signRaw(t, k, prot, "", payload)); err == nil || !strings.Contains(err.Error(), "invalid COSE typ") {
 			t.Fatalf("err = %v, want the uint typ refusal", err)
 		}
 	})

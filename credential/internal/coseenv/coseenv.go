@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
@@ -37,11 +38,15 @@ type Profile struct {
 }
 
 // Message is a COSE_Sign1 message of a profile: its bytes and what was read
-// from them. The zero Message is an unsigned document.
+// from them. Without bytes it is a document not signed yet (Unsigned): its
+// payload and the decode of it, which Seal signs later.
 type Message struct {
 	profile Profile
-	raw     []byte
-	claims  map[string]interface{} // the payload, decoded once by Open or Seal
+	raw     []byte // the message as signed; nil until signed
+	payload []byte // the payload signed, or to be signed
+	// claims is the payload decoded, once. The SDK's checks read it; a
+	// caller gets only copies of its values (Field), never the decode itself.
+	claims map[string]interface{}
 	// registered holds iss, exp, nbf and iat of the protected CWT Claims
 	// header under their JWT names, the only place a COSE message states
 	// them (registeredClaims).
@@ -49,34 +54,35 @@ type Message struct {
 	msg        *cose.Message // parse of raw, a view of it
 }
 
-// Open parses data as a message of p and returns it with its payload, a JSON
+// Open parses data as a message of p and decodes its payload, a JSON
 // object read by the rules jose/jws.Verify reads a JWT payload by (no
 // duplicate member, valid UTF-8, bounded depth). It checks no signature. The
-// message keeps a copy of data.
-func (p Profile) Open(data []byte) (Message, map[string]interface{}, error) {
+// message keeps a copy of data and decodes the payload once: the checks read
+// that decode (Document) and a caller reads copies of its values (Field).
+func (p Profile) Open(data []byte) (Message, error) {
 	if !cose.IsCOSESign1(data) {
-		return Message{}, nil, fmt.Errorf("input is not a COSE_Sign1 message")
+		return Message{}, fmt.Errorf("input is not a COSE_Sign1 message")
 	}
 	raw := bytes.Clone(data)
 	msg, err := cose.Parse1(raw)
 	if err != nil {
-		return Message{}, nil, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
+		return Message{}, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
 	}
 	// typ is required on purpose. RFC 9596 §2 makes it OPTIONAL and
 	// VC-JOSE-COSE §3.3.1 and §3.3.2 say it SHOULD be the media type; the SDK
 	// requires it so a vc+cose is never read as a vp+cose, or the reverse.
 	if !cose.TypIs(msg.Protected.Typ, "application/"+p.MediaType) {
-		return Message{}, nil, fmt.Errorf("invalid COSE typ for %s: got %.64q, want %q",
+		return Message{}, fmt.Errorf("invalid COSE typ for %s: got %.64q, want %q",
 			p.Kind, msg.Protected.Typ, "application/"+p.MediaType)
 	}
 	claims, err := jwtutil.DecodeJSONObject(msg.Payload)
 	if err != nil {
-		return Message{}, nil, fmt.Errorf("COSE payload is not valid JSON: %w", err)
+		return Message{}, fmt.Errorf("COSE payload is not valid JSON: %w", err)
 	}
 	if err := joseenv.RefuseVCVPClaims(claims); err != nil {
-		return Message{}, nil, err
+		return Message{}, err
 	}
-	return Message{profile: p, raw: raw, msg: msg, claims: claims, registered: registeredClaims(msg)}, claims, nil
+	return Message{profile: p, raw: raw, payload: msg.Payload, msg: msg, claims: claims, registered: registeredClaims(msg)}, nil
 }
 
 // registeredClaims returns the protected CWT Claims (RFC 9597 §2) the SDK
@@ -132,7 +138,9 @@ func (p Profile) Placeholder(kid string, payload []byte) ([]byte, error) {
 
 // Seal signs payload under key with sp. The signature sp returns goes through
 // signerkey.Accept, as on the JOSE paths: trimmed and folded to its one form,
-// then checked against key before the message is handed out.
+// then checked against key before the message is handed out. Like Open, it
+// decodes the signed payload once, so a builder holds what was signed and
+// nothing the caller built.
 func (p Profile) Seal(payload []byte, key jwt.SigningKey, sp signer.SignerProvider) (Message, error) {
 	alg, err := cose.COSEAlgForJOSE(key.Alg)
 	if err != nil {
@@ -158,18 +166,76 @@ func (p Profile) Seal(payload []byte, key jwt.SigningKey, sp signer.SignerProvid
 	if err != nil {
 		return Message{}, fmt.Errorf("the SDK cannot parse back this %s: %w", p.Kind, err)
 	}
-	// Decoded here, as Open does, so Verify reads the payload once
-	// whichever of the two made the message.
-	claims, err := jwtutil.DecodeJSONObject(payload)
+	// Decoded from the signed message, as Open does, so the checks and the
+	// caller read what the signature covers whichever of the two made it.
+	claims, err := jwtutil.DecodeJSONObject(msg.Payload)
 	if err != nil {
 		return Message{}, fmt.Errorf("the SDK cannot parse back this %s: %w", p.Kind, err)
 	}
-	return Message{profile: p, raw: raw, msg: msg, claims: claims, registered: registeredClaims(msg)}, nil
+	return Message{profile: p, raw: raw, payload: msg.Payload, msg: msg, claims: claims, registered: registeredClaims(msg)}, nil
+}
+
+// Unsigned is m's payload and its decode without the message, for a builder
+// that parsed a placeholder (Placeholder) and signs the payload later with
+// Seal. Its checks read the payload to be signed, never the builder's map.
+func (m Message) Unsigned() Message {
+	return Message{profile: m.profile, payload: m.payload, claims: m.claims}
 }
 
 // Bytes is the message as signed. It is the Message's own slice: a caller
 // that hands it out copies it first.
 func (m Message) Bytes() []byte { return m.raw }
+
+// Payload is the payload signed, or to be signed when m is Unsigned. It is
+// the Message's own slice: a caller that hands it out copies it first.
+func (m Message) Payload() []byte { return m.payload }
+
+// Document is the payload as the SDK's checks read it, for the readers'
+// checks of the document (status, validity, challenge, credentials). It is
+// the Message's own decode: the SDK reads it and never hands it to a caller.
+func (m Message) Document() map[string]interface{} { return m.claims }
+
+// Field returns a copy of the payload value at path, member names joined by
+// dots, or nil when a member on the way is missing or not an object. It walks
+// the decode the checks read and copies only the value found, so a caller
+// that changes it changes nothing else, and pays for that value alone.
+func (m Message) Field(path string) interface{} {
+	if m.claims == nil {
+		return nil
+	}
+	var current interface{} = m.claims
+	for _, name := range strings.Split(path, ".") {
+		obj, ok := current.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		if current, ok = obj[name]; !ok {
+			return nil
+		}
+	}
+	return copyJSON(current)
+}
+
+// copyJSON copies a decoded JSON value: objects and arrays are copied all the
+// way down; strings, numbers (float64 or json.Number), booleans and nil
+// cannot be changed in place and are returned as they are.
+func copyJSON(v interface{}) interface{} {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		c := make(map[string]interface{}, len(t))
+		for k, e := range t {
+			c[k] = copyJSON(e)
+		}
+		return c
+	case []interface{}:
+		c := make([]interface{}, len(t))
+		for i, e := range t {
+			c[i] = copyJSON(e)
+		}
+		return c
+	}
+	return v
+}
 
 // Signed reports whether m holds a message.
 func (m Message) Signed() bool { return len(m.raw) > 0 }

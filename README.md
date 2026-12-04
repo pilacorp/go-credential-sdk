@@ -1060,7 +1060,12 @@ protected header carries
 content type `application/vc` or `application/vp`, `typ` `application/vc+cose` or
 `application/vp+cose`, and the CWT Claims header (label 15, RFC 9597) with the signing
 time as `iat` (key 6, an integer). `Serialize` returns the message as a `[]byte` (CBOR
-tag 18), and `GetType` reports `vc.TypeCOSE` / `vp.TypeCOSE`.
+tag 18), and `GetType` reports `vc.TypeCOSE` / `vp.TypeCOSE`. `GetContents` returns the
+payload byte for byte as signed (or as it will be signed, before `AddProofByProvider`). A
+builder keeps none of the maps it was given, only those bytes and one decode of them that
+every check reads. On `vc+cose` and `vp+cose`, `ExtractField` returns a copy of the value
+it finds in that decode: changing it changes neither `GetContents` nor what `Verify`
+decides.
 
 Readers require `typ`: RFC 9596 §2 makes it OPTIONAL and VC-JOSE-COSE §3.3.1 and §3.3.2
 say it SHOULD be the media type, but the SDK requires it on purpose, so a `vc+cose` is

@@ -18,6 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // COSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations
@@ -27,10 +28,11 @@ import (
 // RFC 9597). iss, exp, nbf and iat are read from that header only; members
 // of those names in the payload are presentation data.
 type COSEPresentation struct {
-	env         coseenv.Message  // the signed message; zero until signed
-	payloadData PresentationData // Unsecured VP as PresentationData
-	payloadJSON []byte           // Payload to sign; nil for a parsed presentation
-	signingKey  jwt.SigningKey   // Verification method; zero for a parsed presentation
+	// env is the signed message, or the payload to sign until it is signed,
+	// with the one decode of that payload every check reads. ExtractField
+	// hands out copies of its values only.
+	env        coseenv.Message
+	signingKey jwt.SigningKey // Verification method; zero for a parsed presentation
 }
 
 // presentationCOSE is the vp+cose profile (vc-jose-cose §3.3.2): a holder
@@ -100,7 +102,8 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	if err != nil {
 		return nil, err
 	}
-	if _, err := ParseCOSEPresentation(placeholder); err != nil {
+	parsed, err := ParseCOSEPresentation(placeholder)
+	if err != nil {
 		return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
 	}
 
@@ -110,10 +113,11 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		return nil, err
 	}
 
+	// The presentation keeps the encoded payload and a decode of it, not the
+	// maps the caller passed.
 	p := &COSEPresentation{
-		payloadData: payloadData,
-		payloadJSON: payloadJSON,
-		signingKey:  signingKey,
+		env:        parsed.env.Unsigned(),
+		signingKey: signingKey,
 	}
 	return p, p.executeOptions(opts...)
 }
@@ -126,10 +130,11 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
 		return nil, err
 	}
-	env, payloadMap, err := presentationCOSE.Open(data)
+	env, err := presentationCOSE.Open(data)
 	if err != nil {
 		return nil, err
 	}
+	payloadMap := env.Document()
 
 	if err := requireV2Presentation(PresentationData(payloadMap), TypeVPCOSE); err != nil {
 		return nil, err
@@ -141,10 +146,7 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 		return nil, err
 	}
 
-	p := &COSEPresentation{
-		env:         env,
-		payloadData: PresentationData(payloadMap),
-	}
+	p := &COSEPresentation{env: env}
 
 	return p, p.executeOptions(opts...)
 }
@@ -183,17 +185,21 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 	// domain from one place on both envelopes. The presentation
 	// takes the new payload only once signing succeeds, so a failed call
 	// leaves no nonce behind.
-	payloadData, payloadJSON := p.payloadData, p.payloadJSON
+	payload := p.env.Payload()
 	if set := challengeDomainClaims(options); len(set) > 0 {
-		payloadData = make(PresentationData, len(p.payloadData)+len(set))
-		maps.Copy(payloadData, p.payloadData)
-		maps.Copy(payloadData, set)
-		if payloadJSON, err = json.Marshal(payloadData); err != nil {
+		// Numbers stay as written (json.Number), so adding the two claims
+		// changes no other value of the payload.
+		doc, err := jose.DecodeJSONObject(payload)
+		if err != nil {
+			return fmt.Errorf("failed to decode payload: %w", err)
+		}
+		maps.Copy(doc, set)
+		if payload, err = json.Marshal(doc); err != nil {
 			return fmt.Errorf("failed to marshal payload: %w", err)
 		}
 	}
 
-	env, err := presentationCOSE.Seal(payloadJSON, p.signingKey, signerProvider)
+	env, err := presentationCOSE.Seal(payload, p.signingKey, signerProvider)
 	if err != nil {
 		return err
 	}
@@ -202,7 +208,7 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 	// caller's checks reject what was signed, so a failed call leaves the
 	// presentation as it found it, as on vp+jwt.
 	prev := *p
-	p.env, p.payloadData, p.payloadJSON = env, payloadData, payloadJSON
+	p.env = env
 	if err := p.executeOptions(signingOptions(opts)...); err != nil {
 		*p = prev
 		return err
@@ -258,22 +264,27 @@ func (p *COSEPresentation) Hash() (string, error) {
 	return hex.EncodeToString(h[:]), nil
 }
 
+// GetContents returns a copy of the payload as signed, or as it will be
+// signed before AddProofByProvider.
 func (p *COSEPresentation) GetContents() ([]byte, error) {
-	return json.Marshal(p.payloadData)
+	return bytes.Clone(p.env.Payload()), nil
 }
 
 func (p *COSEPresentation) GetType() string {
 	return TypeCOSE
 }
 
+// ExtractField returns a copy of the payload value at path: changing it
+// changes neither GetContents nor what Verify decides.
 func (p *COSEPresentation) ExtractField(path string) any {
-	return extractFieldFromMap(map[string]interface{}(p.payloadData), path)
+	return p.env.Field(path)
 }
 
 func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
+	doc := PresentationData(p.env.Document())
 
-	if err := checkCredentialCount(p.payloadData, options); err != nil {
+	if err := checkCredentialCount(doc, options); err != nil {
 		return fmt.Errorf("presentation verification failed: %w", err)
 	}
 
@@ -290,19 +301,19 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := p.env.CheckSignatureTime(options.leeway); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
-		if err := checkChallengeAndDomain(p.payloadData, options); err != nil {
+		if err := checkChallengeAndDomain(doc, options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
 	}
 
 	if options.isValidateVC {
-		if err := verifyCredentials(p.payloadData, options); err != nil {
+		if err := verifyCredentials(doc, options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify credentials: %w", err)
 		}
 	}
 
 	if options.isCheckExpiration {
-		if err := checkExpiration(p.payloadData, options.leeway); err != nil {
+		if err := checkExpiration(doc, options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
 	}
