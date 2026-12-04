@@ -99,7 +99,7 @@ func GenerateUpdateCapabilitySignature(input *UpdateCapabilityPayload, issuerSig
 		return nil, fmt.Errorf("issuer signer is required")
 	}
 
-	if !strings.EqualFold(issuerSigner.GetAddress(), input.IssuerAddress) {
+	if common.HexToAddress(issuerSigner.GetAddress()) != common.HexToAddress(input.IssuerAddress) {
 		return nil, fmt.Errorf("issuer signer %s does not sign for %s", issuerSigner.GetAddress(), input.IssuerAddress)
 	}
 
