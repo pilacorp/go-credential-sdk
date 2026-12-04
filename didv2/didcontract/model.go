@@ -92,6 +92,10 @@ func (r *CreateDIDRequest) Validate() error {
 		return errors.New("issuer signature V, R, S are required")
 	}
 
+	if err := validateSignatureRange(r.IssuerSig); err != nil {
+		return err
+	}
+
 	if err := validateHex32("docHash", r.DocHash, DocHashHexLength); err != nil {
 		return err
 	}
@@ -138,6 +142,10 @@ func (r *SetDocumentHashRequest) Validate() error {
 	}
 	if r.IssuerSig == nil || r.IssuerSig.V == nil || r.IssuerSig.R == nil || r.IssuerSig.S == nil {
 		return errors.New("issuer signature V, R, S are required")
+	}
+
+	if err := validateSignatureRange(r.IssuerSig); err != nil {
+		return err
 	}
 
 	if err := validateHex32("docHash", r.DocHash, DocHashHexLength); err != nil {
@@ -207,6 +215,9 @@ func (r *SetAttributeRequest) Validate() error {
 	if r.CapabilitySig == nil || r.CapabilitySig.V == nil || r.CapabilitySig.R == nil || r.CapabilitySig.S == nil {
 		return errors.New("capability signature V, R, S are required")
 	}
+	if err := validateSignatureRange(r.CapabilitySig); err != nil {
+		return err
+	}
 	if err := validateAttribute(r.Name, r.Value); err != nil {
 		return err
 	}
@@ -272,6 +283,20 @@ func validateHex32(field, value string, want int) error {
 
 	if _, err := hex.DecodeString(digits); err != nil {
 		return fmt.Errorf("invalid %s: not hex", field)
+	}
+
+	return nil
+}
+
+// validateSignatureRange holds V, R and S to what the tx can carry: the builder
+// writes V as one byte and R, S as 32 bytes, so anything wider is cut silently
+// and recovers to another signer.
+func validateSignatureRange(sig *issuer.Signature) error {
+	if v := sig.V; !v.IsUint64() || (v.Uint64() != 27 && v.Uint64() != 28) {
+		return fmt.Errorf("capability signature V must be 27 or 28, got %s", sig.V)
+	}
+	if sig.R.Sign() <= 0 || sig.R.BitLen() > 256 || sig.S.Sign() <= 0 || sig.S.BitLen() > 256 {
+		return errors.New("capability signature R and S must be 1 to 32 bytes")
 	}
 
 	return nil
