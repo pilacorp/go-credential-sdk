@@ -241,6 +241,16 @@ func TestNameForMapsAMethodIDToItsAttribute(t *testing.T) {
 			t.Errorf("NameFor(%q) accepted", kid)
 		}
 	}
+
+	// The error says what the caller should do, not just "has no key index":
+	// #key-01 and #key-0 both have something after #key-, but neither is a
+	// positive number with no leading zero.
+	for _, kid := range []string{"#key-0", "#key-01"} {
+		_, err := attribute.NameFor(kid)
+		if err == nil || !strings.Contains(err.Error(), "positive number with no leading zero") {
+			t.Errorf("NameFor(%q): want error mentioning positive number with no leading zero, got %v", kid, err)
+		}
+	}
 }
 
 // did-registrar refuses kt "JsonWebKey" until did-registrar#348 is deployed.
