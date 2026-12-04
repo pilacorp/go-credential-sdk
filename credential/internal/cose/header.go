@@ -11,6 +11,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
 // label is one label of a header map (RFC 9052 §3: label = int / tstr),
@@ -154,6 +155,18 @@ func isProcessed(n uint64) bool {
 	return slices.Contains(processedLabels[:], int(min(n, math.MaxInt32)))
 }
 
+// checkHeaderSize refuses a header bucket whose encoded map is over
+// jws.MaxHeaderBytes, the bound the SDK puts on a decoded JOSE header, before
+// any label is scanned. RFC 9052 sets no bound; a header that names an
+// algorithm, a key and a type needs a few hundred bytes, and every label of
+// a bucket is collected and sorted to find a repeated one.
+func checkHeaderSize(m []byte, what string) error {
+	if len(m) > jws.MaxHeaderBytes {
+		return fmt.Errorf("%s is %d bytes, over the %d-byte bound", what, len(m), jws.MaxHeaderBytes)
+	}
+	return nil
+}
+
 // decodeProtected reads the protected header (RFC 9052 §3), the content of
 // the protected bstr: empty, or a header map. Only the labels in
 // processedLabels are read; any other label is ignored, as VC-JOSE-COSE
@@ -163,6 +176,9 @@ func isProcessed(n uint64) bool {
 // ability to do so exists", and a COSE_Sign1 can authenticate it. An empty
 // protected header has no alg and is refused with the rest.
 func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
+	if err := checkHeaderSize(data, "protected header"); err != nil {
+		return Protected{}, false, err
+	}
 	if len(data) == 0 {
 		return Protected{}, false, errNoProtectedAlg
 	}
@@ -213,6 +229,9 @@ func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
 // protected header; values are left as bytes except kid's. alg, crit and typ
 // may not be here (RFC 9052 §3.1, RFC 9596 §2).
 func decodeUnprotected(m []byte) (kid string, hasKid bool, err error) {
+	if err := checkHeaderSize(m, "unprotected header"); err != nil {
+		return "", false, err
+	}
 	err = scanHeaderMap(m, "unprotected header", func(l label, v []byte) error {
 		if l.major != majorUint {
 			return nil

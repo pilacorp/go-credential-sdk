@@ -646,9 +646,9 @@ func cborHead(major byte, n int) []byte {
 
 // cbor.DupMapKeyError prints the key raw, and the key comes from the input:
 // a duplicate key in a header map reaches the error quoted and clipped,
-// so a 100 KB key or a control byte does not reach the caller's logs.
+// so a 30 KB key or a control byte does not reach the caller's logs.
 func TestParse1_DuplicateKeyQuotedAndClipped(t *testing.T) {
-	key := append([]byte(strings.Repeat("A", 100000)), "\nlevel=error \x1b[31m"...)
+	key := append([]byte(strings.Repeat("A", 30000)), "\nlevel=error \x1b[31m"...)
 	var dupMap []byte
 	dupMap = append(dupMap, 0xa2) // map(2), the same tstr key twice
 	for i := 0; i < 2; i++ {
@@ -686,7 +686,8 @@ func TestParse1_DuplicateKeyQuotedAndClipped(t *testing.T) {
 // The unprotected header is not signed, so anyone can fill it. Its values are
 // never read: decoding the message must not build them as Go values. 131072
 // empty maps under one label cost Parse1 524,402 allocations when the tag
-// was decoded into cbor.Tag; kept as bytes, they cost a handful.
+// was decoded into cbor.Tag; kept as bytes, they cost a handful. A bucket
+// is bounded by jws.MaxHeaderBytes, so n stays under it.
 func TestVerify_UnprotectedValuesNotBuilt(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -696,7 +697,7 @@ func TestVerify_UnprotectedValuesNotBuilt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const n = 131072
+	const n = 60000
 	msg := []byte{0xd2, 0x84}
 	msg = append(msg, cborHead(2, len(prot))...)
 	msg = append(msg, prot...)
@@ -790,7 +791,7 @@ func TestDecodeProtected_TextLabels(t *testing.T) {
 		t.Fatalf("crit of an int label beside a tstr label: p = %+v, err = %v, want accepted", p, err)
 	}
 
-	key := strings.Repeat("A", 100000) + "\n\x1b[31m"
+	key := strings.Repeat("A", 30000) + "\n\x1b[31m"
 	dup := []byte{0xa2}
 	for i := 0; i < 2; i++ {
 		dup = append(dup, cborHead(3, len(key))...)
@@ -1086,5 +1087,68 @@ func TestTypIs(t *testing.T) {
 		if got := TypIs(tc.typ, vc); got != tc.want {
 			t.Errorf("TypIs(%q) = %v, want %v", tc.typ, got, tc.want)
 		}
+	}
+}
+
+// Each header bucket is bounded by jws.MaxHeaderBytes, as a JOSE header is:
+// a bucket of exactly the bound parses, one byte more is refused.
+func TestParse1_HeaderBucketSizeBound(t *testing.T) {
+	const limit = 64 << 10 // jws.MaxHeaderBytes
+	// padded returns the encoded map base plus label 99 holding a bstr,
+	// grown until the map is exactly size bytes.
+	padded := func(base map[int]interface{}, size int) []byte {
+		t.Helper()
+		for n := size - 64; n <= size; n++ {
+			m := map[int]interface{}{99: make([]byte, n)}
+			for k, v := range base {
+				m[k] = v
+			}
+			enc, err := cbor.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(enc) == size {
+				return enc
+			}
+		}
+		t.Fatalf("no padding gives a %d-byte map", size)
+		return nil
+	}
+	smallProt, err := cbor.Marshal(map[int]interface{}{1: -7, 16: "application/vc+cose"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := func(prot, unprot []byte) []byte {
+		t.Helper()
+		msg, err := cbor.Marshal(cbor.Tag{Number: 18, Content: []interface{}{
+			prot, cbor.RawMessage(unprot), []byte(`{}`), make([]byte, 64)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	for _, tc := range []struct {
+		name         string
+		prot, unprot []byte
+		wantErr      string
+	}{
+		{"protected at the bound", padded(map[int]interface{}{1: -7, 16: "application/vc+cose"}, limit), []byte{0xa0}, ""},
+		{"protected over the bound", padded(map[int]interface{}{1: -7, 16: "application/vc+cose"}, limit+1), []byte{0xa0}, "protected header is 65537 bytes, over the 65536-byte bound"},
+		{"unprotected at the bound", smallProt, padded(nil, limit), ""},
+		{"unprotected over the bound", smallProt, padded(nil, limit+1), "unprotected header is 65537 bytes, over the 65536-byte bound"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse1(message(tc.prot, tc.unprot))
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("Parse1: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+	// ReadProtected, the enveloped vc+cose peek, applies the same bound.
+	if _, err := ReadProtected(message(padded(map[int]interface{}{1: -7, 16: "application/vc+cose"}, limit+1), []byte{0xa0})); err == nil || !strings.Contains(err.Error(), "over the 65536-byte bound") {
+		t.Fatalf("ReadProtected err = %v, want the bound", err)
 	}
 }
