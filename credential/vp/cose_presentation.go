@@ -52,8 +52,13 @@ const (
 )
 
 // NewCOSEPresentation creates a new Verifiable Presentation secured with COSE
-// per W3C vc-jose-cose §3.3.2. The signing time goes in the CWT Claims header
-// as iat when AddProofByProvider signs.
+// per W3C vc-jose-cose §3.3.2. iat and exp, which VC-JOSE-COSE §3.3.3 names
+// as CWT claims, go in the protected CWT Claims header: the signing time as
+// iat when AddProofByProvider signs. Challenge and domain go into the payload
+// as nonce and aud, as on vp+jose. nonce stays there because every nonce claim
+// in the CWT registry is a byte string (key 10, RFC 9711 §4.1, 8 to 64 bytes)
+// and WithChallenge is a text string; aud stays beside it so a verifier reads
+// challenge and domain from one place on both envelopes.
 func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*COSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -170,9 +175,14 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return err
 	}
 
-	// WithChallenge and WithDomain passed here go into the signed payload as
-	// nonce and aud, as on vp+jwt. The presentation takes the new payload only
-	// once signing succeeds, so a failed call leaves no nonce behind.
+	// iat and exp, which VC-JOSE-COSE §3.3.3 names as CWT claims, go in the
+	// protected CWT Claims header; challenge and domain go into the payload as
+	// nonce and aud, as on vp+jose. Every nonce claim in the CWT registry is a
+	// byte string (key 10, RFC 9711 §4.1, 8 to 64 bytes) and WithChallenge is a
+	// text string; aud stays beside nonce so a verifier reads challenge and
+	// domain from one place on both envelopes. The presentation
+	// takes the new payload only once signing succeeds, so a failed call
+	// leaves no nonce behind.
 	payloadData, payloadJSON := p.payloadData, p.payloadJSON
 	if set := challengeDomainClaims(options); len(set) > 0 {
 		payloadData = make(PresentationData, len(p.payloadData)+len(set))

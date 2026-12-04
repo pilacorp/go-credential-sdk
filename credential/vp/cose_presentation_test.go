@@ -1947,8 +1947,9 @@ func TestCOSEPresentation_BareCredentialRefused(t *testing.T) {
 	}
 }
 
-// As for vc+cose: the vp+cose builder signs the presentation as built, and
-// the signing time goes in the CWT Claims header (RFC 9597 §2) as iat.
+// As for vc+cose: without WithChallenge or WithDomain the vp+cose builder
+// signs the presentation as built, and the signing time goes in the CWT
+// Claims header (RFC 9597 §2) as iat.
 func TestCOSEPresentation_PayloadUntouched_IatInHeader(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

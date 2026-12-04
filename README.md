@@ -1052,7 +1052,10 @@ because a presentation minted for a different verifier carries one too.
 
 `NewCOSECredential` and `NewCOSEPresentation` secure a VC 2.0 document as a COSE_Sign1
 message ([vc-jose-cose](https://www.w3.org/TR/vc-jose-cose/) §3.3, RFC 9052). The document
-is the payload, as built: the builder adds no claim to it. The protected header carries
+is the payload. `iat` and `exp`, which VC-JOSE-COSE §3.3.3 names as CWT claims, go in
+the protected CWT Claims header; on a presentation, `WithChallenge` and `WithDomain` go
+into the payload as `nonce` and `aud`, as on `vp+jwt` (see below for why). The
+protected header carries
 `alg` (ES256 for P-256, ES256K for secp256k1), the verification method as `kid`, the
 content type `application/vc` or `application/vp`, `typ` `application/vc+cose` or
 `application/vp+cose`, and the CWT Claims header (label 15, RFC 9597) with the signing
@@ -1096,7 +1099,11 @@ err = parsed.Verify()
 A presentation carries its credentials enveloped, as on `vp+jwt`: a `*vc.COSECredential`
 becomes `data:application/vc+cose;base64,<bytes>` and a `*vc.JOSECredential` its
 `vc+jwt` or `vc+sd-jwt` data URL. `WithChallenge` and `WithDomain` go into the signed
-payload as `nonce` and `aud`, passed to `NewCOSEPresentation` or to `AddProofByProvider`:
+payload as `nonce` and `aud`, as on `vp+jwt`, passed to `NewCOSEPresentation` or to
+`AddProofByProvider`. `nonce` stays in the payload because every nonce claim in the CWT
+registry is a byte string (key 10, RFC 9711 §4.1, 8 to 64 bytes) and `WithChallenge` is
+a text string; `aud` stays beside it so a verifier reads the challenge and domain from
+one place on both envelopes.
 
 ```go
 pres, err := vp.NewCOSEPresentation(vp.PresentationContents{
