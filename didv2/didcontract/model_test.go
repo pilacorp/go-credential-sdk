@@ -1,6 +1,7 @@
 package didcontract
 
 import (
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestRequestsRefuseAnOutOfRangeSignature(t *testing.T) {
 		sig.V = big.NewInt(v)
 		err := (&SetAttributeRequest{IssuerAddress: addr, Name: "key/1", Value: []byte("v"),
 			DocHash: hash, CapID: hash, CapabilitySig: sig}).Validate()
-		if err == nil || !strings.Contains(err.Error(), "V must be 27 or 28") {
+		if err == nil || err.Error() != fmt.Sprintf("capability signature V must be 27 or 28, got %d", v) {
 			t.Errorf("V=%d: %v", v, err)
 		}
 	}
@@ -63,7 +64,7 @@ func TestRequestsRefuseAnOutOfRangeSignature(t *testing.T) {
 		"SetDocumentHash V=0": (&SetDocumentHashRequest{DIDAddress: addr, DocHash: hash, CapID: hash,
 			IssuerSig: &issuer.Signature{V: big.NewInt(0), R: big.NewInt(1), S: big.NewInt(1)}}).Validate(),
 	} {
-		if err == nil || !strings.Contains(err.Error(), "V must be 27 or 28") {
+		if err == nil || err.Error() != "issuer signature V must be 27 or 28, got 0" {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
