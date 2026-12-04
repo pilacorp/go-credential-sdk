@@ -438,10 +438,15 @@ A DID anchored on several chains needs one transaction per chain, each with that
 
 ```go
 import (
+    "context"
+    "time"
+
     "github.com/pilacorp/go-credential-sdk/didv2"
     "github.com/pilacorp/go-credential-sdk/didv2/attribute"
     "github.com/pilacorp/go-credential-sdk/didv2/didcontract"
 )
+
+ctx := context.Background()
 
 update, _ := attribute.RevokeVerificationMethod(&doc, "#key-2", "keyCompromise", time.Time{})
 
@@ -449,7 +454,8 @@ type chain struct {
     Code     string
     ChainID  int64
     Registry string
-    Nonce    uint64 // the registrar's next nonce for the signer on this chain
+    Nonce    uint64 // the DID's next nonce on this chain
+    Epoch    uint64 // the issuer's capability epoch on this chain
 }
 
 var txs []*didcontract.Transaction
@@ -461,7 +467,10 @@ for _, c := range chains {
     )
 
     // The DID signs its own update (holder, or an issuer updating its own DID).
-    capability, _ := gen.GenerateUpdateCapability(ctx, didAddr)
+    // Sign the capability at the issuer's current epoch; without WithEpoch the
+    // capability is signed at epoch 0, and once the issuer bumps its epoch the
+    // contract recovers another signer and the update reverts.
+    capability, _ := gen.GenerateUpdateCapability(ctx, didAddr, didv2.WithEpoch(c.Epoch))
     tx, _ := gen.GenerateSetAttributeTransaction(ctx, update.DocHash, update.Name, update.Value, capability,
         didv2.WithDIDSignerProvider(didSigner), didv2.WithNonce(c.Nonce))
 
