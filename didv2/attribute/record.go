@@ -190,7 +190,7 @@ func NameFor(kid string) (string, error) {
 	// digit for digit, so "#key-01" published as key/1 names #key-1 there.
 	n, err := strconv.Atoi(digits)
 	if err != nil || n < 1 || strconv.Itoa(n) != digits {
-		return "", fmt.Errorf("verification method id %q has no key index", kid)
+		return "", fmt.Errorf("verification method id %q: the N in #key-N must be a positive number with no leading zero", kid)
 	}
 
 	return keyPrefix + digits, nil
