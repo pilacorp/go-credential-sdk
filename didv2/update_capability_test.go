@@ -282,6 +282,77 @@ func TestSetAttributeTransactionCarriesTheCapability(t *testing.T) {
 	}
 }
 
+// A "vm" bundle keeps every revoked method, so each rotation adds about
+// 175 bytes. Past roughly 6-7 KB the flat 200000 gas is not enough.
+// attributeGasLimit sizes it from the value: DefaultGasLimit + 40 * len(value).
+//
+// At DefaultGasLimit=200000 and perValueByteGas=40:
+//   - 0 bytes: 200000 (unchanged)
+//   - 7000 bytes (~40 rotations): 200000 + 280000 = 480000
+//   - without the fix, 200000 is exhausted after about 5000 bytes of calldata
+//     overhead above base cost, roughly 35 rotations
+//
+// setAttributeByIssuer carries the same sizing.
+func TestSetAttributeTransactionGasLimitGrowsWithValue(t *testing.T) {
+	issuerSigner := newSigner(t)
+	didSigner := newSigner(t)
+
+	g, err := NewDIDGenerator(WithIssuerSignerProvider(issuerSigner), WithDIDChainID(704))
+	if err != nil {
+		t.Fatalf("new generator: %v", err)
+	}
+
+	capability, err := g.GenerateUpdateCapability(context.Background(), didSigner.GetAddress(), WithCapID(testCapID))
+	if err != nil {
+		t.Fatalf("GenerateUpdateCapability: %v", err)
+	}
+
+	small := []byte(`{"k":"0x02aa","p":["auth"]}`)
+	large := make([]byte, 7000)
+	for i := range large {
+		large[i] = 'x'
+	}
+
+	txSmall, err := g.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", small, capability,
+		WithDIDSignerProvider(didSigner), WithNonce(1))
+	if err != nil {
+		t.Fatalf("small: %v", err)
+	}
+	txLarge, err := g.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", large, capability,
+		WithDIDSignerProvider(didSigner), WithNonce(2))
+	if err != nil {
+		t.Fatalf("large: %v", err)
+	}
+
+	_, rawSmall, _, _ := decodeCall(t, txSmall.TxHex)
+	_, rawLarge, _, _ := decodeCall(t, txLarge.TxHex)
+
+	// The gas limit must grow with the value: 200000 + 40 * len(value).
+	wantSmall := uint64(200000 + 40*len(small))
+	wantLarge := uint64(200000 + 40*len(large))
+
+	if rawSmall.Gas() != wantSmall {
+		t.Errorf("small gas %d, want %d", rawSmall.Gas(), wantSmall)
+	}
+	if rawLarge.Gas() != wantLarge {
+		t.Errorf("large gas %d, want %d", rawLarge.Gas(), wantLarge)
+	}
+	if rawLarge.Gas() <= rawSmall.Gas() {
+		t.Errorf("large gas %d <= small gas %d", rawLarge.Gas(), rawSmall.Gas())
+	}
+
+	// setAttributeByIssuer also sizes the gas from the value.
+	txByIssuer, err := g.GenerateSetAttributeByIssuerTransaction(context.Background(), testDocHash,
+		didSigner.GetAddress(), "key/2", large, WithNonce(3))
+	if err != nil {
+		t.Fatalf("by issuer: %v", err)
+	}
+	_, rawByIssuer, _, _ := decodeCall(t, txByIssuer.TxHex)
+	if rawByIssuer.Gas() != wantLarge {
+		t.Errorf("by issuer gas %d, want %d", rawByIssuer.Gas(), wantLarge)
+	}
+}
+
 // The contract takes the DID from the tx sender, so a capability signed for
 // another DID would revert after a nonce is spent. It is refused here.
 func TestSetAttributeTransactionRefusesACapabilityForAnotherDID(t *testing.T) {

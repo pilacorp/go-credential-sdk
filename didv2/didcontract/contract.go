@@ -308,6 +308,8 @@ func (e *Contract) SetAttributeTx(ctx context.Context, req *SetAttributeRequest,
 		return nil, err
 	}
 
+	auth.GasLimit = e.attributeGasLimit(req.Value)
+
 	docHashBytes, err := hexToBytes32(req.DocHash)
 	if err != nil {
 		return nil, fmt.Errorf("invalid docHash: %w", err)
@@ -356,6 +358,8 @@ func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttribute
 	if err != nil {
 		return nil, err
 	}
+
+	auth.GasLimit = e.attributeGasLimit(req.Value)
 
 	docHashBytes, err := hexToBytes32(req.DocHash)
 	if err != nil {
@@ -436,6 +440,17 @@ func (e *Contract) GetNonce(ctx context.Context, address common.Address) (uint64
 	}
 
 	return nonce, nil
+}
+
+// perValueByteGas is what one byte of an attribute value costs setAttribute:
+// calldata, the copy into memory and the event data, with headroom.
+const perValueByteGas = 40
+
+// attributeGasLimit grows with the value. A "vm" bundle keeps every revoked
+// method, so a flat limit runs out after enough rotations; the tx then reverts
+// and its nonce is spent. At the default gas price of 0 the headroom is free.
+func (e *Contract) attributeGasLimit(value []byte) uint64 {
+	return e.cfg.GasLimit + perValueByteGas*uint64(len(value))
 }
 
 // getTransactOpts creates transaction authorization options for signing.
