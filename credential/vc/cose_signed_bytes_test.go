@@ -121,7 +121,7 @@ func TestCOSECredential_ChecksIgnoreChangesToReadValues(t *testing.T) {
 	}
 	prot := cose.Protected{
 		Alg: cose.AlgES256, ContentType: "application/vc", Kid: did + "#key-1", Typ: "application/vc+cose",
-		Claims: &cose.CWTClaims{Iat: time.Now().Add(-time.Minute).Unix()},
+		Claims: &cose.CWTClaims{Iat: cose.IntDate(time.Now().Add(-time.Minute).Unix())},
 	}
 	msg, err := cose.Sign1(prot, payload, signP256COSE(key))
 	if err != nil {

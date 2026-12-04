@@ -1076,6 +1076,10 @@ func TestTypIs(t *testing.T) {
 		{"Application/VC+COSE", true},
 		{"application/vc+cose;charset=utf-8", true},
 		{"application/vc+cose \t; a=b; c=d", true},
+		{"application/vc+cose ;a=b", true},
+		{"application/vc+cose;", true},
+		{"application/vc+cose ", false},
+		{"application/vc+cose\t", false},
 		{"vc+cose", false},
 		{"", false},
 		{";a=b", false},
@@ -1174,19 +1178,22 @@ func TestParse1_CWTClaims(t *testing.T) {
 		wantErr string
 	}{
 		{"iss and integer times", map[int]interface{}{1: "did:example:i", 4: 2000000000, 5: 1000, 6: -5},
-			CWTClaims{Iss: "did:example:i", HasIss: true, Exp: int64(2000000000), Nbf: int64(1000), Iat: int64(-5)}, ""},
-		{"float time", map[int]interface{}{6: 1500.5}, CWTClaims{Iat: 1500.5}, ""},
-		{"half-precision float time", map[int]interface{}{6: cbor.RawMessage{0xf9, 0x3c, 0x00}}, CWTClaims{Iat: 1.0}, ""},
+			CWTClaims{Iss: "did:example:i", HasIss: true, Exp: IntDate(2000000000), Nbf: IntDate(1000), Iat: IntDate(-5)}, ""},
+		{"float time", map[int]interface{}{6: 1500.5}, CWTClaims{Iat: FloatDate(1500.5)}, ""},
+		{"half-precision float time", map[int]interface{}{6: cbor.RawMessage{0xf9, 0x3c, 0x00}}, CWTClaims{Iat: FloatDate(1.0)}, ""},
 		{"claims not read are ignored", map[interface{}]interface{}{2: 5, 3: []int{1}, 7: "x", 8: true, "iat": "x", -1: 1}, CWTClaims{}, ""},
 		{"iss not text", map[int]interface{}{1: 7}, CWTClaims{}, "iss (1) must be a text string (RFC 8392 §4), got an unsigned integer"},
 		{"iss bytes", map[int]interface{}{1: []byte("did:example:i")}, CWTClaims{}, "iss (1) must be a text string"},
 		{"iss not UTF-8", cbor.RawMessage{0xa1, 0x01, 0x62, 0xff, 0xfe}, CWTClaims{}, "iss (1) is not valid UTF-8"},
 		{"iat text", map[int]interface{}{6: "1500"}, CWTClaims{}, "iat (6) must be an integer or a floating-point number (RFC 8392 §4), got a text string"},
-		{"exp true", map[int]interface{}{4: true}, CWTClaims{}, "exp (4) must be an integer or a floating-point number"},
+		{"exp true", map[int]interface{}{4: true}, CWTClaims{}, "exp (4) must be an integer or a floating-point number (RFC 8392 §4), got true"},
+		{"nbf null", map[int]interface{}{5: nil}, CWTClaims{}, "nbf (5) must be an integer or a floating-point number (RFC 8392 §4), got null"},
+		{"iat simple value", map[int]interface{}{6: cbor.RawMessage{0xf8, 0x63}}, CWTClaims{}, "iat (6) must be an integer or a floating-point number (RFC 8392 §4), got the simple value 99"},
 		{"iat under tag 1", map[int]interface{}{6: cbor.Tag{Number: 1, Content: 1500}}, CWTClaims{}, "iat (6) is tagged; RFC 8392 §5 forbids a tag"},
 		{"iss under a tag", map[int]interface{}{1: cbor.Tag{Number: 32, Content: "https://x"}}, CWTClaims{}, "iss (1) must be a text string"},
 		{"nbf over int64", map[int]interface{}{5: uint64(1 << 63)}, CWTClaims{}, "nbf (5) 9223372036854775808 is out of range"},
 		{"not a map", []int{6, 1}, CWTClaims{}, "CWT Claims (label 15) must be a map, got an array"},
+		{"a float, not a map", 1.5, CWTClaims{}, "CWT Claims (label 15) must be a map, got a floating-point number"},
 		{"byte-string claim label", cbor.RawMessage{0xa1, 0x41, 0x06, 0x01}, CWTClaims{}, "RFC 9597 §2 allows an integer or a text string"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1222,12 +1229,68 @@ func TestParse1_CWTClaims(t *testing.T) {
 	if err != nil || m.Protected.Claims != nil {
 		t.Fatalf("unprotected label 15: claims %+v, err %v; want accepted and not read", m, err)
 	}
+	// RFC 9597 §2 types the value a map in either bucket: an unprotected one
+	// that is not a map is refused, though its claims are never read.
+	for _, unprot := range [][]byte{
+		{0xa1, 0x0f, 0x05},       // {15: 5}
+		{0xa1, 0x0f, 0x61, 0x78}, // {15: "x"}
+		{0xa1, 0x0f, 0x80},       // {15: []}
+	} {
+		if _, err := Parse1(rawSign1(prot, unprot, []byte(`{}`))); err == nil ||
+			!strings.Contains(err.Error(), "CWT Claims (label 15) in the unprotected header must be a map (RFC 9597 §2)") {
+			t.Fatalf("unprotected label 15 %x: err = %v, want refused as not a map", unprot, err)
+		}
+	}
 	// A builder's claims are written under label 15 and read back.
-	built, err := Placeholder(Protected{Alg: AlgES256, Typ: "application/vc+cose", Claims: &CWTClaims{Iat: int64(1700000000)}}, []byte(`{}`))
+	built, err := Placeholder(Protected{Alg: AlgES256, Typ: "application/vc+cose", Claims: &CWTClaims{Iat: IntDate(1700000000)}}, []byte(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, err := Parse1(built); err != nil || m.Protected.Claims == nil || m.Protected.Claims.Iat != int64(1700000000) {
+	if m, err := Parse1(built); err != nil || m.Protected.Claims == nil || m.Protected.Claims.Iat != IntDate(1700000000) {
 		t.Fatalf("round trip: %+v, %v", m, err)
+	}
+}
+
+// A NumericDate is an integer or a floating-point number and nothing else
+// (RFC 8392 §2); the zero one is an absent claim, which is not written.
+func TestNumericDate(t *testing.T) {
+	if v, ok := IntDate(1700000000).Value().(int64); !ok || v != 1700000000 {
+		t.Fatalf("IntDate value = %#v", IntDate(1700000000).Value())
+	}
+	if v, ok := FloatDate(1500.5).Value().(float64); !ok || v != 1500.5 {
+		t.Fatalf("FloatDate value = %#v", FloatDate(1500.5).Value())
+	}
+	if (NumericDate{}).Present() || (NumericDate{}).Value() != nil {
+		t.Fatal("the zero NumericDate must be absent")
+	}
+	built, err := Placeholder(Protected{Alg: AlgES256, Typ: "application/vc+cose",
+		Claims: &CWTClaims{Exp: FloatDate(1500.5), Iat: IntDate(0)}}, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse1(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (CWTClaims{Exp: FloatDate(1500.5), Iat: IntDate(0)}); m.Protected.Claims == nil || *m.Protected.Claims != want {
+		t.Fatalf("claims = %+v, want %+v", m.Protected.Claims, want)
+	}
+}
+
+// An algorithm the SDK does not sign or verify with is refused with the ones
+// it does, so the caller knows what to send.
+func TestUnsupportedAlgNamesTheSupportedOnes(t *testing.T) {
+	if _, err := JOSEAlgForCOSE(-35); err == nil || !strings.Contains(err.Error(), "unsupported COSE algorithm: -35; this SDK verifies ES256 (-7) and ES256K (-47) only") {
+		t.Fatalf("JOSEAlgForCOSE(-35) err = %v", err)
+	}
+	if _, err := COSEAlgForJOSE("ES384"); err == nil || !strings.Contains(err.Error(), "unsupported JOSE algorithm for COSE: ES384; this SDK signs COSE with ES256 and ES256K only") {
+		t.Fatalf("COSEAlgForJOSE(ES384) err = %v", err)
+	}
+	prot, err := encMode.Marshal(map[int]interface{}{HeaderAlg: uint64(1) << 40, HeaderTyp: "application/vc+cose"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse1(rawSign1(prot, []byte{0xa0}, []byte(`{}`))); err == nil || !strings.Contains(err.Error(), "it verifies ES256 (-7) and ES256K (-47) only") {
+		t.Fatalf("alg 2^40: err = %v", err)
 	}
 }

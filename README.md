@@ -1071,6 +1071,8 @@ Readers require `typ`: RFC 9596 §2 makes it OPTIONAL and VC-JOSE-COSE §3.3.1 a
 say it SHOULD be the media type, but the SDK requires it on purpose, so a `vc+cose` is
 never read as a `vp+cose` or the reverse. `typ` must name the full media type
 (`application/vc+cose`, not `vc+cose`), in any case; media type parameters are ignored.
+Whitespace is allowed only before a `;` (RFC 9110 §5.6.6), so `"application/vc+cose "` is
+refused.
 
 ```go
 cred, err := vc.NewCOSECredential(vc.CredentialContents{
@@ -1153,8 +1155,8 @@ What these routes enforce:
   bound the signature and are checked by `Verify` with the same leeway, and `iat` is
   the signing time a soft-revoked key is judged by (vc-jose-cose §3.3.3). Members of
   those names in the payload are document data and are not read. A CWT Claims header in
-  the unprotected header is not read (RFC 9597 §1); one in both headers is refused
-  (RFC 9597 §2). `iss` must be a text string and `exp`, `nbf`, `iat` an integer or a
+  the unprotected header must be a map but is not read (RFC 9597 §1, §2); one in both
+  headers is refused (RFC 9597 §2). `iss` must be a text string and `exp`, `nbf`, `iat` an integer or a
   floating-point number, with no CBOR tag (RFC 8392 §4, §5); other claims are ignored
   (RFC 8392 §3).
 - The key is looked up as on the JWT routes: the resolved document must be the

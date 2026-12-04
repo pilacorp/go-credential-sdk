@@ -760,7 +760,7 @@ func TestCOSECredential_IssuerBinding_KidMismatch_Refused(t *testing.T) {
 		ContentType: "application/vc",
 		Kid:         didB + "#key-1", // kid of B, not A
 		Typ:         "application/vc+cose",
-		Claims:      &cose.CWTClaims{Iat: time.Now().Unix()},
+		Claims:      &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())},
 	}
 	signFn := func(digest []byte) ([]byte, error) {
 		r, s, serr := ecdsa.Sign(rand.Reader, keyB, digest)
@@ -826,7 +826,7 @@ func TestCOSECredential_TypeNamingBothKindsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: did + "#key-1", Typ: "application/vc+cose", Claims: &cose.CWTClaims{Iat: time.Now().Unix()}}, payload, signP256COSE(key))
+	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: did + "#key-1", Typ: "application/vc+cose", Claims: &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}}, payload, signP256COSE(key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,7 +867,7 @@ func TestCOSECredential_RelativeKid_NoIss_Rejected(t *testing.T) {
 		ContentType: "application/vc",
 		Kid:         "#key-1", // relative kid
 		Typ:         "application/vc+cose",
-		Claims:      &cose.CWTClaims{Iat: time.Now().Unix()},
+		Claims:      &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())},
 	}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
 	if err != nil {
@@ -914,7 +914,7 @@ func TestCOSECredential_RelativeKid_MatchingIss_Accepted(t *testing.T) {
 		ContentType: "application/vc",
 		Kid:         "#key-1", // relative kid
 		Typ:         "application/vc+cose",
-		Claims:      &cose.CWTClaims{Iss: did, HasIss: true, Iat: time.Now().Unix()},
+		Claims:      &cose.CWTClaims{Iss: did, HasIss: true, Iat: cose.IntDate(time.Now().Unix())},
 	}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
 	if err != nil {
@@ -958,7 +958,7 @@ func TestCOSECredential_AbsoluteKid_NoIss_Accepted(t *testing.T) {
 		ContentType: "application/vc",
 		Kid:         did + "#key-1", // absolute kid
 		Typ:         "application/vc+cose",
-		Claims:      &cose.CWTClaims{Iat: time.Now().Unix()},
+		Claims:      &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())},
 	}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
 	if err != nil {
@@ -1109,7 +1109,7 @@ func TestCOSECredential_ExpiredExp_RejectedByVerify(t *testing.T) {
 		ContentType: "application/vc",
 		Kid:         did + "#key-1",
 		Typ:         "application/vc+cose",
-		Claims:      &cose.CWTClaims{Iss: did, HasIss: true, Iat: time.Now().Add(-2 * time.Hour).Unix(), Exp: pastExp},
+		Claims:      &cose.CWTClaims{Iss: did, HasIss: true, Iat: cose.IntDate(time.Now().Add(-2 * time.Hour).Unix()), Exp: cose.IntDate(pastExp)},
 	}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
 	if err != nil {
@@ -1161,7 +1161,7 @@ func TestCOSECredential_ValidUntilPassed_CheckExpiration(t *testing.T) {
 		ContentType: "application/vc",
 		Kid:         did + "#key-1",
 		Typ:         "application/vc+cose",
-		Claims:      &cose.CWTClaims{Iss: did, HasIss: true, Iat: time.Now().Add(-2 * time.Hour).Unix()},
+		Claims:      &cose.CWTClaims{Iss: did, HasIss: true, Iat: cose.IntDate(time.Now().Add(-2 * time.Hour).Unix())},
 	}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
 	if err != nil {
@@ -1273,7 +1273,7 @@ func TestCOSECredential_RelativeKid_IssNotIssuer_Rejected(t *testing.T) {
 		ContentType: "application/vc",
 		Kid:         "#key-1",
 		Typ:         "application/vc+cose",
-		Claims:      &cose.CWTClaims{Iss: other, HasIss: true, Iat: time.Now().Unix()},
+		Claims:      &cose.CWTClaims{Iss: other, HasIss: true, Iat: cose.IntDate(time.Now().Unix())},
 	}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
 	if err != nil {
@@ -1379,7 +1379,7 @@ func TestCOSECredential_AbsoluteKid_IssNotIssuer_Rejected(t *testing.T) {
 		"validFrom":         time.Now().Add(-time.Hour).Format(time.RFC3339),
 		"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 	})
-	prot := cose.Protected{Alg: cose.AlgES256, ContentType: "application/vc", Kid: did + "#key-1", Typ: "application/vc+cose", Claims: &cose.CWTClaims{Iss: "did:example:someone-else", HasIss: true, Iat: time.Now().Unix()}}
+	prot := cose.Protected{Alg: cose.AlgES256, ContentType: "application/vc", Kid: did + "#key-1", Typ: "application/vc+cose", Claims: &cose.CWTClaims{Iss: "did:example:someone-else", HasIss: true, Iat: cose.IntDate(time.Now().Unix())}}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
 	if err != nil {
 		t.Fatalf("sign1: %v", err)
@@ -1406,7 +1406,7 @@ func coseIssuedBy(t *testing.T, issuer, kid string, key *ecdsa.PrivateKey) []byt
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: kid, Typ: "application/vc+cose", Claims: &cose.CWTClaims{Iat: time.Now().Unix()}}, payload, signP256COSE(key))
+	msg, err := cose.Sign1(cose.Protected{Alg: cose.AlgES256, Kid: kid, Typ: "application/vc+cose", Claims: &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}}, payload, signP256COSE(key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1724,11 +1724,11 @@ func TestCOSECredential_PayloadUntouched_IatInHeader(t *testing.T) {
 	if c == nil {
 		t.Fatal("protected header has no CWT Claims (label 15)")
 	}
-	iat, ok := c.Iat.(int64)
+	iat, ok := c.Iat.Value().(int64)
 	if !ok || iat < before || iat > after {
-		t.Fatalf("CWT iat = %#v, want an integer in [%d, %d]", c.Iat, before, after)
+		t.Fatalf("CWT iat = %#v, want an integer in [%d, %d]", c.Iat.Value(), before, after)
 	}
-	if c.HasIss || c.Exp != nil || c.Nbf != nil {
+	if c.HasIss || c.Exp.Present() || c.Nbf.Present() {
 		t.Fatalf("CWT Claims = %+v, want iat alone", c)
 	}
 
@@ -1759,7 +1759,7 @@ func TestCOSECredential_PayloadClaimNamesAreData(t *testing.T) {
 	did := "did:example:cose-cwt-data"
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
 	now := time.Now()
-	raw := coseWithClaims(t, did, key, &cose.CWTClaims{Iss: did, HasIss: true, Iat: now.Unix()}, map[string]interface{}{
+	raw := coseWithClaims(t, did, key, &cose.CWTClaims{Iss: did, HasIss: true, Iat: cose.IntDate(now.Unix())}, map[string]interface{}{
 		"exp": now.Add(-time.Hour).Unix(),
 		"nbf": now.Add(time.Hour).Unix(),
 		"iss": "did:example:someone-else",
@@ -1782,7 +1782,7 @@ func TestCOSECredential_HeaderNbfInFuture_Refused(t *testing.T) {
 	}
 	did := "did:example:cose-cwt-nbf"
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
-	raw := coseWithClaims(t, did, key, &cose.CWTClaims{Iat: time.Now().Unix(), Nbf: time.Now().Add(time.Hour).Unix()}, nil)
+	raw := coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix()), Nbf: cose.IntDate(time.Now().Add(time.Hour).Unix())}, nil)
 	parsed, err := vc.ParseCOSECredential(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -1819,8 +1819,8 @@ func TestCOSECredential_SoftRevocationReadsHeaderIat(t *testing.T) {
 		raw     []byte
 		wantErr string
 	}{
-		{"header iat before revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: earlier}, nil), ""},
-		{"header iat after revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: time.Now().Unix()}, nil), "is not earlier"},
+		{"header iat before revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(earlier)}, nil), ""},
+		{"header iat after revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}, nil), "is not earlier"},
 		{"iat in the payload only", coseWithClaims(t, did, key, nil, map[string]interface{}{"iat": earlier}), "missing iat"},
 		{"iat in the unprotected bucket only", withUnprotected(t, coseWithClaims(t, did, key, nil, nil), unprot), "missing iat"},
 	} {

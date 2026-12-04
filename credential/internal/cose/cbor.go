@@ -161,8 +161,25 @@ func intText(h head) string {
 	return "-1-" + strconv.FormatUint(h.arg, 10)
 }
 
-// majorName names a major type in error texts, with its article.
-func majorName(major byte) string {
-	return [...]string{"an unsigned integer", "a negative integer", "a byte string", "a text string",
-		"an array", "a map", "a tagged item", "a simple value or float"}[major]
+// itemName names the item a head starts in error texts, with its article.
+// Major type 7 holds both the simple values and the floating-point numbers
+// (RFC 8949 §3.3), so it is named by which of them it is.
+func itemName(h head) string {
+	if h.major != majorSimple {
+		return [...]string{"an unsigned integer", "a negative integer", "a byte string", "a text string",
+			"an array", "a map", "a tagged item"}[h.major]
+	}
+	switch {
+	case h.size > 2: // additional information 25, 26, 27
+		return "a floating-point number"
+	case h.size == 1 && h.arg == 20:
+		return "false"
+	case h.size == 1 && h.arg == 21:
+		return "true"
+	case h.size == 1 && h.arg == 22:
+		return "null"
+	case h.size == 1 && h.arg == 23:
+		return "undefined"
+	}
+	return "the simple value " + strconv.FormatUint(h.arg, 10)
 }

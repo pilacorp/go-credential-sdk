@@ -101,7 +101,7 @@ func scanHeaderMap(m []byte, what string, visit func(l label, value []byte) erro
 func scanLabelMap(m []byte, what, labelRule string, visit func(l label, value []byte) error) error {
 	h := readHead(m, 0)
 	if h.major != majorMap {
-		return fmt.Errorf("%s must be a map, got %s", what, majorName(h.major))
+		return fmt.Errorf("%s must be a map, got %s", what, itemName(h))
 	}
 	if uint64(len(m)) > math.MaxUint32 {
 		return fmt.Errorf("%s is over 4 GiB", what)
@@ -135,7 +135,7 @@ func scanLabelMap(m []byte, what, labelRule string, visit func(l label, value []
 			l.v = uint64(start)<<32 | uint64(len(text))
 		default:
 			return fmt.Errorf("%s: the label of entry %d is %s; %s allows an integer or a text string",
-				what, entry, majorName(lh.major), labelRule)
+				what, entry, itemName(lh), labelRule)
 		}
 		end := skipItem(m, off)
 		if err := visit(l, m[off:end]); err != nil {
@@ -235,7 +235,7 @@ func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
 // unprotected is what Parse1 reads from the unprotected bucket.
 type unprotected struct {
 	kid          string
-	hasCWTClaims bool // label 15 is present; its value is not decoded
+	hasCWTClaims bool // label 15 is present, a map; its claims are not decoded
 }
 
 // decodeUnprotected reads the unprotected header (RFC 9052 §3): its kid, if
@@ -262,6 +262,11 @@ func decodeUnprotected(m []byte) (u unprotected, err error) {
 			u.kid, err = decodeKid(v)
 			return err
 		case HeaderCWTClaims:
+			// RFC 9597 §2 types the value a map of claims. Its claims are
+			// still not read: an unprotected one bounds nothing.
+			if h := readHead(v, 0); h.major != majorMap {
+				return fmt.Errorf("CWT Claims (label 15) in the unprotected header must be a map (RFC 9597 §2), got %s", itemName(h))
+			}
 			u.hasCWTClaims = true
 		}
 		return nil
@@ -310,7 +315,7 @@ func decodeCWTClaims(v []byte) (*CWTClaims, error) {
 // decodeClaimText reads a claim RFC 8392 §4 types "text string".
 func decodeClaimText(v []byte, claim string) (string, error) {
 	if h := readHead(v, 0); h.major != majorText {
-		return "", fmt.Errorf("%s must be a text string (RFC 8392 §4), got %s", claim, majorName(h.major))
+		return "", fmt.Errorf("%s must be a text string (RFC 8392 §4), got %s", claim, itemName(h))
 	}
 	text, _ := readString(v, 0)
 	if !utf8.Valid(text) {
@@ -319,28 +324,28 @@ func decodeClaimText(v []byte, claim string) (string, error) {
 	return string(text), nil
 }
 
-// decodeNumericDate reads a NumericDate claim: an integer, as int64, or a
-// floating-point number, as float64 (RFC 8392 §2, §4). Whether the value is
-// a usable time is the reader's check, as for a JWT NumericDate.
-func decodeNumericDate(v []byte, claim string) (interface{}, error) {
+// decodeNumericDate reads a NumericDate claim: an integer or a
+// floating-point number (RFC 8392 §2, §4). Whether the value is a usable time
+// is the reader's check, as for a JWT NumericDate.
+func decodeNumericDate(v []byte, claim string) (NumericDate, error) {
 	h := readHead(v, 0)
 	switch {
 	case h.major == majorUint && h.arg <= math.MaxInt64:
-		return int64(h.arg), nil
+		return IntDate(int64(h.arg)), nil
 	case h.major == majorNint && h.arg <= math.MaxInt64:
-		return -1 - int64(h.arg), nil
+		return IntDate(-1 - int64(h.arg)), nil
 	case h.major == majorUint, h.major == majorNint:
-		return nil, fmt.Errorf("%s %s is out of range", claim, intText(h))
+		return NumericDate{}, fmt.Errorf("%s %s is out of range", claim, intText(h))
 	case h.major == majorSimple && h.size > 2: // ai 25, 26, 27: half, single, double
 		var f float64
 		if err := decMode.Unmarshal(v, &f); err != nil {
-			return nil, decodeError(claim, err)
+			return NumericDate{}, decodeError(claim, err)
 		}
-		return f, nil
+		return FloatDate(f), nil
 	case h.major == majorTag:
-		return nil, fmt.Errorf("%s is tagged; RFC 8392 §5 forbids a tag on a claim value, tag 1 included", claim)
+		return NumericDate{}, fmt.Errorf("%s is tagged; RFC 8392 §5 forbids a tag on a claim value, tag 1 included", claim)
 	}
-	return nil, fmt.Errorf("%s must be an integer or a floating-point number (RFC 8392 §4), got %s", claim, majorName(h.major))
+	return NumericDate{}, fmt.Errorf("%s must be an integer or a floating-point number (RFC 8392 §4), got %s", claim, itemName(h))
 }
 
 // TypIs reports whether typ, a COSE typ (label 16) read as text, names
@@ -348,13 +353,17 @@ func decodeNumericDate(v []byte, claim string) (interface{}, error) {
 // gives typ the syntax of a content type (RFC 9052 §3.1): "a media type name
 // [MediaTypes] and MAY include media type parameters". So type/subtype must
 // be written in full and compare ignoring ASCII case (RFC 6838 §4.2), and
-// parameters after ';' are ignored. Unlike a JWS typ (RFC 7515 §4.1.9), a
+// parameters after ';' are ignored. Whitespace is allowed only where RFC 9110
+// §5.6.6 puts OWS, before a ';': "application/vc+cose " with no parameter is
+// no media type. Unlike a JWS typ (RFC 7515 §4.1.9), a
 // COSE typ has no form that leaves "application/" out, so "vc+cose" alone is
 // no media type and does not match. The vc+cose, vp+cose and enveloped
 // vc+cose readers all decide with it.
 func TypIs(typ, mediaType string) bool {
-	name, _, _ := strings.Cut(typ, ";")
-	name = strings.TrimRight(name, " \t") // OWS before ';' (RFC 9110 §8.3.1)
+	name, _, hasParams := strings.Cut(typ, ";")
+	if hasParams {
+		name = strings.TrimRight(name, " \t") // OWS before ';' (RFC 9110 §5.6.6)
+	}
 	if name == "" || len(name) != len(mediaType) {
 		return false
 	}
@@ -392,15 +401,15 @@ func decodeAlg(v []byte) (int, error) {
 	case majorText:
 		return 0, fmt.Errorf("alg (label 1) is a text string; this SDK verifies ES256 (%d) and ES256K (%d) only", AlgES256, AlgES256K)
 	default:
-		return 0, fmt.Errorf("alg (label 1) must be an integer or a text string, got %s", majorName(h.major))
+		return 0, fmt.Errorf("alg (label 1) must be an integer or a text string, got %s", itemName(h))
 	}
-	return 0, fmt.Errorf("alg (label 1) %s is no algorithm this SDK verifies", intText(h))
+	return 0, fmt.Errorf("alg (label 1) %s is no algorithm this SDK verifies; it verifies ES256 (%d) and ES256K (%d) only", intText(h), AlgES256, AlgES256K)
 }
 
 // decodeKid reads kid (label 4), which RFC 9052 §3.1 types bstr.
 func decodeKid(v []byte) (string, error) {
 	if h := readHead(v, 0); h.major != majorBytes {
-		return "", fmt.Errorf("kid (label 4) must be a byte string, got %s", majorName(h.major))
+		return "", fmt.Errorf("kid (label 4) must be a byte string, got %s", itemName(h))
 	}
 	kid, _ := readString(v, 0)
 	return string(kid), nil
@@ -425,7 +434,7 @@ func decodeTextOrInt(v []byte, what string, signed bool) (string, error) {
 	if signed {
 		want = "a text string or an integer"
 	}
-	return "", fmt.Errorf("%s must be %s, got %s", what, want, majorName(h.major))
+	return "", fmt.Errorf("%s must be %s, got %s", what, want, itemName(h))
 }
 
 // validateCrit enforces RFC 9052 §3.1 for crit: a non-empty array of labels,
@@ -435,7 +444,7 @@ func decodeTextOrInt(v []byte, what string, signed bool) (string, error) {
 func validateCrit(v []byte, present []uint64) error {
 	h := readHead(v, 0)
 	if h.major != majorArray {
-		return fmt.Errorf("crit (label 2): must be an array of labels, got %s", majorName(h.major))
+		return fmt.Errorf("crit (label 2): must be an array of labels, got %s", itemName(h))
 	}
 	off, n := h.size, 0
 	for ; h.indefinite && v[off] != cborBreak || !h.indefinite && uint64(n) < h.arg; n++ {
@@ -454,7 +463,7 @@ func validateCrit(v []byte, present []uint64) error {
 			text, _ := readString(v, off)
 			return fmt.Errorf("crit (label 2): label %q is not processed by this implementation", errtext.Clip(string(text)))
 		default:
-			return fmt.Errorf("crit (label 2): must be an array of labels, entry %d is %s", n, majorName(eh.major))
+			return fmt.Errorf("crit (label 2): must be an array of labels, entry %d is %s", n, itemName(eh))
 		}
 		off = skipItem(v, off)
 	}

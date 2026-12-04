@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"math/big"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
 type signFunc func(digest []byte) ([]byte, error)
@@ -205,6 +207,8 @@ func TestOpen_TypRule(t *testing.T) {
 		{"bare subtype", "vc+cose", false},
 		{"vp+cose", "application/vp+cose", false},
 		{"leading space", " application/vc+cose", false},
+		{"trailing space", "application/vc+cose ", false},
+		{"space before a parameter", "application/vc+cose ;x=y", true},
 		{"suffix", "application/vc+cose+x", false},
 		{"no typ", nil, false},
 	} {
@@ -229,4 +233,25 @@ func TestOpen_TypRule(t *testing.T) {
 			t.Fatalf("err = %v, want the uint typ refusal", err)
 		}
 	})
+}
+
+// Open refuses input its parser refuses before copying it: a message whose
+// protected header is over the bound costs no copy of its payload.
+func TestOpen_RefusedInputIsNotCopied(t *testing.T) {
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	payload := bytes.Repeat([]byte(" "), 8<<20)
+	payload[0], payload[len(payload)-1] = '{', '}'
+	prot := map[int]interface{}{1: -7, 16: "application/vc+cose", 100: strings.Repeat("a", jws.MaxHeaderBytes)}
+	msg := signRaw(t, k, prot, "", payload)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := testProfile.Open(msg)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "over the") {
+		t.Fatalf("err = %v, want the header bound refusal", err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > uint64(len(msg))/2 {
+		t.Fatalf("Open allocated %d bytes refusing a %d-byte message", n, len(msg))
+	}
 }

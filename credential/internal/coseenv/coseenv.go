@@ -56,13 +56,24 @@ type Message struct {
 
 // Open parses data as a message of p and decodes its payload, a JSON
 // object read by the rules jose/jws.Verify reads a JWT payload by (no
-// duplicate member, valid UTF-8, bounded depth). It checks no signature. The
-// message keeps a copy of data and decodes the payload once: the checks read
-// that decode (Document) and a caller reads copies of its values (Field).
+// duplicate member, valid UTF-8, bounded depth). It checks no signature.
+//
+// The message keeps a copy of data, and every value it keeps and every check
+// reads comes from that copy. Only the parse that bounds the work (CBOR
+// well-formedness, the header sizes and shapes) runs on data before the copy,
+// so input it refuses, an oversized header included, costs no copy; a wrong
+// typ or a payload refused as JSON or by its claims is refused after it. The
+// payload is decoded once: the checks read that decode (Document) and a
+// caller reads copies of its values (Field).
 func (p Profile) Open(data []byte) (Message, error) {
 	if !cose.IsCOSESign1(data) {
 		return Message{}, fmt.Errorf("input is not a COSE_Sign1 message")
 	}
+	if _, err := cose.Parse1(data); err != nil {
+		return Message{}, fmt.Errorf("failed to parse COSE_Sign1: %w", err)
+	}
+	// data belongs to the caller. This re-parses bytes already accepted, so
+	// the message owns what it holds and reads.
 	raw := bytes.Clone(data)
 	msg, err := cose.Parse1(raw)
 	if err != nil {
@@ -100,9 +111,9 @@ func registeredClaims(msg *cose.Message) map[string]interface{} {
 	if c.HasIss {
 		r["iss"] = c.Iss
 	}
-	for name, v := range map[string]interface{}{"exp": c.Exp, "nbf": c.Nbf, "iat": c.Iat} {
-		if v != nil {
-			r[name] = v
+	for name, d := range map[string]cose.NumericDate{"exp": c.Exp, "nbf": c.Nbf, "iat": c.Iat} {
+		if d.Present() {
+			r[name] = d.Value()
 		}
 	}
 	return r
@@ -118,7 +129,7 @@ func (p Profile) protected(alg int, kid string, signedAt time.Time) cose.Protect
 		Alg:         alg,
 		ContentType: p.ContentType,
 		Kid:         kid,
-		Claims:      &cose.CWTClaims{Iat: signedAt.Unix()},
+		Claims:      &cose.CWTClaims{Iat: cose.IntDate(signedAt.Unix())},
 		Typ:         "application/" + p.MediaType,
 	}
 }

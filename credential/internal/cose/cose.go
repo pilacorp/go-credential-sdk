@@ -57,13 +57,50 @@ type Protected struct {
 
 // CWTClaims are the claims of a CWT Claims header parameter (label 15,
 // RFC 9597 §2) the SDK reads: iss (1), exp (4), nbf (5) and iat (6) of
-// RFC 8392 §3.1. A time is a NumericDate (RFC 8392 §2), an integer or a
-// floating-point number: int64 or float64 here, nil when absent. Other claims
-// are not understood and are ignored (RFC 8392 §3).
+// RFC 8392 §3.1. A time is a NumericDate, zero when absent. Other claims are
+// not understood and are ignored (RFC 8392 §3).
 type CWTClaims struct {
 	Iss           string
 	HasIss        bool
-	Exp, Nbf, Iat interface{}
+	Exp, Nbf, Iat NumericDate
+}
+
+// NumericDate is a CWT NumericDate (RFC 8392 §2): seconds since the epoch,
+// an integer or a floating-point number, and nothing else. The zero
+// NumericDate is an absent claim.
+type NumericDate struct {
+	form numericForm
+	i    int64
+	f    float64
+}
+
+type numericForm uint8
+
+const (
+	absentDate numericForm = iota
+	intDate
+	floatDate
+)
+
+// IntDate is the NumericDate of a whole number of seconds.
+func IntDate(seconds int64) NumericDate { return NumericDate{form: intDate, i: seconds} }
+
+// FloatDate is the NumericDate of a floating-point number of seconds.
+func FloatDate(seconds float64) NumericDate { return NumericDate{form: floatDate, f: seconds} }
+
+// Present reports whether the claim is present.
+func (d NumericDate) Present() bool { return d.form != absentDate }
+
+// Value is the date as a decoded JWT payload holds a NumericDate: int64 or
+// float64, nil when absent.
+func (d NumericDate) Value() interface{} {
+	switch d.form {
+	case intDate:
+		return d.i
+	case floatDate:
+		return d.f
+	}
+	return nil
 }
 
 // encode returns the claims as the CBOR map of label 15.
@@ -72,9 +109,9 @@ func (c *CWTClaims) encode() map[int]interface{} {
 	if c.HasIss {
 		m[ClaimIss] = c.Iss
 	}
-	for key, v := range map[int]interface{}{ClaimExp: c.Exp, ClaimNbf: c.Nbf, ClaimIat: c.Iat} {
-		if v != nil {
-			m[key] = v
+	for key, d := range map[int]NumericDate{ClaimExp: c.Exp, ClaimNbf: c.Nbf, ClaimIat: c.Iat} {
+		if d.Present() {
+			m[key] = d.Value()
 		}
 	}
 	return m
@@ -196,12 +233,13 @@ func Placeholder(prot Protected, payload []byte) ([]byte, error) {
 // signature: tag 18 over [protected bstr, unprotected map, payload bstr or
 // nil, signature bstr]. Both header buckets are held to RFC 9052 §3: labels
 // are ints or tstrs, unique within their map, and crit is protected. The
-// unprotected values are not decoded, but for kid.
+// unprotected values are not decoded, but for kid and the type of label 15.
 //
 // CWT Claims (label 15) are read from the protected bucket only. RFC 9597 §2
 // RECOMMENDS that bucket and allows the parameter "only once in either the
 // protected or unprotected header", so a message carrying it in both is
-// refused. An unprotected one is not decoded: RFC 9597 §1 says recipients
+// refused. An unprotected one must be a map, the type §2 gives it, and its
+// claims are not decoded: RFC 9597 §1 says recipients
 // "MUST NOT use the information in the CWT Claims header parameter beyond
 // the integrity protection or authentication afforded to" it, and the
 // unprotected bucket has none, so an unsigned iat cannot answer the
@@ -246,7 +284,7 @@ func splitSign1(data []byte) (sign1Parts, error) {
 	}
 	h := readHead(data, 0)
 	if h.major != majorTag || h.arg != 18 {
-		return sign1Parts{}, fmt.Errorf("expected CBOR tag 18 (COSE_Sign1), got %s", majorName(h.major))
+		return sign1Parts{}, fmt.Errorf("expected CBOR tag 18 (COSE_Sign1), got %s", itemName(h))
 	}
 	off := h.size
 	h = readHead(data, off)
@@ -379,7 +417,7 @@ func COSEAlgForJOSE(jose string) (int, error) {
 	case "ES256K":
 		return AlgES256K, nil
 	}
-	return 0, fmt.Errorf("unsupported JOSE algorithm for COSE: %s", jose)
+	return 0, fmt.Errorf("unsupported JOSE algorithm for COSE: %s; this SDK signs COSE with ES256 and ES256K only", errtext.Clip(jose))
 }
 
 // JOSEAlgForCOSE maps a COSE algorithm identifier to its JOSE algorithm name.
@@ -390,7 +428,7 @@ func JOSEAlgForCOSE(cose int) (string, error) {
 	case AlgES256K:
 		return "ES256K", nil
 	}
-	return "", fmt.Errorf("unsupported COSE algorithm: %d", cose)
+	return "", fmt.Errorf("unsupported COSE algorithm: %d; this SDK verifies ES256 (%d) and ES256K (%d) only", cose, AlgES256, AlgES256K)
 }
 
 // CBOR encoding/decoding modes. encMode writes definite lengths in their
