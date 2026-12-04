@@ -182,11 +182,18 @@ func TestIsCOSESign1(t *testing.T) {
 	}{
 		{"nil", nil, false},
 		{"empty", []byte{}, false},
-		{"short", []byte{0xd2}, false},
+		// Only the tag is read; Parse1 judges what follows it.
+		{"tag18 alone", []byte{0xd2}, true},
 		{"tag18+array4", []byte{0xd2, 0x84}, true},
-		{"tag18+other", []byte{0xd2, 0x83}, false},
-		{"not tag18", []byte{0xd3, 0x84}, false},
+		{"tag18+array3", []byte{0xd2, 0x83}, true},
+		{"tag18+indefinite array", []byte{0xd2, 0x9f}, true},
+		{"tag18 in a one-byte argument", []byte{0xd8, 0x12, 0x84}, true},
+		{"one-byte argument cut off", []byte{0xd8}, false},
+		{"tag 19", []byte{0xd3, 0x84}, false},
+		{"indefinite tag head", []byte{0xdf}, false},
+		{"array", []byte{0x84}, false},
 		{"jwt string", []byte("eyJ"), false},
+		{"json", []byte(`{"type":"VerifiableCredential"}`), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

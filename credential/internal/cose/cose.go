@@ -260,15 +260,13 @@ type clippedError struct {
 func (e *clippedError) Error() string { return e.msg }
 func (e *clippedError) Unwrap() error { return e.cause }
 
-// IsCOSESign1 reports whether data looks like a COSE_Sign1 message: it starts
-// with CBOR tag 18 (0xd2) followed by a 4-element array.
+// IsCOSESign1 reports whether data starts with the head of CBOR tag 18, the
+// tag of a COSE_Sign1 (RFC 9052 §4.2). It routes input and judges nothing
+// after the tag: Parse1 alone decides whether the rest is a COSE_Sign1, an
+// indefinite-length array included. No JSON or JWT starts with a tag head.
 func IsCOSESign1(data []byte) bool {
-	if len(data) < 2 {
-		return false
-	}
-	// CBOR tag 18: single-byte tag encoding is 0xc0 + 18 = 0xd2.
-	// A 4-element array: 0x84.
-	return data[0] == 0xd2 && data[1] == 0x84
+	h, ok := readHeadWithin(data, 0)
+	return ok && h.major == majorTag && !h.indefinite && h.arg == 18
 }
 
 // sigStructureDigest is the SHA-256 of the Sig_structure of RFC 9052 §4.4

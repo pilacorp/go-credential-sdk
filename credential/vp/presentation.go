@@ -551,7 +551,7 @@ func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 		return nil, fmt.Errorf("presentation is empty")
 	}
 
-	// COSE_Sign1 detection: CBOR tag 18 starts with 0xd2.
+	// COSE_Sign1 input is routed by its tag-18 head; the COSE parser judges the rest.
 	if cose.IsCOSESign1(rawPresentation) {
 		return ParseCOSEPresentation(rawPresentation, opts...)
 	}

@@ -312,6 +312,64 @@ func TestCOSECredential_DetectsCOSEInput(t *testing.T) {
 	}
 }
 
+// ParseCredential routes input to the COSE parser by the tag-18 head alone
+// and leaves the rest to it: a COSE_Sign1 written as an indefinite-length
+// array, or with tag 18 in a one-byte argument, is well-formed CBOR that the
+// parser accepts and the signature does not cover, so it verifies; a tag over
+// the wrong array gets the parser's error, not the JSON reader's.
+func TestCOSECredential_RoutedByTagAlone(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const did = "did:example:cose-route"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := vc.NewCOSECredential(coseContents(did), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	serialized, err := cred.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := serialized.([]byte)
+	if msg[0] != 0xd2 || msg[1] != 0x84 {
+		t.Fatalf("message starts % x, want d2 84", msg[:2])
+	}
+	body := msg[2:]
+
+	for name, input := range map[string][]byte{
+		"indefinite-length array":    append(append([]byte{0xd2, 0x9f}, body...), 0xff),
+		"tag in a one-byte argument": append([]byte{0xd8, 0x12, 0x84}, body...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			parsed, err := vc.ParseCredential(input, vc.WithResolver(resolver))
+			if err != nil {
+				t.Fatalf("ParseCredential: %v", err)
+			}
+			if parsed.GetType() != "COSE" {
+				t.Fatalf("type = %q, want COSE", parsed.GetType())
+			}
+			if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+		})
+	}
+	t.Run("tag over a three-element array", func(t *testing.T) {
+		_, err := vc.ParseCredential(append([]byte{0xd2, 0x83}, body...), vc.WithResolver(resolver))
+		if err == nil || !strings.Contains(err.Error(), "COSE_Sign1") {
+			t.Fatalf("err = %v, want the COSE parser's refusal", err)
+		}
+	})
+}
+
 func TestCOSECredential_EnvelopedInJSON(t *testing.T) {
 	// A COSE credential enveloped in a JSON EnvelopedVerifiableCredential
 	// should be parseable via ParseCredential.

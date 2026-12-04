@@ -671,7 +671,7 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		return nil, fmt.Errorf("JSON string is empty")
 	}
 
-	// COSE_Sign1 detection: CBOR tag 18 starts with 0xd2.
+	// COSE_Sign1 input is routed by its tag-18 head; the COSE parser judges the rest.
 	if coseinternal.IsCOSESign1(rawCredential) {
 		return ParseCOSECredential(rawCredential, opts...)
 	}
