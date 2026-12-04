@@ -148,6 +148,44 @@ func TestRevokingAMethodPublishesTheRevocation(t *testing.T) {
 	}
 }
 
+// The document and the record both store the revocation time in UTC, so a
+// document rebuilt from the chain hashes the same as the one anchored. Without
+// the UTC conversion, +07:00 stays in the document and the hashes diverge.
+func TestRevokeAndRotateWriteUTCInTheDocument(t *testing.T) {
+	doc := platformDocument(t)
+	at := time.Date(2026, 11, 27, 7, 0, 0, 0, time.FixedZone("+07", 7*3600))
+
+	revoke, err := attribute.RevokeVerificationMethod(doc, "#key-2", "keyCompromise", at)
+	if err != nil {
+		t.Fatalf("RevokeVerificationMethod: %v", err)
+	}
+
+	vm := revoke.Document.FindVerificationMethod("#key-2")
+	if vm == nil || vm.Revoked == nil {
+		t.Fatal("#key-2 is not revoked")
+	}
+	if loc := vm.Revoked.Location(); loc != time.UTC {
+		t.Errorf("revoked time location = %v, want UTC", loc)
+	}
+	if !vm.Revoked.Equal(at) {
+		t.Errorf("revoked time instant changed: %v vs %v", vm.Revoked, at)
+	}
+
+	rotate, err := attribute.RotateVerificationMethod(doc, "#key-1",
+		did.VerificationMethod{PublicKeyHex: freshSecpKey(t)}, "superseded", at)
+	if err != nil {
+		t.Fatalf("RotateVerificationMethod: %v", err)
+	}
+
+	vm = rotate.Document.FindVerificationMethod("#key-1")
+	if vm == nil || vm.Revoked == nil {
+		t.Fatal("#key-1 is not revoked after rotation")
+	}
+	if loc := vm.Revoked.Location(); loc != time.UTC {
+		t.Errorf("rotated key revoked time location = %v, want UTC", loc)
+	}
+}
+
 func TestChangingPurposesPublishesTheMethodsNewPurposes(t *testing.T) {
 	doc := platformDocument(t)
 	before := snapshot(t, doc)

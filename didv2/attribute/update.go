@@ -39,7 +39,7 @@ func AddVerificationMethod(doc *did.DIDDocument, vm did.VerificationMethod, purp
 // chain as well as in the document.
 func RevokeVerificationMethod(doc *did.DIDDocument, kid, reason string, revokedAt time.Time) (*Update, error) {
 	return change(doc, func(next *did.DIDDocument) (string, error) {
-		return kid, next.RevokeVerificationMethod(kid, reason, revokedAt)
+		return kid, next.RevokeVerificationMethod(kid, reason, revokedAt.UTC())
 	})
 }
 
@@ -68,7 +68,7 @@ func RotateVerificationMethod(
 		return nil, err
 	}
 
-	if _, err := next.RotateVerificationMethod(oldKid, newVM, reason, revokedAt); err != nil {
+	if _, err := next.RotateVerificationMethod(oldKid, newVM, reason, revokedAt.UTC()); err != nil {
 		return nil, err
 	}
 
