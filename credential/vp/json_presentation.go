@@ -321,6 +321,19 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		return fmt.Errorf("failed to verify presentation: %w", err)
 	}
 
+	// VCDM 2.0 §4.13 holds for a received presentation as for a built one: a
+	// string credential gives a Data Integrity proof nothing to cover. It reads
+	// the JSON only, so it runs before the proof. A presentation secured only by
+	// JwtProof2020 keeps its VCDM 1.1 reading; a proof list SignsCanonicalForm
+	// cannot read is reported by VerifyProof below.
+	if options.isVerifyProof {
+		if err := refuseNonObjectCredentials(e.presentationData); err != nil {
+			if signs, perr := (*jsonmap.JSONMap)(&e.presentationData).SignsCanonicalForm(); perr == nil && signs {
+				return fmt.Errorf("failed to verify presentation: %w", err)
+			}
+		}
+	}
+
 	// Step 1: verify the proof first. The proof check works on the canonical
 	// RDF, so it accepts any equivalent JSON shape. All later checks read the
 	// raw JSON by key name, so they need the compacted form.

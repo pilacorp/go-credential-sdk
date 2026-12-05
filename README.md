@@ -121,7 +121,8 @@ presentation with an embedded credential now signs that credential as its own na
 graph, so one signed by an earlier release does not verify here, and one signed here does
 not verify on an earlier release: re-sign stored presentations, and move the holders and
 verifiers of one flow in the same release. A JSON presentation that holds a JWT credential
-no longer verifies, and building or signing one is refused with `vp.ErrCredentialNotObject`.
+is refused with `vp.ErrCredentialNotObject` when it is built or signed, and when it is
+verified, unless every proof on it is `JwtProof2020`.
 
 ---
 
