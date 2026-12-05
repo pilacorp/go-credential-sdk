@@ -11,9 +11,14 @@ import (
 )
 
 // ProcessorOpt represents an option for JSON-LD processing.
+//
+// Deprecated: no function in this package takes a ProcessorOpt, so these
+// options have no effect. They will be removed.
 type ProcessorOpt func(*ProcessorOptions)
 
 // ProcessorOptions holds configuration for JSON-LD processing.
+//
+// Deprecated: nothing reads it; see ProcessorOpt.
 type ProcessorOptions struct {
 	documentLoader   ld.DocumentLoader
 	algorithm        string
@@ -22,6 +27,9 @@ type ProcessorOptions struct {
 }
 
 // WithDocumentLoader sets the document loader for JSON-LD processing.
+//
+// Deprecated: it has no effect; see ProcessorOpt. To change how contexts are
+// fetched, use SetDocumentLoaderHTTPClient.
 func WithDocumentLoader(loader ld.DocumentLoader) ProcessorOpt {
 	return func(p *ProcessorOptions) {
 		p.documentLoader = loader
@@ -29,6 +37,8 @@ func WithDocumentLoader(loader ld.DocumentLoader) ProcessorOpt {
 }
 
 // WithAlgorithm sets the canonicalization algorithm.
+//
+// Deprecated: it has no effect; see ProcessorOpt.
 func WithAlgorithm(alg string) ProcessorOpt {
 	return func(p *ProcessorOptions) {
 		p.algorithm = alg
@@ -36,6 +46,8 @@ func WithAlgorithm(alg string) ProcessorOpt {
 }
 
 // WithRemoveAllInvalidRDF enables removal of invalid RDF during processing.
+//
+// Deprecated: it has no effect; see ProcessorOpt.
 func WithRemoveAllInvalidRDF() ProcessorOpt {
 	return func(p *ProcessorOptions) {
 		p.removeInvalidRDF = true
