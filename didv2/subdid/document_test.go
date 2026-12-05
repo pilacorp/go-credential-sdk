@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -65,6 +66,23 @@ func TestSubDIDFor_KDFRows(t *testing.T) {
 		}
 		if got != row.subDID {
 			t.Errorf("%s / %s: SubDIDFor = %s, want %s", row.rootDID, row.subID, got, row.subDID)
+		}
+	}
+}
+
+// A coordinate outside [0, p) that go-ethereum's curve still holds names
+// another key, whose address is no one's.
+func TestSubDIDFor_RefusesKeyNotAPoint(t *testing.T) {
+	k := publicKey(t, row1PublicKeyHex)
+	p := crypto.S256().Params().P
+	for name, pub := range map[string]*ecdsa.PublicKey{
+		"nil":       nil,
+		"no X":      {Curve: crypto.S256(), Y: k.Y},
+		"X minus p": {Curve: crypto.S256(), X: new(big.Int).Sub(k.X, p), Y: k.Y},
+		"Y minus p": {Curve: crypto.S256(), X: k.X, Y: new(big.Int).Sub(k.Y, p)},
+	} {
+		if got, err := SubDIDFor(rootR1, pub); err == nil {
+			t.Errorf("%s: SubDIDFor = %s, want an error", name, got)
 		}
 	}
 }

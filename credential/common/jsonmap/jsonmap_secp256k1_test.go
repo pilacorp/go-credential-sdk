@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"reflect"
 	"strings"
@@ -636,5 +637,45 @@ func TestEnsureSuiteContext_JWS2020InsertsBeforeUndefinedTerms(t *testing.T) {
 	want := []interface{}{v2, jws2020SuiteContext, undefinedTermsV2Context}
 	if got := m["@context"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("@context = %#v, want %#v", got, want)
+	}
+}
+
+// A key passed with WithVMPublicKey is read for its curve and point, so a key
+// without them is refused, on every suite, before anything is signed.
+func TestAddProof_VMPublicKeyWithoutCurveOrPoint(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov, err := signer.NewP256Provider(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const vm = "did:example:issuer#key-1"
+	adds := map[string]func(*JSONMap, ProofOpt) error{
+		"ECDSA": func(m *JSONMap, o ProofOpt) error { return m.AddECDSAProof(prov, vm, "assertionMethod", o) },
+		"EcdsaSecp256k1": func(m *JSONMap, o ProofOpt) error {
+			return m.AddEcdsaSecp256k1Proof(prov, vm, "assertionMethod", o)
+		},
+		"JWS": func(m *JSONMap, o ProofOpt) error { return m.AddJWSProof(prov, vm, "assertionMethod", o) },
+		"ECDSASDBase": func(m *JSONMap, o ProofOpt) error {
+			return m.AddECDSASDBaseProof(prov, vm, "assertionMethod", nil, o)
+		},
+	}
+	for name, add := range adds {
+		for keyName, key := range map[string]*ecdsa.PublicKey{
+			"zero value": {},
+			"no Y":       {Curve: elliptic.P256(), X: p256.X},
+		} {
+			t.Run(name+"/"+keyName, func(t *testing.T) {
+				m := testCredential()
+				if err := add(&m, WithVMPublicKey(key)); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+					t.Fatalf("err = %v, want the key refused", err)
+				}
+				if _, has := m["proof"]; has {
+					t.Fatal("a refused call still attached a proof")
+				}
+			})
+		}
 	}
 }

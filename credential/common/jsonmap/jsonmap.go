@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
@@ -177,12 +178,18 @@ func domainValue(domain string) dto.StringOrStrings {
 	return dto.StringOrStrings{domain}
 }
 
-func newProofOptions(opts ...ProofOpt) *proofOptions {
+// newProofOptions applies opts. A key passed with WithVMPublicKey is read for
+// its curve and point, so one without them is refused here, before the
+// document is touched or anything is signed.
+func newProofOptions(opts ...ProofOpt) (*proofOptions, error) {
 	o := &proofOptions{}
 	for _, opt := range opts {
 		opt(o)
 	}
-	return o
+	if o.vmPub != nil && !eckey.IsPoint(o.vmPub) {
+		return nil, fmt.Errorf("jsonmap: the key passed with WithVMPublicKey: %w", eckey.ErrNotPoint)
+	}
+	return o, nil
 }
 
 // AddECDSAProof adds an ECDSA proof to the JSONMap. verificationMethod must
@@ -200,6 +207,10 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	if proofPurpose == "" {
 		return fmt.Errorf("jsonmap: proof purpose is required")
 	}
+	options, err := newProofOptions(opts...)
+	if err != nil {
+		return err
+	}
 
 	// The document is only mutated on the way to a signature; a failure must
 	// leave the caller's document exactly as it was. The same guard
@@ -215,7 +226,6 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	// must define the Data Integrity terms (VC 1.1 contexts don't).
 	m.ensureDataIntegrityContext()
 
-	options := newProofOptions(opts...)
 	proof := &dto.Proof{
 		Type:               DataIntegrityProof,
 		Created:            time.Now().UTC().Format(time.RFC3339),

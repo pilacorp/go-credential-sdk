@@ -83,6 +83,10 @@ func (m *JSONMap) AddECDSASDBaseProof(
 	if proofPurpose == "" {
 		return fmt.Errorf("jsonmap: proof purpose is required")
 	}
+	options, err := newProofOptions(opts...)
+	if err != nil {
+		return err
+	}
 	// This writes the proof set rather than appending to it, so an existing
 	// proof would be dropped without a word. Refused instead of appended: a
 	// base proof is the issuer's statement of which claims a holder may
@@ -132,7 +136,7 @@ func (m *JSONMap) AddECDSASDBaseProof(
 		proofConfig,
 		mandatoryPointers,
 		signerProvider,
-		newProofOptions(opts...).vmPub,
+		options.vmPub,
 	)
 	if err != nil {
 		return fmt.Errorf("jsonmap: create ecdsa-sd base proof: %w", err)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 )
@@ -176,10 +177,15 @@ func Accept(format string, pub *ecdsa.PublicKey, raw []byte, verify func(sig []b
 }
 
 // RequireBound refuses a nil key: a parsed token has no verification method
-// to hold a new signature to, so it cannot be signed again.
+// to hold a new signature to, so it cannot be signed again. It also refuses a
+// key that is not a point on its curve, which the signature is folded and
+// checked on.
 func RequireBound(pub *ecdsa.PublicKey) error {
 	if pub == nil {
 		return fmt.Errorf("no verification method is bound to check this signature: the token was parsed, not built — build it with New* to sign it")
+	}
+	if !eckey.IsPoint(pub) {
+		return fmt.Errorf("verification method: %w", eckey.ErrNotPoint)
 	}
 	return nil
 }

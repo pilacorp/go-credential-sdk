@@ -48,6 +48,10 @@ func (m *JSONMap) AddJWSProof(signerProvider signer.SignerProvider, verification
 	if proofPurpose == "" {
 		return fmt.Errorf("jsonmap: proof purpose is required")
 	}
+	options, err := newProofOptions(opts...)
+	if err != nil {
+		return err
+	}
 
 	alg := signer.AlgorithmOf(signerProvider)
 	if err := checkJWS2020Alg(alg); err != nil {
@@ -66,7 +70,6 @@ func (m *JSONMap) AddJWSProof(signerProvider signer.SignerProvider, verification
 		return fmt.Errorf("jsonmap: %w", err)
 	}
 
-	options := newProofOptions(opts...)
 	proof := &dto.Proof{
 		Type:               JsonWebSignature2020,
 		Created:            time.Now().UTC().Format(time.RFC3339),

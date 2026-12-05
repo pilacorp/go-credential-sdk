@@ -14,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 )
 
 func TestSign1Verify_ES256_RoundTrip(t *testing.T) {
@@ -1299,5 +1300,21 @@ func TestUnsupportedAlgNamesTheSupportedOnes(t *testing.T) {
 	}
 	if _, err := Parse1(rawSign1(prot, []byte{0xa0}, []byte(`{}`))); err == nil || !strings.Contains(err.Error(), "it verifies ES256 (-7) and ES256K (-47) only") {
 		t.Fatalf("alg 2^40: err = %v", err)
+	}
+}
+
+// ecdsa.Verify dereferences the curve and both coordinates, so a key missing
+// any of them is refused with an error, not a panic.
+func TestVerifyECDSA_KeyWithoutCurveOrPoint(t *testing.T) {
+	sig := make([]byte, 64)
+	sig[31], sig[63] = 1, 1
+	for name, key := range map[string]*ecdsa.PublicKey{
+		"zero value": {},
+		"no Y":       {Curve: elliptic.P256(), X: elliptic.P256().Params().Gx},
+		"no curve":   {X: elliptic.P256().Params().Gx, Y: elliptic.P256().Params().Gy},
+	} {
+		if err := verifyECDSA(key, make([]byte, 32), sig); !errors.Is(err, eckey.ErrNotPoint) {
+			t.Errorf("%s: err = %v, want eckey.ErrNotPoint", name, err)
+		}
 	}
 }

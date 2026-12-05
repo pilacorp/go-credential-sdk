@@ -16,6 +16,7 @@ import (
 	"slices"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
@@ -395,6 +396,9 @@ func VerifyDigest(key *ecdsa.PublicKey, digest, sig []byte) error {
 func verifyECDSA(key *ecdsa.PublicKey, digest, sig []byte) error {
 	if key == nil {
 		return fmt.Errorf("public key is nil")
+	}
+	if !eckey.IsPoint(key) {
+		return eckey.ErrNotPoint
 	}
 	if len(sig) != 64 {
 		return fmt.Errorf("COSE signature must be 64 bytes (r||s), got %d", len(sig))
