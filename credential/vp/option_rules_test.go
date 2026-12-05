@@ -83,7 +83,17 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		}
 		return p
 	}
-	signedJWT11, signedJOSE := jwt11(), jose()
+	cose := func() *vp.COSEPresentation {
+		p, err := vp.NewCOSEPresentation(vpContentsWith(did, custom), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		if err != nil {
+			t.Fatalf("NewCOSEPresentation: %v", err)
+		}
+		return p
+	}
+	signedJWT11, signedJOSE, signedCOSE := jwt11(), jose(), cose()
+	if err := signedCOSE.AddProofByProvider(prov); err != nil {
+		t.Fatalf("sign vp+cose: %v", err)
+	}
 	if err := signedJWT11.AddProofByProvider(prov); err != nil {
 		t.Fatalf("sign VP 1.1 JWT: %v", err)
 	}
@@ -103,6 +113,10 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 	}
 	newJOSE := func(c vp.PresentationContents, o ...vp.PresentationOpt) error {
 		_, err := vp.NewJOSEPresentation(c, o...)
+		return err
+	}
+	newCOSE := func(c vp.PresentationContents, o ...vp.PresentationOpt) error {
+		_, err := vp.NewCOSEPresentation(c, o...)
 		return err
 	}
 
@@ -140,6 +154,13 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE presentation", jose().AddCustomProof(attached, kb)},
 		{"WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when parsing or verifying a VC-JOSE-COSE presentation", signedJOSE.Verify(vp.WithResolver(resolver), vp.WithKBJWTMaxAge(time.Minute))},
 		{"WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when parsing or verifying a VC-JOSE-COSE presentation", signedJOSE.Verify(vp.WithResolver(resolver), vp.WithKBJWTClockSkew(time.Second))},
+		{"WithVerificationMethodKey cannot be used when signing a COSE_Sign1 presentation", cose().AddProofByProvider(signerSpy, vm)},
+		{"WithVerificationMethodKey cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, vm)},
+		{"WithChallenge or WithDomain cannot be used when parsing or verifying a COSE_Sign1 presentation", signedCOSE.Verify(vp.WithResolver(resolver), ch)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when building a COSE_Sign1 presentation", newOn(newCOSE, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when parsing or verifying a COSE_Sign1 presentation", signedCOSE.Verify(vp.WithResolver(resolver), sd)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a COSE_Sign1 presentation", newOn(newCOSE, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when parsing or verifying a COSE_Sign1 presentation", signedCOSE.Verify(vp.WithResolver(resolver), kb)},
 		{"WithReplaceProof cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, vp.WithReplaceProof())},
 		{"WithReplaceProof cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, vp.WithReplaceProof())},
 	} {

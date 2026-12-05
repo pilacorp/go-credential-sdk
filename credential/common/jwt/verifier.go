@@ -2,13 +2,13 @@ package jwt
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"fmt"
 	"strings"
-	"time"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
@@ -83,328 +83,65 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 		return perr
 	}
 
-	issuer, derr := jwtSigner(body, purpose)
-	if derr != nil {
-		return derr
-	}
-
-	kid, err = resolveKid(kid, body)
-	if err != nil {
-		return err
-	}
-
-	doc, derr := v.docResolver.ResolveDocument(context.Background(), issuer)
-	if derr != nil {
-		return fmt.Errorf("failed to resolve DID document for issuer %q: %w", errtext.Clip(issuer), derr)
-	}
-	if err := verificationmethod.RequireDocumentOf(doc, issuer); err != nil {
-		return err
-	}
-	vm, verr := doc.MethodFor(purpose, kid)
-	if verr != nil {
-		return fmt.Errorf("failed to resolve verification method: %w", verr)
-	}
-	// CID 1.0 §3.3, as the Data Integrity routes check it: the method and the
-	// document both belong to the DID the kid names.
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return err
-	}
-
-	kind, kok := verificationmethod.VMKeyKind(vm)
-	if !kok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vm.ID))
-	}
-	wantAlg, aerr := AlgForKeyKind(kind)
-	if aerr != nil {
-		return fmt.Errorf("verification method %q: %w", errtext.Clip(vm.ID), aerr)
-	}
-
-	publicKey, err := verificationmethod.ECPubFromVM(vm)
-	if err != nil {
-		return fmt.Errorf("invalid public key: %w", err)
-	}
-
-	// Cryptographic verification through jose/jws. This enforces crit
-	// rejection (RFC 7515 section 4.1.11), strict base64url (RFC 4648 section 3.5),
-	// UTF-8 header (RFC 7515 section 5.2 step 3), 64-byte r||s signature shape,
-	// and alg-key curve match. The allowed list is restricted to the alg the
-	// verification method's key requires.
-	if _, _, err := jws.Verify(tokenString, publicKey, []string{wantAlg}); err != nil {
-		return fmt.Errorf("signature verification failed: %w", err)
-	}
-
-	// Strict-purpose check (always on): JWT VCs use proofPurpose =
-	// assertionMethod, JWT VPs use authentication.
-	issuedAt, ierr := jwtIssuedAt(body)
-	if ierr != nil {
-		return ierr
-	}
-	if err := strictPurposeCheck(doc, vm, purpose, issuedAt); err != nil {
-		return err
-	}
-	return nil
+	// Which DID signed and which of its methods holds the key are signerkey's
+	// rules, shared with the vc+cose and vp+cose routes.
+	signed := signerkey.Signed{Format: "JWT", Claims: body, Registered: body, Purpose: purpose, Kid: kid}
+	return signerkey.Verify(context.Background(), v.docResolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
+		// Cryptographic verification through jose/jws. This enforces crit
+		// rejection (RFC 7515 section 4.1.11), strict base64url (RFC 4648 section 3.5),
+		// UTF-8 header (RFC 7515 section 5.2 step 3), 64-byte r||s signature shape,
+		// and alg-key curve match. The allowed list is restricted to the alg the
+		// verification method's key requires.
+		if _, _, err := jws.Verify(tokenString, publicKey, []string{alg}); err != nil {
+			return fmt.Errorf("signature verification failed: %w", err)
+		}
+		return nil
+	})
 }
 
-// jwtProofPurpose returns the proofPurpose to enforce — assertionMethod for
-// credentials, authentication for presentations.
-//
-// The payload decides, not the header: `typ` is written by whoever signs the
-// token while the parsers route on the payload's own vc/vp claim, so letting
-// `typ` win would let a key granted only authentication sign a document every
-// consumer then reads as a credential. A `typ` contradicting the payload is
-// refused rather than ignored; when only one of the two speaks, that one
-// answers.
-func jwtProofPurpose(header map[string]interface{}, body map[string]interface{}) (string, error) {
-
-	carried, cerr := purposeFromBody(body)
-	if cerr != nil {
-		return "", cerr
+// jwtProofPurpose returns the proofPurpose to enforce: assertionMethod for
+// credentials, authentication for presentations. The typ header declares one
+// and the payload may carry another; signerkey.Settle decides between them.
+func jwtProofPurpose(header map[string]interface{}, body map[string]interface{}) (signerkey.Purpose, error) {
+	carried, err := signerkey.FromBody("JWT", body)
+	if err != nil {
+		return signerkey.Unstated, err
 	}
-	declared := purposeFromTyp(header)
-
-	switch {
-	case carried != "" && declared != "" && carried != declared:
-		return "", fmt.Errorf("JWT typ %q implies proofPurpose %q but its payload is a %s",
-			header["typ"], declared, documentKind(carried))
-	case carried != "":
-		return carried, nil
-	case declared != "":
-		return declared, nil
+	purpose, err := signerkey.Settle(purposeFromTyp(header), fmt.Sprintf("JWT typ %q", header["typ"]), carried)
+	if err != nil {
+		return signerkey.Unstated, err
 	}
-	return "", fmt.Errorf("JWT has neither vc/vp claims nor vc+jwt/vp+jwt typ; cannot determine proofPurpose")
+	if purpose == signerkey.Unstated {
+		return signerkey.Unstated, fmt.Errorf("JWT has neither vc/vp claims nor vc+jwt/vp+jwt typ; cannot determine proofPurpose")
+	}
+	return purpose, nil
 }
 
 // purposeFromTyp reads the media types vc-jose-cose gives the two document
-// kinds. Anything else — including VC 1.1's "JWT" — says nothing and yields "".
-// The comparison is case-insensitive and treats a value without "/" as
-// "application/" + value, per RFC 7515 section 4.1.9.
+// kinds. Anything else, including VC 1.1's "JWT", says nothing and yields
+// Unstated. The comparison is case-insensitive and treats a value without "/"
+// as "application/" + value, per RFC 7515 section 4.1.9.
 //
 // This list must cover every typ the parsers accept: vc.isJOSECredentialTyp and
 // vp.isJOSEPresentationTyp. A typ they route but this one does not know yields
-// "", which drops the decision to the payload alone — and the payload is
+// Unstated, which drops the decision to the payload alone, and the payload is
 // attacker-written, so a token typed as a credential can be judged as a
 // presentation and have its issuer go unchecked. That is exactly how vc+sd-jwt
 // got through while only the parser knew it. Teaching a parser a new media type
 // means teaching this function the same one.
 //
 // vp+sd-jwt (vc-jose-cose §3.2.2) is a presentation like vp+jwt. This
-// function and jwtSigner read the signed payload, so the vp parser refuses
+// function and signerkey read the signed payload, so the vp parser refuses
 // type, holder and iss from a disclosure (vp.vpSignedReadClaims).
-func purposeFromTyp(header map[string]interface{}) string {
+func purposeFromTyp(header map[string]interface{}) signerkey.Purpose {
 	h := jws.Header(header)
 	switch {
 	case h.TypIs("vc+jwt"), h.TypIs("vc+sd-jwt"):
-		return "assertionMethod"
+		return signerkey.AssertionMethod
 	case h.TypIs("vp+jwt") || h.TypIs("vp+sd-jwt"):
-		return "authentication"
+		return signerkey.Authentication
 	}
-	return ""
-}
-
-// purposeFromBody reads the kind out of the payload: the vc/vp claim of VC 1.1,
-// or the type property of a vc-jose-cose payload. Carrying both claims is
-// refused — the credential and the presentation parsers would each accept such
-// a token as its own kind, so no single proofPurpose fits it.
-func purposeFromBody(body map[string]interface{}) (string, error) {
-	_, hasVC := body["vc"]
-	_, hasVP := body["vp"]
-	switch {
-	case hasVC && hasVP:
-		return "", fmt.Errorf("JWT carries both vc and vp claims; its kind is ambiguous")
-	case hasVC:
-		return "assertionMethod", nil
-	case hasVP:
-		return "authentication", nil
-	}
-
-	switch t := body["type"].(type) {
-	case []interface{}:
-		// Every entry has to agree. Returning the first match would let the
-		// order of the array pick the purpose: ["VerifiablePresentation",
-		// "VerifiableCredential"] would be judged a presentation, so the signer
-		// would be taken for the holder and issuer never compared.
-		found := ""
-		for _, v := range t {
-			str, _ := v.(string)
-			p := purposeFromType(str)
-			if p == "" {
-				continue
-			}
-			if found != "" && found != p {
-				return "", fmt.Errorf("JWT type names both a credential and a presentation; its kind is ambiguous")
-			}
-			found = p
-		}
-		return found, nil
-	case string:
-		return purposeFromType(t), nil
-	}
-	return "", nil
-}
-
-// purposeFromType maps one type value to the purpose its kind is signed under.
-func purposeFromType(t string) string {
-	switch t {
-	case "VerifiableCredential":
-		return "assertionMethod"
-	case "VerifiablePresentation":
-		return "authentication"
-	}
-	return ""
-}
-
-// documentKind names a purpose the way the data model does, for error text.
-func documentKind(purpose string) string {
-	if purpose == "assertionMethod" {
-		return "credential"
-	}
-	return "presentation"
-}
-
-// jwtSigner returns the DID whose key signed the JWT, and refuses a token
-// whose `iss` claim disagrees with the property that names the signer.
-//
-// A credential is signed by its issuer, a presentation by its holder. Reading
-// `issuer` off a presentation would let anyone name a signer the presentation
-// never had, so the two are never crossed — hence the purpose argument.
-//
-// vc-jose-cose puts the unsecured VC/VP in the payload itself, so `iss` may be
-// absent and the property alone names the signer. When both are present they
-// MUST agree: "When issuer value is a string, iss value, if present, MUST
-// match issuer value" — and likewise against issuer.id when issuer is an
-// object. VC 1.1 nests the document under a vc/vp claim; the same rule applies
-// to the nested property.
-func jwtSigner(body map[string]interface{}, purpose string) (string, error) {
-
-	// A credential names its signer in issuer, a presentation in holder.
-	field := "holder"
-	if purpose == "assertionMethod" {
-		field = "issuer"
-	}
-
-	// VC 1.1 keeps the document under a vc/vp claim; read the property there
-	// when it exists, so a nested issuer cannot disagree with iss unnoticed.
-	// Picked before reading, so presence and value come from the same map.
-	doc := body
-	if inner, ok := body["vc"].(map[string]interface{}); ok {
-		doc = inner
-	} else if inner, ok := body["vp"].(map[string]interface{}); ok {
-		doc = inner
-	}
-
-	// A fourth door, opened by the gap between how this function reads the
-	// property and how a consumer does. doc[field] matches one exact key, while
-	// encoding/json matches a struct field case-insensitively — so "Holder" is
-	// absent here and still lands in a Holder string `json:"holder"` downstream.
-	// An attacker could sign with its own key, put its own DID in iss, and name
-	// the victim under a key this function never looks at. EqualFold folds the
-	// same way encoding/json does, including the ſ in "iſſuer".
-	for k := range doc {
-		if k != field && strings.EqualFold(k, field) {
-			return "", fmt.Errorf("JWT carries %q, which differs from %s only by case", k, field)
-		}
-	}
-
-	// Two different questions, and conflating them opened a third door to the
-	// forgery the switch below exists to stop. A field that is absent leaves the
-	// signer to iss, which is fine. A field that is present but holds no DID —
-	// an array, an object without a string id — is a document naming a signer
-	// this function cannot compare, and treating that as absent let an attacker
-	// sign with its own key, put its own DID in iss, and name the victim in
-	// issuer: the mismatch branch needs claimed != "" and never ran.
-	raw, present := doc[field]
-	claimed := didFromClaim(raw)
-	if present && claimed == "" {
-		return "", fmt.Errorf("JWT %s must be a string or an object with a string id, got %T",
-			field, raw)
-	}
-
-	iss, _ := body["iss"].(string)
-	switch {
-	case iss != "" && claimed != "" && iss != claimed:
-		return "", fmt.Errorf("JWT iss %q does not match %s %q", errtext.Clip(iss), field, errtext.Clip(claimed))
-	case iss != "":
-		return iss, nil
-	case claimed != "":
-		return claimed, nil
-	}
-	return "", fmt.Errorf("JWT names no signer: both iss and %s are absent", field)
-}
-
-// resolveKid resolves a relative kid ("#fragment") against iss, a DID with no
-// fragment, by appending it.
-// vc-jose-cose §4.2 requires an absolute kid when iss is absent, so a relative
-// one without iss is refused before any DID is resolved. jwtSigner has already
-// required iss to name the signer, so the kid cannot point into another DID's
-// document. Every JWT route verifies through VerifyJWT, the VC 1.1 and vp+jwt
-// ones included, so all of them read a relative kid this way.
-func resolveKid(kid string, body map[string]interface{}) (string, error) {
-	if !strings.HasPrefix(kid, "#") {
-		return kid, nil
-	}
-	iss, _ := body["iss"].(string)
-	if iss == "" {
-		return "", fmt.Errorf("relative kid %q requires an iss claim", errtext.Clip(kid))
-	}
-	return iss + kid, nil
-}
-
-// didFromClaim reads a DID out of a property the data model allows in two
-// shapes: a bare string, or an object carrying it under id.
-func didFromClaim(v interface{}) string {
-	switch t := v.(type) {
-	case string:
-		return t
-	case map[string]interface{}:
-		if id, ok := t["id"].(string); ok {
-			return id
-		}
-	}
-	return ""
-}
-
-// jwtIssuedAt extracts iat (issued at) as UTC time when present, and returns
-// (nil, nil) when it is absent.
-//
-// There is deliberately no fallback to validFrom. iat is when the token was
-// signed; validFrom is when the document starts being true. The only caller is
-// the soft-revocation check — "was this signed before the key was revoked" —
-// and a credential may state a validFrom long after it was signed, or long
-// before. Substituting one for the other answers a different question and
-// answers it silently.
-func jwtIssuedAt(body map[string]interface{}) (*time.Time, error) {
-
-	sec, ok, err := jwtutil.NumericClaim(body, "iat")
-	if err != nil || !ok {
-		return nil, err
-	}
-	tm := time.Unix(sec, 0).UTC()
-	return &tm, nil
-}
-
-// strictPurposeCheck mirrors the post-crypto checks used by jsonmap.VerifyProof
-// for embedded ECDSA proofs. JWTs do not carry a proof.created field, so the
-// timestamp check is omitted here — verifiers that need it should encode the
-// signing time as `iat` and add their own enforcement.
-func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose string, issuedAt *time.Time) error {
-	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
-		return err
-	}
-	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
-		return fmt.Errorf("verification method %q revoked with hard reason %q", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason))
-	}
-	if vm.Revoked != nil {
-		if issuedAt == nil {
-			return fmt.Errorf("verification method %q was revoked at %s (missing iat for time-based revocation check)",
-				errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
-		}
-		if !issuedAt.Before(*vm.Revoked) {
-			return fmt.Errorf("verification method %q was revoked at %s; iat %s is not earlier",
-				errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), issuedAt.UTC().Format(time.RFC3339))
-		}
-	}
-
-	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)
+	return signerkey.Unstated
 }
 
 // decodePayload reads the JWS payload as module jose does: base64url without

@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
@@ -56,7 +57,9 @@ func Init(baseURL string) {
 // and selective disclosure live on the concrete credential types.
 type Credential interface {
 	Verify(opts ...CredentialOpt) error
-	// Serialize returns the JWT string (JWT) or the JSON object with proof (JSON).
+	// Serialize returns the signed credential in its native format: the token
+	// string (JWT, JOSE), the JSON object with proof (JSON), or the COSE_Sign1
+	// bytes as a []byte (COSE). GetType names the format.
 	Serialize() (any, error)
 
 	// Hash returns the SHA-256 hash (hex-encoded) of the full credential,
@@ -668,6 +671,11 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		return nil, fmt.Errorf("JSON string is empty")
 	}
 
+	// COSE_Sign1 input is routed by its tag-18 head; the COSE parser judges the rest.
+	if coseinternal.IsCOSESign1(rawCredential) {
+		return ParseCOSECredential(rawCredential, opts...)
+	}
+
 	if isJSONCredential(rawCredential) {
 		// Check for EnvelopedVerifiableCredential data URI per W3C VC 2.0 / vc-jose-cose.
 		//
@@ -678,14 +686,21 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		var peek map[string]interface{}
 		if err := json.Unmarshal(rawCredential, &peek); err == nil {
 			if vcdm.IsEnvelope(peek) {
-				token, err := vcdm.OpenEnvelope(peek)
+				mediaType, token, err := vcdm.OpenEnvelope(peek)
 				if err != nil {
 					return nil, err
 				}
 				// Parse the token as vc-jose-cose rather than recursing through
-				// ParseCredential: the envelope is defined to hold a vc+jwt, so
-				// this refuses a VC 1.1 JWT hidden inside a v2 envelope, and
-				// keeps the nesting to one level.
+				// ParseCredential: the envelope is defined to hold a vc+jwt,
+				// vc+sd-jwt or vc+cose, so this refuses a VC 1.1 JWT hidden
+				// inside a v2 envelope, and keeps the nesting to one level.
+				if mediaType == vcdm.MediaTypeVCCOSE {
+					coseBytes, err := vcdm.DecodeCOSEToken(token)
+					if err != nil {
+						return nil, err
+					}
+					return ParseCOSECredential(coseBytes, opts...)
+				}
 				return ParseJOSECredential(token, opts...)
 			}
 		}
@@ -727,7 +742,7 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		return ParseJWTCredential(valStr, opts...)
 	}
 
-	return nil, fmt.Errorf("failed to parse credential: not a valid JSON, SD-JWT, or JWT credential")
+	return nil, fmt.Errorf("failed to parse credential: not a valid JSON, SD-JWT, JWT, or COSE credential")
 }
 
 // ParseCredentialWithValidation parses a credential from various formats into a Credential with validation.

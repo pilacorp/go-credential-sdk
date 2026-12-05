@@ -54,17 +54,15 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		vpc.Context = []interface{}{"https://www.w3.org/ns/credentials/v2"}
 	}
 
-	m, err := serializePresentationContents(&vpc)
+	payloadData, err := serializePresentationFields(&vpc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
 
-	payloadData := PresentationData(m)
-
 	// Refuse before signing what ParseJOSEPresentation would refuse after. The
 	// caller's own @context survives the default above, so a v1 document used to
 	// be signed under a vp+jwt label with nothing objecting.
-	if err := requireJOSEPresentation(payloadData); err != nil {
+	if err := requireV2Presentation(payloadData, TypeVPJWT); err != nil {
 		return nil, err
 	}
 
@@ -73,41 +71,11 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	// presentations MUST use the Enveloped Verifiable Credential type"). Data
 	// Integrity secures the document from the inside, so there is nothing to
 	// envelope and no media type for it; those belong in a JSON presentation.
-	if len(vpc.VerifiableCredentials) > 0 {
-		envelopedList := make([]interface{}, len(vpc.VerifiableCredentials))
-		for i, cred := range vpc.VerifiableCredentials {
-			// No nil check here: serializePresentationContents ran above and
-			// refuses both a nil interface and an interface holding a nil pointer,
-			// so nothing nil reaches this loop.
-			joseCred, ok := cred.(*vc.JOSECredential)
-			if !ok {
-				return nil, fmt.Errorf("credential at index %d is %T: a vp+jwt presentation can only carry "+
-					"enveloping-secured credentials; use a JSON presentation for Data Integrity credentials", i, cred)
-			}
-			serialized, err := joseCred.Serialize()
-			if err != nil {
-				return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
-			}
-			// The assertion cannot be skipped here: signingInput and signature
-			// belong to vc.JOSECredential and are not reachable from this package.
-			// Swallowing a failed assertion left credStr empty, and the error then
-			// came out of envelopeMediaType as "credential is not signed" — right
-			// by accident, about the wrong thing.
-			credStr, ok := serialized.(string)
-			if !ok {
-				return nil, fmt.Errorf("credential at index %d serialized to %T, want a token string", i, serialized)
-			}
-			mediaType, err := envelopeMediaType(credStr)
-			if err != nil {
-				return nil, fmt.Errorf("credential at index %d: %w", i, err)
-			}
-			envelopedList[i] = map[string]interface{}{
-				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
-				"type":     []interface{}{vc.TypeEnvelopedVC},
-				"id":       fmt.Sprintf("data:application/%s,%s", mediaType, credStr),
-			}
-		}
-		payloadData["verifiableCredential"] = envelopedList
+	err = carryCredentials(payloadData, vpc.VerifiableCredentials, func(creds []vc.Credential) ([]interface{}, error) {
+		return envelopeCredentials(creds, TypeVPJWT)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))
@@ -182,13 +150,13 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	// so they are not gated behind WithVCValidation, which asks for the
 	// embedded credentials to be verified, a far more expensive question.
 	vpMap := PresentationData(claims)
-	if err := requireJOSEPresentation(vpMap); err != nil {
+	if err := requireV2Presentation(vpMap, TypeVPJWT); err != nil {
 		return nil, err
 	}
 	if err := refuseEmptyCredentialList(vpMap); err != nil {
 		return nil, err
 	}
-	if err := requireEnvelopedCredentials(vpMap); err != nil {
+	if err := requireEnvelopedCredentials(vpMap, TypeVPJWT); err != nil {
 		return nil, err
 	}
 	// A KB-JWT is kept for Verify(WithKBJWT); executeOptions refuses it
@@ -251,8 +219,8 @@ func isJOSEPresentationTyp(typ string) bool {
 	return presentationProfile.Accepts(typ)
 }
 
-// requireJOSEPresentation checks the payload really is the VC 2.0 presentation
-// its vp+jwt media type claims.
+// requireV2Presentation checks the payload really is the VC 2.0 presentation
+// its media type, presentationType (vp+jwt or vp+cose), claims.
 //
 // A signature proves who produced the bytes, not what the bytes are, and
 // vc-jose-cose § Validation requires the document handed back after verification
@@ -261,21 +229,22 @@ func isJOSEPresentationTyp(typ string) bool {
 // as a presentation, and a VC 1.1 document could be signed under a 2.0 label.
 // The credential side has had requireJOSECredential all along; this is its
 // counterpart.
-func requireJOSEPresentation(m PresentationData) error {
+func requireV2Presentation(m PresentationData, presentationType string) error {
 	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV2 {
 		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
-			TypeVPJWT, vcdm.ContextV2, first)
+			presentationType, vcdm.ContextV2, first)
 	}
 	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
-		return fmt.Errorf("%s payload must have type %s", TypeVPJWT, typeVerifiablePresentation)
+		return fmt.Errorf("%s payload must have type %s", presentationType, typeVerifiablePresentation)
 	}
 
 	return nil
 }
 
-// requireEnvelopedCredentials holds the credentials inside a vp+jwt to
-// vc-jose-cose § 3.1.2: "Verifiable Credentials secured in verifiable
-// presentations MUST use the Enveloped Verifiable Credential type".
+// requireEnvelopedCredentials holds the credentials inside a vp+jwt or a
+// vp+cose (presentationType names it in errors) to vc-jose-cose § 3.1.2:
+// "Verifiable Credentials secured in verifiable presentations MUST use the
+// Enveloped Verifiable Credential type".
 //
 // NewJOSEPresentation already envelopes what it carries and refuses a Data
 // Integrity credential outright, but nothing checked the other direction: a bare
@@ -285,7 +254,7 @@ func requireJOSEPresentation(m PresentationData) error {
 //
 // This cannot live in verifyCredentials, which the VP-JWT 1.1 and JSON-LD paths
 // share: those carry their credentials bare, and legitimately so.
-func requireEnvelopedCredentials(m PresentationData) error {
+func requireEnvelopedCredentials(m PresentationData, presentationType string) error {
 	// VCDM 2.0 lets verifiableCredential be a single value, not only an array.
 	// Reading it as []interface{} and returning nil on a failed assertion folded
 	// "no credentials" together with "one credential, unwrapped", so the same bare
@@ -305,9 +274,9 @@ func requireEnvelopedCredentials(m PresentationData) error {
 		if !ok || !vcdm.HasType(entry["type"], vc.TypeEnvelopedVC) {
 			return fmt.Errorf(
 				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
-				i, vc.TypeEnvelopedVC, TypeVPJWT)
+				i, vc.TypeEnvelopedVC, presentationType)
 		}
-		if _, err := vcdm.OpenEnvelope(entry); err != nil {
+		if _, _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)
 		}
 	}
@@ -537,7 +506,7 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
-		if err := j.checkChallengeAndDomain(options); err != nil {
+		if err := checkChallengeAndDomain(j.payloadData, options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
 	}
@@ -591,14 +560,4 @@ func (j *JOSEPresentation) pendingChallengeDomain(options *presentationOptions) 
 		return nil, "", fmt.Errorf("failed to set nonce and aud: %w", err)
 	}
 	return payload, signingInput, nil
-}
-
-func (j *JOSEPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	if options.expectedChallenge != "" {
-		nonce, _ := j.payloadData["nonce"].(string)
-		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %.64q does not match expected challenge %q", nonce, options.expectedChallenge)
-		}
-	}
-	return checkAudience(j.payloadData["aud"], options)
 }

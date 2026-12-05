@@ -222,7 +222,7 @@ func TestSerializePresentationContents_RejectsReservedCustomFields(t *testing.T)
 		Holder:       "did:example:holder",
 		CustomFields: map[string]interface{}{"holder": "did:example:attacker"},
 	}
-	_, err := serializePresentationContents(vpc)
+	_, err := serializePresentationContents(vpc, carryByValue)
 	if err == nil {
 		t.Fatal("expected error for reserved CustomFields key 'holder'")
 	}

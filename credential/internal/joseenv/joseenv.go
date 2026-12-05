@@ -136,7 +136,7 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 	}
 
 	if !tok.SD {
-		if err := refuseVCVPClaims(signed); err != nil {
+		if err := RefuseVCVPClaims(signed); err != nil {
 			return Token{}, nil, err
 		}
 		return tok, signed, nil
@@ -150,7 +150,7 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 	}
 	// Reconstruction keeps every signed name, so this covers signed and
 	// disclosed claims alike.
-	if err := refuseVCVPClaims(claims); err != nil {
+	if err := RefuseVCVPClaims(claims); err != nil {
 		return Token{}, nil, err
 	}
 	tok.signed, tok.signedFor = signed, tok.SigningInput
@@ -177,11 +177,12 @@ func (p Profile) Reconstruct(signed map[string]interface{}, disclosures, keep []
 	return claims, nil
 }
 
-// refuseVCVPClaims applies vc-jose-cose §1.1.2.1, "The JWT Claim Names vc and
+// RefuseVCVPClaims applies vc-jose-cose §1.1.2.1, "The JWT Claim Names vc and
 // vp MUST NOT be present in any JWT Claims Set", to the claims a reader gets,
 // signed or disclosed. Claim names are case-sensitive (RFC 7519 §10.1.1), so
-// "VC" is another claim and passes.
-func refuseVCVPClaims(claims map[string]interface{}) error {
+// "VC" is another claim and passes. The COSE routes apply it to the payload of
+// a vc+cose or vp+cose message too, as an SDK rule: §1.1.2.1 covers JWT only.
+func RefuseVCVPClaims(claims map[string]interface{}) error {
 	for _, name := range []string{"vc", "vp"} {
 		if _, ok := claims[name]; ok {
 			return fmt.Errorf("invalid vc-jose-cose: the payload carries a '%s' claim, which a vc-jose-cose token must not use", name)

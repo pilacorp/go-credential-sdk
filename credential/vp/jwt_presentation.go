@@ -32,7 +32,7 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 		return nil, err
 	}
 	// Convert PresentationContents to PresentationData
-	m, err := serializePresentationContents(&vpc)
+	m, err := serializePresentationContents(&vpc, carryByValue)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
@@ -327,7 +327,7 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := verifier.VerifyJWT(j.signingInput + "." + j.signature); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
-		if err := j.checkChallengeAndDomain(options); err != nil {
+		if err := checkChallengeAndDomain(j.jwtClaims, options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 	}
@@ -387,19 +387,6 @@ func challengeDomainClaims(options *presentationOptions) map[string]interface{} 
 		claims["aud"] = options.domain
 	}
 	return claims
-}
-
-// checkChallengeAndDomain enforces WithExpectedChallenge / WithExpectedDomain
-// against the nonce and aud claims. Runs after signature verification, so the
-// values compared are the signed ones.
-func (j *JWTPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	if options.expectedChallenge != "" {
-		nonce, _ := j.jwtClaims["nonce"].(string)
-		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %.64q does not match expected challenge %q", nonce, options.expectedChallenge)
-		}
-	}
-	return checkAudience(j.jwtClaims["aud"], options)
 }
 
 // checkAudience applies RFC 7519 §4.1.3 to a presentation's aud claim: naming

@@ -56,10 +56,22 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		}
 		return c
 	}
+	cose := func() *vc.COSECredential {
+		c, err := vc.NewCOSECredential(kbContents(issuerDID), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+		if err != nil {
+			t.Fatalf("NewCOSECredential: %v", err)
+		}
+		return c
+	}
 	signedJWT11 := jwt11()
 	if err := signedJWT11.AddProofByProvider(prov); err != nil {
 		t.Fatalf("sign VC 1.1 JWT: %v", err)
 	}
+	signedCOSE := cose()
+	if err := signedCOSE.AddProofByProvider(prov); err != nil {
+		t.Fatalf("sign vc+cose: %v", err)
+	}
+	coseBytes, _ := signedCOSE.Serialize()
 	signedJOSE := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
 
 	sd := vc.WithSDSelectivePaths([]string{"credentialSubject.name"})
@@ -79,6 +91,14 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 	}
 	newJOSE := func(c vc.CredentialContents, o ...vc.CredentialOpt) error {
 		_, err := vc.NewJOSECredential(c, o...)
+		return err
+	}
+	newCOSE := func(c vc.CredentialContents, o ...vc.CredentialOpt) error {
+		_, err := vc.NewCOSECredential(c, o...)
+		return err
+	}
+	parseCOSE := func(o ...vc.CredentialOpt) error {
+		_, err := vc.ParseCOSECredential(coseBytes.([]byte), o...)
 		return err
 	}
 
@@ -110,6 +130,15 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithConfirmationKey cannot be used when signing a VC-JOSE-COSE credential", jose().AddProofByProvider(signerSpy, cnf)},
 		{"WithConfirmationKey cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, cnf)},
 		{"WithConfirmationKey cannot be used when parsing or verifying a VC-JOSE-COSE credential", signedJOSE.Verify(vc.WithResolver(resolver), cnf)},
+		{"WithVerificationMethodKey cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, vm)},
+		{"WithVerificationMethodKey cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, vm)},
+		{"WithSD* cannot be used when building a COSE_Sign1 credential", build(newCOSE, sd)},
+		{"WithSD* cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, sd)},
+		{"WithSD* cannot be used when parsing or verifying a COSE_Sign1 credential", signedCOSE.Verify(vc.WithResolver(resolver), sd)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a COSE_Sign1 credential", build(newCOSE, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when parsing or verifying a COSE_Sign1 credential", parseCOSE(vc.WithResolver(resolver), kb)},
+		{"WithConfirmationKey cannot be used when building a COSE_Sign1 credential", build(newCOSE, cnf)},
+		{"WithConfirmationKey cannot be used when parsing or verifying a COSE_Sign1 credential", signedCOSE.Verify(vc.WithResolver(resolver), cnf)},
 		{"WithReplaceProof cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, vc.WithReplaceProof())},
 		{"WithReplaceProof cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, vc.WithReplaceProof())},
 	} {

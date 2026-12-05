@@ -11,6 +11,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
@@ -33,8 +34,9 @@ func Init(baseURL string) {
 type Presentation interface {
 	Verify(opts ...PresentationOpt) error
 
-	// Serialize returns the presentation in its native format:
-	// the JWT string (JWT) or the JSON object with proof (JSON).
+	// Serialize returns the presentation in its native format: the token
+	// string (JWT, JOSE), the JSON object with proof (JSON), or the COSE_Sign1
+	// bytes as a []byte (COSE). GetType names the format.
 	Serialize() (any, error)
 
 	GetContents() ([]byte, error)
@@ -549,6 +551,11 @@ func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 		return nil, fmt.Errorf("presentation is empty")
 	}
 
+	// COSE_Sign1 input is routed by its tag-18 head; the COSE parser judges the rest.
+	if cose.IsCOSESign1(rawPresentation) {
+		return ParseCOSEPresentation(rawPresentation, opts...)
+	}
+
 	if isJSONPresentation(rawPresentation) {
 		return ParseJSONPresentation(rawPresentation, opts...)
 	}
@@ -578,7 +585,7 @@ func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 		return p, nil
 	}
 
-	return nil, fmt.Errorf("failed to parse presentation")
+	return nil, fmt.Errorf("failed to parse presentation: not a valid JSON, JWT, or COSE presentation")
 }
 
 // ParsePresentationWithValidation parses a presentation into a Presentation with validation.

@@ -9,7 +9,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseadapter"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
@@ -50,10 +50,7 @@ func ResolveSigningKey(ctx context.Context, did, purpose, pinnedKey string, reso
 // requireBound refuses a key with no verification method: a parsed token has
 // none to hold a new signature to, so it cannot be signed again.
 func (k SigningKey) requireBound() error {
-	if k.PublicKey == nil {
-		return fmt.Errorf("no verification method is bound to check this signature: the token was parsed, not built — build it with New* to sign it")
-	}
-	return nil
+	return signerkey.RequireBound(k.PublicKey)
 }
 
 // Accept checks a raw signature over signingInput against the key and returns
@@ -67,19 +64,16 @@ func (k SigningKey) requireBound() error {
 // run, and skipping it would accept any signature silently. Build the token
 // with New* to sign it.
 func (k SigningKey) Accept(signingInput string, signature []byte) (string, error) {
-	signature = jwtutil.TrimRecoveryByte(signature)
-	if n := len(signature); n != 64 {
-		return "", fmt.Errorf("signature must be 64-byte r||s (65 with a trailing recovery id is trimmed), got %d bytes: the signer returned another format, not a JWS signature", n)
-	}
-	if err := k.requireBound(); err != nil {
+	var encoded string
+	_, err := signerkey.Accept("JWS", k.PublicKey, signature, func(sig []byte) error {
+		encoded = jose.EncodeSegment(sig)
+		if _, _, err := jws.Verify(signingInput+"."+encoded, k.PublicKey, []string{k.Alg}); err != nil {
+			return fmt.Errorf("the signature does not verify against verification method %q: it was made by another key or over data other than the signing input — to sign with another key, pass WithVerificationMethodKey to NewJWTCredential / NewJWTPresentation: %w", errtext.Clip(k.ID), err)
+		}
+		return nil
+	})
+	if err != nil {
 		return "", err
-	}
-	// #99 item 14: one canonical signature per token, whatever made it.
-	signature = signer.LowSSignature(k.PublicKey.Curve, signature)
-	encoded := jose.EncodeSegment(signature)
-	compact := signingInput + "." + encoded
-	if _, _, err := jws.Verify(compact, k.PublicKey, []string{k.Alg}); err != nil {
-		return "", fmt.Errorf("the signature does not verify against verification method %q: it was made by another key or over data other than the signing input — to sign with another key, pass WithVerificationMethodKey to NewJWTCredential / NewJWTPresentation: %w", errtext.Clip(k.ID), err)
 	}
 	return encoded, nil
 }
