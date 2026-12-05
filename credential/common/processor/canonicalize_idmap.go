@@ -19,14 +19,18 @@ func CanonicalizeWithIdMap(doc map[string]interface{}) (nquads []string, idMap m
 		return nil, nil, fmt.Errorf("canonicalize: document is nil")
 	}
 	defer finishJSONLD(&err, "canonicalize with id map")
-	dataset, err := toRDFDataset(doc, JSONLDLimits{})
+	std, err := standardizeForCanonicalization(doc)
+	if err != nil {
+		return nil, nil, fmt.Errorf("canonicalize: %w", err)
+	}
+	dataset, err := toRDFDataset(std, JSONLDLimits{})
 	if err != nil {
 		return nil, nil, err
 	}
 	return canonicalizeDatasetWithIdMap(dataset)
 }
 
-// toRDFDataset expands doc once and converts the expanded form to an RDF
+// toRDFDataset expands doc, standardized, once and converts the expanded form to an RDF
 // dataset. ExpandJSONLD rejects input whose terms or types would be dropped
 // (legacy credentials take the CanonicalizeDocument path instead); its output
 // is fed straight to the low-level JsonLdApi.ToRDF, which unlike
@@ -63,13 +67,17 @@ func CanonicalizeNQuads(doc map[string]interface{}, limits ...JSONLDLimits) (nqu
 		return nil, fmt.Errorf("canonicalize: document is nil")
 	}
 	defer finishJSONLD(&err, "canonicalize")
-	// toRDFDataset rather than Normalize, whose two steps cannot stop between
-	// them to check the dataset's cost.
 	l, err := limitsFor(doc, limits)
 	if err != nil {
 		return nil, fmt.Errorf("canonicalize: %w", err)
 	}
-	dataset, err := toRDFDataset(doc, l)
+	std, err := standardizeForCanonicalization(doc)
+	if err != nil {
+		return nil, fmt.Errorf("canonicalize: %w", err)
+	}
+	// toRDFDataset rather than Normalize, whose two steps cannot stop between
+	// them to check the dataset's cost.
+	dataset, err := toRDFDataset(std, l)
 	if err != nil {
 		return nil, err
 	}
@@ -272,20 +280,22 @@ func masked(n ld.Node, id string) interface{} {
 
 // ExpandJSONLD expands a compact JSON-LD document. limits, when given, bounds
 // the work (JSONLDLimits).
-func ExpandJSONLD(doc map[string]interface{}, limits ...JSONLDLimits) ([]interface{}, error) {
+func ExpandJSONLD(doc map[string]interface{}, limits ...JSONLDLimits) (result []interface{}, err error) {
+	defer finishJSONLD(&err, "expand")
 	l, err := limitsFor(doc, limits)
 	if err != nil {
 		return nil, fmt.Errorf("expand: %w", err)
 	}
-	return expandJSONLD(doc, l)
-}
-
-func expandJSONLD(doc map[string]interface{}, limits JSONLDLimits) (result []interface{}, err error) {
-	defer finishJSONLD(&err, "expand")
 	std, err := standardizeForCanonicalization(doc)
 	if err != nil {
 		return nil, fmt.Errorf("expand: standardize: %w", err)
 	}
+	return expandJSONLD(std, l)
+}
+
+// expandJSONLD expands std, a document standardizeForCanonicalization returned.
+func expandJSONLD(std map[string]interface{}, limits JSONLDLimits) (result []interface{}, err error) {
+	defer finishJSONLD(&err, "expand")
 	opts := sdOptions(limits)
 	if err := limitInlineContexts(opts, std); err != nil {
 		return nil, fmt.Errorf("expand: %w", err)
@@ -305,10 +315,12 @@ func expandJSONLD(doc map[string]interface{}, limits JSONLDLimits) (result []int
 	return out, nil
 }
 
-// CompactJSONLD compacts an expanded JSON-LD document against ctx. limits,
-// when given, bounds its scoped contexts (MaxScopedContextUses). MaxValues is
-// not counted here: it counts a compact document, and the expanded input of
-// one holds more values; it was bounded when expanded.
+// CompactJSONLD compacts an expanded JSON-LD document against ctx. Inline
+// contexts in ctx and in the input are held to the term limits of the other
+// entries. limits, when given, bounds its scoped contexts
+// (MaxScopedContextUses). MaxValues is not counted here: it counts a compact
+// document, and the expanded input of one holds more values; it was bounded
+// when expanded.
 func CompactJSONLD(expanded []interface{}, ctx interface{}, limits ...JSONLDLimits) (map[string]interface{}, error) {
 	l, err := limitsFor(nil, limits)
 	if err != nil {
@@ -319,7 +331,21 @@ func CompactJSONLD(expanded []interface{}, ctx interface{}, limits ...JSONLDLimi
 
 func compactJSONLD(expanded []interface{}, ctx interface{}, limits JSONLDLimits) (result map[string]interface{}, err error) {
 	defer finishJSONLD(&err, "compact")
-	out, err := ld.NewJsonLdProcessor().Compact(expanded, ctx, sdOptions(limits))
+	// json-gold processes ctx and expands its input again, so both are sized
+	// as it reads them before it does.
+	in, err := asJSONData(expanded)
+	if err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	c, err := asJSONData(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	opts := sdOptions(limits)
+	if err := limitInlineContexts(opts, []interface{}{in, map[string]interface{}{"@context": c}}); err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	out, err := ld.NewJsonLdProcessor().Compact(in, c, opts)
 	if err != nil {
 		return nil, fmt.Errorf("compact: %w", err)
 	}
@@ -330,6 +356,9 @@ func compactJSONLD(expanded []interface{}, ctx interface{}, limits JSONLDLimits)
 // in toRDF order (not canonicalized).
 func ToRDFNQuads(doc interface{}) (result []string, err error) {
 	defer finishJSONLD(&err, "to rdf")
+	if doc, err = asJSONData(doc); err != nil {
+		return nil, fmt.Errorf("to rdf: %w", err)
+	}
 	opts := sdOptions(JSONLDLimits{})
 	opts.Format = "application/n-quads"
 	if err := limitInlineContexts(opts, doc); err != nil {

@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -51,37 +52,72 @@ var ErrTooManyValues = errors.New("document exceeds the total values limit")
 var ErrTooManyScopedContextUses = errors.New("document exceeds the scoped-context-uses limit")
 
 // CheckJSONLDLimits refuses doc when it holds more values than
-// limits.MaxValues. It walks the JSON only, so a caller can run it before any
-// other work; MaxScopedContextUses needs json-gold and is not checked here.
+// limits.MaxValues. It counts the values as json-gold reads them and stops
+// once the count passes the limit, so a caller can run it on decoded JSON
+// before any other work. A value of another Go type, such as a []string or a
+// struct, is converted whole before it is counted, and one encoding/json
+// cannot read is refused. MaxScopedContextUses needs json-gold and is not
+// checked here.
 func CheckJSONLDLimits(doc map[string]interface{}, limits JSONLDLimits) error {
 	return checkValues(doc, limits)
 }
 
+// checkValues refuses doc when it holds more than limits.MaxValues values. It
+// runs on the caller's document before anything converts or copies it, so
+// refusing decoded JSON costs at most the limit.
 func checkValues(doc interface{}, limits JSONLDLimits) error {
 	if limits.MaxValues <= 0 {
 		return nil
 	}
-	if count := countValues(doc); count > limits.MaxValues {
-		return fmt.Errorf("%w: %d values, limit is %d", ErrTooManyValues, count, limits.MaxValues)
+	c := valueCounter{max: limits.MaxValues}
+	if err := c.add(doc); err != nil {
+		return err
+	}
+	if c.n > c.max {
+		return fmt.Errorf("%w: limit is %d", ErrTooManyValues, c.max)
 	}
 	return nil
 }
 
-// countValues counts every object member and every array element in v, at
-// any depth.
-func countValues(v interface{}) int {
-	total := 0
+// valueCounter counts every object member and every array element, at any
+// depth, and stops once n passes max. A value that is not already JSON data,
+// such as a []string or a struct, is counted as json-gold reads it
+// (asJSONData). Stopping at max also ends a walk over a document that
+// contains itself.
+type valueCounter struct {
+	n, max int
+}
+
+func (c *valueCounter) add(v interface{}) error {
 	switch t := v.(type) {
+	case nil, string, bool, float64, json.Number:
+		return nil
 	case map[string]interface{}:
 		for _, val := range t {
-			total += 1 + countValues(val)
+			if c.n++; c.n > c.max {
+				return nil
+			}
+			if err := c.add(val); err != nil {
+				return err
+			}
 		}
 	case []interface{}:
 		for _, item := range t {
-			total += 1 + countValues(item)
+			if c.n++; c.n > c.max {
+				return nil
+			}
+			if err := c.add(item); err != nil {
+				return err
+			}
 		}
+	default:
+		data, err := asJSONData(t)
+		if err != nil {
+			return err
+		}
+		return c.add(data)
 	}
-	return total
+	return nil
 }
 
 // apply passes the limits json-gold enforces to opts.

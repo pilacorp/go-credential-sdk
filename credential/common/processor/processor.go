@@ -218,13 +218,16 @@ func ComputeDigest(data []byte) ([]byte, error) {
 	return hash[:], nil
 }
 
-// standardizeForCanonicalization deep-copies a JSON document while preserving
-// native JSON types (numbers stay numeric, booleans stay boolean). It lets
-// json-gold assign the correct XSD datatypes per the JSON-LD 1.1 number rules
-// (no fractional part -> xsd:integer, otherwise xsd:double) so canonical
-// N-Quads match other conformant processors (e.g. digitalbazaar/rdf-canonize).
+// standardizeForCanonicalization returns the document as the JSON json-gold
+// reads it (asJSONData), so the inline-context limits checked on the result read what
+// json-gold processes. Native JSON types are kept (numbers stay numeric,
+// booleans stay boolean), so json-gold assigns the XSD datatypes of the
+// JSON-LD 1.1 number rules (no fractional part -> xsd:integer, otherwise
+// xsd:double) and canonical N-Quads match other conformant processors (e.g.
+// digitalbazaar/rdf-canonize). The result is a deep copy, so nothing done to
+// the processed tree reaches the caller's document.
 //
-// The W3C-conformant ecdsa-sd-2023 path uses this. The legacy
+// The W3C-conformant multibase paths use this. The legacy
 // CanonicalizeDocument keeps standardizeToJSONLD (which coerces numbers to
 // xsd:string) unchanged, so already-issued ecdsa-rdfc-2019 / secp256k1
 // credentials verify exactly as before.
@@ -232,10 +235,16 @@ func standardizeForCanonicalization(input map[string]interface{}) (map[string]in
 	if input == nil {
 		return nil, fmt.Errorf("failed to standardize to JSON-LD: input is nil")
 	}
-	out, _ := preserveNativeTypes(input).(map[string]interface{})
+	data, err := asJSONData(input)
+	if err != nil {
+		return nil, err
+	}
+	out, _ := preserveNativeTypes(data).(map[string]interface{})
 	return out, nil
 }
 
+// preserveNativeTypes deep-copies the maps and slices of a JSON tree and
+// keeps every other value as it is.
 func preserveNativeTypes(value interface{}) interface{} {
 	switch v := value.(type) {
 	case map[string]interface{}:

@@ -973,8 +973,9 @@ func WithMaxProofs(n int) ProofVerifyOpt {
 // WithJSONLDLimits bounds the JSON-LD work of canonicalizing the document for
 // its proofs: json-gold refuses an operation that applies scoped contexts more
 // times than limits.MaxScopedContextUses, with
-// processor.ErrTooManyScopedContextUses, and the body or a proof configuration
-// that holds more values than limits.MaxValues, with processor.ErrTooManyValues.
+// processor.ErrTooManyScopedContextUses, and the processor refuses a body or a
+// proof configuration that holds more values than limits.MaxValues, with
+// processor.ErrTooManyValues, before json-gold runs.
 func WithJSONLDLimits(limits processor.JSONLDLimits) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		cfg.jsonldLimits = limits
