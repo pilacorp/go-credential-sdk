@@ -80,6 +80,23 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 		payload[key] = value
 	}
 
+	payloadEncoded, err := jwtutil.MarshalSegment(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	// The parser's rules run on the bytes that will be signed, whatever Go
+	// types the contents held, so the SDK never signs what it refuses. They
+	// run before the DID is resolved, which may cost a network call, under a
+	// provisional header as joseenv.Seal does: no parse rule reads alg or kid.
+	draftHeader, err := encodeJWTHeader(jwt.SigningKey{ID: options.verificationMethodKey, Alg: jwt.AlgES256})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ParseJWTCredential(draftHeader + "." + payloadEncoded + "." + jwtutil.PlaceholderSignature()); err != nil {
+		return nil, fmt.Errorf("the SDK cannot parse back this credential: %w", err)
+	}
+
 	// Resolve the VM so alg reflects the key it actually holds, and so a kid
 	// that does not exist or is not granted assertionMethod is caught here.
 	signingKey, err := jwt.ResolveSigningKey(context.Background(), vcc.Issuer, "assertionMethod",
@@ -87,39 +104,34 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 	if err != nil {
 		return nil, err
 	}
-
-	header := map[string]interface{}{
-		"typ": "JWT",
-		"alg": signingKey.Alg,
-		"kid": signingKey.ID,
-	}
-
-	headerEncoded, err := jwtutil.MarshalSegment(header)
+	// The resolved kid is the full DID URL, longer than the one the caller
+	// passed, so the header size is checked again.
+	headerEncoded, err := encodeJWTHeader(signingKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal header: %w", err)
+		return nil, err
 	}
-
-	payloadEncoded, err := jwtutil.MarshalSegment(payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	signingInput := headerEncoded + "." + payloadEncoded
 
 	e := &JWTCredential{
-		signingInput: signingInput,
+		signingInput: headerEncoded + "." + payloadEncoded,
 		payloadData:  payloadData,
 		jwtClaims:    otherClaims,
 		signature:    "",
 		signingKey:   signingKey,
 	}
-	// The parser's rules run on the bytes that will be signed, whatever Go
-	// types the contents held, so the SDK never signs what it refuses.
-	if _, err := ParseJWTCredential(signingInput + "." + jwtutil.PlaceholderSignature()); err != nil {
-		return nil, fmt.Errorf("the SDK cannot parse back this credential: %w", err)
-	}
-
 	return e, e.executeOptions(opts...)
+}
+
+// encodeJWTHeader is the VC 1.1 JWT header naming key, refused when a
+// verifier would refuse it for its size.
+func encodeJWTHeader(key jwt.SigningKey) (string, error) {
+	seg, err := jwtutil.MarshalSegment(map[string]interface{}{"typ": "JWT", "alg": key.Alg, "kid": key.ID})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal header: %w", err)
+	}
+	if err := jwtutil.CheckHeaderToSign(seg, key.ID); err != nil {
+		return "", err
+	}
+	return seg, nil
 }
 
 func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, error) {

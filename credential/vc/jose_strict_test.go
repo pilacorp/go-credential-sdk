@@ -1172,7 +1172,8 @@ func TestJOSEStrict_BadSDConfigRefusedBeforeResolving(t *testing.T) {
 }
 
 // A verification method whose id would put the header over 64 KiB is refused
-// at build, before any signer runs.
+// at build, before any signer runs. The caller passes only the fragment, so
+// the header that is too large is the one built after the DID is resolved.
 func TestJOSEStrict_OversizedKidRefusedAtBuild(t *testing.T) {
 	did := "did:example:" + strings.Repeat("a", 70<<10)
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1180,8 +1181,14 @@ func TestJOSEStrict_OversizedKidRefusedAtBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &priv.PublicKey)))
-	if _, err := vc.NewJOSECredential(joseContents(did), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)); !errors.Is(err, jose.ErrInvalidArgument) || !strings.Contains(err.Error(), "header is over") {
-		t.Fatalf("err = %v, want the oversized header refused at build", err)
+	opts := []vc.CredentialOpt{vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)}
+	for name, build := range map[string]func() error{
+		"vc+jwt":     func() error { _, err := vc.NewJOSECredential(joseContents(did), opts...); return err },
+		"VC-JWT 1.1": func() error { _, err := vc.NewJWTCredential(joseContents(did), opts...); return err },
+	} {
+		if err := build(); !errors.Is(err, jose.ErrInvalidArgument) || !strings.Contains(err.Error(), "header is over") {
+			t.Fatalf("%s: err = %v, want the oversized header refused at build", name, err)
+		}
 	}
 }
 

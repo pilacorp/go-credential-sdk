@@ -127,6 +127,7 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 	if !ok {
 		t.Fatalf("processed subject is %T", res.ProcessedVC["credentialSubject"])
 	}
+	const digest = "X9yH0Ajrdm1Oij4tWso9UzzKJvPoDxwmuEcO3XAdRC0"
 
 	for _, tc := range []struct {
 		name   string
@@ -136,6 +137,14 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 		{"_sd in credentialSubject", map[string]interface{}{"name": "Alice", "_sd": processed["_sd"]}},
 		// An array element replaced by its {"...": digest} placeholder.
 		{"array element placeholder", map[string]interface{}{"emails": processed["emails"]}},
+		// Typed Go values show their digests only once marshalled, so they are
+		// caught by parsing the JSON back, which runs before the DID is resolved.
+		{"typed map _sd", map[string]interface{}{"claim": map[string]string{"_sd": "x"}}},
+		{"typed slice of ...", map[string]interface{}{"claim": []map[string]string{{"...": digest}}}},
+		{"struct with _sd", map[string]interface{}{"claim": struct {
+			SD []string `json:"_sd"`
+		}{[]string{digest}}}},
+		{"raw JSON _sd", map[string]interface{}{"claim": json.RawMessage(`{"_sd":["` + digest + `"]}`)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			contents := vc11FixtureContents(t)
