@@ -2,6 +2,7 @@ package vp_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -123,6 +124,76 @@ func TestJSONPresentation_EnvelopesJOSECredentials(t *testing.T) {
 			if _, err := vp.ParsePresentation(mustMarshal(t, doc), vp.WithResolver(resolver), vp.WithVerifyProof(),
 				vp.WithVCValidation(vc.WithResolver(resolver))); err != nil {
 				t.Fatalf("parse and verify: %v", err)
+			}
+		})
+	}
+}
+
+func signedCOSECredential(t *testing.T, resolver vmpkg.ResolverProvider, prov signer.SignerProvider, id string) *vc.COSECredential {
+	t.Helper()
+	contents := joseVPCredentialContents(envelopeDID)
+	contents.ID = id
+	cred, err := vc.NewCOSECredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("new cose cred: %v", err)
+	}
+	if err := cred.AddProofByProvider(prov); err != nil {
+		t.Fatalf("sign cose cred: %v", err)
+	}
+	return cred
+}
+
+// A vc+cose credential goes in a JSON presentation as the envelope a vp+cose
+// carries, data:application/vc+cose;base64,<COSE_Sign1>, and is read back and
+// verified through it.
+func TestJSONPresentation_EnvelopesCOSECredential(t *testing.T) {
+	resolver, prov := joseVPFixture(t, envelopeDID)
+	cred := signedCOSECredential(t, resolver, prov, "urn:uuid:enveloped-cose")
+	msg, err := cred.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := signedJSONVP(t, resolver, prov, envelopedVPContents(cred))
+
+	list, ok := doc["verifiableCredential"].([]interface{})
+	if !ok || len(list) != 1 {
+		t.Fatalf("verifiableCredential = %v, want one entry", doc["verifiableCredential"])
+	}
+	envelope, ok := list[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("verifiableCredential[0] is %T, want an object", list[0])
+	}
+	if got, want := envelope["id"], "data:application/vc+cose;base64,"+base64.StdEncoding.EncodeToString(msg.([]byte)); got != want {
+		t.Fatalf("envelope id = %v, want %v", got, want)
+	}
+	if _, err := vp.ParsePresentation(mustMarshal(t, doc), vp.WithResolver(resolver), vp.WithVerifyProof(),
+		vp.WithVCValidation(vc.WithResolver(resolver))); err != nil {
+		t.Fatalf("parse and verify: %v", err)
+	}
+}
+
+// Signing holds the envelopes to the v2-first @context as building and
+// reading do: a presentation built under v2 whose @context the caller then
+// changed through ExtractField, which hands out the live value, is not signed.
+func TestJSONPresentation_SigningAnEnvelopeNeedsV2First(t *testing.T) {
+	resolver, prov := joseVPFixture(t, envelopeDID)
+	for name, cred := range map[string]vc.Credential{
+		"vc+jwt":  signedJOSECredential(t, resolver, prov, "urn:uuid:sign-v2-first-jwt"),
+		"vc+cose": signedCOSECredential(t, resolver, prov, "urn:uuid:sign-v2-first-cose"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pres, err := vp.NewJSONPresentation(envelopedVPContents(cred))
+			if err != nil {
+				t.Fatalf("NewJSONPresentation: %v", err)
+			}
+			pres.ExtractField("@context").([]interface{})[0] = "https://www.w3.org/2018/credentials/v1"
+
+			if _, err := pres.GetSigningInput(); !errors.Is(err, vp.ErrCredentialNotObject) {
+				t.Fatalf("GetSigningInput err = %v, want ErrCredentialNotObject", err)
+			}
+			err = pres.AddProofByProvider(prov, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			if !errors.Is(err, vp.ErrCredentialNotObject) {
+				t.Fatalf("AddProofByProvider err = %v, want ErrCredentialNotObject", err)
 			}
 		})
 	}

@@ -88,8 +88,9 @@ var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomai
 //     verifiableCredential, and a Data Integrity proof cannot cover anything
 //     else. Verification does not hold a presentation secured only by
 //     JwtProof2020 to it, as that proof keeps its VCDM 1.1 reading;
-//   - a VC 1.1 JWT (*vc.JWTCredential) at build: present it with
-//     NewJWTPresentation;
+//   - a VC 1.1 JWT (*vc.JWTCredential) at build, however it was obtained:
+//     present it with NewJWTPresentation, or issue it as vc+jwt
+//     (NewJOSECredential) to carry it as an EnvelopedVerifiableCredential;
 //   - an EnvelopedVerifiableCredential under a presentation @context that does
 //     not start with the v2 context, at build, parse, signing and
 //     verification. SDK policy: beside a v1 context the envelope's v2 context

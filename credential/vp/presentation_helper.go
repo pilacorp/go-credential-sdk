@@ -126,7 +126,7 @@ func envelopeCredential(i int, cred vc.Credential) (envelope map[string]interfac
 		return nil, false, nil
 	}
 	return map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{vcdm.ContextV2},
 		"type":     []interface{}{vc.TypeEnvelopedVC},
 		"id":       id,
 	}, true, nil
@@ -322,8 +322,9 @@ func carryForJSON(creds []vc.Credential) ([]interface{}, error) {
 	list := make([]interface{}, len(creds))
 	for i, cred := range creds {
 		if _, isJWT := cred.(*vc.JWTCredential); isJWT {
-			return nil, fmt.Errorf("%w: credential at index %d was built with NewJWTCredential; "+
-				"present it with NewJWTPresentation", ErrCredentialNotObject, i)
+			return nil, fmt.Errorf("%w: credential at index %d is a VC 1.1 JWT (*vc.JWTCredential), which a JSON "+
+				"presentation cannot carry: present it with NewJWTPresentation, or issue it as vc+jwt "+
+				"(NewJOSECredential) to carry it here as an EnvelopedVerifiableCredential", ErrCredentialNotObject, i)
 		}
 		envelope, enveloped, err := envelopeCredential(i, cred)
 		if err != nil {

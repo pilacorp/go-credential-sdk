@@ -34,9 +34,9 @@ func TestNewJSONPresentationRefusesEnvelopingCredential(t *testing.T) {
 	if !errors.Is(err, vp.ErrCredentialNotObject) {
 		t.Fatalf("err = %v, want ErrCredentialNotObject", err)
 	}
-	if !strings.Contains(err.Error(), "credential at index 0") || !strings.Contains(err.Error(), "NewJWTCredential") ||
-		!strings.Contains(err.Error(), "NewJWTPresentation") {
-		t.Fatalf("err = %v, want the index and the presentation type to use", err)
+	if !strings.Contains(err.Error(), "credential at index 0") || !strings.Contains(err.Error(), "(*vc.JWTCredential)") ||
+		!strings.Contains(err.Error(), "NewJWTPresentation") || !strings.Contains(err.Error(), "NewJOSECredential") {
+		t.Fatalf("err = %v, want the index, what it is, and the two ways to present it", err)
 	}
 }
 

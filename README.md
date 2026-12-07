@@ -134,7 +134,8 @@ earlier releases put a vc+jwt or vc+sd-jwt in as a bare token string, which that
 forbids. The new `vp.ErrCredentialNotObject` refuses a credential that
 cannot go in a JSON presentation: an entry that is not a JSON object, such as a token
 string, when the presentation is built or signed, and when it is verified unless every
-proof on it is `JwtProof2020`; a VC 1.1 JWT at build (present it with `NewJWTPresentation`);
+proof on it is `JwtProof2020`; a VC 1.1 JWT at build (present it with `NewJWTPresentation`,
+or issue it as vc+jwt with `NewJOSECredential`);
 and an enveloped credential in a presentation whose `@context` does not start with the v2
 context, at build, parse, signing and verification.
 
