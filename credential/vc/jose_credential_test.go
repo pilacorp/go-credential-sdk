@@ -206,7 +206,7 @@ func TestJOSECredential_RejectsForbiddenVCClaim(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString(pJSON) + ".fakesig"
 
 	_, err := vc.ParseJOSECredential(fakeToken)
-	if err == nil || !strings.Contains(err.Error(), "'vc' claim MUST NOT be present") {
+	if err == nil || !strings.Contains(err.Error(), "carries a 'vc' claim") {
 		t.Fatalf("expected rejection of 'vc' claim, got: %v", err)
 	}
 }

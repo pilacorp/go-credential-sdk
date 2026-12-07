@@ -1,7 +1,10 @@
 package processor
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -67,5 +70,107 @@ func TestEntryPointLimits(t *testing.T) {
 	}
 	if _, err := ExpandJSONLD(doc, JSONLDLimits{}, JSONLDLimits{MaxValues: 5}); err == nil {
 		t.Fatal("two limits values were accepted")
+	}
+}
+
+// limitEntries are the entry points that count MaxValues on their input.
+var limitEntries = map[string]func(map[string]interface{}, JSONLDLimits) error{
+	"CheckJSONLDLimits": CheckJSONLDLimits,
+	"CanonicalizeDocument": func(d map[string]interface{}, l JSONLDLimits) error {
+		_, err := CanonicalizeDocument(d, l)
+		return err
+	},
+	"Canonicalize": func(d map[string]interface{}, l JSONLDLimits) error {
+		_, err := Canonicalize(d, l)
+		return err
+	},
+	"ExpandJSONLD": func(d map[string]interface{}, l JSONLDLimits) error {
+		_, err := ExpandJSONLD(d, l)
+		return err
+	},
+	"CompactedForms": func(d map[string]interface{}, l JSONLDLimits) error {
+		_, _, err := CompactedForms(d, l)
+		return err
+	},
+}
+
+// Values inside a Go type encoding/json marshals count as the JSON json-gold
+// reads them as.
+func TestCheckJSONLDLimits_MaxValuesGoTyped(t *testing.T) {
+	// 2 members, one of them an array of 3: 5 values. The types are terms of
+	// the v2 context, so the entries that expand in safe mode accept the shape.
+	newDoc := func() map[string]interface{} {
+		return map[string]interface{}{
+			"@context": "https://www.w3.org/ns/credentials/v2",
+			"type":     []string{"VerifiableCredential", "VerifiablePresentation", "EnvelopedVerifiableCredential"},
+		}
+	}
+	for name, entry := range limitEntries {
+		t.Run(name, func(t *testing.T) {
+			if err := entry(newDoc(), JSONLDLimits{MaxValues: 5}); err != nil {
+				t.Fatalf("at the limit: %v", err)
+			}
+			if err := entry(newDoc(), JSONLDLimits{MaxValues: 4}); !errors.Is(err, ErrTooManyValues) {
+				t.Fatalf("over the limit: err = %v, want ErrTooManyValues", err)
+			}
+		})
+	}
+}
+
+// The legacy path counts the values the document holds, as CheckJSONLDLimits
+// does, not the value objects it makes of numbers and booleans before
+// json-gold reads them.
+func TestCanonicalizeDocument_MaxValuesCountsTheDocument(t *testing.T) {
+	var decoded map[string]interface{}
+	if err := json.Unmarshal([]byte(`{"@context":"https://www.w3.org/ns/credentials/v2","n":[1,2,3,4,5,6,7,8,9,10],"b":true}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		doc    map[string]interface{}
+		values int
+	}{
+		// @context, n and its 10 numbers, b.
+		{"decoded numbers", decoded, 13},
+		// @context, n and its 100 numbers.
+		{"Go-typed numbers", map[string]interface{}{"@context": "https://www.w3.org/ns/credentials/v2", "n": make([]int, 100)}, 102},
+		// The legacy path writes NaN as a string; the count reads no number.
+		{"NaN", map[string]interface{}{"@context": "https://www.w3.org/ns/credentials/v2", "n": math.NaN()}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := CanonicalizeDocument(tc.doc)
+			if err != nil {
+				t.Fatalf("no limits: %v", err)
+			}
+			got, err := CanonicalizeDocument(tc.doc, JSONLDLimits{MaxValues: tc.values})
+			if err != nil {
+				t.Fatalf("at the limit: %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("limits changed the output")
+			}
+			if _, err := CanonicalizeDocument(tc.doc, JSONLDLimits{MaxValues: tc.values - 1}); !errors.Is(err, ErrTooManyValues) {
+				t.Fatalf("over the limit: err = %v, want ErrTooManyValues", err)
+			}
+			if err := CheckJSONLDLimits(tc.doc, JSONLDLimits{MaxValues: tc.values}); err != nil {
+				t.Fatalf("CheckJSONLDLimits at the limit: %v", err)
+			}
+		})
+	}
+}
+
+// MaxValues is counted before the document is converted or copied, and the
+// count stops at the limit, so a document that contains itself is refused by
+// the limit on every entry instead of walked.
+func TestMaxValues_CountedBeforeConversion(t *testing.T) {
+	for name, entry := range limitEntries {
+		t.Run(name, func(t *testing.T) {
+			doc := map[string]interface{}{"@context": "https://www.w3.org/ns/credentials/v2", "type": "VerifiableCredential"}
+			doc["self"] = doc
+			if err := entry(doc, JSONLDLimits{MaxValues: 10}); !errors.Is(err, ErrTooManyValues) {
+				t.Fatalf("err = %v, want ErrTooManyValues", err)
+			}
+		})
 	}
 }

@@ -633,3 +633,46 @@ func TestW3CConformance_Phase5_ByteExactIssuance(t *testing.T) {
 		t.Fatalf("byte-exact issuance mismatch (Example 82):\ngot  %s\nwant %s", got, exp.BaseProofValue)
 	}
 }
+
+// A statement whose signature fails is quoted in the error: a canonical N-Quad
+// ends in a line break, which must not start a new line in the caller's log.
+func TestStatementSignatureError_IsOneLine(t *testing.T) {
+	cred := w3cCred(t)
+	exp := w3cLoadExpected(t)
+	keys := w3cLoadKeys(t)
+	issuerPub, err := verificationmethod.ECPubFromMultibase(keys.BaseKeyPair.PublicKeyMultibase)
+	if err != nil {
+		t.Fatalf("issuer pub: %v", err)
+	}
+	oneLine := func(name string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "statement signature invalid") || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %q, want a one-line statement signature error", name, err)
+		}
+	}
+
+	bp, err := parseBaseProofValue(exp.BaseProofValue)
+	if err != nil {
+		t.Fatalf("parseBaseProofValue: %v", err)
+	}
+	bp.Signatures[0][5] ^= 1
+	basePV, err := serializeBaseProofValue(bp)
+	if err != nil {
+		t.Fatalf("serialize base: %v", err)
+	}
+	oneLine("base", verifyBaseProof(cred, w3cProofConfig(exp, cred["@context"]), basePV, issuerPub))
+
+	dd, err := createDisclosureData(cred, exp.BaseProofValue, exp.Derived.SelectivePointers)
+	if err != nil {
+		t.Fatalf("createDisclosureData: %v", err)
+	}
+	dd.signatures[0][5] ^= 1
+	derivedPV, err := serializeDisclosureProofValue(&specDerivedProof{
+		BaseSignature: dd.baseSignature, PublicKey: dd.publicKey, Signatures: dd.signatures,
+		LabelMap: dd.labelMap, MandatoryIndexes: dd.mandatoryIndexes,
+	})
+	if err != nil {
+		t.Fatalf("serialize derived: %v", err)
+	}
+	oneLine("derived", verifyDerivedProof(canonicalizer(dd.revealDoc), w3cProofConfig(exp, dd.revealDoc["@context"]), derivedPV, issuerPub, processor.JSONLDLimits{}))
+}

@@ -5,7 +5,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"math/big"
 	"sync"
 	"testing"
 )
@@ -67,5 +69,28 @@ func TestNewP256VM_RejectsBadKeys(t *testing.T) {
 	}
 	if vm.ID != "did:example:x#key-1" || vm.PublicKeyJwk == nil || vm.PublicKeyJwk.Crv != "P-256" {
 		t.Fatalf("unexpected vm: %+v", vm)
+	}
+}
+
+// Both builders refuse a key that is not a point with ErrKeyNotPoint, before
+// the P-256 check, so the caller sees the same cause as at the verifiers.
+func TestNewP256VMs_KeyNotAPoint(t *testing.T) {
+	g := elliptic.P256().Params()
+	builders := map[string]func(string, string, *ecdsa.PublicKey) (VerificationMethodEntry, error){
+		"NewP256VM":         NewP256VM,
+		"NewP256MultikeyVM": NewP256MultikeyVM,
+	}
+	keys := map[string]*ecdsa.PublicKey{
+		"zero value": {},
+		"no Y":       {Curve: elliptic.P256(), X: g.Gx},
+		"off curve":  {Curve: elliptic.P256(), X: g.Gx, Y: g.Gx},
+		"Y plus p":   {Curve: elliptic.P256(), X: g.Gx, Y: new(big.Int).Add(g.Gy, g.P)},
+	}
+	for bname, build := range builders {
+		for kname, key := range keys {
+			if _, err := build("did:example:x", "key-1", key); !errors.Is(err, ErrKeyNotPoint) {
+				t.Errorf("%s %s: err = %v, want ErrKeyNotPoint", bname, kname, err)
+			}
+		}
 	}
 }

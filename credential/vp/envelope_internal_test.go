@@ -42,7 +42,7 @@ func TestRequireEnvelopedCredentials_AppliesTheEnvelopeMUSTs(t *testing.T) {
 			"id": "data:application/jwt," + token}, wants: "data: URL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := requireEnvelopedCredentials(PresentationData{"verifiableCredential": []interface{}{tc.entry}})
+			err := requireEnvelopedCredentials(PresentationData{"verifiableCredential": []interface{}{tc.entry}}, TypeVPJWT)
 			if tc.wants == "" {
 				if err != nil {
 					t.Fatalf("a well-formed envelope was refused: %v", err)

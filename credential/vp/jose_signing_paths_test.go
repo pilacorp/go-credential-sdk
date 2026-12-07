@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"strings"
 	"testing"
 
@@ -120,7 +121,7 @@ func TestJOSEPresentation_SigningPaths(t *testing.T) {
 		pres := newPres(t)
 		err := pres.AddCustomProof(&dto.Proof{Signature: signOutside(t, pres, heldKey)},
 			vp.WithChallenge("n0nce"), vp.WithResolver(resolver))
-		if err == nil || !strings.Contains(err.Error(), "cannot be applied by AddCustomProof") {
+		if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithChallenge or WithDomain cannot be used") {
 			t.Fatalf("err = %v, want challenge to be refused after the fact", err)
 		}
 	})
@@ -146,7 +147,7 @@ func TestJOSEPresentation_SigningPaths(t *testing.T) {
 		}
 		err = pres.AddProofByProvider(heldProv,
 			vp.WithVerificationMethodKey("key-2"), vp.WithResolver(resolver))
-		if err == nil || !strings.Contains(err.Error(), "cannot be applied when signing") {
+		if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithVerificationMethodKey cannot be used") {
 			t.Fatalf("err = %v, want the build-time option to be refused", err)
 		}
 	})

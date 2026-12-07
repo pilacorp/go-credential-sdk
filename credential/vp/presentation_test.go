@@ -449,7 +449,12 @@ func GenerateVCTest(t *testing.T) []vc.Credential {
 			},
 		},
 		ID: "urn:uuid:db2a23dc-80e2-4ef8-b708-5d2ea7b5deb6",
+		// VerifiableCredential is the type that scopes issuer, validFrom and
+		// credentialStatus in the v2 context; without it the @vocab below
+		// gives those names another meaning, and VP verification, which now
+		// checks embedded credentials by default, refuses the credential.
 		Types: []string{
+			"VerifiableCredential",
 			"VerifiableCredentialDTA",
 			"VerifiableAttestation",
 			"VerifiableEducationalID",

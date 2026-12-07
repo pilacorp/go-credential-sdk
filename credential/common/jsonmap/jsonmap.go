@@ -18,6 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
@@ -178,12 +179,18 @@ func domainValue(domain string) dto.StringOrStrings {
 	return dto.StringOrStrings{domain}
 }
 
-func newProofOptions(opts ...ProofOpt) *proofOptions {
+// newProofOptions applies opts. A key passed with WithVMPublicKey is read for
+// its curve and point, so one without them is refused here, before the
+// document is touched or anything is signed.
+func newProofOptions(opts ...ProofOpt) (*proofOptions, error) {
 	o := &proofOptions{}
 	for _, opt := range opts {
 		opt(o)
 	}
-	return o
+	if o.vmPub != nil && !eckey.IsPoint(o.vmPub) {
+		return nil, fmt.Errorf("jsonmap: the key passed with WithVMPublicKey: %w", eckey.ErrNotPoint)
+	}
+	return o, nil
 }
 
 // AddECDSAProof adds an ECDSA proof to the JSONMap. verificationMethod must
@@ -201,6 +208,10 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	if proofPurpose == "" {
 		return fmt.Errorf("jsonmap: proof purpose is required")
 	}
+	options, err := newProofOptions(opts...)
+	if err != nil {
+		return err
+	}
 
 	// The document is only mutated on the way to a signature; a failure must
 	// leave the caller's document exactly as it was. The same guard
@@ -216,7 +227,6 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	// must define the Data Integrity terms (VC 1.1 contexts don't).
 	m.ensureDataIntegrityContext()
 
-	options := newProofOptions(opts...)
 	proof := &dto.Proof{
 		Type:               DataIntegrityProof,
 		Created:            time.Now().UTC().Format(time.RFC3339),
@@ -261,7 +271,7 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if vmPub := options.vmPub; vmPub != nil {
 		if !crypto.VerifyECDSA(vmPub, signDigest[:], signature) {
-			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", verificationMethod)
+			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", errtext.Clip(verificationMethod))
 		}
 	}
 	// Section 3.2.1 step 6: proofValue is multibase base58btc over r||s.
@@ -317,7 +327,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 		return fmt.Errorf("jsonmap: document resolver is required")
 	}
 	if err := rejectPreviousProof(proof.ToMap()); err != nil {
-		return fmt.Errorf("jsonmap: proof (%s): %w", proof.VerificationMethod, err)
+		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 
 	if proof.Type != DataIntegrityProof || proof.Cryptosuite != ECDSARDFC2019 {
@@ -326,19 +336,19 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 			suite += "/" + proof.Cryptosuite
 		}
 		return fmt.Errorf(
-			"jsonmap: a %s proof cannot be checked before it is attached; only %s/%s can — attach it without WithVerifyProof and call Verify instead",
-			suite, DataIntegrityProof, ECDSARDFC2019)
+			"jsonmap: a %q proof cannot be checked before it is attached; only %s/%s can — attach it without WithVerifyProof and call Verify instead",
+			errtext.Clip(suite), DataIntegrityProof, ECDSARDFC2019)
 	}
 
 	cfg := proofVerifyConfigFrom(opts)
 	ok, err := m.verifyOneProof(resolver, proof, cfg.expectedPurpose, &digestCache{limits: cfg.jsonldLimits})
 	if err != nil {
-		return fmt.Errorf("jsonmap: proof (%s): %w", proof.VerificationMethod, err)
+		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 	if !ok {
 		return fmt.Errorf(
 			"jsonmap: the proof does not verify against verification method %q; it was signed by another key or over data other than this document",
-			proof.VerificationMethod)
+			errtext.Clip(proof.VerificationMethod))
 	}
 
 	return nil
@@ -384,11 +394,11 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		for i := range proofs {
 			if proofs[i].VerificationMethod == targetVM {
 				if err := rejectPreviousProof(raw[i]); err != nil {
-					return false, fmt.Errorf("proof (%s): %w", targetVM, err)
+					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 				}
 				ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
 				if err != nil {
-					return false, fmt.Errorf("proof (%s): %w", targetVM, err)
+					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 				}
 				return ok, nil
 			}
@@ -410,11 +420,11 @@ func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, p
 	resolver = didmemo.New(resolver)
 	for i := range proofs {
 		if err := rejectPreviousProof(raw[i]); err != nil {
-			return false, fmt.Errorf("proof %d (%s): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
+			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
 		ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
 		if err != nil {
-			return false, fmt.Errorf("proof %d (%s): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
+			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
 		if !ok {
 			return false, nil
@@ -443,7 +453,12 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	}
 	doc, err := resolver.ResolveDocument(context.Background(), signerDID)
 	if err != nil {
-		return false, fmt.Errorf("failed to resolve DID document for '%s': %w", signerDID, err)
+		return false, fmt.Errorf("failed to resolve DID document for %q: %w", errtext.Clip(signerDID), err)
+	}
+	// Each suite then looks its key up in doc, not always by signerDID (a
+	// JwtProof2020 token's own kid), so the document is tied to it here.
+	if err := verificationmethod.RequireDocumentOf(doc, signerDID); err != nil {
+		return false, err
 	}
 
 	switch {
@@ -471,7 +486,7 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return m.verifyJWSProof(doc, proof, cache)
 
 	default:
-		return false, fmt.Errorf("unsupported proof type: %s", errtext.Clip(proof.Type))
+		return false, fmt.Errorf("unsupported proof type: %q", errtext.Clip(proof.Type))
 	}
 }
 
@@ -500,7 +515,7 @@ func (m *JSONMap) didForProof(proof *dto.Proof) (string, error) {
 	}
 	return "", fmt.Errorf(
 		"proof verificationMethod %q is not a DID URL; it must name a key in the signer's DID document",
-		proof.VerificationMethod)
+		errtext.Clip(proof.VerificationMethod))
 }
 
 // didFromVMURL extracts the DID prefix from a verification method URL
@@ -526,7 +541,7 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *dig
 		if pub.Curve != elliptic.P256() {
 			return false, fmt.Errorf(
 				"ecdsa-rdfc-2019: verification method %q uses curve %q, but this SDK supports P-256 only",
-				proof.VerificationMethod, pub.Curve.Params().Name)
+				errtext.Clip(proof.VerificationMethod), pub.Curve.Params().Name)
 		}
 		return m.verifyECDSASpecConformant(pub, proof, cache)
 	}
@@ -620,10 +635,14 @@ func (m *JSONMap) ecdsaHashData(proof *dto.Proof, cache *digestCache) ([]byte, e
 	return m.proofHashData(docHash, proof, cache.jsonldLimits())
 }
 
+// ecdsaRDFCMaxSignature is the longest ecdsa-rdfc-2019 signature, r||s on
+// P-384; the suite also signs on P-256, 64 bytes.
+const ecdsaRDFCMaxSignature = 96
+
 // verifyECDSASpecConformant verifies a multibase base58btc proofValue,
 // rebuilding hashData exactly as the signer did.
 func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache) (bool, error) {
-	signature, err := verificationmethod.DecodeMultibaseKey(proof.ProofValue)
+	signature, err := verificationmethod.DecodeMultibase(proof.ProofValue, ecdsaRDFCMaxSignature)
 	if err != nil {
 		return false, fmt.Errorf("failed to decode multibase proofValue: %w", err)
 	}
@@ -675,8 +694,8 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 			}
 			if normKid != normVM {
 				return false, fmt.Errorf(
-					"JWT kid %.64q does not match proof.verificationMethod %.64q: %w",
-					kid, proof.VerificationMethod, crypto.ErrJwtProofBinding)
+					"JWT kid %q does not match proof.verificationMethod %q: %w",
+					errtext.Clip(kid), errtext.Clip(proof.VerificationMethod), crypto.ErrJwtProofBinding)
 			}
 		}
 	}
@@ -684,9 +703,18 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 		return false, fmt.Errorf("token is missing verification method id (kid/verificationMethod)")
 	}
 
-	vm, err := verificationmethod.FindVerificationMethod(doc, vmURL)
+	purpose := "assertionMethod"
+	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
+		purpose = "authentication"
+	}
+	vm, err := doc.MethodFor(purpose, vmURL)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	// CID 1.0 §3.3, as the Data Integrity and JWT routes check it: the method
+	// and the document belong to the DID the method names.
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return false, err
 	}
 	pub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
@@ -717,10 +745,6 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 		}
 	}
 
-	purpose := "assertionMethod"
-	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
-		purpose = "authentication"
-	}
 	if err := strictPurposeCheck(doc, vm, purpose, signedAtStr); err != nil {
 		return false, err
 	}
@@ -728,7 +752,7 @@ func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto
 }
 
 func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
@@ -961,8 +985,9 @@ func WithMaxProofs(n int) ProofVerifyOpt {
 // WithJSONLDLimits bounds the JSON-LD work of canonicalizing the document for
 // its proofs: json-gold refuses an operation that applies scoped contexts more
 // times than limits.MaxScopedContextUses, with
-// processor.ErrTooManyScopedContextUses, and the body or a proof configuration
-// that holds more values than limits.MaxValues, with processor.ErrTooManyValues.
+// processor.ErrTooManyScopedContextUses, and the processor refuses a body or a
+// proof configuration that holds more values than limits.MaxValues, with
+// processor.ErrTooManyValues, before json-gold runs.
 func WithJSONLDLimits(limits processor.JSONLDLimits) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		cfg.jsonldLimits = limits
@@ -1012,22 +1037,28 @@ func parseCreated(s string) (time.Time, error) {
 }
 
 // strictPurposeCheck enforces the post-crypto checks for multi-VM:
-//  1. Hard revocation reason → reject (key compromised, all signatures invalid).
-//  2. Revoked timestamp set and proof.created on/after revoked → reject.
-//  3. VM id missing from the relationship array for proofPurpose → reject.
+//  1. Key past its expires time → reject.
+//  2. Hard revocation reason → reject (key compromised, all signatures invalid).
+//  3. Revoked timestamp set and proof.created on/after revoked → reject.
+//  4. VM id missing from the relationship array for proofPurpose → reject.
 //
-// Order is significant: hard reasons short-circuit before the timestamp
-// comparison so the verifier returns the strongest failure reason first.
+// Order is significant: expires and hard reasons short-circuit before the
+// timestamp comparison so the verifier returns the strongest failure reason
+// first.
 func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose, proofCreated string) error {
+	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
+		return err
+	}
+
 	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
-		return fmt.Errorf("verification method '%s' revoked with hard reason '%s'", vm.ID, vm.RevocationReason)
+		return fmt.Errorf("verification method %q revoked with hard reason %q", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason))
 	}
 
 	// DI 1.0 §2.1: a present created must be an XML Schema dateTimeStamp
 	// string. A revoked key needs created to show the proof came first.
 	if proofCreated == "" && vm.Revoked != nil {
-		return fmt.Errorf("verification method '%s' was revoked at %s; the proof has no created to show it was made earlier",
-			vm.ID, vm.Revoked.UTC().Format(time.RFC3339))
+		return fmt.Errorf("verification method %q was revoked at %s; the proof has no created to show it was made earlier",
+			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
 	}
 	var created time.Time
 	if proofCreated != "" {
@@ -1041,39 +1072,12 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 
 	if vm.Revoked != nil {
 		if !created.Before(*vm.Revoked) {
-			return fmt.Errorf("verification method '%s' was revoked at %s; proof.created %s is not earlier",
-				vm.ID, vm.Revoked.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339))
+			return fmt.Errorf("verification method %q was revoked at %s; proof.created %s is not earlier",
+				errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339))
 		}
 	}
 
-	var arr []string
-	switch proofPurpose {
-	case "authentication":
-		arr = doc.Authentication
-	case "assertionMethod":
-		arr = doc.AssertionMethod
-	default:
-		return fmt.Errorf("unsupported proofPurpose '%s'", proofPurpose)
-	}
-	if !idInArray(vm.ID, doc.ID, arr) {
-		return fmt.Errorf("verification method '%s' is not granted purpose '%s' on DID '%s'",
-			vm.ID, proofPurpose, doc.ID)
-	}
-	return nil
-}
-
-// idInArray reports whether vm.ID (full URL or fragment) appears in arr.
-func idInArray(vmID, docID string, arr []string) bool {
-	frag := vmID
-	if i := len(docID); len(vmID) > i && vmID[:i] == docID && vmID[i] == '#' {
-		frag = vmID[i:]
-	}
-	for _, ref := range arr {
-		if ref == vmID || ref == frag {
-			return true
-		}
-	}
-	return false
+	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)
 }
 
 // jwtVerificationMethodURL returns the verification method URL for a JWT proof.

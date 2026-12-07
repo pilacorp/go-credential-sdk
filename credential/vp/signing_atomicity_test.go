@@ -228,8 +228,8 @@ func TestSigning_JSONLDRefusesReplaceProof(t *testing.T) {
 			if err == nil {
 				t.Fatal("WithReplaceProof on a JSON-LD signing call must be refused, not ignored")
 			}
-			if !strings.Contains(err.Error(), "does not apply to JSON-LD") {
-				t.Errorf("err = %v, want it to say the option does not apply to JSON-LD", err)
+			if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithReplaceProof cannot be used") {
+				t.Errorf("err = %v, want ErrOptionNotApplicable", err)
 			}
 			if pres.ExtractField("proof") != nil {
 				t.Errorf("the refused call attached a proof: %v", pres.ExtractField("proof"))

@@ -13,9 +13,9 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
 
-// #218: a JSON presentation carries a vc+jwt or vc+sd-jwt credential as a
-// VCDM 2.0 §4.13 EnvelopedVerifiableCredential, so its Data Integrity proof
-// covers the credential.
+// #218: a JSON presentation carries a vc+jwt, vc+sd-jwt or vc+cose credential
+// as a VCDM 2.0 §4.13 EnvelopedVerifiableCredential, so its Data Integrity
+// proof covers the credential.
 
 const envelopeDID = "did:example:json-vp-enveloped"
 

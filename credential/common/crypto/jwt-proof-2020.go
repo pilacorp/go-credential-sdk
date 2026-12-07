@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didjwtvc"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
@@ -46,7 +47,26 @@ func VerifyJwtProofToken(body map[string]interface{}, jwtToken string, pub *ecds
 		return time.Time{}, fmt.Errorf("failed to extract signature and message from JWT: %w", err)
 	}
 
-	if !verifySignature(crypto.CompressPubkey(pub), message, signature) {
+	// A JwtProof2020 token is ES256K, so only a secp256k1 key verifies it.
+	// go-ethereum panics on a point that is not on secp256k1, and the method
+	// named by the token can hold a key on another curve: IsPoint checks the
+	// point is on its own curve, then P picks secp256k1 whatever library made
+	// the key.
+	if !eckey.IsPoint(pub) {
+		return time.Time{}, fmt.Errorf("verification method key: %w", eckey.ErrNotPoint)
+	}
+	if pub.Curve.Params().P.Cmp(crypto.S256().Params().P) != 0 {
+		return time.Time{}, fmt.Errorf("JwtProof2020 is signed with ES256K; the verification method's key is not a secp256k1 key")
+	}
+	point, err := eckey.UncompressedBytes(pub)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("verification method key: %w", err)
+	}
+	k1, err := crypto.UnmarshalPubkey(point)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("verification method key: %w", err)
+	}
+	if !verifySignature(crypto.CompressPubkey(k1), message, signature) {
 		return time.Time{}, fmt.Errorf("JWT signature verification failed")
 	}
 

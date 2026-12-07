@@ -204,3 +204,37 @@ func TestJwtProof2020_ExpiredInsideTheClaimSecond(t *testing.T) {
 		t.Fatalf("err = %v, want the exp claim refused", err)
 	}
 }
+
+// A JwtProof2020 proof is held to CID 1.0 §3.3 as the Data Integrity and JWT
+// routes are: a method whose controller is another DID does not verify.
+func TestJwtProof2020_RefusesAForeignController(t *testing.T) {
+	jwt, _ := signExpiryJWT(t, map[string]interface{}{
+		"iss": expiryTestDID,
+		"vc": map[string]interface{}{
+			"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"type":              []interface{}{"VerifiableCredential"},
+			"credentialSubject": map[string]interface{}{"name": "Alice"},
+		},
+	})
+	priv, err := ethcrypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := verificationmethod.NewSecp256k1VM(expiryTestDID, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey)))
+	vm.Controller = "did:example:other"
+	resolver := verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(expiryTestDID, vm))
+	raw, _ := json.Marshal(map[string]interface{}{
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":              []interface{}{"VerifiableCredential"},
+		"issuer":            expiryTestDID,
+		"credentialSubject": map[string]interface{}{"name": "Alice"},
+		"proof":             map[string]interface{}{"type": "JwtProof2020", "jwt": jwt, "verificationMethod": expiryTestDID + "#key-1"},
+	})
+	c, err := vc.ParseCredential(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := c.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "controller") {
+		t.Fatalf("err = %v, want the foreign controller refused", err)
+	}
+}

@@ -9,6 +9,8 @@ import (
 	commoncrypto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
 )
 
@@ -21,6 +23,12 @@ func init() { sdverify.Register(verifyProof) }
 // per-statement ephemeral signature. The per-statement ephemeral keys are always
 // P-256 regardless of the issuer curve.
 func verifyBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, baseProofValue string, issuerPub *ecdsa.PublicKey) error {
+	if issuerPub == nil {
+		return errIssuerKeyNil
+	}
+	if !eckey.IsPoint(issuerPub) {
+		return errIssuerKeyNotPoint
+	}
 	bp, err := parseBaseProofValue(baseProofValue)
 	if err != nil {
 		return err
@@ -58,7 +66,7 @@ func verifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 	for i, nq := range nonMandatory {
 		d := sha256.Sum256([]byte(nq))
 		if !commoncrypto.VerifyP256(ephPub, d[:], bp.Signatures[i]) {
-			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %s", nq)
+			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %q", errtext.Clip(nq))
 		}
 	}
 	return nil
@@ -68,6 +76,12 @@ func verifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 // VerifyProof and the jsonmap proof-set cache both call it, so the two paths
 // refuse the same values with the same errors.
 func verifyProof(canon func() ([]string, error), proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, limits processor.JSONLDLimits) error {
+	if issuerPub == nil {
+		return errIssuerKeyNil
+	}
+	if !eckey.IsPoint(issuerPub) {
+		return errIssuerKeyNotPoint
+	}
 	if _, err := decodeProofValue(proofValue, baseProofHeader); err == nil {
 		return fmt.Errorf("ecdsasd: a base proof (header 0xd95d00) stays with the holder and cannot be verified; derive a proof from it and verify that (header 0xd95d01)")
 	}
@@ -149,7 +163,7 @@ func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]i
 	for i, nq := range nonMandatory {
 		d := sha256.Sum256([]byte(nq))
 		if !commoncrypto.VerifyP256(ephPub, d[:], dp.Signatures[i]) {
-			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %s", nq)
+			return fmt.Errorf("ecdsasd: non-mandatory statement signature invalid: %q", errtext.Clip(nq))
 		}
 	}
 	return nil

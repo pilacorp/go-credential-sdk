@@ -12,9 +12,12 @@ import (
 // calls it wherever it attaches a signature it did not make: from a
 // SignerProvider (Vault, KMS) or from AddCustomProof. Two paths do not: the
 // deprecated jwt.JWTSigner, which does not know the key's curve, and module
-// jose, which signs as asked. Any other length is returned unchanged for the
-// caller to refuse.
+// jose, which signs as asked. Any other length, or a nil curve, is returned
+// unchanged for the caller to refuse.
 func LowSSignature(curve elliptic.Curve, sig []byte) []byte {
+	if curve == nil {
+		return sig
+	}
 	size := (curve.Params().BitSize + 7) / 8
 	if len(sig) != 2*size {
 		return sig
@@ -37,8 +40,12 @@ func LowSSignature(curve elliptic.Curve, sig []byte) []byte {
 }
 
 // NormalizeLowS returns s if s <= n/2, otherwise n-s, so signatures are
-// accepted by verifiers that reject high-S (e.g. @noble/curves).
+// accepted by verifiers that reject high-S (e.g. @noble/curves). A nil curve
+// or s is returned unchanged for the caller to refuse.
 func NormalizeLowS(curve elliptic.Curve, s *big.Int) *big.Int {
+	if curve == nil || s == nil {
+		return s
+	}
 	n := curve.Params().N
 	halfN := new(big.Int).Rsh(n, 1)
 	if s.Cmp(halfN) > 0 {

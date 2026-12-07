@@ -100,7 +100,7 @@ func parseEntry(m map[string]interface{}) (Entry, error) {
 	if raw := m["statusSize"]; raw != nil {
 		n, isInt := jsonInteger(raw)
 		if !isInt || n < 1 {
-			return e, fmt.Errorf("credentialStatus.statusSize %s must be an integer greater than zero", errtext.Clip(fmt.Sprint(raw)))
+			return e, fmt.Errorf("credentialStatus.statusSize %q must be an integer greater than zero", errtext.Clip(fmt.Sprint(raw)))
 		}
 		e.Size = n
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
 )
 
 // ErrAlreadyRevoked is wrapped by RevokeVerificationMethod and
@@ -361,10 +362,13 @@ func normalizeSecp256k1Hex(h string) string {
 	if err != nil {
 		return trimmed
 	}
-	if pub, err := crypto.UnmarshalPubkey(raw); err == nil {
-		return hex.EncodeToString(crypto.CompressPubkey(pub))
+	// CompressPubkey reads the point as given; ecpoint owns the rule that it
+	// is a point on secp256k1 with coordinates in [0, p) (SEC 1 v2.0 §2.3.6).
+	pub, err := crypto.UnmarshalPubkey(raw)
+	if err != nil {
+		pub, err = crypto.DecompressPubkey(raw)
 	}
-	if pub, err := crypto.DecompressPubkey(raw); err == nil {
+	if err == nil && ecpoint.OnSecp256k1(pub) {
 		return hex.EncodeToString(crypto.CompressPubkey(pub))
 	}
 

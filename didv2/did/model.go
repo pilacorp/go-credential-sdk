@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/didv2/did/jsoncanonicalizer"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
 )
 
 // DIDType represents the type of DID being issued.
@@ -206,7 +207,7 @@ func (doc *DIDDocument) Hash() (string, error) {
 // Returns the address as a lowercase hex string (with "0x" prefix).
 // Returns empty string if the public key is invalid.
 func (k *KeyPair) GetAddress() string {
-	if k.PublicKey == nil {
+	if !ecpoint.OnSecp256k1(k.PublicKey) {
 		fmt.Println("invalid public key")
 
 		return ""
@@ -223,8 +224,8 @@ func (k *KeyPair) GetAddress() string {
 // Returns the DID as a lowercase string.
 // Returns empty string if the public key is invalid or method is empty.
 func (k *KeyPair) GetDID(method string) string {
-	if k.PublicKey == nil || method == "" {
-		fmt.Println("invalid public key or method: public key is nil or method is empty")
+	if !ecpoint.OnSecp256k1(k.PublicKey) || method == "" {
+		fmt.Println("invalid public key or method: public key is not a point on secp256k1 or method is empty")
 
 		return ""
 	}
@@ -240,7 +241,7 @@ func (k *KeyPair) GetDID(method string) string {
 // Returns the public key as a lowercase hex string (with "0x" prefix).
 // Returns empty string if the public key is invalid.
 func (k *KeyPair) GetPublicKeyHex() string {
-	if k.PublicKey == nil {
+	if !ecpoint.OnSecp256k1(k.PublicKey) {
 		fmt.Println("invalid public key")
 
 		return ""
@@ -257,7 +258,8 @@ func (k *KeyPair) GetPublicKeyHex() string {
 // Returns the private key as a lowercase hex string (with "0x" prefix).
 // Returns empty string if the private key is invalid.
 func (k *KeyPair) GetPrivateKeyHex() string {
-	if k.PrivateKey == nil {
+	// FromECDSA reads the curve's size and the scalar.
+	if k.PrivateKey == nil || k.PrivateKey.Curve == nil || k.PrivateKey.D == nil {
 		fmt.Println("invalid private key")
 
 		return ""

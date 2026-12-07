@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // StaticResolver is an in-memory ResolverProvider backed by a fixed set of DID
@@ -43,7 +44,9 @@ func (r *StaticResolver) Add(doc *DIDDocument) {
 	r.docs[doc.ID] = doc
 }
 
-// ResolveDocument returns the registered document for did, or an error if none.
+// ResolveDocument returns the registered document for did, or an error
+// wrapping ErrDIDNotFound if none: the set is fixed, so a DID missing from it
+// does not exist for this resolver, as a 404 says for HTTPResolver.
 func (r *StaticResolver) ResolveDocument(_ context.Context, did string) (*DIDDocument, error) {
 	r.mu.RLock()
 	doc, ok := r.docs[did]
@@ -51,7 +54,7 @@ func (r *StaticResolver) ResolveDocument(_ context.Context, did string) (*DIDDoc
 	if ok {
 		return doc, nil
 	}
-	return nil, fmt.Errorf("static resolver: unknown did %q", did)
+	return nil, fmt.Errorf("static resolver: unknown did %q: %w", errtext.Clip(did), ErrDIDNotFound)
 }
 
 // NewDIDDocument builds a DID document exposing vms, listing every VM under
@@ -99,7 +102,13 @@ func NewRSAVM(did, fragment string, pub *rsa.PublicKey) VerificationMethodEntry 
 // key. This is the representation the W3C ecdsa-rdfc-2019 and ecdsa-sd-2023
 // suites specify; NewP256VM publishes the same key as a JWK instead.
 func NewP256MultikeyVM(did, fragment string, pub *ecdsa.PublicKey) (VerificationMethodEntry, error) {
-	if pub == nil || pub.Curve != elliptic.P256() {
+	if pub == nil {
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256MultikeyVM requires a non-nil public key")
+	}
+	if !eckey.IsPoint(pub) {
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256MultikeyVM: %w", ErrKeyNotPoint)
+	}
+	if pub.Curve != elliptic.P256() {
 		return VerificationMethodEntry{}, fmt.Errorf("NewP256MultikeyVM requires a P-256 key")
 	}
 	mb, err := EncodePubMultibase(pub)
@@ -120,12 +129,15 @@ func NewP256VM(did, fragment string, pub *ecdsa.PublicKey) (VerificationMethodEn
 	if pub == nil {
 		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM requires a non-nil public key")
 	}
+	if !eckey.IsPoint(pub) {
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM: %w", ErrKeyNotPoint)
+	}
 	if pub.Curve != elliptic.P256() {
 		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM requires a P-256 key")
 	}
 	point, err := eckey.UncompressedBytes(pub)
 	if err != nil {
-		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM requires a valid P-256 key: %w", err)
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM: %w", err)
 	}
 	xb, yb := point[1:33], point[33:65]
 	return VerificationMethodEntry{

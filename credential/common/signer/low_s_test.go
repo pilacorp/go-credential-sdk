@@ -42,3 +42,21 @@ func TestLowSSignature(t *testing.T) {
 		t.Fatal("a signature of another length changed")
 	}
 }
+
+// Without a curve the order is unknown, so nothing is folded.
+func TestLowSSignature_NilCurve(t *testing.T) {
+	sig := bytes.Repeat([]byte{0xff}, 64)
+	if got := LowSSignature(nil, sig); !bytes.Equal(got, sig) {
+		t.Fatalf("got %x, want sig unchanged", got)
+	}
+}
+
+func TestNormalizeLowS_NilCurveOrS(t *testing.T) {
+	s := big.NewInt(7)
+	if got := NormalizeLowS(nil, s); got != s {
+		t.Fatalf("nil curve: got %v, want s unchanged", got)
+	}
+	if got := NormalizeLowS(elliptic.P256(), nil); got != nil {
+		t.Fatalf("nil s: got %v, want nil", got)
+	}
+}

@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -265,5 +266,97 @@ func TestContextTerms_AcceptsRealShapes(t *testing.T) {
 	ctx["@vocab"] = "https://example.org/vocab#"
 	if _, err := Canonicalize(docWithContext(ctx, "alias")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// iriString is a named string type, as a caller's own IRI type would be.
+type iriString string
+
+// A document built in Go reaches json-gold with values of any type
+// encoding/json marshals, and json-gold reads them as that JSON, so the limits
+// hold for them too, wherever they sit.
+func TestContextTerms_GoTypedContext(t *testing.T) {
+	typedTerms := func(n int) map[string]string {
+		ctx := make(map[string]string, n)
+		for i := 0; i < n; i++ {
+			ctx[fmt.Sprintf("t%d", i)] = fmt.Sprintf("https://example.org/vocab#t%d", i)
+		}
+		return ctx
+	}
+	long := "https://example.org/" + strings.Repeat("x", maxContextTermBytes)
+	type termDef struct {
+		ID string `json:"@id"`
+	}
+	embedded := func() map[string]interface{} {
+		return map[string]interface{}{
+			"@context": map[string]interface{}{"@vocab": "https://example.org/"},
+			"@id":      "https://example.org/subject",
+			"x":        []map[string]interface{}{{"@context": inlineTerms(maxInlineContextTerms + 1), "t0": "v"}},
+		}
+	}
+	for name, tc := range map[string]struct {
+		doc  map[string]interface{}
+		want error
+	}{
+		"map[string]string":             {docWithContext([]interface{}{typedTerms(maxInlineContextTerms + 1)}, "t0"), ErrTooManyContextTerms},
+		"[]map[string]string":           {docWithContext([]map[string]string{typedTerms(maxInlineContextTerms + 1)}, "t0"), ErrTooManyContextTerms},
+		"embedded []map context":        {embedded(), ErrTooManyContextTerms},
+		"long IRI in map[string]string": {docWithContext(map[string]string{"term": long}, "term"), ErrContextTermTooLong},
+		"long @id in a struct":          {docWithContext(map[string]interface{}{"term": termDef{ID: long}}, "term"), ErrContextTermTooLong},
+		"long @id of a named type":      {docWithContext(map[string]interface{}{"term": map[string]interface{}{"@id": iriString(long)}}, "term"), ErrContextTermTooLong},
+		"long @id behind a pointer":     {docWithContext(map[string]interface{}{"term": map[string]interface{}{"@id": &long}}, "term"), ErrContextTermTooLong},
+		"long @id as json.RawMessage":   {docWithContext(map[string]interface{}{"term": map[string]interface{}{"@id": json.RawMessage(`"` + long + `"`)}}, "term"), ErrContextTermTooLong},
+		"long @vocab of a named type":   {docWithContext(map[string]interface{}{"@vocab": iriString(long)}, "term"), ErrContextTermTooLong},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for fn, entry := range termEntries() {
+				err := entry(tc.doc)
+				if fn == "CanonicalizeDocument" {
+					// The legacy path writes typed values as value objects,
+					// which json-gold refuses in a context or never reads as
+					// one.
+					continue
+				}
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("%s: err = %v, want %v", fn, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// A document built in Go that contains itself is refused, not walked until the
+// stack runs out.
+func TestStandardize_CycleRefused(t *testing.T) {
+	doc := map[string]interface{}{"@context": map[string]interface{}{"@vocab": "https://example.org/"}, "@id": "urn:x"}
+	doc["self"] = doc
+	if _, err := Canonicalize(doc); err == nil || !strings.Contains(err.Error(), "nested deeper") {
+		t.Fatalf("err = %v, want the nesting limit", err)
+	}
+}
+
+// Compaction processes ctx and expands its input again, so an inline context
+// in either is held to the same limit as on every other entry.
+func TestCompactJSONLD_InlineLimit(t *testing.T) {
+	expanded, err := ExpandJSONLD(docWithContext(inlineTerms(2), "t0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CompactJSONLD(expanded, inlineTerms(maxInlineContextTerms)); err != nil {
+		t.Fatalf("ctx at the limit: %v", err)
+	}
+	if _, err := CompactJSONLD(expanded, inlineTerms(maxInlineContextTerms+1)); !errors.Is(err, ErrTooManyContextTerms) {
+		t.Fatalf("ctx one past the limit: %v", err)
+	}
+	withContext := []interface{}{docWithContext(inlineTerms(maxInlineContextTerms+1), "t0")}
+	if _, err := CompactJSONLD(withContext, inlineTerms(2)); !errors.Is(err, ErrTooManyContextTerms) {
+		t.Fatalf("input context one past the limit: %v", err)
+	}
+	typed := map[string]string{"t0": "https://example.org/vocab#t0"}
+	for i := 1; i <= maxInlineContextTerms; i++ {
+		typed[fmt.Sprintf("t%d", i)] = fmt.Sprintf("https://example.org/vocab#t%d", i)
+	}
+	if _, err := CompactJSONLD(expanded, typed); !errors.Is(err, ErrTooManyContextTerms) {
+		t.Fatalf("map[string]string ctx one past the limit: %v", err)
 	}
 }

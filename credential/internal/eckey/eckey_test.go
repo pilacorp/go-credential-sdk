@@ -147,3 +147,81 @@ func TestParseUncompressedRefusesOtherCurve(t *testing.T) {
 		t.Fatal("ParseUncompressed accepted a curve that is neither NIST nor go-ethereum's secp256k1")
 	}
 }
+
+func TestIsPoint(t *testing.T) {
+	k1, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256 := elliptic.P256().Params()
+	p384 := elliptic.P384().Params()
+	p := crypto.S256().Params().P
+	// secp256k1's parameters in a bare CurveParams name y² = x³ - 3x + 7,
+	// whose arithmetic ecdsa.Verify would run and panic on.
+	k1params := *crypto.S256().Params()
+	// secp256k1's field and generator with another b: not a curve the SDK knows.
+	other := *crypto.S256().Params()
+	other.B = big.NewInt(5)
+	// A bare CurveParams outside the NIST sets: points on the a = -3 curve it
+	// computes with, under secp256k1's parameters and under P-256's with
+	// another b. ecdsa.Verify panics on either, since G is not on that curve.
+	k1aX, k1aY := pointOnBareParams(&k1params)
+	p256b5 := *elliptic.P256().Params()
+	p256b5.B = big.NewInt(5)
+	p256b5X, p256b5Y := pointOnBareParams(&p256b5)
+	p256copy := *elliptic.P256().Params()
+	for name, tc := range map[string]struct {
+		pub  *ecdsa.PublicKey
+		want bool
+	}{
+		"secp256k1 key":        {&k1.PublicKey, true},
+		"P-256 generator":      {&ecdsa.PublicKey{Curve: elliptic.P256(), X: p256.Gx, Y: p256.Gy}, true},
+		"nil":                  {nil, false},
+		"zero value":           {&ecdsa.PublicKey{}, false},
+		"no curve":             {&ecdsa.PublicKey{X: k1.X, Y: k1.Y}, false},
+		"no Y":                 {&ecdsa.PublicKey{Curve: crypto.S256(), X: k1.X}, false},
+		"secp256k1 negative X": {&ecdsa.PublicKey{Curve: crypto.S256(), X: new(big.Int).Neg(k1.X), Y: k1.Y}, false},
+		"secp256k1 X plus p":   {&ecdsa.PublicKey{Curve: crypto.S256(), X: new(big.Int).Add(k1.X, p), Y: k1.Y}, false},
+		// The secp256k1 curves' own checks hold some of these, which ones
+		// depending on the library and the cgo build; the range check refuses
+		// them in every build.
+		"secp256k1 negative Y": {&ecdsa.PublicKey{Curve: crypto.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
+		"btcec negative Y":     {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
+		"secp256k1 Y minus p":  {&ecdsa.PublicKey{Curve: crypto.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
+		"secp256k1 X minus p":  {&ecdsa.PublicKey{Curve: crypto.S256(), X: new(big.Int).Sub(k1.X, p), Y: k1.Y}, false},
+		"btcec negative X":     {&ecdsa.PublicKey{Curve: btcec.S256(), X: new(big.Int).Neg(k1.X), Y: k1.Y}, false},
+		"btcec Y minus p":      {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
+		// P-256 refuses these by its own check.
+		"P-256 off the curve": {&ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}, false},
+		"P-256 negative X":    {&ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).Neg(p256.Gx), Y: p256.Gy}, false},
+		// A curve is told by its parameters, not by its Curve value.
+		"P-256 generator, CurveParams":        {&ecdsa.PublicKey{Curve: p256, X: p256.Gx, Y: p256.Gy}, true},
+		"P-384 generator, CurveParams":        {&ecdsa.PublicKey{Curve: p384, X: p384.Gx, Y: p384.Gy}, true},
+		"secp256k1 key on btcec's curve":      {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: k1.Y}, true},
+		"secp256k1 point, P-256 CurveParams":  {&ecdsa.PublicKey{Curve: p256, X: k1.X, Y: k1.Y}, false},
+		"P-256 point, secp256k1 curve":        {&ecdsa.PublicKey{Curve: crypto.S256(), X: p256.Gx, Y: p256.Gy}, false},
+		"secp256k1 key on CurveParams":        {&ecdsa.PublicKey{Curve: &k1params, X: k1.X, Y: k1.Y}, false},
+		"a = -3 point, secp256k1 CurveParams": {&ecdsa.PublicKey{Curve: &k1params, X: k1aX, Y: k1aY}, false},
+		"a = -3 point, P-256 CurveParams b=5": {&ecdsa.PublicKey{Curve: &p256b5, X: p256b5X, Y: p256b5Y}, false},
+		"P-256 generator, CurveParams copy":   {&ecdsa.PublicKey{Curve: &p256copy, X: p256.Gx, Y: p256.Gy}, true},
+		"unknown curve":                       {&ecdsa.PublicKey{Curve: &other, X: k1.X, Y: k1.Y}, false},
+	} {
+		if got := IsPoint(tc.pub); got != tc.want {
+			t.Errorf("%s: IsPoint = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// pointOnBareParams returns a point on y² = x³ - 3x + b over params' field,
+// the curve a bare CurveParams computes with, whatever curve params name.
+func pointOnBareParams(params *elliptic.CurveParams) (x, y *big.Int) {
+	for x = big.NewInt(1); ; x.Add(x, big.NewInt(1)) {
+		rhs := new(big.Int).Exp(x, big.NewInt(3), params.P)
+		rhs.Sub(rhs, new(big.Int).Mul(big.NewInt(3), x))
+		rhs.Add(rhs, params.B)
+		rhs.Mod(rhs, params.P)
+		if y = new(big.Int).ModSqrt(rhs, params.P); y != nil {
+			return x, y
+		}
+	}
+}

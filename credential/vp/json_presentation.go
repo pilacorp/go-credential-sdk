@@ -13,6 +13,8 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -23,12 +25,12 @@ type JSONPresentation struct {
 var _ Presentation = (*JSONPresentation)(nil)
 
 func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JSONPresentation, error) {
-	m, err := serializePresentationContents(&vpc)
+	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
+		return nil, err
+	}
+	m, err := serializePresentationContents(&vpc, carryForJSON)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
-	}
-	if err := envelopeForJSONPresentation(m, vpc.VerifiableCredentials); err != nil {
-		return nil, err
 	}
 	if err := refuseNonObjectCredentials(m); err != nil {
 		return nil, err
@@ -39,10 +41,13 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 	return e, e.executeOptions(opts...)
 }
 
-// refuseNonObjectCredentials enforces VCDM 2.0 §4.13: verifiableCredential
-// values "MUST NOT be non-object values such as numbers, strings, or URLs". A
-// JWT, vc+jwt or SD-JWT credential serializes to a string, which JSON-LD cannot
-// turn into statements, so the presentation's proof could not cover it.
+// refuseNonObjectCredentials holds a JSON presentation's credentials to what
+// it can carry, for build, signing and verification. VCDM 2.0 §4.13:
+// verifiableCredential values "MUST NOT be non-object values such as numbers,
+// strings, or URLs"; a token string gives JSON-LD no statements, so the
+// presentation's proof could not cover it. Then the v2-first @context an
+// envelope needs (requireV2ForEnvelopes) and the envelope rules reading applies
+// (openEnvelopedEntries).
 func refuseNonObjectCredentials(m PresentationData) error {
 	value, present := m["verifiableCredential"]
 	if !present || value == nil {
@@ -53,11 +58,16 @@ func refuseNonObjectCredentials(m PresentationData) error {
 		list = []interface{}{value}
 	}
 	for i, entry := range list {
-		if _, isObject := entry.(map[string]interface{}); !isObject {
-			return fmt.Errorf("%w: credential at index %d is a %T, not an object; "+
-				"a JSON presentation carries a vc+jwt or vc+sd-jwt only as an EnvelopedVerifiableCredential "+
-				"(NewJSONPresentation builds one from a vc.JOSECredential), and a VC 1.1 JWT goes in NewJWTPresentation",
-				ErrCredentialNotObject, i, entry)
+		// A nil map is no object: it encodes as null.
+		if object, isObject := entry.(map[string]interface{}); !isObject || object == nil {
+			kind := fmt.Sprintf("a %T", entry)
+			if isObject {
+				kind = "a nil map, which encodes as null"
+			}
+			return fmt.Errorf("%w: credential at index %d is %s, not an object; NewJSONPresentation carries "+
+				"a *vc.JOSECredential (vc+jwt, vc+sd-jwt) or a *vc.COSECredential (vc+cose) as an "+
+				"EnvelopedVerifiableCredential, and a VC 1.1 JWT goes in NewJWTPresentation",
+				ErrCredentialNotObject, i, kind)
 		}
 	}
 	if err := requireV2ForEnvelopes(m); err != nil {
@@ -74,7 +84,7 @@ func refuseNonObjectCredentials(m PresentationData) error {
 // JSON-LD presentation: its Data Integrity proof canonicalizes the document,
 // and beside a v1 presentation context the envelope's v2 context redefines
 // protected terms, so the proof cannot be made (vp+jwt holds its whole
-// payload to v2 first anyway, in requireJOSEPresentation). A VC 1.1 JWT
+// payload to v2 first anyway, in requireV2Presentation). A VC 1.1 JWT
 // presentation is signed over its bytes, not canonicalized, and is not held
 // to it. One check for build, read and every signing path: applied at build
 // only, a presentation NewJSONPresentation refuses was read, signed and
@@ -98,6 +108,9 @@ func requireV2ForEnvelopes(m PresentationData) error {
 }
 
 func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresentation, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return nil, err
+	}
 	if len(rawJSON) == 0 {
 		return nil, fmt.Errorf("JSON string is empty")
 	}
@@ -110,8 +123,11 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
 	}
-	// The @context first: it costs nothing, and opening each envelope
-	// decodes its header.
+	if err := refuseEmptyCredentialList(m); err != nil {
+		return nil, err
+	}
+	// The @context before the envelopes: it costs nothing, and opening each
+	// envelope decodes its header.
 	if err := requireV2ForEnvelopes(m); err != nil {
 		return nil, err
 	}
@@ -152,7 +168,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
 		return err
 	}
 	if err := refuseNonObjectCredentials(e.presentationData); err != nil {
@@ -175,7 +191,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", vmURL)
+		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vmURL))
 	}
 
 	options := getOptions(opts...)
@@ -187,7 +203,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 
 	vmPub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
-		return fmt.Errorf("verification method %q: %w", vmURL, err)
+		return fmt.Errorf("verification method %q: %w", errtext.Clip(vmURL), err)
 	}
 
 	proofOpts := []jsonmap.ProofOpt{
@@ -260,7 +276,8 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	options, err := checkOptions(opts, optrules.Attach, optrules.JSONLD)
+	if err != nil {
 		return err
 	}
 	if err := refuseNonObjectCredentials(e.presentationData); err != nil {
@@ -270,13 +287,6 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if proof.Type == jsonmap.DataIntegrityProof && proof.Cryptosuite == jsonmap.ECDSARDFC2019 &&
 		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
-	}
-	options := getOptions(opts...)
-	// The proof arrives signed: challenge, domain and verificationMethod are
-	// part of the proof configuration the signature covers, so an option
-	// cannot change them here.
-	if options.challenge != "" || options.domain != "" || options.verificationMethodKey != "" {
-		return fmt.Errorf("WithChallenge / WithDomain / WithVerificationMethodKey cannot be applied by AddCustomProof: set proof.Challenge, proof.Domain and proof.VerificationMethod on the proof you sign")
 	}
 	m := (*jsonmap.JSONMap)(&e.presentationData)
 
@@ -300,7 +310,10 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 }
 
 func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
-	opts = append(opts, WithVerifyProof())
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+		return err
+	}
+	opts = append(verifyOptions(opts), WithVerifyProof())
 
 	return e.executeOptions(opts...)
 }
@@ -345,6 +358,22 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	if options.isVerifyProof {
 		if err := (*jsonmap.JSONMap)(&e.presentationData).CheckProofCount(options.maxProofs); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+	}
+	if err := checkCredentialCount(PresentationData(e.presentationData), options); err != nil {
+		return fmt.Errorf("failed to verify presentation: %w", err)
+	}
+
+	// VCDM 2.0 §4.13 holds for a received presentation as for a built one: a
+	// string credential gives a Data Integrity proof nothing to cover. It reads
+	// the JSON only, so it runs before the proof. A presentation secured only by
+	// JwtProof2020 keeps its VCDM 1.1 reading; a proof list SignsCanonicalForm
+	// cannot read is reported by VerifyProof below.
+	if options.isVerifyProof {
+		if err := refuseNonObjectCredentials(e.presentationData); err != nil {
+			if signs, perr := (*jsonmap.JSONMap)(&e.presentationData).SignsCanonicalForm(); perr == nil && signs {
+				return fmt.Errorf("failed to verify presentation: %w", err)
+			}
 		}
 	}
 
@@ -467,10 +496,10 @@ func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions)
 			continue
 		}
 		if options.expectedChallenge != "" && p.Challenge != options.expectedChallenge {
-			return fmt.Errorf("proof (%s): challenge %q does not match expected %q", p.VerificationMethod, p.Challenge, options.expectedChallenge)
+			return fmt.Errorf("proof (%q): challenge %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(p.Challenge), options.expectedChallenge)
 		}
 		if options.expectedDomain != "" && !domainContains(p.Domain, options.expectedDomain) {
-			return fmt.Errorf("proof (%s): domain %v does not match expected %q", p.VerificationMethod, p.Domain, options.expectedDomain)
+			return fmt.Errorf("proof (%q): domain %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(fmt.Sprint(p.Domain)), options.expectedDomain)
 		}
 	}
 	return nil

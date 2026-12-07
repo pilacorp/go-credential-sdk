@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,10 @@ const (
 
 // supportedHashAlgorithms are the _sd_alg values Reconstruct accepts.
 var supportedHashAlgorithms = []string{AlgSHA256, AlgSHA384, AlgSHA512}
+
+// SupportedHashAlgorithms returns the _sd_alg values Reconstruct accepts, so
+// a caller reading the same payload accepts the same ones.
+func SupportedHashAlgorithms() []string { return slices.Clone(supportedHashAlgorithms) }
 
 // DecoyConfig specifies where and how many decoy digests to add.
 type DecoyConfig struct {

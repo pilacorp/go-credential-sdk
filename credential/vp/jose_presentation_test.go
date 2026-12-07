@@ -199,7 +199,7 @@ func TestJOSEPresentation_RejectsForbiddenVPClaim(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString(pJSON) + ".fakesig"
 
 	_, err := vp.ParseJOSEPresentation(fakeToken)
-	if err == nil || !strings.Contains(err.Error(), "'vp' claim MUST NOT be present") {
+	if err == nil || !strings.Contains(err.Error(), "carries a 'vp' claim") {
 		t.Fatalf("expected rejection of 'vp' claim, got: %v", err)
 	}
 }
@@ -409,10 +409,49 @@ func TestJOSEPresentation_RejectsNonEnvelopingCredential(t *testing.T) {
 			contents.VerifiableCredentials = []vc.Credential{tc.cred}
 			_, err := vp.NewJOSEPresentation(contents,
 				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
-			if err == nil || !strings.Contains(err.Error(), "can only carry enveloping-secured credentials") {
+			if err == nil || !strings.Contains(err.Error(), "carries only *vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)") {
 				t.Fatalf("error = %v, want a refusal of a non-enveloping credential", err)
 			}
+			// vp+cose envelopes by the same rule, before the holder signs: a
+			// VC 1.1 JWT serializes to a string, but is not a vc+jwt.
+			_, err = vp.NewCOSEPresentation(contents,
+				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			if err == nil || !strings.Contains(err.Error(), "carries only *vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)") {
+				t.Fatalf("vp+cose: error = %v, want a refusal of a non-enveloping credential", err)
+			}
 		})
+	}
+}
+
+// ParseJOSEPresentation accepts a vc+cose envelope (VCDM 2.0 §4.13 names no
+// restriction on the enveloped media type), so the builder takes a COSE
+// credential too, and the presentation verifies with its credential.
+func TestJOSEPresentation_CarriesCOSECredential(t *testing.T) {
+	const did = "did:example:jose-vp-cose"
+	resolver, prov := joseVPFixture(t, did)
+	cred, err := vc.NewCOSECredential(joseVPCredentialContents(did),
+		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(prov); err != nil {
+		t.Fatal(err)
+	}
+	contents := joseVPContents(did)
+	contents.VerifiableCredentials = []vc.Credential{cred}
+	pres, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("vp+jwt with a vc+cose credential refused: %v", err)
+	}
+	if err := pres.AddProofByProvider(prov); err != nil {
+		t.Fatal(err)
+	}
+	token, err := pres.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vp.ParseJOSEPresentation(token.(string), vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithVCValidation()); err != nil {
+		t.Fatalf("parse back: %v", err)
 	}
 }
 
@@ -533,11 +572,23 @@ func TestParsePresentation_RejectsSDJWTShape(t *testing.T) {
 		t.Fatalf("the unmodified presentation must still parse: %v", err)
 	}
 
-	for _, suffix := range []string{"~", "~WyJhIiwgImIiXQ", "~junk!!!"} {
-		t.Run("suffix "+suffix, func(t *testing.T) {
-			_, err := vp.ParsePresentation([]byte(token+suffix), vp.WithResolver(resolver))
-			if err == nil || !strings.Contains(err.Error(), "SD-JWT disclosures, which are not supported") {
-				t.Fatalf("error = %v, want the disclosures to be named while parsing", err)
+	// A vp+jwt token with disclosures glued on is still rejected: it either
+	// fails the typ/format consistency check or the SD-JWT split.
+	for _, tc := range []struct {
+		suffix  string
+		wantSub string // substring the error must contain
+	}{
+		{"~", "typ"},                        // typ vp+jwt does not match SD-JWT format
+		{"~WyJhIiwgImIiXQ", "parse SD-JWT"}, // Split sees a KB-JWT shape and refuses
+		{"~junk!!!", "parse SD-JWT"},        // josesdjwt.Split refuses the bad segment
+	} {
+		t.Run("suffix "+tc.suffix, func(t *testing.T) {
+			_, err := vp.ParsePresentation([]byte(token+tc.suffix), vp.WithResolver(resolver))
+			if err == nil {
+				t.Fatal("expected an error for a vp+jwt with disclosures appended")
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error should contain %q: %v", tc.wantSub, err)
 			}
 		})
 	}
