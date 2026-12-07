@@ -85,7 +85,7 @@ func verifyWithCache(t testing.TB, m *JSONMap, resolver verificationmethod.Resol
 	}
 	raw := m.rawProofList()
 	cache := &digestCache{}
-	ok, err = m.verifyProofSet(resolver, proofs, "", raw, cache)
+	ok, err = m.verifyProofSet(resolver, proofs, proofVerifyConfig{}, raw, cache)
 	if err != nil {
 		t.Fatalf("verifyProofSet: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestVerifyProof_SDMalformedProofValue_RefusedBeforeCanonicalizing(t *testin
 	proofs[0].ProofValue = "u" + base64.RawURLEncoding.EncodeToString([]byte{0xd9, 0x5d, 0x01, 0x83, 0x01, 0x02, 0x03})
 
 	cache := &digestCache{}
-	_, err = m.verifyProofSet(resolver, proofs, "", m.rawProofList(), cache)
+	_, err = m.verifyProofSet(resolver, proofs, proofVerifyConfig{}, m.rawProofList(), cache)
 	if err == nil || !strings.Contains(err.Error(), "want 5 elements, got 3") {
 		t.Fatalf("err = %v, want the derived proof parse error", err)
 	}

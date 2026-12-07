@@ -244,7 +244,9 @@ func refuseOverwrite(current string, options *credentialOptions) error {
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
 // assertionMethod. Data Integrity 1.0 §4.4 requires the comparison: a proof
 // that names another purpose is refused even when the key is granted that
-// other purpose. An empty purpose leaves the default in place.
+// other purpose. A JwtProof2020 proof has no proofPurpose: its JWT must carry
+// the vc claim, which only assertionMethod accepts. An empty purpose leaves
+// the default in place.
 func WithExpectedProofPurpose(purpose string) CredentialOpt {
 	return func(c *credentialOptions) {
 		if purpose == "" {
@@ -278,8 +280,9 @@ func WithProofVerificationMethod(vm string) CredentialOpt {
 // whole credential, also with WithProofVerificationMethod. The same cap
 // applies to each status list credential that Verify fetches with
 // WithCheckRevocation. n <= 0 leaves the proof sets unbounded, which is the
-// default. A JWT credential holds one signature, so the cap applies to it only
-// through its status lists.
+// default. JwtProof2020 proofs whose JWT names no kid try at most 16 keys in
+// all across the credential's proof set, whatever this cap. A JWT credential
+// holds one signature, so the cap applies to it only through its status lists.
 func WithMaxProofs(n int) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.maxProofs = n

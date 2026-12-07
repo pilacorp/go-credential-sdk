@@ -1,0 +1,129 @@
+package signerkey
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"testing"
+
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
+)
+
+// The key that verified a signature naming no kid is tried first for the next
+// such signature of the same DID in one verification (one didmemo.Table, as a
+// presentation shares across its credentials), so N credentials signed by the
+// last of 16 keys cost 16 + (N-1) signature checks, not 16·N. A resolver
+// without a Table keeps the full trial for each signature.
+func TestUnnamedKey_KeyThatVerifiedIsTriedFirst(t *testing.T) {
+	const did = "did:example:many-keys"
+	signer, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vms []verificationmethod.VerificationMethodEntry
+	for i := 1; i < 16; i++ {
+		k, err := ethcrypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		vms = append(vms, verificationmethod.NewSecp256k1VM(did, fmt.Sprintf("other-%d", i), hex.EncodeToString(ethcrypto.CompressPubkey(&k.PublicKey))))
+	}
+	vms = append(vms, verificationmethod.NewSecp256k1VM(did, "signer", hex.EncodeToString(ethcrypto.CompressPubkey(&signer.PublicKey))))
+	doc := verificationmethod.NewDIDDocument(did, vms...)
+
+	claims := map[string]interface{}{"iss": did, "vc": map[string]interface{}{"issuer": did}}
+	signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod}
+	checks := 0
+	check := func(pub *ecdsa.PublicKey, _ string) error {
+		checks++
+		if !pub.Equal(&signer.PublicKey) {
+			return errors.New("signature does not verify")
+		}
+		return nil
+	}
+	verifyN := func(resolver verificationmethod.ResolverProvider, n int) int {
+		checks = 0
+		for i := 0; i < n; i++ {
+			if err := Verify(context.Background(), resolver, signed, check); err != nil {
+				t.Fatalf("signature %d: %v", i, err)
+			}
+		}
+		return checks
+	}
+
+	if got := verifyN((&didmemo.Table{}).Wrap(verificationmethod.NewStaticResolver(doc)), 3); got != 16+2 {
+		t.Fatalf("one Table, 3 signatures: %d checks, want 18", got)
+	}
+	if got := verifyN(verificationmethod.NewStaticResolver(doc), 3); got != 3*16 {
+		t.Fatalf("no Table, 3 signatures: %d checks, want 48", got)
+	}
+}
+
+// A Table only remembers a key taken from the document it holds for that DID,
+// so the key it gives is always listed; the guard against one that is not is
+// defensive. Should a Table hold one, it is not tried: it would spend one of
+// the 16 tries on a key that cannot verify, and a signer whose key is the 16th
+// listed would be refused.
+func TestUnnamedKey_RememberedKeyNotListedIsNotTried(t *testing.T) {
+	const did = "did:example:many-keys"
+	signer, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vms []verificationmethod.VerificationMethodEntry
+	for i := 1; i < 16; i++ {
+		k, err := ethcrypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		vms = append(vms, verificationmethod.NewSecp256k1VM(did, fmt.Sprintf("other-%d", i), hex.EncodeToString(ethcrypto.CompressPubkey(&k.PublicKey))))
+	}
+	vms = append(vms, verificationmethod.NewSecp256k1VM(did, "signer", hex.EncodeToString(ethcrypto.CompressPubkey(&signer.PublicKey))))
+	doc := verificationmethod.NewDIDDocument(did, vms...)
+
+	table := &didmemo.Table{}
+	table.RememberKey(did, AssertionMethod.String(), did+"#rotated-out")
+	claims := map[string]interface{}{"iss": did, "vc": map[string]interface{}{"issuer": did}}
+	signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod}
+	checks := 0
+	check := func(pub *ecdsa.PublicKey, _ string) error {
+		checks++
+		if !pub.Equal(&signer.PublicKey) {
+			return errors.New("signature does not verify")
+		}
+		return nil
+	}
+	if err := Verify(context.Background(), table.Wrap(verificationmethod.NewStaticResolver(doc)), signed, check); err != nil {
+		t.Fatalf("signer is the 16th listed key: %v", err)
+	}
+	if checks != 16 {
+		t.Fatalf("%d signature checks, want 16", checks)
+	}
+}
+
+// A signer listing more than 16 keys is refused before any of them is tried,
+// so a document of thousands of keys costs no signature check.
+func TestUnnamedKey_TooManyKeysRefusedBeforeAnyCheck(t *testing.T) {
+	const did = "did:example:seventeen-keys"
+	var vms []verificationmethod.VerificationMethodEntry
+	for i := 1; i <= 17; i++ {
+		k, err := ethcrypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		vms = append(vms, verificationmethod.NewSecp256k1VM(did, fmt.Sprintf("key-%d", i), hex.EncodeToString(ethcrypto.CompressPubkey(&k.PublicKey))))
+	}
+	claims := map[string]interface{}{"iss": did, "vc": map[string]interface{}{"issuer": did}}
+	signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod}
+	checks := 0
+	check := func(*ecdsa.PublicKey, string) error { checks++; return nil }
+	err := Verify(context.Background(), verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(did, vms...)), signed, check)
+	if !errors.Is(err, ErrTooManyKeyTries) || checks != 0 {
+		t.Fatalf("17 keys: err = %v after %d checks, want ErrTooManyKeyTries before any", err, checks)
+	}
+}

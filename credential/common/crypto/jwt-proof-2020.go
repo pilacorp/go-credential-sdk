@@ -1,86 +1,38 @@
 package crypto
 
 import (
-	"bytes"
 	"crypto/ecdsa"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
-	"time"
-
-	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didjwtvc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
-	"github.com/pilacorp/go-credential-sdk/jose"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
-// ErrJwtProofBinding is returned when the JWT payload does not cover
-// the credential body the proof is attached to. Use errors.Is to test.
+// ErrJwtProofBinding is returned when an unsigned member of a document with
+// a JwtProof2020 proof says something its signed JWT does not: a body member
+// the JWT does not cover or contradicts, a proof.verificationMethod naming
+// another key than the JWT's kid, or a proof.created other than the JWT's iat,
+// else nbf. A malformed JWT, a header this SDK does not accept or a bad
+// signature is a plain error, as on the VC-JWT path. Use errors.Is to test.
 var ErrJwtProofBinding = errors.New("JwtProof2020 body binding failed")
 
-// VerifyJwtProofToken verifies a JwtProof2020 proof: it checks that the JWT
-// was signed by pub and that the JWT payload covers the credential/presentation
-// body. On success it returns the signed time (iat, else nbf) from the JWT
-// payload; a zero time means neither claim was present. body is the full
-// document map (the proof key is ignored during the coverage check).
-func VerifyJwtProofToken(body map[string]interface{}, jwtToken string, pub *ecdsa.PublicKey) (time.Time, error) {
-	if jwtToken == "" {
-		return time.Time{}, fmt.Errorf("JWT token is missing")
-	}
-	if pub == nil {
-		return time.Time{}, fmt.Errorf("public key is nil")
-	}
-
-	if err := jwtproof.CheckHeader(jwtToken); err != nil {
-		return time.Time{}, err
-	}
-
-	signature, message, err := getSignatureAndMessage(jwtToken)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to extract signature and message from JWT: %w", err)
-	}
-
-	// A JwtProof2020 token is ES256K, so only a secp256k1 key verifies it.
-	// go-ethereum panics on a point that is not on secp256k1, and the method
-	// named by the token can hold a key on another curve: IsPoint checks the
-	// point is on its own curve, then P picks secp256k1 whatever library made
-	// the key.
-	if !eckey.IsPoint(pub) {
-		return time.Time{}, fmt.Errorf("verification method key: %w", eckey.ErrNotPoint)
-	}
-	if pub.Curve.Params().P.Cmp(crypto.S256().Params().P) != 0 {
-		return time.Time{}, fmt.Errorf("JwtProof2020 is signed with ES256K; the verification method's key is not a secp256k1 key")
-	}
-	point, err := eckey.UncompressedBytes(pub)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("verification method key: %w", err)
-	}
-	k1, err := crypto.UnmarshalPubkey(point)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("verification method key: %w", err)
-	}
-	if !verifySignature(crypto.CompressPubkey(k1), message, signature) {
-		return time.Time{}, fmt.Errorf("JWT signature verification failed")
-	}
-
-	claims, err := verifyJwtBodyBinding(jwtToken, body)
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	return jwtSignedTime(claims), nil
-}
-
-// VerifyJwtProof is the legacy entry point. It extracts the JWT from the proof
-// field in req and delegates to VerifyJwtProofToken. It is safe to call when
-// proof is an array or any other non-object: it returns an error, never a panic.
+// VerifyJwtProof checks the JwtProof2020 proof of req against pub, a key the
+// caller has already chosen: the JWT header (jwtproof.Parse), its ES256K
+// signature, and that the JWT covers the body. req's type says whether it is
+// a credential or a presentation, never the JWT, which must carry the matching
+// vc or vp claim: a signer choosing the kind would choose whether the body is
+// compared with issuer or with holder (RFC 8725 §3.12). Which DID signed, and
+// whether pub is that DID's key for the purpose, is not checked here: vc and
+// vp Verify do that, through jsonmap.VerifyProof. It is safe to call when
+// proof is an array or any other non-object: it returns an error, never a
+// panic.
 func VerifyJwtProof(req *map[string]interface{}, pub *ecdsa.PublicKey) (bool, error) {
 	if req == nil {
 		return false, fmt.Errorf("credential is nil")
@@ -89,21 +41,34 @@ func VerifyJwtProof(req *map[string]interface{}, pub *ecdsa.PublicKey) (bool, er
 	if err != nil {
 		return false, err
 	}
-	_, err = VerifyJwtProofToken(*req, jwtToken, pub)
+	if pub == nil {
+		return false, fmt.Errorf("public key is nil")
+	}
+	credential, presentation, err := vcdm.TypeKind((*req)["type"])
+	if err != nil {
+		return false, fmt.Errorf("document %w", err)
+	}
+	if !credential && !presentation {
+		return false, errors.New("a JwtProof2020 proof is checked against a credential or a presentation, and the document's type names neither")
+	}
+	tok, err := jwtproof.Parse(jwtToken)
 	if err != nil {
 		return false, err
 	}
-	return true, nil
-}
-
-// JwtKid extracts the kid claim from the JWT header, if present.
-func JwtKid(jwtToken string) (string, bool) {
-	header, err := jwtproof.DecodeHeader(jwtToken)
-	if err != nil {
-		return "", false
+	// The point check names the SDK's sentinel before jose/jws sees the key.
+	if !eckey.IsPoint(pub) {
+		return false, fmt.Errorf("verification method key: %w", eckey.ErrNotPoint)
 	}
-	kid, _ := header["kid"].(string)
-	return kid, kid != ""
+	if err := tok.Verify(pub); err != nil {
+		return false, err
+	}
+	if _, _, err := jwtutil.KindClaims(tok.Claims); err != nil {
+		return false, fmt.Errorf("JWT %w", err)
+	}
+	if err := BindJwtProof(*req, tok.Claims, presentation); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // extractJwtFromProof safely extracts the JWT string from the proof field.
@@ -125,97 +90,50 @@ func extractJwtFromProof(body map[string]interface{}) (string, error) {
 	return jwt, nil
 }
 
-// verifyJwtBodyBinding decodes the JWT payload and checks that every member of
-// the credential/presentation body (minus proof) is covered by the JWT: either
-// directly in the vc/vp claim or via the VCDM 1.1 §6.3.1 moved-field mapping
-// (jwt-proof-2020-mapping.go), or as what did-jwt-vc decodes from the JWT
-// (jwt-proof-2020-didjwtvc.go).
-// On success it returns the full JWT claims map so the caller can extract
-// signed timestamps (iat, nbf).
-func verifyJwtBodyBinding(jwtToken string, body map[string]interface{}) (map[string]interface{}, error) {
-	claims, err := jwtutil.DecodePayload(jwtToken)
-	if err != nil {
-		return nil, bindingErr(err.Error())
-	}
-
-	isVP := bodyIsPresentation(body)
-
+// BindJwtProof checks that the JWT payload claims, already decoded and
+// signature-checked by the caller, cover body, the document the proof is
+// attached to (its proof member is ignored): every member of body is in the
+// vc or vp claim or moved to the registered claim VCDM 1.1 §6.3.1 names
+// (jwt-proof-2020-mapping.go), or body is what did-jwt-vc decodes from the
+// JWT (jwt-proof-2020-didjwtvc.go). presentation selects the vp claim and the
+// presentation moves; the caller takes it from the signed payload or its
+// entry point, never from body. A failure wraps ErrJwtProofBinding.
+func BindJwtProof(body, claims map[string]interface{}, presentation bool) error {
 	claimKey := "vc"
-	if isVP {
+	if presentation {
 		claimKey = "vp"
 	}
-
 	raw, ok := claims[claimKey]
 	if !ok {
-		return nil, bindingErr(fmt.Sprintf("JWT payload has no %s claim", claimKey))
+		return bindingErr(fmt.Sprintf("JWT payload has no %s claim", claimKey))
 	}
 	container, ok := raw.(map[string]interface{})
 	if !ok {
-		return nil, bindingErr(fmt.Sprintf("JWT %s claim is not a JSON object", claimKey))
+		return bindingErr(fmt.Sprintf("JWT %s claim is not a JSON object", claimKey))
 	}
 
 	// The body is the VCDM 1.1 §6.3.1 mapping form, or what did-jwt-vc
 	// decodes from this JWT; the second is tried only when the first fails,
 	// so the common mapped body pays nothing for it.
 	var decoded *didjwtvc.Decoded
-	if err := checkMappedBody(body, container, claims, isVP); err != nil {
-		d, matched := didJwtVcForm(claims, body, isVP)
+	if err := checkMappedBody(body, container, claims, presentation); err != nil {
+		d, matched := didJwtVcForm(claims, body, presentation)
 		if !matched {
-			return nil, err
+			return err
 		}
 		decoded = &d
 	}
 	// Either way the body may show a member whose value has a second signed
 	// copy; every copy must say the same.
-	if err := checkRegisteredClaims(claims, body, movesFor(isVP)); err != nil {
-		return nil, err
+	if err := checkRegisteredClaims(claims, body, movesFor(presentation)); err != nil {
+		return err
 	}
 	if decoded != nil {
 		if err := checkNestedMembers(*decoded); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return claims, nil
-}
-
-// BodyIsPresentation returns true when the body's type array contains
-// "VerifiablePresentation". Exported so callers (e.g. verifyJWTProof) can
-// pick the proof purpose from the same detection the binding check uses.
-func BodyIsPresentation(body map[string]interface{}) bool {
-	return bodyIsPresentation(body)
-}
-
-// bodyIsPresentation returns true when the body's type array contains
-// "VerifiablePresentation".
-func bodyIsPresentation(body map[string]interface{}) bool {
-	switch t := body["type"].(type) {
-	case []interface{}:
-		for _, v := range t {
-			if s, ok := v.(string); ok && s == "VerifiablePresentation" {
-				return true
-			}
-		}
-	case []string:
-		for _, s := range t {
-			if s == "VerifiablePresentation" {
-				return true
-			}
-		}
-	case string:
-		return t == "VerifiablePresentation"
-	}
-	return false
-}
-
-// jwtSignedTime extracts the signed time from the JWT claims: iat first,
-// else nbf, read as NumericDate. Returns the zero Time when neither is one.
-func jwtSignedTime(claims map[string]interface{}) time.Time {
-	for _, key := range []string{"iat", "nbf"} {
-		if sec, err := jwtutil.NumericDate(claims[key]); err == nil {
-			return time.Unix(sec, 0).UTC()
-		}
-	}
-	return time.Time{}
+	return nil
 }
 
 // jsonDeepEqual compares two values by normalizing them through a JSON
@@ -247,54 +165,4 @@ func bindingErr(msg string) error {
 
 func memberErr(key string) error {
 	return fmt.Errorf("member %q not covered by JWT: %w", errtext.Clip(key), ErrJwtProofBinding)
-}
-
-func getSignatureAndMessage(jwtToken string) ([]byte, []byte, error) {
-	parts := strings.Split(jwtToken, ".")
-	if len(parts) != 3 {
-		return nil, nil, fmt.Errorf("invalid JWT format")
-	}
-
-	headerB64, payloadB64, signatureB64 := parts[0], parts[1], parts[2]
-
-	// One spelling only, as for the header and payload: a signature with its
-	// unused bits set would give the same proof a second string.
-	signature, err := jose.DecodeSegment(signatureB64)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to decode signature: %w", err)
-	}
-
-	message := []byte(headerB64 + "." + payloadB64)
-
-	return signature, message, nil
-}
-
-// verifySignature verifies a signature of type secp256k1
-// The length of the public key is 33 bytes
-// The length of the message is positive
-// The length of the signature should be 65 bytes (64 bytes + 1 recovery byte).
-func verifySignature(publicKey, message, signature []byte) bool {
-	if len(signature) != 65 || len(publicKey) != 33 || len(message) == 0 {
-		return verifySignatureWithoutV(publicKey, message, signature)
-	}
-
-	// Create hash of the message (same as in SignMessage)
-	hash := sha256.Sum256(message)
-
-	// Recover the public key from the signature
-	recoveredPubKey, err := crypto.Ecrecover(hash[:], signature)
-	if err != nil {
-		return false
-	}
-
-	// Compress the recovered public key for comparison
-	recoveredPubKeyObj, err := crypto.UnmarshalPubkey(recoveredPubKey)
-	if err != nil {
-		return false
-	}
-
-	compressedRecoveredPubKey := crypto.CompressPubkey(recoveredPubKeyObj)
-
-	// Compare the compressed public keys
-	return len(publicKey) == 33 && bytes.Equal(compressedRecoveredPubKey, publicKey)
 }

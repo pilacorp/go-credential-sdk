@@ -2154,22 +2154,17 @@ func TestVerifyProof_QuotesProofValues(t *testing.T) {
 	}
 }
 
-// A JwtProof2020 proof with no verificationMethod resolves the DID of its jws
-// kid; a provider that answers with another DID's document gives no key, even
-// where the proof's jwt names a method of that other document.
+// A JwtProof2020 proof resolves the DID in its JWT's iss; a provider that
+// answers with another DID's document gives no key, even where the JWT's kid
+// names a method of that other document.
 func TestVerifyProof_RefusesTheDocumentOfAnotherDID(t *testing.T) {
-	_, pub := testKeyPair(t)
-	other := issuerResolver(t, pub) // holds did:example:issuer
-	doc, err := other.ResolveDocument(context.Background(), "did:example:issuer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lying := lyingResolver{doc}
-	jws := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","kid":"did:example:a#x"}`)) + "..sig"
-	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256K","kid":"did:example:issuer#key-1"}`)) + ".e30.sig"
-	m := testCredential()
-	m["proof"] = map[string]interface{}{"type": JwtProof2020, "jws": jws, "jwt": jwt, "proofPurpose": "assertionMethod"}
-	if _, err := (&m).VerifyProof(lying, ""); !errors.Is(err, verificationmethod.ErrInvalidDocument) {
+	priv := jwtKey(t)
+	const other = "did:example:other"
+	lying := lyingResolver{verificationmethod.NewDIDDocument(other, secp256k1VM(other, "key-1", priv))}
+	vc := jwtVCBody(jwtIssuer)
+	jwt := signJwtProofJWT(t, priv, map[string]interface{}{"alg": "ES256K", "kid": other + "#key-1"},
+		map[string]interface{}{"vc": vc, "iss": jwtIssuer, "iat": float64(1704067200)})
+	if _, err := withJwtProof(vc, jwt, "").VerifyProof(lying, ""); !errors.Is(err, verificationmethod.ErrInvalidDocument) {
 		t.Fatalf("err = %v, want ErrInvalidDocument", err)
 	}
 }
@@ -2187,17 +2182,22 @@ func (r lyingResolver) ResolveDocument(context.Context, string) (*verificationme
 // another curve is refused with an error, not a panic in the secp256k1 code.
 func TestVerifyProof_JwtProof2020RefusesAKeyOnAnotherCurve(t *testing.T) {
 	_, pub := testKeyPair(t) // P-256
-	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256K","kid":"did:example:issuer#key-1"}`)) + ".e30.sig"
-	m := testCredential()
-	m["proof"] = map[string]interface{}{
-		"type": JwtProof2020, "verificationMethod": "did:example:issuer#key-1", "jwt": jwt, "proofPurpose": "assertionMethod",
+	vm, err := verificationmethod.NewP256VM(jwtIssuer, "key-1", pub)
+	if err != nil {
+		t.Fatal(err)
 	}
+	doc := verificationmethod.NewDIDDocument(jwtIssuer, vm)
+	vc := jwtVCBody(jwtIssuer)
+	jwt := signJwtProofJWT(t, jwtKey(t), es256kHeader(), map[string]interface{}{"vc": vc, "iss": jwtIssuer, "iat": float64(1704067200)})
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("panic: %v", r)
 		}
 	}()
-	if ok, err := (&m).VerifyProof(issuerResolver(t, pub), ""); ok || err == nil {
-		t.Fatalf("ok = %v, err = %v: a P-256 key verified an ES256K token", ok, err)
+	for _, kidVM := range []string{"", jwtIssuer + "#key-1"} {
+		ok, err := withJwtProof(vc, jwt, kidVM).VerifyProof(verificationmethod.NewStaticResolver(doc), "")
+		if ok || err == nil || !strings.Contains(err.Error(), "ES256") {
+			t.Fatalf("method %q: ok = %v, err = %v: want the P-256 key refused for an ES256K token", kidVM, ok, err)
+		}
 	}
 }

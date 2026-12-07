@@ -22,6 +22,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -341,7 +342,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	}
 
 	cfg := proofVerifyConfigFrom(opts)
-	ok, err := m.verifyOneProof(resolver, proof, cfg.expectedPurpose, &digestCache{limits: cfg.jsonldLimits})
+	ok, err := m.verifyOneProof(resolver, proof, cfg, &digestCache{limits: cfg.jsonldLimits}, nil)
 	if err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
@@ -355,9 +356,12 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 }
 
 // VerifyProof verifies the JSONMap's proof(s). It also runs the strict-purpose
-// check: rejects proofs whose VM has a hard revocation reason, was revoked
-// before proof.created, or is missing from the relationship array for
-// proof.proofPurpose.
+// check: rejects proofs whose VM is expired now, has a hard revocation reason,
+// was revoked at or before the time the proof states it was signed
+// (proof.created; the JWT's iat for a JwtProof2020 proof) or states no such
+// time, or is missing from the relationship array for the proof's purpose
+// (proof.proofPurpose; for a JwtProof2020 proof, assertionMethod on a
+// credential and authentication on a presentation, see WithDocumentKind).
 //
 // When targetVM is empty, every proof in the set must verify (W3C proof set,
 // AND semantics). When targetVM is a verification method URL, only the proof
@@ -386,7 +390,6 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		return false, fmt.Errorf("credential has no proof")
 	}
 	raw := m.rawProofList()
-	expectedPurpose := cfg.expectedPurpose
 	cache := &digestCache{limits: cfg.jsonldLimits}
 
 	// Verify a single, caller-selected proof.
@@ -396,7 +399,7 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 				if err := rejectPreviousProof(raw[i]); err != nil {
 					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 				}
-				ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
+				ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, signerkey.NewKeyBudget())
 				if err != nil {
 					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 				}
@@ -409,20 +412,24 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 	// W3C proof set: every proof must verify, each against its own
 	// verification method. The body is the same for all proofs, so the
 	// document digest is computed once per distinct canonical form and reused.
-	return m.verifyProofSet(resolver, proofs, expectedPurpose, raw, cache)
+	return m.verifyProofSet(resolver, proofs, cfg, raw, cache)
 }
 
 // verifyProofSet verifies every proof in proofs against the JSONMap, using
 // cache for canonicalization and resolving each DID once. Tests call this
 // directly with their own cache so they can inspect cache.misses in parallel.
-func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, proofs []dto.Proof, expectedPurpose string, raw []interface{}, cache *digestCache) (bool, error) {
-	// One answer per DID for the proof set (didmemo).
+func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, proofs []dto.Proof, cfg proofVerifyConfig, raw []interface{}, cache *digestCache) (bool, error) {
+	// One answer per DID for the proof set (didmemo; the presentation's Table
+	// when the set is verified inside one), and one budget of unnamed-key
+	// tries: JwtProof2020 proofs without kid signed by different keys of one
+	// DID each search its keys.
 	resolver = didmemo.New(resolver)
+	keys := signerkey.NewKeyBudget()
 	for i := range proofs {
 		if err := rejectPreviousProof(raw[i]); err != nil {
 			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
-		ok, err := m.verifyOneProof(resolver, &proofs[i], expectedPurpose, cache)
+		ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, keys)
 		if err != nil {
 			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
 		}
@@ -436,9 +443,11 @@ func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, p
 // verifyOneProof verifies a single proof against the DID document resolved from
 // that proof's own verification method. cache shares canonicalization results
 // across the proofs of one call and carries its JSON-LD limits; a nil cache
-// computes them fresh with no limits.
-func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, expectedPurpose string, cache *digestCache) (bool, error) {
-	if err := proofPurposeDisagrees(proof, expectedPurpose); err != nil {
+// computes them fresh with no limits. keys is the budget of key tries for a
+// JwtProof2020 JWT that names no key (signerkey.KeyBudget); nil is a budget
+// for this proof alone.
+func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, cfg proofVerifyConfig, cache *digestCache, keys *signerkey.KeyBudget) (bool, error) {
+	if err := proofPurposeDisagrees(proof, cfg.expectedPurpose); err != nil {
 		return false, err
 	}
 	// A non-string created (number, object, array) lands in proof.Extra as the
@@ -446,6 +455,12 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	// resolving so the caller sees the right error.
 	if _, ok := proof.Extra["created"]; ok {
 		return false, fmt.Errorf("invalid proof.created: it must be a date-time string, such as 2026-01-01T00:00:00Z")
+	}
+	// A JwtProof2020 proof names its signer in its signed JWT (iss, or the
+	// vc.issuer or vp.holder when there is no iss), not in verificationMethod,
+	// and is checked by the rules every JWT route shares.
+	if proof.Type == JwtProof2020 {
+		return m.verifyJWTProof(resolver, proof, cfg, keys)
 	}
 	signerDID, err := m.didForProof(proof)
 	if err != nil {
@@ -455,16 +470,13 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve DID document for %q: %w", errtext.Clip(signerDID), err)
 	}
-	// Each suite then looks its key up in doc, not always by signerDID (a
-	// JwtProof2020 token's own kid), so the document is tied to it here.
+	// Each suite then looks its key up in doc, so the document is tied to the
+	// DID the proof names here.
 	if err := verificationmethod.RequireDocumentOf(doc, signerDID); err != nil {
 		return false, err
 	}
 
 	switch {
-	case proof.Type == JwtProof2020:
-		return m.verifyJWTProof(doc, proof)
-
 	// One type, one verifier. A second branch used to sit here for an in-house
 	// shape that shared this type name but carried a hex proofValue, and it read
 	// the public key out of proof.verificationMethod instead of out of doc — so
@@ -504,14 +516,6 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 func (m *JSONMap) didForProof(proof *dto.Proof) (string, error) {
 	if did := didFromVMURL(proof.VerificationMethod); did != "" {
 		return did, nil
-	}
-	// JwtProof2020 may name its verification method only in the JWS kid.
-	if proof.Type == JwtProof2020 {
-		if vmURL, err := jwtVerificationMethodURL(*m); err == nil {
-			if did := didFromVMURL(vmURL); did != "" {
-				return did, nil
-			}
-		}
 	}
 	return "", fmt.Errorf(
 		"proof verificationMethod %q is not a DID URL; it must name a key in the signer's DID document",
@@ -662,93 +666,153 @@ func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Pro
 	return crypto.VerifyECDSA(pub, digest[:], signature), nil
 }
 
-func (m *JSONMap) verifyJWTProof(doc *verificationmethod.DIDDocument, proof *dto.Proof) (bool, error) {
+// verifyJWTProof verifies a JwtProof2020 proof from its signed JWT alone: the
+// purpose from the document's kind, which the JWT's vc or vp claim must match,
+// the signer from iss (or the signed vc.issuer or vp.holder when there is no
+// iss), the key from the kid (or each key of the signer for the purpose when
+// the JWT names none, as did-jwt-vc writes it), through signerkey, the rules
+// every JWT route shares. Everything that needs no DID document runs first: the header, the
+// purpose, the body binding and the unsigned proof members.
+func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, cfg proofVerifyConfig, keys *signerkey.KeyBudget) (bool, error) {
 	// Extract the JWT from THIS proof, not from the document, so proof sets
 	// verify each proof against its own JWT.
 	jwtStr, _ := proof.Extra["jwt"].(string)
-	if jwtStr == "" {
-		return false, fmt.Errorf("JwtProof2020 proof is missing jwt")
-	}
-	// The header first: a malformed one is reported as such, not as a
-	// missing or mismatched kid.
-	if err := jwtproof.CheckHeader(jwtStr); err != nil {
-		return false, err
-	}
-
-	// Resolve the VM from the proof's own verificationMethod, with kid fallback.
-	vmURL := proof.VerificationMethod
-	if kid, hasKid := crypto.JwtKid(jwtStr); hasKid {
-		if vmURL == "" {
-			vmURL = kid
-		} else {
-			// Both kid (signed header) and proof.verificationMethod (unsigned)
-			// are present — they must name the same VM. Normalise a relative
-			// "#fragment" kid against the DID document ID before comparing.
-			normKid := kid
-			if strings.HasPrefix(kid, "#") && doc != nil {
-				normKid = doc.ID + kid
-			}
-			normVM := proof.VerificationMethod
-			if strings.HasPrefix(normVM, "#") && doc != nil {
-				normVM = doc.ID + normVM
-			}
-			if normKid != normVM {
-				return false, fmt.Errorf(
-					"JWT kid %q does not match proof.verificationMethod %q: %w",
-					errtext.Clip(kid), errtext.Clip(proof.VerificationMethod), crypto.ErrJwtProofBinding)
-			}
-		}
-	}
-	if vmURL == "" {
-		return false, fmt.Errorf("token is missing verification method id (kid/verificationMethod)")
-	}
-
-	purpose := "assertionMethod"
-	if crypto.BodyIsPresentation((map[string]interface{})(*m)) {
-		purpose = "authentication"
-	}
-	vm, err := doc.MethodFor(purpose, vmURL)
-	if err != nil {
-		return false, fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	// CID 1.0 §3.3, as the Data Integrity and JWT routes check it: the method
-	// and the document belong to the DID the method names.
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return false, err
-	}
-	pub, err := verificationmethod.ECPubFromVM(vm)
+	tok, err := jwtproof.Parse(jwtStr)
 	if err != nil {
 		return false, err
 	}
-
-	signedAt, err := crypto.VerifyJwtProofToken((map[string]interface{})(*m), jwtStr, pub)
+	declared, err := m.jwtProofPurpose(cfg)
 	if err != nil {
 		return false, err
 	}
-
-	// The signed time from the JWT (iat, else nbf) is the trustworthy
-	// creation timestamp. proof.created sits in the unsigned proof object;
-	// if present it must agree with the signed time, to the second.
-	signedAtStr := ""
-	if !signedAt.IsZero() {
-		signedAtStr = signedAt.UTC().Format(time.RFC3339)
-		if proof.Created != "" {
-			created, err := parseCreated(proof.Created)
-			if err != nil {
-				return false, err
-			}
-			if created.Unix() != signedAt.Unix() {
-				return false, fmt.Errorf(
-					"proof.created %s differs from JWT signed time %s: %w",
-					proof.Created, signedAtStr, crypto.ErrJwtProofBinding)
-			}
-		}
+	carried, err := signerkey.FromBody(JwtProof2020, tok.Claims)
+	if err != nil {
+		return false, err
+	}
+	purpose, err := signerkey.Settle(declared, "a JwtProof2020 proof on a "+declared.Kind(), carried)
+	if err != nil {
+		return false, err
+	}
+	if err := crypto.BindJwtProof(*m, tok.Claims, purpose == signerkey.Authentication); err != nil {
+		return false, err
+	}
+	kid, err := jwtProofKid(tok, proof.VerificationMethod)
+	if err != nil {
+		return false, err
+	}
+	if err := checkJwtProofCreated(proof.Created, tok.Claims); err != nil {
+		return false, err
 	}
 
-	if err := strictPurposeCheck(doc, vm, purpose, signedAtStr); err != nil {
+	signed := signerkey.Signed{Format: JwtProof2020, Claims: tok.Claims, Registered: tok.Claims, Purpose: purpose, Kid: kid, Budget: keys}
+	// tok.Verify refuses a key that is not on secp256k1 (jose/jws.Verify
+	// matches the key's curve to ES256K), so the method's alg is not compared.
+	err = signerkey.Verify(context.Background(), resolver, signed, func(pub *ecdsa.PublicKey, _ string) error {
+		return tok.Verify(pub)
+	})
+	if err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// jwtProofPurpose is the purpose a JwtProof2020 proof on this document is
+// checked under: assertionMethod on a credential, authentication on a
+// presentation. The kind comes from the caller (WithDocumentKind), else from
+// the document's type, never from the JWT or the expected purpose: either would
+// let the signer choose whether it is compared with issuer or with holder. An
+// expected purpose must name the same relationship.
+func (m *JSONMap) jwtProofPurpose(cfg proofVerifyConfig) (signerkey.Purpose, error) {
+	purpose := cfg.kind.purpose()
+	if cfg.kind != 0 && purpose == signerkey.Unstated {
+		return signerkey.Unstated, fmt.Errorf("jsonmap.WithDocumentKind(%d) names no kind; pass jsonmap.Credential or jsonmap.Presentation", cfg.kind)
+	}
+	if purpose == signerkey.Unstated {
+		var err error
+		if purpose, err = signerkey.FromType("document", *m); err != nil {
+			return signerkey.Unstated, err
+		}
+		if purpose == signerkey.Unstated {
+			return signerkey.Unstated, errors.New("a JwtProof2020 proof is checked against a credential or a presentation, and the document's type names neither; pass jsonmap.WithDocumentKind")
+		}
+	}
+	if cfg.expectedPurpose != "" && cfg.expectedPurpose != purpose.String() {
+		return signerkey.Unstated, fmt.Errorf("a JwtProof2020 proof on a %s is checked under %s, not the expected proof purpose %q",
+			purpose.Kind(), purpose, errtext.Clip(cfg.expectedPurpose))
+	}
+	return purpose, nil
+}
+
+// jwtProofKid returns the key id to verify with: the JWT header's kid, which
+// is signed, or proof.verificationMethod when the header has none. When both
+// are there the unsigned one must name the same key, each read relative to
+// iss when it is a "#fragment", as signerkey reads the kid. "" when neither
+// names a key.
+func jwtProofKid(tok jwtproof.Token, proofVM string) (string, error) {
+	kid := tok.Kid()
+	switch {
+	case proofVM == "":
+		return kid, nil
+	case kid == "":
+		return proofVM, nil
+	}
+	signedKey, err := signerkey.ResolveKid(kid, tok.Claims)
+	if err != nil {
+		return "", err
+	}
+	namedKey, err := signerkey.ResolveKid(proofVM, tok.Claims)
+	if err != nil {
+		return "", err
+	}
+	if signedKey != namedKey {
+		return "", fmt.Errorf("JWT kid %q does not match proof.verificationMethod %q: %w",
+			errtext.Clip(kid), errtext.Clip(proofVM), crypto.ErrJwtProofBinding)
+	}
+	return kid, nil
+}
+
+// checkJwtProofCreated holds proof.created, which sits in the unsigned proof
+// object, to the time the JWT signs for it, to the second: iat, else nbf, which
+// VCDM 1.1 §6.3.1 maps issuanceDate to. A created with neither to match is
+// refused. The echoed value is clipped: created comes from the presenter.
+func checkJwtProofCreated(created string, claims map[string]interface{}) error {
+	if created == "" {
+		return nil
+	}
+	key, signedAt, ok, err := jwtCreatedTime(claims)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("proof.created %s has no iat or nbf in the JWT to match: %w",
+			errtext.Clip(created), crypto.ErrJwtProofBinding)
+	}
+	at, err := parseCreated(created)
+	if err != nil {
+		return err
+	}
+	if at.Unix() != signedAt.Unix() {
+		return fmt.Errorf("proof.created %s differs from JWT %s %s: %w",
+			errtext.Clip(created), key, signedAt.Format(time.RFC3339), crypto.ErrJwtProofBinding)
+	}
+	return nil
+}
+
+// jwtCreatedTime reads the claim proof.created is held to, and names it: iat,
+// else nbf when iat is absent. A present iat that is not a NumericDate is an
+// error, as signerkey reads it; skipping it would hold created to nbf, a time
+// the issuer did not state as the issuance time.
+func jwtCreatedTime(claims map[string]interface{}) (string, time.Time, bool, error) {
+	for _, key := range []string{"iat", "nbf"} {
+		sec, ok, err := jwtutil.NumericClaim(claims, key)
+		if err != nil {
+			return "", time.Time{}, false, err
+		}
+		if ok {
+			return key, time.Unix(sec, 0).UTC(), true, nil
+		}
+	}
+	return "", time.Time{}, false, nil
 }
 
 func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
@@ -934,6 +998,8 @@ type proofVerifyConfig struct {
 	// Empty means the caller did not say, and the purpose written in the
 	// proof is the one that is checked.
 	expectedPurpose string
+	// kind is what the document is; DocumentKind(0) reads it from the type.
+	kind DocumentKind
 	// maxProofs caps the proofs a document may carry; 0 means no cap.
 	maxProofs int
 	// jsonldLimits bounds the JSON-LD work of canonicalizing the document.
@@ -952,8 +1018,11 @@ func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
 
 // WithExpectedProofPurpose is the expectedProofPurpose of Data Integrity 1.0
 // §4.4. When set, a Data Integrity proof whose proofPurpose differs is
-// refused before any DID is resolved. JwtProof2020 is left to its own check:
-// that suite does not carry the purpose in a field this comparison can read.
+// refused before any DID is resolved. A JwtProof2020 proof carries no
+// proofPurpose: it is checked under assertionMethod on a credential and
+// authentication on a presentation (WithDocumentKind), and any other expected
+// purpose is refused, also before any DID is resolved. The purpose never
+// chooses the kind.
 func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		if purpose == "" {
@@ -962,6 +1031,51 @@ func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 		cfg.expectedPurpose = purpose
 	}
 }
+
+// DocumentKind is what the document VerifyProof checks is. Only a
+// JwtProof2020 proof reads it: its JWT is compared with the issuer of a
+// credential and with the holder of a presentation.
+type DocumentKind int
+
+const (
+	// Credential is a verifiable credential (VCDM 1.1 §4); its JwtProof2020
+	// JWT carries the vc claim (§6.3.1), and this SDK checks it under
+	// assertionMethod.
+	Credential DocumentKind = iota + 1
+	// Presentation is a verifiable presentation (VCDM 1.1 §4.10); its
+	// JwtProof2020 JWT carries the vp claim, and this SDK checks it under
+	// authentication.
+	Presentation
+)
+
+func (k DocumentKind) purpose() signerkey.Purpose {
+	switch k {
+	case Credential:
+		return signerkey.AssertionMethod
+	case Presentation:
+		return signerkey.Authentication
+	}
+	return signerkey.Unstated
+}
+
+// WithDocumentKind says whether the document is a credential or a
+// presentation. Only a JwtProof2020 proof reads it: a JWT that carries the
+// claim of the other kind is refused, and so is a value other than Credential
+// or Presentation. DocumentKind(0) is the same as not passing the option: the
+// kind is then read from the document's type, and a type that names neither,
+// or both, is refused. The vc and vp packages always pass it to VerifyProof.
+func WithDocumentKind(kind DocumentKind) ProofVerifyOpt {
+	return func(cfg *proofVerifyConfig) {
+		cfg.kind = kind
+	}
+}
+
+// ErrTooManyKeyTries is returned, wrapped, when a JwtProof2020 proof names no
+// kid and finding its key would take more than 16 signature checks: the
+// signer's DID lists more than 16 keys for the proof purpose, or the proofs of
+// one document have used the 16 tries up. The signer names its key in kid to
+// pass. Use errors.Is to test.
+var ErrTooManyKeyTries = signerkey.ErrTooManyKeyTries
 
 // ErrTooManyProofs is returned, wrapped with the counts, when a document
 // carries more proofs than WithMaxProofs allows.
@@ -1078,43 +1192,6 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 	}
 
 	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)
-}
-
-// jwtVerificationMethodURL returns the verification method URL for a JWT proof.
-func jwtVerificationMethodURL(m map[string]interface{}) (string, error) {
-	if proofMap, ok := m["proof"].(map[string]interface{}); ok {
-		if vm, ok := proofMap["verificationMethod"].(string); ok && vm != "" {
-			return vm, nil
-		}
-		if jws, ok := proofMap["jws"].(string); ok && jws != "" {
-			if kid, ok := jwsKid(jws); ok && kid != "" {
-				return kid, nil
-			}
-		}
-	}
-	return "", fmt.Errorf("token is missing verification method id (kid/verificationMethod)")
-}
-
-// jwsKid pulls the kid claim out of the JWS header (first segment of a
-// compact JWS, base64url-encoded JSON).
-func jwsKid(jws string) (string, bool) {
-	dot := -1
-	for i := 0; i < len(jws); i++ {
-		if jws[i] == '.' {
-			dot = i
-			break
-		}
-	}
-	if dot <= 0 {
-		return "", false
-	}
-	hdr, err := decodeJWSHeader(jws[:dot])
-	if err != nil {
-		return "", false
-	}
-	// The exact member: encoding/json into a struct also matched "KID".
-	kid, _ := hdr["kid"].(string)
-	return kid, kid != ""
 }
 
 // DocumentDigest returns the SHA-256 digest of the canonicalized document body.

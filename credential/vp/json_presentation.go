@@ -336,6 +336,10 @@ func (e *JSONPresentation) GetType() string {
 	return "JSON"
 }
 
+// ExtractField returns a field by dot-notation path, or nil if absent. The
+// members of a JwtProof2020 proof other than jwt are not signed, and Verify
+// does not hold proofPurpose, challenge or domain to the JWT: read what the
+// signer stated from the JWT's claims.
 func (e *JSONPresentation) ExtractField(path string) interface{} {
 	return extractFieldFromMap(e.presentationData, path)
 }
@@ -385,6 +389,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			options.resolver,
 			options.proofVerificationMethod,
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
+			jsonmap.WithDocumentKind(jsonmap.Presentation),
 			jsonmap.WithMaxProofs(options.maxProofs),
 			jsonmap.WithJSONLDLimits(options.jsonldLimits),
 		)

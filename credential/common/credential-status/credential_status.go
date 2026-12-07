@@ -456,7 +456,7 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap) error {
 	// The purpose vc.Verify expects of a credential's proof; Data Integrity
 	// 1.0 §4.4 refuses a proof that names another purpose.
-	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithMaxProofs(c.maxProofs))
+	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(c.maxProofs))
 	if err != nil {
 		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", err))
 	}

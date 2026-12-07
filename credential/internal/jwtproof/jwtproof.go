@@ -1,58 +1,91 @@
-// Package jwtproof holds the JwtProof2020 header rules that
-// credential/common/crypto and credential/common/jsonmap both check, so the
-// rule has one home and is not part of the exported API.
+// Package jwtproof reads the JWT of a JwtProof2020 proof: its shape and
+// header rules, checked once before any DID is resolved, so
+// credential/common/crypto and credential/common/jsonmap hold one copy of
+// them and the rule is not part of the exported API.
 package jwtproof
 
 import (
+	"crypto/ecdsa"
 	"fmt"
-	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
-// CheckHeader applies to JwtProof2020 the header rules VCDM 1.1 §6.3.1 sets
-// for JWT-encoded credentials: "alg MUST be set for digital signatures", and
-// "typ, if present, MUST be set to JWT". This verifier checks secp256k1 with SHA-256 only, so alg must name
-// that: ES256K (RFC 8812 §3.2) or ES256K-R, the recoverable form did-jwt, the
-// library behind JwtProof2020, writes (did-jwt's name; IANA does not register
-// it). The signature length is not tied to alg: a 65-byte signature labelled
-// ES256K (go-ethereum's output) verifies as before. typ compares as a media
-// type (RFC 7515 §4.1.9): any case, with or without "application/". crit
-// names extensions the recipient must understand (RFC 7515 §4.1.11); this
-// verifier understands none, so a header that lists any is refused.
-func CheckHeader(jwtToken string) error {
-	header, err := DecodeHeader(jwtToken)
-	if err != nil {
-		return err
+// Alg is the one algorithm a JwtProof2020 JWT is checked under. RFC 8812
+// §3.3: ES256K is the only JOSE algorithm for secp256k1 keys. ES256K-R, the
+// recoverable form some did-jwt versions write, is not registered and its
+// 65-byte signature is not a JWS signature (RFC 8812 §3.2: the 64-octet
+// sequence is the JWS Signature).
+const Alg = "ES256K"
+
+// Token is a JwtProof2020 JWT taken apart, before its signature is checked:
+// every value in it is untrusted until jws.Verify succeeds on Raw.
+type Token struct {
+	Raw    string
+	Header jws.Header
+	Claims map[string]interface{}
+}
+
+// Kid is the header's key ID, "" when absent.
+func (t Token) Kid() string { return t.Header.Kid() }
+
+// Parse reads a compact JWT by the rules jose/jws.Verify applies (three
+// parts, strict base64url, a JSON-object header, crit and b64 refused), then
+// the header rules VCDM 1.1 §6.3.1 sets for a JWT-encoded credential: "alg
+// MUST be set for digital signatures", here ES256K, and "typ, if present,
+// MUST be set to JWT", compared as a media type (RFC 7515 §4.1.9). cty "JWT"
+// marks a nested JWT (RFC 7519 §5.2), which this proof does not carry. kid,
+// when present, must be a string. The payload is decoded once, as a JSON
+// object read by module jose's rules.
+func Parse(jwt string) (Token, error) {
+	if jwt == "" {
+		return Token{}, fmt.Errorf("JwtProof2020 proof is missing jwt")
 	}
-	alg, _ := header["alg"].(string)
-	if alg != "ES256K" && alg != "ES256K-R" {
-		return fmt.Errorf("JWT header alg %q is not supported: want ES256K or ES256K-R", errtext.Clip(alg))
+	header, err := jws.UnverifiedHeader(jwt)
+	if err != nil {
+		return Token{}, fmt.Errorf("invalid JWT: %w", err)
+	}
+	if alg := header.Alg(); alg != Alg {
+		return Token{}, fmt.Errorf("JWT header alg %q is not supported: want %s", errtext.Clip(alg), Alg)
 	}
 	if typ, present := header["typ"]; present {
 		s, ok := typ.(string)
 		if !ok || !(jws.Header{"typ": s}).TypIs("JWT") {
-			return fmt.Errorf("JWT header typ must be JWT")
+			return Token{}, fmt.Errorf("JWT header typ must be JWT")
 		}
 	}
-	if _, present := header["crit"]; present {
-		return fmt.Errorf("JWT header crit is not supported: this verifier understands no JWS extension")
+	if cty, present := header["cty"]; present {
+		s, ok := cty.(string)
+		if !ok {
+			return Token{}, fmt.Errorf("JWT header cty must be a string")
+		}
+		if (jws.Header{"typ": s}).TypIs("JWT") {
+			return Token{}, fmt.Errorf("JWT header cty must not be JWT: a nested JWT is not a JwtProof2020 proof")
+		}
 	}
-	return nil
+	if kid, present := header["kid"]; present {
+		if _, ok := kid.(string); !ok {
+			return Token{}, fmt.Errorf("JWT header kid must be a string")
+		}
+	}
+	payload, err := jws.UnverifiedPayload(jwt)
+	if err != nil {
+		return Token{}, fmt.Errorf("invalid JWT: %w", err)
+	}
+	claims, err := jwtutil.DecodeJSONObject(payload)
+	if err != nil {
+		return Token{}, fmt.Errorf("JWT payload is not a JSON object: %w", err)
+	}
+	return Token{Raw: jwt, Header: header, Claims: claims}, nil
 }
 
-// DecodeHeader decodes the JOSE header of a compact JWT, a JSON object.
-func DecodeHeader(jwtToken string) (map[string]interface{}, error) {
-	dot := strings.IndexByte(jwtToken, '.')
-	if dot <= 0 {
-		return nil, fmt.Errorf("invalid JWT format")
+// Verify checks the token's signature with pub under ES256K: a 64-byte R||S
+// over the received header.payload, the key on secp256k1 (jose/jws.Verify).
+func (t Token) Verify(pub *ecdsa.PublicKey) error {
+	if _, _, err := jws.Verify(t.Raw, pub, []string{Alg}); err != nil {
+		return fmt.Errorf("JWT signature verification failed: %w", err)
 	}
-	// The payload is read by the same rules (jwtutil.DecodePayload).
-	header, err := jwtutil.DecodeHeaderSegment(jwtToken[:dot])
-	if err != nil {
-		return nil, fmt.Errorf("JWT header is not a JSON object: %w", err)
-	}
-	return header, nil
+	return nil
 }

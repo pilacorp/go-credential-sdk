@@ -355,6 +355,10 @@ func (e *JSONCredential) GetType() string {
 	return "JSON"
 }
 
+// ExtractField returns a field by dot-notation path, or nil if absent. The
+// members of a JwtProof2020 proof other than jwt are not signed, and Verify
+// does not hold proofPurpose, challenge or domain to the JWT: read what the
+// signer stated from the JWT's claims.
 func (e *JSONCredential) ExtractField(path string) any {
 	if e.credentialData == nil {
 		return nil
@@ -394,6 +398,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			options.resolver,
 			options.proofVerificationMethod,
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
+			jsonmap.WithDocumentKind(jsonmap.Credential),
 			jsonmap.WithMaxProofs(options.maxProofs),
 			jsonmap.WithJSONLDLimits(options.jsonldLimits),
 		)

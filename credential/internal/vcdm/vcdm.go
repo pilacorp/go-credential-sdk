@@ -9,6 +9,7 @@
 package vcdm
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -44,6 +45,21 @@ func HasType(v interface{}, want string) bool {
 	}
 
 	return false
+}
+
+// TypeKind reports whether a type property names a credential
+// (VerifiableCredential) or a presentation (VerifiablePresentation). Every
+// entry has to agree, so a type naming both is refused: returning the first
+// match would let the order of the array pick the kind, and with it whether
+// the signer is compared with issuer or with holder. A type naming neither
+// returns false, false. It reads the shapes HasType reads.
+func TypeKind(typ interface{}) (vc, vp bool, err error) {
+	vc = HasType(typ, "VerifiableCredential")
+	vp = HasType(typ, "VerifiablePresentation")
+	if vc && vp {
+		return false, false, errors.New("type names both a credential and a presentation; its kind is ambiguous")
+	}
+	return vc, vp, nil
 }
 
 // StartsWithV2 reports whether an @context value names the VCDM 2.0 context

@@ -1,23 +1,27 @@
 // Package signerkey holds the key rules W3C vc-jose-cose gives a document
 // secured by one signer, as a JWT or as a COSE_Sign1: who the signer is, which
 // DID document and verification method hold its key, and what that method
-// must still allow once the signature verifies. VerifyJWT in common/jwt and
-// the vc+cose and vp+cose routes all verify through Verify, so the rules
-// cannot drift between the formats.
+// must still allow once the signature verifies. VerifyJWT in common/jwt, the
+// vc+cose and vp+cose routes and the JwtProof2020 proofs jsonmap checks all
+// verify through Verify, so the rules cannot drift between the formats.
 package signerkey
 
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // Purpose is the verification relationship a signature is checked under: a
@@ -43,16 +47,16 @@ func (p Purpose) String() string {
 	return ""
 }
 
-// kind names the document a purpose signs, for error text.
-func (p Purpose) kind() string {
+// Kind names the document a purpose signs, for error text.
+func (p Purpose) Kind() string {
 	if p == AssertionMethod {
 		return "credential"
 	}
 	return "presentation"
 }
 
-// Signed is what a secured document says about its signature. Format, "JWT"
-// or "COSE", leads the error texts.
+// Signed is what a secured document says about its signature. Format, "JWT",
+// "COSE" or "JwtProof2020", leads the error texts.
 type Signed struct {
 	Format string
 	Claims map[string]interface{} // the payload, as signed
@@ -61,7 +65,14 @@ type Signed struct {
 	// whose payload is the document alone.
 	Registered map[string]interface{}
 	Purpose    Purpose
-	Kid        string // the header's key ID; may be relative to iss
+	// Kid is the header's key ID; it may be relative to iss. Empty means the
+	// signature names no key, and each key the signer lists for the purpose
+	// is tried (unnamedKey). The VC-JWT and COSE routes refuse an empty kid
+	// before Verify; JwtProof2020 passes one through.
+	Kid string
+	// Budget counts those tries across the signatures of one verification;
+	// nil gives this signature a budget of its own.
+	Budget *KeyBudget
 }
 
 // Check verifies the format's signature with the public key of the
@@ -91,7 +102,7 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return err
 	}
 
-	kid, err := resolveKid(s.Kid, s.Registered)
+	kid, err := ResolveKid(s.Kid, s.Registered)
 	if err != nil {
 		return err
 	}
@@ -103,31 +114,13 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if err := verificationmethod.RequireDocumentOf(doc, signer); err != nil {
 		return err
 	}
-	vm, err := doc.MethodFor(s.Purpose.String(), kid)
+	var vm *verificationmethod.VerificationMethodEntry
+	if kid == "" {
+		vm, err = unnamedKey(doc, signer, s, check, didmemo.Of(resolver))
+	} else {
+		vm, err = keyFor(doc, s, kid, check)
+	}
 	if err != nil {
-		return fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	// CID 1.0 §3.3, as the Data Integrity routes check it: the method and the
-	// document both belong to the DID the kid names.
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return err
-	}
-
-	kind, ok := verificationmethod.VMKeyKind(vm)
-	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vm.ID))
-	}
-	alg, ok := JOSEAlg(kind)
-	if !ok {
-		return fmt.Errorf("verification method %q: key kind %v is not supported for %s", errtext.Clip(vm.ID), kind, s.Format)
-	}
-
-	publicKey, err := verificationmethod.ECPubFromVM(vm)
-	if err != nil {
-		return fmt.Errorf("invalid public key: %w", err)
-	}
-
-	if err := check(publicKey, alg); err != nil {
 		return err
 	}
 
@@ -138,6 +131,117 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return err
 	}
 	return strictPurposeCheck(doc, vm, s.Purpose, signedAt)
+}
+
+// keyFor checks the signature with the key the document lists under kid for
+// the purpose: CID 1.0 §3.3, as the Data Integrity routes check it, holds the
+// method and the document to the DID the kid names, and the key must be one
+// the format signs with.
+func keyFor(doc *verificationmethod.DIDDocument, s Signed, kid string, check Check) (*verificationmethod.VerificationMethodEntry, error) {
+	vm, err := doc.MethodFor(s.Purpose.String(), kid)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return nil, err
+	}
+	kind, ok := verificationmethod.VMKeyKind(vm)
+	if !ok {
+		return nil, fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vm.ID))
+	}
+	alg, ok := JOSEAlg(kind)
+	if !ok {
+		return nil, fmt.Errorf("verification method %q: key kind %v is not supported for %s", errtext.Clip(vm.ID), kind, s.Format)
+	}
+	publicKey, err := verificationmethod.ECPubFromVM(vm)
+	if err != nil {
+		return nil, fmt.Errorf("invalid public key: %w", err)
+	}
+	if err := check(publicKey, alg); err != nil {
+		return nil, err
+	}
+	return vm, nil
+}
+
+// maxUnnamedKeys bounds the keys tried for signatures that name none, per
+// verification: each try is one signature check, and the signer writes its own
+// DID document and the document its proofs, so without a bound a document of
+// thousands of keys, or a proof set of thousands of copies of one such
+// signature, would cost as many checks. A signer with more keys names the one
+// it used in kid.
+const maxUnnamedKeys = 16
+
+// ErrTooManyKeyTries is jsonmap.ErrTooManyKeyTries, which documents it.
+var ErrTooManyKeyTries = errors.New("too many keys to try for a signature that names no kid")
+
+// KeyBudget is what is left of maxUnnamedKeys in one verification. Share one
+// across the signatures of a document, not across documents or goroutines.
+type KeyBudget struct{ left int }
+
+// NewKeyBudget returns a full budget for one verification.
+func NewKeyBudget() *KeyBudget { return &KeyBudget{left: maxUnnamedKeys} }
+
+// unnamedKey finds the key of a signature whose header names none: RFC 7515
+// §4.1.4 makes kid optional, and did-jwt, which writes the JWT that
+// did-jwt-vc decodes into a JwtProof2020 proof, omits it and verifies by trying
+// each key the signer's document lists for the purpose. Each candidate goes through keyFor, so a key the purpose does not
+// list, another DID's key or a key of another curve is never one; the first
+// whose signature check passes is the signer's key. memo, the verification's
+// didmemo.Table (nil when there is none), gives the key that verified the last
+// such signature of signer: it is tried first, so N credentials of one issuer
+// in a presentation cost one check each after the first, as with kid. The
+// Table answers signer with one document, so the key it gives is the first in
+// that document's order whose check would pass for the same public key.
+func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, check Check, memo *didmemo.Table) (*verificationmethod.VerificationMethodEntry, error) {
+	ids := doc.AssertionMethod
+	if s.Purpose == Authentication {
+		ids = doc.Authentication
+	}
+	if len(ids) > maxUnnamedKeys {
+		return nil, fmt.Errorf("%s names no kid and %q lists %d keys under %s; at most %d are tried: name the signing key in kid: %w",
+			s.Format, errtext.Clip(signer), len(ids), s.Purpose, maxUnnamedKeys, ErrTooManyKeyTries)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("%s names no kid and %q lists no key under %s", s.Format, errtext.Clip(signer), s.Purpose)
+	}
+	budget := s.Budget
+	if budget == nil {
+		budget = NewKeyBudget()
+	}
+	known := memo.Key(signer, s.Purpose.String())
+	if !slices.Contains(ids, known) {
+		known = ""
+	}
+	order := ids
+	if known != "" {
+		order = make([]string, 0, len(ids))
+		order = append(order, known)
+		for _, id := range ids {
+			if id != known {
+				order = append(order, id)
+			}
+		}
+	}
+	var lastErr error
+	for _, id := range order {
+		if budget.left == 0 {
+			return nil, fmt.Errorf("%s names no kid and the %d keys one verification may try for such signatures are used up: name the signing key in kid: %w",
+				s.Format, maxUnnamedKeys, ErrTooManyKeyTries)
+		}
+		budget.left--
+		vm, err := keyFor(doc, s, id, check)
+		if err == nil {
+			memo.RememberKey(signer, s.Purpose.String(), id)
+			return vm, nil
+		}
+		lastErr = err
+	}
+	// With one candidate its own failure is the reason; with several, which
+	// one the issuer meant is not known, so none is named.
+	if len(ids) == 1 {
+		return nil, fmt.Errorf("%s names no kid and the one %s key of %q is refused: %w", s.Format, s.Purpose, errtext.Clip(signer), lastErr)
+	}
+	return nil, fmt.Errorf("%s names no kid and no %s key of %q verifies its signature", s.Format, s.Purpose, errtext.Clip(signer))
 }
 
 // JOSEAlg returns the JOSE algorithm for the key a verification method
@@ -191,7 +295,8 @@ func RequireBound(pub *ecdsa.PublicKey) error {
 }
 
 // Settle returns the purpose to verify under when the envelope declares one,
-// from a JWT's typ or the COSE route taken, and the payload may carry
+// from a JWT's typ, the COSE route taken or, for a JwtProof2020 proof, the
+// kind of the document jsonmap verifies, and the payload may carry
 // another. The payload decides, not the declaration: the declaration is
 // written by whoever signs while the parsers route on the payload's own
 // vc/vp claim or type, so letting it win would let a key granted only
@@ -205,7 +310,7 @@ func Settle(declared Purpose, declaredBy string, carried Purpose) (Purpose, erro
 	switch {
 	case carried != Unstated && declared != Unstated && carried != declared:
 		return Unstated, fmt.Errorf("%s implies proofPurpose %q but its payload is a %s",
-			declaredBy, declared, carried.kind())
+			declaredBy, declared, carried.Kind())
 	case carried != Unstated:
 		return carried, nil
 	}
@@ -217,11 +322,10 @@ func Settle(declared Purpose, declaredBy string, carried Purpose) (Purpose, erro
 // claims is refused: the credential and the presentation parsers would each
 // accept such a document as its own kind, so no single proofPurpose fits it.
 func FromBody(format string, claims map[string]interface{}) (Purpose, error) {
-	_, hasVC := claims["vc"]
-	_, hasVP := claims["vp"]
+	hasVC, hasVP, err := jwtutil.KindClaims(claims)
 	switch {
-	case hasVC && hasVP:
-		return Unstated, fmt.Errorf("%s carries both vc and vp claims; its kind is ambiguous", format)
+	case err != nil:
+		return Unstated, fmt.Errorf("%s %w", format, err)
 	case hasVC:
 		return AssertionMethod, nil
 	case hasVP:
@@ -231,43 +335,20 @@ func FromBody(format string, claims map[string]interface{}) (Purpose, error) {
 }
 
 // FromType reads the kind out of the type property of a vc-jose-cose
-// payload. The COSE route reads only this: a vc or vp claim is refused when
-// the message is opened (joseenv.RefuseVCVPClaims), so it never reaches here.
+// payload (vcdm.TypeKind). The COSE route reads only this: a vc or vp claim is
+// refused when the message is opened (joseenv.RefuseVCVPClaims), so it never
+// reaches here.
 func FromType(format string, claims map[string]interface{}) (Purpose, error) {
-	switch t := claims["type"].(type) {
-	case []interface{}:
-		// Every entry has to agree. Returning the first match would let the
-		// order of the array pick the purpose: ["VerifiablePresentation",
-		// "VerifiableCredential"] would be judged a presentation, so the signer
-		// would be taken for the holder and issuer never compared.
-		found := Unstated
-		for _, v := range t {
-			str, _ := v.(string)
-			p := fromType(str)
-			if p == Unstated {
-				continue
-			}
-			if found != Unstated && found != p {
-				return Unstated, fmt.Errorf("%s type names both a credential and a presentation; its kind is ambiguous", format)
-			}
-			found = p
-		}
-		return found, nil
-	case string:
-		return fromType(t), nil
+	vc, vp, err := vcdm.TypeKind(claims["type"])
+	switch {
+	case err != nil:
+		return Unstated, fmt.Errorf("%s %w", format, err)
+	case vc:
+		return AssertionMethod, nil
+	case vp:
+		return Authentication, nil
 	}
 	return Unstated, nil
-}
-
-// fromType maps one type value to the purpose its kind is signed under.
-func fromType(t string) Purpose {
-	switch t {
-	case "VerifiableCredential":
-		return AssertionMethod
-	case "VerifiablePresentation":
-		return Authentication
-	}
-	return Unstated
 }
 
 // signerOf returns the DID whose key signed the document, and refuses an iss
@@ -340,13 +421,13 @@ func signerOf(format string, claims, registered map[string]interface{}, purpose 
 	return "", fmt.Errorf("%s names no signer: both iss and %s are absent", format, field)
 }
 
-// resolveKid resolves a relative kid ("#fragment") against iss, a DID with no
+// ResolveKid resolves a relative kid ("#fragment") against iss, a DID with no
 // fragment, by appending it. vc-jose-cose §4.2 requires an absolute kid when
 // iss is absent, so a relative one without iss is refused before any DID is
 // resolved. signerOf has already required iss to name the signer, so the kid
 // cannot point into another DID's document. Every route that verifies through
 // Verify, JWT and COSE alike, reads a relative kid this way.
-func resolveKid(kid string, registered map[string]interface{}) (string, error) {
+func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 	if !strings.HasPrefix(kid, "#") {
 		return kid, nil
 	}

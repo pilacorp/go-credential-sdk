@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -61,11 +62,15 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
 	}
+	// A body whose type names neither kind is refused before the JWT is
+	// read, so its error is the type error, not a binding failure.
+	const neither = "the document's type names neither"
 	cases := []struct {
 		name    string
 		payload map[string]interface{}
 		body    map[string]interface{}
 		accept  bool
+		wantErr string
 	}{
 		{
 			name:    "iat and nbf: iat stays in the body",
@@ -167,6 +172,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"vc": withMember(didJwtVcClaim(), "type", []interface{}{"AuthToken"})},
 			body: withMember(didJwtVcBody(map[string]interface{}{"iat": 1700000100.0, "issuanceDate": "2023-11-14T22:13:20.000Z"}),
 				"type", []interface{}{"AuthToken"}),
+			wantErr: neither,
 		},
 		{
 			name: "@context without the VCDM 1.1 context",
@@ -485,6 +491,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 			body: map[string]interface{}{"@context": []interface{}{}, "type": []interface{}{},
 				"issuer": map[string]interface{}{"id": "did:example:issuer"}, "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				"aud": "did:example:verifier", "nonce": "n-1", "issuanceDate": "2023-11-14T22:13:20.000Z"},
+			wantErr: neither,
 		},
 		{
 			name:    "member the JWT does not carry",
@@ -494,9 +501,15 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := VerifyJwtProofToken(c.body, signJWT(t, testSecp256k1PrivHex, jwtHeader(), c.payload), &priv.PublicKey)
+			err := verifyToken(c.body, signJWT(t, testSecp256k1PrivHex, jwtHeader(), c.payload), &priv.PublicKey)
 			if c.accept && err != nil {
 				t.Fatalf("did-jwt-vc credential refused: %v", err)
+			}
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("err = %v, want %q", err, c.wantErr)
+				}
+				return
 			}
 			if !c.accept && !errors.Is(err, ErrJwtProofBinding) {
 				t.Fatalf("err = %v, want one wrapping ErrJwtProofBinding", err)
@@ -703,7 +716,7 @@ func TestVerifyJwtProof_DidJwtVcPresentation(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := VerifyJwtProofToken(c.body, c.jwt, &priv.PublicKey)
+			err := verifyToken(c.body, c.jwt, &priv.PublicKey)
 			if c.accept && err != nil {
 				t.Fatalf("did-jwt-vc presentation refused: %v", err)
 			}

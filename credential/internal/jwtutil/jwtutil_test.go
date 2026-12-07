@@ -206,3 +206,26 @@ func TestNumberErrorTextBounded(t *testing.T) {
 		t.Fatalf("err (%d bytes) = %.200v, want a bounded malformed error", len(err.Error()), err)
 	}
 }
+
+func TestKindClaims(t *testing.T) {
+	cases := []struct {
+		name    string
+		claims  map[string]interface{}
+		vc, vp  bool
+		wantErr bool
+	}{
+		{"vc", map[string]interface{}{"vc": map[string]interface{}{}}, true, false, false},
+		{"vp", map[string]interface{}{"vp": map[string]interface{}{}}, false, true, false},
+		{"neither", map[string]interface{}{"iss": "did:example:a"}, false, false, false},
+		{"both", map[string]interface{}{"vc": map[string]interface{}{}, "vp": map[string]interface{}{}}, false, false, true},
+		{"both, one null", map[string]interface{}{"vc": nil, "vp": map[string]interface{}{}}, false, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			vc, vp, err := KindClaims(c.claims)
+			if (err != nil) != c.wantErr || vc != c.vc || vp != c.vp {
+				t.Fatalf("KindClaims = %v, %v, %v; want %v, %v, error %v", vc, vp, err, c.vc, c.vp, c.wantErr)
+			}
+		})
+	}
+}

@@ -148,6 +148,19 @@ func TrimRecoveryByte(signature []byte) []byte {
 	return signature
 }
 
+// KindClaims reports whether a JWT payload carries the vc claim and the vp
+// claim of VC Data Model 1.1 §6.3.1. A payload with both is refused: a
+// credential parser and a presentation parser would each accept it as its
+// own kind (RFC 8725 §3.12). The caller prefixes the error with what it read.
+func KindClaims(claims map[string]interface{}) (vc, vp bool, err error) {
+	_, vc = claims["vc"]
+	_, vp = claims["vp"]
+	if vc && vp {
+		return false, false, errors.New("carries both vc and vp claims; its kind is ambiguous")
+	}
+	return vc, vp, nil
+}
+
 // DecodePayload decodes the payload of a compact JWT without checking its
 // signature. The caller verifies the signature, or reads only claims whose
 // worth does not depend on it.
