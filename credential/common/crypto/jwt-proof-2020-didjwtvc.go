@@ -11,15 +11,32 @@ import (
 // A JwtProof2020 body that fails the VCDM 1.1 §6.3.1 mapping check is
 // accepted when it equals what did-jwt-vc, the library that defined
 // JwtProof2020, gives for the signed JWT (internal/didjwtvc). That object
-// keeps the claims §6.3.1 does not map to a data model property (iat, aud,
-// nonce) and keeps some members of the vc or vp claim nested beside the
-// top-level ones. Every member of it comes from the signed payload.
+// keeps the claims §6.3.1 does not map to a data model property (iat,
+// nonce, and aud of a credential; a presentation's aud becomes its verifier)
+// and keeps some members of the vc or vp claim nested beside the top-level
+// ones. Every member of it comes from the signed payload.
+//
+// Some objects did-jwt-vc returns are refused, because a nested copy and the
+// top-level member a reader sees say different things: a date under vc that
+// is not the instant the decoder set from nbf, iat or exp (an exp of
+// 1900000000.5 gives .500, so a vc.expirationDate of the whole second
+// differs, while the mapping form, which shows that date at the top level,
+// binds it to exp's second), and an issuer object under vc with members the
+// top-level issuer, set from iss, lacks. Payloads the decoder port does not
+// cover are listed in internal/didjwtvc.
 
 // didJwtVcForm decodes claims as did-jwt-vc does and reports whether body,
 // without its proof, is that object.
 func didJwtVcForm(claims, body map[string]interface{}, isVP bool) (didjwtvc.Decoded, bool) {
 	decode := didjwtvc.DecodeCredential
 	if isVP {
+		// Decoding parses every credential the JWT holds. The body's count
+		// is bounded by the caller (vp WithMaxCredentials), the JWT's is
+		// not, and an object with another count cannot equal the body.
+		held, ok := body["verifiableCredential"].([]interface{})
+		if !ok || len(held) != didjwtvc.CredentialCount(claims) {
+			return didjwtvc.Decoded{}, false
+		}
 		decode = didjwtvc.DecodePresentation
 	}
 	d, err := decode(claims)
@@ -43,12 +60,27 @@ func checkNestedMembers(d didjwtvc.Decoded) error {
 	for _, member := range members {
 		top, present := memberAt(d.Form, member)
 		for _, v := range d.Nested[member] {
-			if !present || !sameMembers(member, top, v) {
+			if !present || !copiesAgree(member, top, v) {
 				return disagreeErr(member)
 			}
 		}
 	}
 	return nil
+}
+
+// copiesAgree reports whether two signed copies of member say the same. An
+// issuer or holder written as a string names only its id, so against it only
+// the id is compared; the decoder builds the top-level object from iss and the
+// payload's issuer member. Otherwise sameAsSigned.
+func copiesAgree(member string, a, b interface{}) bool {
+	if isParty(member) {
+		_, aID := a.(string)
+		_, bID := b.(string)
+		if aID || bID {
+			a, b = partyID(a), partyID(b)
+		}
+	}
+	return sameAsSigned(member, a, b)
 }
 
 func withoutProof(m map[string]interface{}) map[string]interface{} {

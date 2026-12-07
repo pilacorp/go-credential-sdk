@@ -119,12 +119,15 @@ func BindJwtProof(body, claims map[string]interface{}, presentation bool) error 
 	if err := checkMappedBody(body, container, claims, presentation); err != nil {
 		d, matched := didJwtVcForm(claims, body, presentation)
 		if !matched {
-			return err
+			return fmt.Errorf("body does not match the JWT at %v, nor the object did-jwt-vc decodes from it: %w", err, ErrJwtProofBinding)
 		}
 		decoded = &d
 	}
 	// Either way the body may show a member whose value has a second signed
-	// copy; every copy must say the same.
+	// copy: a registered claim, or a member of the vc or vp claim the decoder
+	// left nested or overrode. Those must say the same as the body. A member
+	// of the payload's own credentialSubject that vc.credentialSubject
+	// overrides is dropped by did-jwt-vc and not compared here.
 	if err := checkRegisteredClaims(claims, body, movesFor(presentation)); err != nil {
 		return err
 	}
@@ -163,6 +166,8 @@ func bindingErr(msg string) error {
 	return fmt.Errorf("%s: %w", msg, ErrJwtProofBinding)
 }
 
+// memberErr names the body member at which the mapping check failed;
+// BindJwtProof wraps it once both forms have failed.
 func memberErr(key string) error {
-	return fmt.Errorf("member %q not covered by JWT: %w", errtext.Clip(key), ErrJwtProofBinding)
+	return fmt.Errorf("member %q", errtext.Clip(key))
 }
