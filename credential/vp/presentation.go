@@ -81,12 +81,25 @@ type PresentationContents struct {
 // proof.domain on JSON-LD.
 var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomain")
 
-// ErrCredentialNotObject is returned when a JSON presentation is built,
-// signed or verified with a credential that is not a JSON object, such as a
-// JWT. A presentation secured only by JwtProof2020 is not held to it. VCDM 2.0
-// §4.13 allows only objects there, and a Data Integrity proof cannot cover
-// anything else.
-var ErrCredentialNotObject = errors.New("a JSON presentation holds JSON credentials only")
+// ErrCredentialNotObject is returned when a JSON presentation is given a
+// credential it cannot carry:
+//   - an entry that is not a JSON object, such as a token string, at build,
+//     signing and verification: VCDM 2.0 §4.13 allows only objects in
+//     verifiableCredential, and a Data Integrity proof cannot cover anything
+//     else. Verification does not hold a presentation secured only by
+//     JwtProof2020 to it, as that proof keeps its VCDM 1.1 reading;
+//   - a VC 1.1 JWT (*vc.JWTCredential) at build, however it was obtained:
+//     present it with NewJWTPresentation, or issue it as vc+jwt
+//     (NewJOSECredential) to carry it as an EnvelopedVerifiableCredential;
+//   - an EnvelopedVerifiableCredential under a presentation @context that does
+//     not start with the v2 context, at build, parse, signing and
+//     verification. SDK policy: beside a v1 context the envelope's v2 context
+//     redefines protected terms when the proof canonicalizes, so no proof can
+//     be made.
+//
+// A vc+jwt, vc+sd-jwt or vc+cose credential is not refused: NewJSONPresentation
+// carries it as an EnvelopedVerifiableCredential, which is an object.
+var ErrCredentialNotObject = errors.New("credential cannot go in a JSON presentation")
 
 // PresentationOpt configures presentation processing options.
 //

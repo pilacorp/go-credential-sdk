@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
@@ -415,7 +416,8 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 // cache for canonicalization and resolving each DID once. Tests call this
 // directly with their own cache so they can inspect cache.misses in parallel.
 func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, proofs []dto.Proof, expectedPurpose string, raw []interface{}, cache *digestCache) (bool, error) {
-	resolver = &didMemo{inner: resolver}
+	// One answer per DID for the proof set (didmemo).
+	resolver = didmemo.New(resolver)
 	for i := range proofs {
 		if err := rejectPreviousProof(raw[i]); err != nil {
 			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)

@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 type JSONPresentation struct {
@@ -27,7 +28,7 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
 		return nil, err
 	}
-	m, err := serializePresentationContents(&vpc, carrySerialized)
+	m, err := serializePresentationContents(&vpc, carryForJSON)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
@@ -40,10 +41,13 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 	return e, e.executeOptions(opts...)
 }
 
-// refuseNonObjectCredentials enforces VCDM 2.0 §4.13: verifiableCredential
-// values "MUST NOT be non-object values such as numbers, strings, or URLs". A
-// JWT, vc+jwt or SD-JWT credential serializes to a string, which JSON-LD cannot
-// turn into statements, so the presentation's proof could not cover it.
+// refuseNonObjectCredentials holds a JSON presentation's credentials to what
+// it can carry, for build, signing and verification. VCDM 2.0 §4.13:
+// verifiableCredential values "MUST NOT be non-object values such as numbers,
+// strings, or URLs"; a token string gives JSON-LD no statements, so the
+// presentation's proof could not cover it. Then the v2-first @context an
+// envelope needs (requireV2ForEnvelopes) and the envelope rules reading applies
+// (openEnvelopedEntries).
 func refuseNonObjectCredentials(m PresentationData) error {
 	value, present := m["verifiableCredential"]
 	if !present || value == nil {
@@ -60,10 +64,44 @@ func refuseNonObjectCredentials(m PresentationData) error {
 			if isObject {
 				kind = "a nil map, which encodes as null"
 			}
-			return fmt.Errorf("%w: credential at index %d is %s; a JSON presentation carries credentials as objects: "+
-				"present a VC 1.1 JWT with NewJWTPresentation, and a vc+jwt, vc+sd-jwt or vc+cose "+
-				"with NewJOSEPresentation or NewCOSEPresentation",
+			return fmt.Errorf("%w: credential at index %d is %s, not an object; NewJSONPresentation carries "+
+				"a *vc.JOSECredential (vc+jwt, vc+sd-jwt) or a *vc.COSECredential (vc+cose) as an "+
+				"EnvelopedVerifiableCredential, and a VC 1.1 JWT goes in NewJWTPresentation",
 				ErrCredentialNotObject, i, kind)
+		}
+	}
+	if err := requireV2ForEnvelopes(m); err != nil {
+		return err
+	}
+	// The envelope rules ParseJSONPresentation reads by (VCDM 2.0 §4.13): an
+	// envelope a caller's own credential serializes to was built and signed
+	// though the SDK refused it when read back.
+	return openEnvelopedEntries(m)
+}
+
+// requireV2ForEnvelopes holds a JSON presentation that carries an enveloped
+// credential to a @context starting with the v2 context. SDK policy for a
+// JSON-LD presentation: its Data Integrity proof canonicalizes the document,
+// and beside a v1 presentation context the envelope's v2 context redefines
+// protected terms, so the proof cannot be made (vp+jwt holds its whole
+// payload to v2 first anyway, in requireV2Presentation). A VC 1.1 JWT
+// presentation is signed over its bytes, not canonicalized, and is not held
+// to it. One check for build, read and every signing path: applied at build
+// only, a presentation NewJSONPresentation refuses was read, signed and
+// verified when it came from elsewhere.
+func requireV2ForEnvelopes(m PresentationData) error {
+	if vcdm.StartsWithV2(m["@context"]) {
+		return nil
+	}
+	list, isList := m["verifiableCredential"].([]interface{})
+	if !isList {
+		list = []interface{}{m["verifiableCredential"]}
+	}
+	for i, entry := range list {
+		if obj, ok := entry.(map[string]interface{}); ok && vcdm.IsEnvelope(obj) {
+			return fmt.Errorf("%w: credential at index %d is enveloped, "+
+				"which needs the presentation's @context to start with %s",
+				ErrCredentialNotObject, i, vcdm.ContextV2)
 		}
 	}
 	return nil
@@ -86,6 +124,11 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
 	}
 	if err := refuseEmptyCredentialList(m); err != nil {
+		return nil, err
+	}
+	// The @context before the envelopes: it costs nothing, and opening each
+	// envelope decodes its header.
+	if err := requireV2ForEnvelopes(m); err != nil {
 		return nil, err
 	}
 	if err := openEnvelopedEntries(m); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
@@ -195,6 +196,15 @@ type credentialOptions struct {
 	statusListIssuers map[string][]string
 	// statusListHTTPClient fetches status lists; nil means the package default.
 	statusListHTTPClient *http.Client
+	// didTable, when set, wraps the resolver the options end with, so the
+	// credentials of one presentation resolve each DID once (didmemo).
+	didTable *didmemo.Table
+}
+
+func init() {
+	didmemo.CredentialOption = func(t *didmemo.Table) any {
+		return CredentialOpt(func(c *credentialOptions) { c.didTable = t })
+	}
 }
 
 // WithReplaceProof (signing) lets a signing call replace a signature the
@@ -650,6 +660,10 @@ func getOptions(opts ...CredentialOpt) *credentialOptions {
 
 	if options.resolver == nil {
 		options.resolver = verificationmethod.NewHTTPResolver(options.didBaseURL)
+	}
+	// After every option: the caller's vc.WithResolver is wrapped too.
+	if options.didTable != nil {
+		options.resolver = options.didTable.Wrap(options.resolver)
 	}
 
 	return options

@@ -12,6 +12,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
@@ -59,13 +60,11 @@ func checkChallengeAndDomain(claims map[string]interface{}, options *presentatio
 // envelopeCredentials wraps each credential as the EnvelopedVerifiableCredential
 // a vp+jwt or vp+cose presentation carries, vc-jose-cose requiring that
 // "Verifiable Credentials secured in verifiable presentations MUST use the
-// Enveloped Verifiable Credential type". The credential's Go type picks the
-// data: URL, not what Serialize returns: a VC 1.1 JWT also serializes to a
-// string, and enveloped as vc+jwt it would be refused by the verifier after
-// the holder had signed. Data Integrity secures the document from the inside,
-// so there is nothing to envelope; those belong in a JSON presentation. Any
-// type other than *vc.JOSECredential and *vc.COSECredential, a caller's type
-// wrapping one of them included, is refused with the two it accepts named.
+// Enveloped Verifiable Credential type". Data Integrity secures the document
+// from the inside, so there is nothing to envelope; those belong in a JSON
+// presentation. Any type envelopeCredential does not envelope, a caller's type
+// wrapping a *vc.JOSECredential or *vc.COSECredential included, is refused
+// with the two it accepts named.
 //
 // No nil check: carryCredentials calls it as the carrier of both
 // builders, after refusing a nil interface and an interface holding a nil
@@ -73,47 +72,64 @@ func checkChallengeAndDomain(claims map[string]interface{}, options *presentatio
 func envelopeCredentials(creds []vc.Credential, presentationType string) ([]interface{}, error) {
 	enveloped := make([]interface{}, len(creds))
 	for i, cred := range creds {
-		var id string
-		switch c := cred.(type) {
-		case *vc.JOSECredential:
-			serialized, err := c.Serialize()
-			if err != nil {
-				return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
-			}
-			token, ok := serialized.(string)
-			if !ok {
-				return nil, fmt.Errorf("credential at index %d serialized to %T, want a token string", i, serialized)
-			}
-			mediaType, err := envelopeMediaType(token)
-			if err != nil {
-				return nil, fmt.Errorf("credential at index %d: %w", i, err)
-			}
-			if id, ok = vcdm.EnvelopedDataURL(mediaType, token); !ok {
-				return nil, fmt.Errorf("credential at index %d: no envelope for media type %q", i, mediaType)
-			}
-		case *vc.COSECredential:
-			serialized, err := c.Serialize()
-			if err != nil {
-				return nil, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
-			}
-			msg, ok := serialized.([]byte)
-			if !ok {
-				return nil, fmt.Errorf("credential at index %d serialized to %T, want COSE_Sign1 bytes", i, serialized)
-			}
-			if id, ok = vcdm.EnvelopedDataURL(vc.TypeVCCOSE, base64.StdEncoding.EncodeToString(msg)); !ok {
-				return nil, fmt.Errorf("credential at index %d: no envelope for media type %q", i, vc.TypeVCCOSE)
-			}
-		default:
+		envelope, ok, err := envelopeCredential(i, cred)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			return nil, fmt.Errorf("credential at index %d is %T: a %s presentation carries only "+
 				"*vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)", i, cred, presentationType)
 		}
-		enveloped[i] = map[string]interface{}{
-			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
-			"type":     []interface{}{vc.TypeEnvelopedVC},
-			"id":       id,
-		}
+		enveloped[i] = envelope
 	}
 	return enveloped, nil
+}
+
+// envelopeCredential builds the VCDM 2.0 §4.13 EnvelopedVerifiableCredential
+// of a *vc.JOSECredential or *vc.COSECredential, for every presentation that
+// carries one; ok is false for any other type. The credential's Go type picks
+// the data: URL, not what Serialize returns: a VC 1.1 JWT also serializes to a
+// string, and enveloped as vc+jwt it would be refused by the verifier after
+// the holder had signed.
+func envelopeCredential(i int, cred vc.Credential) (envelope map[string]interface{}, ok bool, err error) {
+	var id string
+	switch c := cred.(type) {
+	case *vc.JOSECredential:
+		serialized, err := c.Serialize()
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
+		}
+		token, ok := serialized.(string)
+		if !ok {
+			return nil, false, fmt.Errorf("credential at index %d serialized to %T, want a token string", i, serialized)
+		}
+		mediaType, err := envelopeMediaType(token)
+		if err != nil {
+			return nil, false, fmt.Errorf("credential at index %d: %w", i, err)
+		}
+		if id, ok = vcdm.EnvelopedDataURL(mediaType, token); !ok {
+			return nil, false, fmt.Errorf("credential at index %d: no envelope for media type %q", i, mediaType)
+		}
+	case *vc.COSECredential:
+		serialized, err := c.Serialize()
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to serialize credential at index %d: %w", i, err)
+		}
+		msg, ok := serialized.([]byte)
+		if !ok {
+			return nil, false, fmt.Errorf("credential at index %d serialized to %T, want COSE_Sign1 bytes", i, serialized)
+		}
+		if id, ok = vcdm.EnvelopedDataURL(vc.TypeVCCOSE, base64.StdEncoding.EncodeToString(msg)); !ok {
+			return nil, false, fmt.Errorf("credential at index %d: no envelope for media type %q", i, vc.TypeVCCOSE)
+		}
+	default:
+		return nil, false, nil
+	}
+	return map[string]interface{}{
+		"@context": []interface{}{vcdm.ContextV2},
+		"type":     []interface{}{vc.TypeEnvelopedVC},
+		"id":       id,
+	}, true, nil
 }
 
 // verifyCredentials verifies every embedded credential's proof, plus whatever
@@ -140,6 +156,12 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
 	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
 	vcOpts = append(vcOpts, options.vcOpts...)
+	// One answer per DID for the whole list, from whichever resolver the
+	// options end with: N credentials from one issuer resolved it N times, a
+	// network request each with an HTTP resolver.
+	if share, ok := didmemo.CredentialOption(&didmemo.Table{}).(vc.CredentialOpt); ok {
+		vcOpts = append(vcOpts, share)
+	}
 
 	for i, v := range vcs {
 		if v == nil {
@@ -199,7 +221,7 @@ func credentialCount(m PresentationData) int {
 }
 
 // serializePresentationContents serializes PresentationContents into a JSON map,
-// its credentials written by carry: carrySerialized for the JSON builder,
+// its credentials written by carry: carryForJSON for the JSON builder,
 // carryByValue for the VC 1.1 JWT builder. The vp+jwt and vp+cose builders
 // call its two halves themselves, so they check the document between them.
 func serializePresentationContents(vpc *PresentationContents, carry credentialCarrier) (PresentationData, error) {
@@ -288,10 +310,41 @@ func carryCredentials(vpJSON PresentationData, creds []vc.Credential, carry cred
 // verifiableCredential entries.
 type credentialCarrier func(creds []vc.Credential) ([]interface{}, error)
 
+// carryForJSON is the JSON builder's carrier. A credential secured from the
+// outside goes in as the envelope envelopeCredential builds, so the
+// presentation's Data Integrity proof covers it (VCDM 2.0 §4.13); any other
+// credential goes in as its Serialize result, and NewJSONPresentation then
+// holds every entry to refuseNonObjectCredentials. A VC 1.1 JWT is refused:
+// vc.ParseCredential reads an envelope's token by its media type (vc+jwt,
+// vc+sd-jwt, vc+cose), never as a VC 1.1 JWT, so its envelope would be built
+// and then refused by the SDK itself.
+func carryForJSON(creds []vc.Credential) ([]interface{}, error) {
+	list := make([]interface{}, len(creds))
+	for i, cred := range creds {
+		if _, isJWT := cred.(*vc.JWTCredential); isJWT {
+			return nil, fmt.Errorf("%w: credential at index %d is a VC 1.1 JWT (*vc.JWTCredential), which a JSON "+
+				"presentation cannot carry: present it with NewJWTPresentation, or issue it as vc+jwt "+
+				"(NewJOSECredential) to carry it here as an EnvelopedVerifiableCredential", ErrCredentialNotObject, i)
+		}
+		envelope, enveloped, err := envelopeCredential(i, cred)
+		if err != nil {
+			return nil, err
+		}
+		if enveloped {
+			list[i] = envelope
+			continue
+		}
+		serialized, err := cred.Serialize()
+		if err != nil {
+			return nil, fmt.Errorf("failed to serialize credential %d: %w", i, err)
+		}
+		list[i] = serialized
+	}
+	return list, nil
+}
+
 // carrySerialized puts each credential's Serialize result in the
-// presentation as it is. The JSON builder carries with it and then holds
-// every entry to VCDM 2.0 §4.13 in refuseNonObjectCredentials, whose error
-// wraps ErrCredentialNotObject.
+// presentation as it is.
 func carrySerialized(creds []vc.Credential) ([]interface{}, error) {
 	list := make([]interface{}, len(creds))
 	for i, cred := range creds {

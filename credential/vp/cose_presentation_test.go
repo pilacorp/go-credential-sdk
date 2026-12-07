@@ -1531,10 +1531,12 @@ func TestCOSEPresentation_SerializeReturnsACopy(t *testing.T) {
 	}
 }
 
-// A vc+cose credential only travels enveloped. The builders that carry
-// credentials by value (JSON and VC 1.1 JWT) refuse the SDK's own one before
-// anything is signed, instead of storing its bytes where no verifier can read
-// them back.
+// A vc+cose credential only travels enveloped. The VC 1.1 JWT builder, which
+// carries credentials by value, refuses the SDK's own one before anything is
+// signed, instead of storing its bytes where no verifier can read them back.
+// The JSON builder envelopes a *vc.COSECredential
+// (TestJSONPresentation_EnvelopesCOSECredential) and refuses a caller's type
+// wrapping one, whose bytes are no object.
 func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 	const issuerDID = "did:example:cose-by-value-issuer"
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1569,17 +1571,17 @@ func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 			return err
 		},
 	}
-	// The JSON builder embeds objects only, so a caller's type wrapping the
-	// credential is refused as the credential is. The JWT builder refuses
+	// The JSON builder envelopes by Go type and embeds objects only, so a
+	// caller's type wrapping the credential is refused. The JWT builder refuses
 	// *vc.COSECredential by type; a caller's type is held to its JSON form,
 	// as on any other credential (TestNewJWTPresentation_CarriesStringOrObjectForms).
 	creds := map[string]map[string]vc.Credential{
 		"NewJWTPresentation":  {"vc+cose": cred},
-		"NewJSONPresentation": {"vc+cose": cred, "wrapped vc+cose": wrappedCredential{cred}},
+		"NewJSONPresentation": {"wrapped vc+cose": wrappedCredential{cred}},
 	}
 	guidance := map[string]string{
 		"NewJWTPresentation":  "a vc+cose credential travels enveloped, so present it with NewCOSEPresentation or NewJOSEPresentation",
-		"NewJSONPresentation": "a vc+jwt, vc+sd-jwt or vc+cose with NewJOSEPresentation or NewCOSEPresentation",
+		"NewJSONPresentation": "not an object; NewJSONPresentation carries a *vc.JOSECredential (vc+jwt, vc+sd-jwt) or a *vc.COSECredential (vc+cose) as an EnvelopedVerifiableCredential",
 	}
 	for name, build := range builders {
 		for credName, c := range creds[name] {
