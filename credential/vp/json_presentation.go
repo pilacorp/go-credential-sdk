@@ -14,6 +14,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -476,9 +477,12 @@ func (e *JSONPresentation) verifyCompactedForm(limits processor.JSONLDLimits) er
 //
 // It runs after signature verification. ecdsa-rdfc-2019,
 // EcdsaSecp256k1Signature2019 and JsonWebSignature2020 proofs sign their
-// challenge and domain. A legacy hex signature covers the document alone, so
-// on such a proof these values are not bound to the signer and prove nothing
-// about who the presentation was made for.
+// challenge and domain. A JwtProof2020 proof signs neither proof member: its
+// JWT carries them as nonce and aud (VCDM 1.1 §6.3.1 maps aud; did-jwt-vc
+// reads nonce as the challenge), and those are read in their place. A legacy
+// hex signature covers the document alone, so on such a proof these values
+// are not bound to the signer and prove nothing about who the presentation
+// was made for.
 func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions) error {
 	// The same rule the JWT path applies, so the option cannot mean one thing
 	// here and another there. A JSON-LD presentation names its verifier in
@@ -498,6 +502,12 @@ func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions)
 	}
 	for _, p := range proofs {
 		if options.proofVerificationMethod != "" && p.VerificationMethod != options.proofVerificationMethod {
+			continue
+		}
+		if p.Type == jsonmap.JwtProof2020 {
+			if err := checkJwtNonceAndAud(p, options); err != nil {
+				return err
+			}
 			continue
 		}
 		if options.expectedChallenge != "" && p.Challenge != options.expectedChallenge {
@@ -520,4 +530,20 @@ func domainContains(domain dto.StringOrStrings, expected string) bool {
 		}
 	}
 	return false
+}
+
+// checkJwtNonceAndAud holds a JwtProof2020 proof's signed nonce and aud to
+// the expected challenge and domain, by the rule a JWT presentation's claims
+// meet. VerifyProof has verified this JWT, so its payload is read without a
+// second signature check.
+func checkJwtNonceAndAud(p dto.Proof, options *presentationOptions) error {
+	jwt, _ := p.Extra["jwt"].(string)
+	claims, err := jwtutil.DecodePayload(jwt)
+	if err == nil {
+		err = checkChallengeAndDomain(claims, options)
+	}
+	if err != nil {
+		return fmt.Errorf("JwtProof2020 proof: %w", err)
+	}
+	return nil
 }

@@ -147,26 +147,32 @@ func TestWithSkipVCValidation_VCsNotChecked(t *testing.T) {
 	}
 }
 
-// aud may be a single string or an array of strings (RFC 7519 §4.1.3).
+// aud is a single string or an array of strings (RFC 7519 §4.1.3). Any other
+// value, or an array holding anything but strings, is refused even when the
+// expected domain is in it; an absent aud names no one.
 func TestAudContains(t *testing.T) {
 	cases := []struct {
-		name string
-		aud  interface{}
-		want bool
+		name    string
+		aud     interface{}
+		want    bool
+		wantErr bool
 	}{
-		{"string match", "verifier.example", true},
-		{"string mismatch", "other.example", false},
-		{"array contains", []interface{}{"other.example", "verifier.example"}, true},
-		{"array missing", []interface{}{"other.example"}, false},
-		{"array non-string entries", []interface{}{1, nil, "verifier.example"}, true},
-		{"string slice", []string{"verifier.example"}, true},
-		{"nil", nil, false},
-		{"wrong type", 42, false},
+		{"string match", "verifier.example", true, false},
+		{"string mismatch", "other.example", false, false},
+		{"array contains", []interface{}{"other.example", "verifier.example"}, true, false},
+		{"array missing", []interface{}{"other.example"}, false, false},
+		{"array non-string entries", []interface{}{1, nil, "verifier.example"}, false, true},
+		{"array non-string after the match", []interface{}{"verifier.example", 5}, false, true},
+		{"string slice", []string{"verifier.example"}, true, false},
+		{"nil", nil, false, false},
+		{"wrong type", 42, false, true},
+		{"object", map[string]interface{}{"aud": "verifier.example"}, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := audContains(tc.aud, "verifier.example"); got != tc.want {
-				t.Fatalf("audContains(%v) = %v, want %v", tc.aud, got, tc.want)
+			got, err := audContains(tc.aud, "verifier.example")
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("audContains(%v) = %v, %v; want %v, error %v", tc.aud, got, err, tc.want, tc.wantErr)
 			}
 		})
 	}

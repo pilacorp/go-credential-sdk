@@ -389,8 +389,10 @@ func challengeDomainClaims(options *presentationOptions) map[string]interface{} 
 	return claims
 }
 
-// checkAudience applies RFC 7519 §4.1.3 to a presentation's aud claim: naming
-// this verifier is what checks it.
+// checkAudience checks a presentation's aud claim against WithExpectedDomain,
+// the verifier's identity: a present aud must list it (RFC 7519 §4.1.3). With
+// no expected domain a present aud is not checked, which §4.1.3 does not
+// allow a verifier; WithRequireAudience makes that an error instead.
 //
 // WithRequireAudience alone used to pass a presentation that named no audience
 // at all, and refuse one that did — exactly backwards from what the option says,
@@ -398,7 +400,11 @@ func challengeDomainClaims(options *presentationOptions) map[string]interface{} 
 // to prevent while accepting the unbound presentations it meant to reject.
 func checkAudience(aud interface{}, options *presentationOptions) error {
 	if options.expectedDomain != "" {
-		if !audContains(aud, options.expectedDomain) {
+		ok, err := audContains(aud, options.expectedDomain)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return fmt.Errorf("aud %q does not match expected domain %q", errtext.Clip(fmt.Sprint(aud)), options.expectedDomain)
 		}
 		return nil
@@ -410,24 +416,33 @@ func checkAudience(aud interface{}, options *presentationOptions) error {
 	return nil
 }
 
-// audContains reports whether the aud claim (a string or array of strings per
-// RFC 7519 §4.1.3) includes domain.
-func audContains(aud interface{}, domain string) bool {
+// audContains reports whether the aud claim includes domain. RFC 7519 §4.1.3
+// makes aud a string or an array of strings, so any other value, or an array
+// with a member that is not a string, is an error rather than a miss. An
+// absent aud (nil) includes nothing.
+func audContains(aud interface{}, domain string) (bool, error) {
 	switch v := aud.(type) {
+	case nil:
+		return false, nil
 	case string:
-		return v == domain
+		return v == domain, nil
 	case []interface{}:
+		found := false
 		for _, item := range v {
-			if s, ok := item.(string); ok && s == domain {
-				return true
+			s, ok := item.(string)
+			if !ok {
+				return false, fmt.Errorf("aud must be a string or an array of strings, got an array holding %T", item)
 			}
+			found = found || s == domain
 		}
+		return found, nil
 	case []string:
 		for _, s := range v {
 			if s == domain {
-				return true
+				return true, nil
 			}
 		}
+		return false, nil
 	}
-	return false
+	return false, fmt.Errorf("aud must be a string or an array of strings, got %T", aud)
 }
