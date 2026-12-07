@@ -131,13 +131,13 @@ not verify on an earlier release: re-sign stored presentations, and move the hol
 verifiers of one flow in the same release. `NewJSONPresentation` now carries a vc+jwt,
 vc+sd-jwt or vc+cose credential as an `EnvelopedVerifiableCredential` (VCDM 2.0 §4.13);
 earlier releases put a vc+jwt or vc+sd-jwt in as a bare token string, which that section
-forbids. The new `vp.ErrCredentialNotObject` refuses a credential that
+forbids. The new `vp.ErrCredentialNotCarried` refuses a credential that
 cannot go in a JSON presentation: an entry that is not a JSON object, such as a token
 string, when the presentation is built or signed, and when it is verified unless every
 proof on it is `JwtProof2020`; a VC 1.1 JWT at build (present it with `NewJWTPresentation`,
 or issue it as vc+jwt with `NewJOSECredential`);
 and an enveloped credential in a presentation whose `@context` does not start with the v2
-context, at build, parse, signing and verification.
+context (VCDM 2.0 §4.3), at build, parse, signing and verification.
 
 ---
 
@@ -1446,10 +1446,10 @@ To create a Verifiable Presentation, you need:
    or vc+cose (`vc.COSECredential`) as a VCDM 2.0 §4.13 `EnvelopedVerifiableCredential`,
    a `data:application/vc+jwt,…`, `data:application/vc+sd-jwt,…` or
    `data:application/vc+cose;base64,…` URL that the presentation's proof covers; the
-   presentation's `@context` must then start with the v2 context. A credential that cannot go
+   presentation's `@context` must then start with the v2 context (VCDM 2.0 §4.3). A credential that cannot go
    in a JSON presentation (a VC 1.1 JWT, an enveloped credential in a presentation whose
    `@context` does not start with the v2 context, or any credential that serializes to a
-   non-object) is refused with `vp.ErrCredentialNotObject`.
+   non-object) is refused with `vp.ErrCredentialNotCarried`.
    Present VC 1.1 JWT credentials with `vp.NewJWTPresentation()`.
 5. Add a cryptographic proof using `AddProofByProvider()` with a signer provider
 6. Serialize and verify the presentation

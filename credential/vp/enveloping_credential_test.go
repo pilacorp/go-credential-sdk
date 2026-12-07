@@ -31,8 +31,8 @@ func TestNewJSONPresentationRefusesEnvelopingCredential(t *testing.T) {
 		Holder:                issuerDID,
 		VerifiableCredentials: []vc.Credential{jwtVC},
 	})
-	if !errors.Is(err, vp.ErrCredentialNotObject) {
-		t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+	if !errors.Is(err, vp.ErrCredentialNotCarried) {
+		t.Fatalf("err = %v, want ErrCredentialNotCarried", err)
 	}
 	if !strings.Contains(err.Error(), "credential at index 0") || !strings.Contains(err.Error(), "(*vc.JWTCredential)") ||
 		!strings.Contains(err.Error(), "NewJWTPresentation") || !strings.Contains(err.Error(), "NewJOSECredential") {
@@ -54,13 +54,13 @@ func TestJSONPresentationRefusesToSignEnvelopingCredential(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			if _, err := pres.GetSigningInput(); !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("GetSigningInput err = %v, want ErrCredentialNotObject", err)
+			if _, err := pres.GetSigningInput(); !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("GetSigningInput err = %v, want ErrCredentialNotCarried", err)
 			}
 			// No resolver is set: reaching DID resolution would fail with another error.
 			err = pres.AddProof("e5c9a597b20e13627a3850d38439b61ec9ee7aefd77c7cb6c01dc3866e1db19a")
-			if !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("AddProof err = %v, want ErrCredentialNotObject", err)
+			if !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("AddProof err = %v, want ErrCredentialNotCarried", err)
 			}
 		})
 	}
@@ -135,15 +135,15 @@ func TestVerifyJSONPresentationRefusesEnvelopingCredential(t *testing.T) {
 			"jws": "eyJhbGciOiJFUzI1NksiLCJiNjQiOmZhbHNlLCJjcml0IjpbImI2NCJdfQ..c2ln"}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := verify(t, p); !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+			if err := verify(t, p); !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("err = %v, want ErrCredentialNotCarried", err)
 			}
 		})
 	}
 	// VCDM 1.1 carries a JWT in a presentation secured by a JWT.
 	t.Run("JwtProof2020 only", func(t *testing.T) {
 		err := verify(t, map[string]interface{}{"type": "JwtProof2020", "jwt": "a.b.c"})
-		if err == nil || errors.Is(err, vp.ErrCredentialNotObject) {
+		if err == nil || errors.Is(err, vp.ErrCredentialNotCarried) {
 			t.Fatalf("err = %v, want a JWT proof error", err)
 		}
 	})

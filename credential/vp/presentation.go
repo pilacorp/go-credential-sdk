@@ -81,7 +81,7 @@ type PresentationContents struct {
 // proof.domain on JSON-LD.
 var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomain")
 
-// ErrCredentialNotObject is returned when a JSON presentation is given a
+// ErrCredentialNotCarried is returned when a JSON presentation is given a
 // credential it cannot carry:
 //   - an entry that is not a JSON object, such as a token string, at build,
 //     signing and verification: VCDM 2.0 §4.13 allows only objects in
@@ -93,13 +93,14 @@ var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomai
 //     (NewJOSECredential) to carry it as an EnvelopedVerifiableCredential;
 //   - an EnvelopedVerifiableCredential under a presentation @context that does
 //     not start with the v2 context, at build, parse, signing and
-//     verification. SDK policy: beside a v1 context the envelope's v2 context
-//     redefines protected terms when the proof canonicalizes, so no proof can
-//     be made.
+//     verification: an envelope makes it a VCDM 2.0 presentation, whose
+//     @context MUST start with the v2 context (VCDM 2.0 §4.3). Beside a v1
+//     context the envelope's v2 context also redefines protected terms when
+//     the proof canonicalizes, so no proof could be made.
 //
 // A vc+jwt, vc+sd-jwt or vc+cose credential is not refused: NewJSONPresentation
 // carries it as an EnvelopedVerifiableCredential, which is an object.
-var ErrCredentialNotObject = errors.New("credential cannot go in a JSON presentation")
+var ErrCredentialNotCarried = errors.New("credential cannot go in a JSON presentation")
 
 // PresentationOpt configures presentation processing options.
 //
@@ -138,8 +139,8 @@ type presentationOptions struct {
 	// Verifying: every checked proof must carry exactly these values.
 	expectedChallenge string
 	expectedDomain    string
-	// requireAudience turns the aud claim from "checked only when the caller
-	// names itself" into "must be checked", per RFC 7519 §4.1.3.
+	// requireAudience makes verifying without WithExpectedDomain an error
+	// rather than a pass with aud unchecked.
 	requireAudience bool
 	// Signing: allow a signing call to replace a signature already present.
 	replaceProof bool
@@ -406,13 +407,15 @@ func WithExpectedDomain(domain string) PresentationOpt {
 // an audience too, so it would pass. Binding needs both halves — the claim in
 // the presentation, and the identity of whoever is reading it.
 //
-// RFC 7519 §4.1.3 states the rule this enforces — "If the principal processing
-// the claim does not identify itself with a value in the aud claim when this
-// claim is present, then the JWT MUST be rejected" — but enforcing it by default
-// would break every verifier that does not name itself today, so it is opt-in.
+// RFC 7519 §4.1.3 puts the aud rule on "the principal processing the claim":
+// the verifying application, which alone knows who it is. The SDK checks aud
+// against the identity WithExpectedDomain gives it, and then requires aud to
+// be present; a verifier that passes no identity keeps that duty itself.
+// WithRequireAudience makes forgetting WithExpectedDomain an error, so a
+// verifier cannot believe aud was checked when it was not.
 //
-// Without it, a presentation minted for one verifier still verifies at another,
-// which is the replay the aud claim exists to prevent.
+// Without WithExpectedDomain, a presentation minted for one verifier still
+// verifies at another, which is the replay the aud claim exists to prevent.
 //
 // The two data models carry the binding in different places: a JWT or vp+jwt
 // presentation in the aud claim, a JSON-LD one in proof.domain. WithExpectedDomain

@@ -1595,8 +1595,8 @@ func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), guidance[name]) {
 					t.Fatalf("%s with a %s credential: err = %v, want a refusal saying %q", name, credName, err, guidance[name])
 				}
-				if name == "NewJSONPresentation" && !errors.Is(err, vp.ErrCredentialNotObject) {
-					t.Fatalf("NewJSONPresentation with a %s credential: err = %v, want vp.ErrCredentialNotObject", credName, err)
+				if name == "NewJSONPresentation" && !errors.Is(err, vp.ErrCredentialNotCarried) {
+					t.Fatalf("NewJSONPresentation with a %s credential: err = %v, want vp.ErrCredentialNotCarried", credName, err)
 				}
 			})
 		}
@@ -1801,8 +1801,8 @@ func TestNewJWTPresentation_RefusesOtherForms(t *testing.T) {
 
 // A JSON presentation embeds objects only (VCDM 2.0 §4.13). Every credential
 // whose serialized form is not the SDK's object type is refused with
-// vp.ErrCredentialNotObject, whatever its shape, so a caller can test for it.
-func TestNewJSONPresentation_RefusalIsErrCredentialNotObject(t *testing.T) {
+// vp.ErrCredentialNotCarried, whatever its shape, so a caller can test for it.
+func TestNewJSONPresentation_RefusalIsErrCredentialNotCarried(t *testing.T) {
 	cred, token, contents, holderDID, _, resolver := byValueShapes(t)
 	quoted, err := json.Marshal(token)
 	if err != nil {
@@ -1828,8 +1828,8 @@ func TestNewJSONPresentation_RefusalIsErrCredentialNotObject(t *testing.T) {
 				Holder:                holderDID,
 				VerifiableCredentials: []vc.Credential{c},
 			}, vp.WithResolver(resolver))
-			if !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("err = %v, want vp.ErrCredentialNotObject", err)
+			if !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("err = %v, want vp.ErrCredentialNotCarried", err)
 			}
 		})
 	}

@@ -176,9 +176,12 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 }
 
 // refuseEmptyCredentialList refuses a verifiableCredential that is present
-// but null or an empty array: VCDM 2.0 §4.13 lets the property be absent, and when
-// present its value MUST be one or more credentials. Every parse route and
-// verifyCredentials call it, so the rule does not depend on an option.
+// but null or an empty array. Both data models let the property be absent and,
+// when present, say its value MUST be one or more credentials (VCDM 1.1 §4.10,
+// VCDM 2.0 §4.13); VCDM 1.1 §1.4 has a conforming processor produce an error
+// for such a document. Every parse route and verifyCredentials call it, so the
+// rule does not depend on an option. A holder with nothing to present leaves
+// the property out.
 func refuseEmptyCredentialList(m PresentationData) error {
 	v, present := m["verifiableCredential"]
 	if !present {
@@ -314,7 +317,7 @@ type credentialCarrier func(creds []vc.Credential) ([]interface{}, error)
 // outside goes in as the envelope envelopeCredential builds, so the
 // presentation's Data Integrity proof covers it (VCDM 2.0 §4.13); any other
 // credential goes in as its Serialize result, and NewJSONPresentation then
-// holds every entry to refuseNonObjectCredentials. A VC 1.1 JWT is refused:
+// holds every entry to checkCarriedCredentials. A VC 1.1 JWT is refused:
 // vc.ParseCredential reads an envelope's token by its media type (vc+jwt,
 // vc+sd-jwt, vc+cose), never as a VC 1.1 JWT, so its envelope would be built
 // and then refused by the SDK itself.
@@ -324,7 +327,7 @@ func carryForJSON(creds []vc.Credential) ([]interface{}, error) {
 		if _, isJWT := cred.(*vc.JWTCredential); isJWT {
 			return nil, fmt.Errorf("%w: credential at index %d is a VC 1.1 JWT (*vc.JWTCredential), which a JSON "+
 				"presentation cannot carry: present it with NewJWTPresentation, or issue it as vc+jwt "+
-				"(NewJOSECredential) to carry it here as an EnvelopedVerifiableCredential", ErrCredentialNotObject, i)
+				"(NewJOSECredential) to carry it here as an EnvelopedVerifiableCredential", ErrCredentialNotCarried, i)
 		}
 		envelope, enveloped, err := envelopeCredential(i, cred)
 		if err != nil {

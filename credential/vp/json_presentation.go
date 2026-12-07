@@ -33,7 +33,7 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
-	if err := refuseNonObjectCredentials(m); err != nil {
+	if err := checkCarriedCredentials(m); err != nil {
 		return nil, err
 	}
 
@@ -42,14 +42,15 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 	return e, e.executeOptions(opts...)
 }
 
-// refuseNonObjectCredentials holds a JSON presentation's credentials to what
-// it can carry, for build, signing and verification. VCDM 2.0 §4.13:
+// checkCarriedCredentials holds a JSON presentation's credentials to what it
+// can carry, for build, signing and verification, in three checks. Each entry
+// is an object, VCDM 2.0 §4.13:
 // verifiableCredential values "MUST NOT be non-object values such as numbers,
 // strings, or URLs"; a token string gives JSON-LD no statements, so the
-// presentation's proof could not cover it. Then the v2-first @context an
-// envelope needs (requireV2ForEnvelopes) and the envelope rules reading applies
-// (openEnvelopedEntries).
-func refuseNonObjectCredentials(m PresentationData) error {
+// presentation's proof could not cover it. An envelope needs the v2-first
+// @context (requireV2ForEnvelopes), and holds to the envelope rules reading
+// applies (openEnvelopedEntries).
+func checkCarriedCredentials(m PresentationData) error {
 	value, present := m["verifiableCredential"]
 	if !present || value == nil {
 		return nil
@@ -68,7 +69,7 @@ func refuseNonObjectCredentials(m PresentationData) error {
 			return fmt.Errorf("%w: credential at index %d is %s, not an object; NewJSONPresentation carries "+
 				"a *vc.JOSECredential (vc+jwt, vc+sd-jwt) or a *vc.COSECredential (vc+cose) as an "+
 				"EnvelopedVerifiableCredential, and a VC 1.1 JWT goes in NewJWTPresentation",
-				ErrCredentialNotObject, i, kind)
+				ErrCredentialNotCarried, i, kind)
 		}
 	}
 	if err := requireV2ForEnvelopes(m); err != nil {
@@ -81,11 +82,12 @@ func refuseNonObjectCredentials(m PresentationData) error {
 }
 
 // requireV2ForEnvelopes holds a JSON presentation that carries an enveloped
-// credential to a @context starting with the v2 context. SDK policy for a
-// JSON-LD presentation: its Data Integrity proof canonicalizes the document,
-// and beside a v1 presentation context the envelope's v2 context redefines
-// protected terms, so the proof cannot be made (vp+jwt holds its whole
-// payload to v2 first anyway, in requireV2Presentation). A VC 1.1 JWT
+// credential to a @context starting with the v2 context. An enveloped
+// credential exists only in VCDM 2.0 (§4.13), and a VCDM 2.0 presentation's
+// @context MUST start with the v2 context (§4.3). Beside a v1 presentation
+// context the envelope's v2 context would also redefine protected terms when
+// the Data Integrity proof canonicalizes, so the proof could not be made
+// (vp+jwt holds its whole payload to v2 first anyway, in requireV2Presentation). A VC 1.1 JWT
 // presentation is signed over its bytes, not canonicalized, and is not held
 // to it. One check for build, read and every signing path: applied at build
 // only, a presentation NewJSONPresentation refuses was read, signed and
@@ -102,7 +104,7 @@ func requireV2ForEnvelopes(m PresentationData) error {
 		if obj, ok := entry.(map[string]interface{}); ok && vcdm.IsEnvelope(obj) {
 			return fmt.Errorf("%w: credential at index %d is enveloped, "+
 				"which needs the presentation's @context to start with %s",
-				ErrCredentialNotObject, i, vcdm.ContextV2)
+				ErrCredentialNotCarried, i, vcdm.ContextV2)
 		}
 	}
 	return nil
@@ -172,7 +174,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
 		return err
 	}
-	if err := refuseNonObjectCredentials(e.presentationData); err != nil {
+	if err := checkCarriedCredentials(e.presentationData); err != nil {
 		return err
 	}
 
@@ -237,7 +239,7 @@ func (e *JSONPresentation) resolveSigningVMEntry(opts ...PresentationOpt) (*veri
 // body. For an ecdsa-rdfc-2019 proof, pass it to CreateProofSigning to obtain
 // the digest the external signer signs.
 func (e *JSONPresentation) GetSigningInput() ([]byte, error) {
-	if err := refuseNonObjectCredentials(e.presentationData); err != nil {
+	if err := checkCarriedCredentials(e.presentationData); err != nil {
 		return nil, err
 	}
 	return (*jsonmap.JSONMap)(&e.presentationData).DocumentDigest()
@@ -281,7 +283,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if err != nil {
 		return err
 	}
-	if err := refuseNonObjectCredentials(e.presentationData); err != nil {
+	if err := checkCarriedCredentials(e.presentationData); err != nil {
 		return err
 	}
 
@@ -375,7 +377,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// JwtProof2020 keeps its VCDM 1.1 reading; a proof list SignsCanonicalForm
 	// cannot read is reported by VerifyProof below.
 	if options.isVerifyProof {
-		if err := refuseNonObjectCredentials(e.presentationData); err != nil {
+		if err := checkCarriedCredentials(e.presentationData); err != nil {
 			if signs, perr := (*jsonmap.JSONMap)(&e.presentationData).SignsCanonicalForm(); perr == nil && signs {
 				return fmt.Errorf("failed to verify presentation: %w", err)
 			}
