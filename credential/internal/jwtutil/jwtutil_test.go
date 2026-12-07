@@ -120,7 +120,9 @@ func TestCheckTimeClaimsRefusesFarFutureNbf(t *testing.T) {
 }
 
 // A NumericDate gives the same seconds, or the same refusal, on every CPU and
-// for every decoded form. A fraction is allowed (RFC 7519 §2) and dropped.
+// for every decoded form. A fraction is allowed (RFC 7519 §2) and dropped to
+// the second it falls in, as jose/jwt reads exp and nbf; zero and negative
+// values are dates (RFC 7519 §2 counts seconds from 1970, either way).
 func TestNumericClaim(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -130,6 +132,13 @@ func TestNumericClaim(t *testing.T) {
 	}{
 		{name: "float64", value: float64(1700000000), want: 1700000000},
 		{name: "float64 with a fraction", value: 1700000000.5, want: 1700000000},
+		{name: "zero is 1970-01-01", value: float64(0), want: 0},
+		{name: "negative float64", value: float64(-1), want: -1},
+		{name: "negative fraction falls in the second before", value: -1.5, want: -2},
+		{name: "json.Number negative fraction", value: json.Number("-1.5"), want: -2},
+		{name: "int64 at the first second time.Time computes", value: int64(-9223372028741760000), want: -9223372028741760000},
+		{name: "int64 before the first second time.Time computes", value: int64(-9223372028741760001), wantErr: true},
+		{name: "float64 below the first second time.Time computes", value: -9.3e18, wantErr: true},
 		{name: "json.Number with a fraction", value: json.Number("1700000000.5"), want: 1700000000},
 		{name: "json.Number above 2^53", value: json.Number("9007199254740993"), want: 9007199254740993},
 		{name: "int64 at the last second time.Time holds", value: int64(9223371974719179007), want: 9223371974719179007},
@@ -227,5 +236,38 @@ func TestKindClaims(t *testing.T) {
 				t.Fatalf("KindClaims = %v, %v, %v; want %v, %v, error %v", vc, vp, err, c.vc, c.vp, c.wantErr)
 			}
 		})
+	}
+}
+
+// RFC 7519 §2: a NumericDate may carry a fraction, and §4.1.4/§4.1.5 compare
+// the current time with it as written. A null exp, nbf or iat is not a
+// NumericDate, so it is refused, not read as absent.
+func TestCheckTimeClaimsAt_FractionAndNull(t *testing.T) {
+	now := time.Unix(1000, 200_000_000) // 1000.2
+	for _, c := range []struct {
+		name    string
+		payload map[string]interface{}
+		wantErr string
+	}{
+		{"nbf 1000.5 is in the future", map[string]interface{}{"nbf": 1000.5}, "not valid before"},
+		{"nbf equal to now is valid", map[string]interface{}{"nbf": 1000.2}, ""},
+		{"exp 1000.5 is still ahead", map[string]interface{}{"exp": 1000.5}, ""},
+		{"exp equal to now is expired", map[string]interface{}{"exp": 1000.2}, "signature expired at"},
+		{"null exp", map[string]interface{}{"exp": nil}, "exp"},
+		{"null nbf", map[string]interface{}{"nbf": nil}, "nbf"},
+		{"string exp", map[string]interface{}{"exp": "2000"}, "exp"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkTimeClaimsAt(c.payload, now, 0)
+			if c.wantErr == "" && err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+				t.Fatalf("err = %v, want one naming %q", err, c.wantErr)
+			}
+		})
+	}
+	if _, _, err := NumericClaim(map[string]interface{}{"iat": nil}, "iat"); err == nil {
+		t.Fatal("null iat read as absent")
 	}
 }

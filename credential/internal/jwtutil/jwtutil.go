@@ -20,6 +20,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
+	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 // SetIssuedAt records when the signing input was fixed — which is when the
@@ -45,23 +46,30 @@ func SetIssuedAt(payload map[string]interface{}, builtAt time.Time) {
 //
 // leeway widens both bounds to absorb clock skew between issuer and verifier,
 // as RFC 7519 allows ("some small leeway, usually no more than a few minutes").
-// Zero keeps the exact comparison.
+// Zero keeps the exact comparison. Both are compared with their fraction; a
+// value that is not a number, null included, is refused.
 func CheckTimeClaims(payload map[string]interface{}, leeway time.Duration) error {
-	now := time.Now()
-	sec, ok, err := NumericClaim(payload, "nbf")
+	return checkTimeClaimsAt(payload, time.Now(), leeway)
+}
+
+// checkTimeClaimsAt is CheckTimeClaims at the time now. Each claim is read by
+// jose/jwt.DateClaim, so the fraction RFC 7519 §2 allows is compared as
+// written and a value that is not a number, null included, is refused.
+func checkTimeClaimsAt(payload map[string]interface{}, now time.Time, leeway time.Duration) error {
+	nbf, ok, err := jwt.DateClaim(payload, "nbf")
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid %w", err)
 	}
-	if ok && now.Add(leeway).Before(time.Unix(sec, 0)) {
-		return fmt.Errorf("signature is not valid before %s (nbf)", time.Unix(sec, 0).UTC().Format(time.RFC3339))
+	if ok && now.Add(leeway).Before(nbf) {
+		return fmt.Errorf("signature is not valid before %s (nbf)", nbf.Format(time.RFC3339Nano))
 	}
 
-	sec, ok, err = NumericClaim(payload, "exp")
+	exp, ok, err := jwt.DateClaim(payload, "exp")
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid %w", err)
 	}
-	if ok && !now.Add(-leeway).Before(time.Unix(sec, 0)) {
-		return fmt.Errorf("signature expired at %s (exp)", time.Unix(sec, 0).UTC().Format(time.RFC3339))
+	if ok && !now.Add(-leeway).Before(exp) {
+		return fmt.Errorf("signature expired at %s (exp)", exp.Format(time.RFC3339Nano))
 	}
 
 	return nil
@@ -70,10 +78,11 @@ func CheckTimeClaims(payload map[string]interface{}, leeway time.Duration) error
 // NumericClaim reads a NumericDate claim. JSON numbers decode as float64, but a
 // decoder set to UseNumber yields json.Number, and claims assembled in memory
 // before signing are still int64. A NumericDate may have a fraction (RFC 7519
-// §2), which is dropped; one past the last second time.Time holds is refused.
+// §2), which is dropped as NumericDate drops it; a value outside the seconds
+// time.Time holds is refused, and so is null, which is not a NumericDate.
 func NumericClaim(payload map[string]interface{}, name string) (int64, bool, error) {
 	raw, ok := payload[name]
-	if !ok || raw == nil {
+	if !ok {
 		return 0, false, nil
 	}
 	sec, err := NumericDate(raw)
@@ -85,9 +94,10 @@ func NumericClaim(payload map[string]interface{}, name string) (int64, bool, err
 }
 
 // NumericDate reads one NumericDate value as NumericClaim does, as whole
-// seconds since the epoch. Two edges differ from RFC 7519 §2: zero and
-// negative values are refused, and a fraction is dropped, so an nbf of 1.5
-// admits a token from second 1 and an exp of 1.5 refuses it from second 1.
+// seconds since the epoch: any number time.Time holds, zero and negative
+// values included (RFC 7519 §2). It differs from §2 only in dropping the
+// fraction to the second it falls in, the second jose/jwt reads exp and nbf
+// at, so -1.5 is second -2.
 func NumericDate(raw interface{}) (int64, error) {
 	var sec int64
 	switch t := raw.(type) {
@@ -115,7 +125,7 @@ func NumericDate(raw interface{}) (int64, error) {
 	default:
 		return 0, fmt.Errorf("type: %T", raw)
 	}
-	if sec <= 0 || sec > maxUnix {
+	if sec < minUnix || sec > maxUnix {
 		return 0, fmt.Errorf("value: %s", errtext.Clip(fmt.Sprint(raw)))
 	}
 
@@ -128,14 +138,18 @@ func NumericDate(raw interface{}) (int64, error) {
 // module, holds the same bound.
 const maxUnix = math.MaxInt64 - 62135596800
 
-// secondsFromFloat truncates f to whole seconds. Go leaves the conversion of a
+// minUnix is the first second whose date time.Time computes; jose/jwt holds
+// the same bound.
+const minUnix = -9223372028741760000
+
+// secondsFromFloat floors f to whole seconds. Go leaves the conversion of a
 // float64 outside the int64 range, or of NaN, to the CPU, so the same claim
 // would pass on one machine and fail on another; those values are refused.
 func secondsFromFloat(f float64) (int64, bool) {
 	if !(f > math.MinInt64 && f < math.MaxInt64) {
 		return 0, false
 	}
-	return int64(f), true
+	return int64(math.Floor(f)), true
 }
 
 // TrimRecoveryByte drops go-ethereum's trailing recovery id, so a 65-byte
