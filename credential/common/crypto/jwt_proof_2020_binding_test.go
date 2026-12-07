@@ -4,9 +4,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
 )
 
-// These cases call BindJwtProof on decoded claims: the binding reads only
+// These cases call jwtbind.Bind on decoded claims: the binding reads only
 // the payload, so no signature is needed to show what it accepts.
 
 func v1VC(members map[string]interface{}) map[string]interface{} {
@@ -32,7 +34,7 @@ func v1VP(members map[string]interface{}) map[string]interface{} {
 	return m
 }
 
-func TestBindJwtProof_IssuerAndHolder(t *testing.T) {
+func TestBind_IssuerAndHolder(t *testing.T) {
 	const iss = "did:example:issuer"
 	acme := map[string]interface{}{"name": "Acme"}
 	for _, c := range []struct {
@@ -81,7 +83,7 @@ func TestBindJwtProof_IssuerAndHolder(t *testing.T) {
 			map[string]interface{}{"vc": v1VC(nil)}, v1VC(map[string]interface{}{"issuer": iss}), "issuer"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			err := BindJwtProof(c.body, c.claims, c.vp)
+			err := jwtbind.Bind(c.body, c.claims, c.vp)
 			if c.wantName == "" {
 				if err != nil {
 					t.Fatalf("err = %v", err)
@@ -97,12 +99,12 @@ func TestBindJwtProof_IssuerAndHolder(t *testing.T) {
 
 // When the body is neither the mapping form nor the did-jwt-vc form, the
 // error says both were tried and why the mapping form failed.
-func TestBindJwtProof_ErrorNamesBothForms(t *testing.T) {
+func TestBind_ErrorNamesBothForms(t *testing.T) {
 	// The mapping form fails only at iat; the did-jwt-vc form would also
 	// hold the issuanceDate it takes from iat.
 	claims := map[string]interface{}{"iss": "did:example:issuer", "sub": "did:example:subject", "iat": 1700000000.0, "vc": didJwtVcClaim()}
 	body := didJwtVcBody(map[string]interface{}{"iat": 1700000000.0})
-	err := BindJwtProof(body, claims, false)
+	err := jwtbind.Bind(body, claims, false)
 	if !errors.Is(err, ErrJwtProofBinding) {
 		t.Fatalf("err = %v, want ErrJwtProofBinding", err)
 	}
@@ -117,7 +119,7 @@ func TestBindJwtProof_ErrorNamesBothForms(t *testing.T) {
 // JWT holds as many credentials as the body: the body count is bounded by
 // WithMaxCredentials, the JWT's is not, and decoding each one costs a JWT
 // parse.
-func TestBindJwtProof_CredentialCountGatesTheDidJwtVcForm(t *testing.T) {
+func TestBind_CredentialCountGatesTheDidJwtVcForm(t *testing.T) {
 	vcJWT := signJWT(t, testSecp256k1PrivHex, jwtHeader(), map[string]interface{}{
 		"iat": 1700000100.0, "nbf": 1700000000.0, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim(),
 	})
@@ -130,7 +132,7 @@ func TestBindJwtProof_CredentialCountGatesTheDidJwtVcForm(t *testing.T) {
 	body := v1VP(map[string]interface{}{"holder": "did:example:holder", "verifiableCredential": []interface{}{vcJWT, vcJWT}})
 
 	var err error
-	allocs := testing.AllocsPerRun(3, func() { err = BindJwtProof(body, claims, true) })
+	allocs := testing.AllocsPerRun(3, func() { err = jwtbind.Bind(body, claims, true) })
 	if !errors.Is(err, ErrJwtProofBinding) || !strings.Contains(err.Error(), `"verifiableCredential"`) {
 		t.Fatalf("err = %v, want ErrJwtProofBinding naming verifiableCredential", err)
 	}
@@ -143,7 +145,7 @@ func TestBindJwtProof_CredentialCountGatesTheDidJwtVcForm(t *testing.T) {
 
 // did-jwt-vc drops null credentials and adds the payload's top-level ones,
 // so the count that gates its form is the count it decodes.
-func TestBindJwtProof_CountedAsTheDecoderCounts(t *testing.T) {
+func TestBind_CountedAsTheDecoderCounts(t *testing.T) {
 	vcJWT := signJWT(t, testSecp256k1PrivHex, jwtHeader(), map[string]interface{}{
 		"iat": 1700000100.0, "nbf": 1700000000.0, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim(),
 	})
@@ -154,7 +156,7 @@ func TestBindJwtProof_CountedAsTheDecoderCounts(t *testing.T) {
 		"vp": v1VP(map[string]interface{}{"verifiableCredential": []interface{}{nil, vcJWT}}),
 	}
 	body := v1VP(map[string]interface{}{"holder": "did:example:holder", "verifiableCredential": []interface{}{decodedVC, decodedVC}})
-	if err := BindJwtProof(body, claims, true); err != nil {
+	if err := jwtbind.Bind(body, claims, true); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 }

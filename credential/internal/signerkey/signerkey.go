@@ -295,8 +295,7 @@ func RequireBound(pub *ecdsa.PublicKey) error {
 }
 
 // Settle returns the purpose to verify under when the envelope declares one,
-// from a JWT's typ, the COSE route taken or, for a JwtProof2020 proof, the
-// kind of the document jsonmap verifies, and the payload may carry
+// from a JWT's typ or the COSE route taken, and the payload may carry
 // another. The payload decides, not the declaration: the declaration is
 // written by whoever signs while the parsers route on the payload's own
 // vc/vp claim or type, so letting it win would let a key granted only

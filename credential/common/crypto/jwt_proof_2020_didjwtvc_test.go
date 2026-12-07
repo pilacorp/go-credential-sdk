@@ -484,6 +484,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"vc": withMember(didJwtVcClaim(), "validUntil", "2024-01-01T00:00:00Z")},
 			body: didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20.000Z",
 				"vc": map[string]interface{}{"validUntil": "2024-01-01T00:00:00Z"}}),
+			wantErr: `member "validUntil" is signed only under the JWT's vc or vp claim`,
 		},
 		{
 			name:    "JWT with no vc claim",

@@ -56,14 +56,14 @@ func TestVP_JwtProof2020_RefusesVcClaim(t *testing.T) {
 		t.Fatalf("a presentation its holder signed is refused, the test would prove nothing: %v", err)
 	}
 	for _, c := range []struct {
-		name, typ, purpose string
+		name, typ, purpose, want string
 	}{
-		{"expected purpose assertionMethod", "VerifiablePresentation", "assertionMethod"},
-		{"type names a credential", "VerifiableCredential", ""},
+		{"expected purpose assertionMethod", "VerifiablePresentation", "assertionMethod", "proof on a presentation is checked under authentication"},
+		{"type names a credential", "VerifiableCredential", "", "has no vp claim"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := vp.ParseJSONPresentation(presentation(t, "vc", c.typ, victim), vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithExpectedProofPurpose(c.purpose))
-			if err == nil || !strings.Contains(err.Error(), "JwtProof2020 proof on a presentation") {
+			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want the vc claim refused on a presentation", err)
 			}
 		})

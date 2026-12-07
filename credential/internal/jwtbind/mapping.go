@@ -1,4 +1,4 @@
-package crypto
+package jwtbind
 
 import (
 	"sort"
@@ -132,9 +132,9 @@ func checkMappedBody(body, container, claims map[string]interface{}, isVP bool) 
 	}
 
 	// Check 5: each moved claim the JWT signs must have a corresponding
-	// member in the body. Without this, a body that silently drops e.g.
-	// expirationDate still verifies, and WithCheckExpiration (which reads
-	// only the body) lets an expired credential through.
+	// member in the body. Without this, a body that drops e.g.
+	// expirationDate still verifies, and a reader that takes the dates from
+	// the body sees a credential that never expires.
 	moves := movesFor(isVP)
 	for _, claim := range []string{"iss", "jti", "nbf", "exp"} {
 		members := shownMembersFor(moves, claim)

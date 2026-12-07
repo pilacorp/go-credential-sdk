@@ -485,8 +485,8 @@ func TestJwtProof2020_KindFromTheDocument(t *testing.T) {
 		opts    []ProofVerifyOpt
 		wantErr string
 	}{
-		{"type names a credential", []interface{}{"VerifiableCredential"}, nil, "on a credential"},
-		{"caller names a credential", []interface{}{"VerifiablePresentation"}, []ProofVerifyOpt{WithDocumentKind(Credential)}, "on a credential"},
+		{"type names a credential", []interface{}{"VerifiableCredential"}, nil, "has no vc claim"},
+		{"caller names a credential", []interface{}{"VerifiablePresentation"}, []ProofVerifyOpt{WithDocumentKind(Credential)}, "has no vc claim"},
 		{"expected purpose does not pick the kind", []interface{}{"VerifiableCredential"}, []ProofVerifyOpt{WithExpectedProofPurpose("authentication")}, "on a credential"},
 		{"type names neither", []interface{}{"Thing"}, nil, "WithDocumentKind"},
 		{"type names both", []interface{}{"VerifiablePresentation", "VerifiableCredential"}, nil, "ambiguous"},
@@ -496,6 +496,11 @@ func TestJwtProof2020_KindFromTheDocument(t *testing.T) {
 			ok, err := withJwtProof(body, sign(body), "").VerifyProof(counted(doc), "", c.opts...)
 			if ok || err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Fatalf("ok = %v, err = %v, want an error naming %q", ok, err, c.wantErr)
+			}
+			// A JWT signing the other kind is a binding failure, the class
+			// crypto.VerifyJwtProof gives for it too.
+			if c.wantErr == "has no vc claim" && !errors.Is(err, crypto.ErrJwtProofBinding) {
+				t.Fatalf("err = %v, want one wrapping crypto.ErrJwtProofBinding", err)
 			}
 		})
 	}

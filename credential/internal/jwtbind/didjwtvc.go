@@ -1,4 +1,4 @@
-package crypto
+package jwtbind
 
 import (
 	"fmt"
@@ -16,14 +16,23 @@ import (
 // and keeps some members of the vc or vp claim nested beside the top-level
 // ones. Every member of it comes from the signed payload.
 //
-// Some objects did-jwt-vc returns are refused, because a nested copy and the
-// top-level member a reader sees say different things: a date under vc that
-// is not the instant the decoder set from nbf, iat or exp (an exp of
-// 1900000000.5 gives .500, so a vc.expirationDate of the whole second
-// differs, while the mapping form, which shows that date at the top level,
-// binds it to exp's second), and an issuer object under vc with members the
-// top-level issuer, set from iss, lacks. Payloads the decoder port does not
-// cover are listed in internal/didjwtvc.
+// Some objects did-jwt-vc returns are refused, because the top level, which
+// is what a reader sees, hides or contradicts something the JWT signs under vc
+// or vp (checkNestedMembers) or in a registered claim (checkRegisteredClaims).
+// For example:
+//   - a member that is only under vc or vp. The decoder leaves there every
+//     member but @context, type, credentialSubject, verifiableCredential and,
+//     of a credential, its additionalPropNames, so an expirationDate with no
+//     exp, or an issuer with no iss, is out of sight of the checks that read
+//     the top level;
+//   - a date there that is not the instant the decoder set from nbf, iat or
+//     exp (an exp of 1900000000.5 gives .500, so a vc.expirationDate of the
+//     whole second differs, while the mapping form, which shows that date at
+//     the top level, binds it to exp's second);
+//   - an issuer or holder object there with members the top-level object
+//     lacks; when one of the two is a string, only the ids are compared.
+//
+// Payloads the decoder port does not cover are listed in internal/didjwtvc.
 
 // didJwtVcForm decodes claims as did-jwt-vc does and reports whether body,
 // without its proof, is that object.
@@ -59,8 +68,12 @@ func checkNestedMembers(d didjwtvc.Decoded) error {
 	sort.Strings(members)
 	for _, member := range members {
 		top, present := memberAt(d.Form, member)
+		if !present {
+			return fmt.Errorf("member %q is signed only under the JWT's vc or vp claim, where a reader of the top level does not see it: %w",
+				errtext.Clip(member), ErrBinding)
+		}
 		for _, v := range d.Nested[member] {
-			if !present || !copiesAgree(member, top, v) {
+			if !copiesAgree(member, top, v) {
 				return disagreeErr(member)
 			}
 		}
@@ -94,5 +107,5 @@ func withoutProof(m map[string]interface{}) map[string]interface{} {
 }
 
 func disagreeErr(member string) error {
-	return fmt.Errorf("member %q differs from another signed value in the JWT: %w", errtext.Clip(member), ErrJwtProofBinding)
+	return fmt.Errorf("member %q differs from another signed value in the JWT: %w", errtext.Clip(member), ErrBinding)
 }

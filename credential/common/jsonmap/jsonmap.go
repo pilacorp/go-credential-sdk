@@ -20,6 +20,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
@@ -667,7 +668,7 @@ func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Pro
 }
 
 // verifyJWTProof verifies a JwtProof2020 proof from its signed JWT alone: the
-// purpose from the document's kind, which the JWT's vc or vp claim must match,
+// purpose from the document's kind, whose claim the JWT must carry (jwtbind.Bind),
 // the signer from iss (or the signed vc.issuer or vp.holder when there is no
 // iss), the key from the kid (or each key of the signer for the purpose when
 // the JWT names none, as did-jwt-vc writes it), through signerkey, the rules
@@ -681,19 +682,11 @@ func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, p
 	if err != nil {
 		return false, err
 	}
-	declared, err := m.jwtProofPurpose(cfg)
+	purpose, err := m.jwtProofPurpose(cfg)
 	if err != nil {
 		return false, err
 	}
-	carried, err := signerkey.FromBody(JwtProof2020, tok.Claims)
-	if err != nil {
-		return false, err
-	}
-	purpose, err := signerkey.Settle(declared, "a JwtProof2020 proof on a "+declared.Kind(), carried)
-	if err != nil {
-		return false, err
-	}
-	if err := crypto.BindJwtProof(*m, tok.Claims, purpose == signerkey.Authentication); err != nil {
+	if err := jwtbind.Bind(*m, tok.Claims, purpose == signerkey.Authentication); err != nil {
 		return false, err
 	}
 	kid, err := jwtProofKid(tok, proof.VerificationMethod)
