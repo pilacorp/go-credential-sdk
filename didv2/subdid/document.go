@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
 )
 
 const (
@@ -37,7 +38,7 @@ func ParseSubID(s string) ([]byte, error) {
 
 // SubDIDFor returns the Sub-DID whose #key-1 is pub, under the prefix of rootDID.
 func SubDIDFor(rootDID string, pub *ecdsa.PublicKey) (string, error) {
-	if pub == nil || pub.Curve != crypto.S256() || pub.X == nil || pub.Y == nil || !crypto.S256().IsOnCurve(pub.X, pub.Y) {
+	if !ecpoint.OnSecp256k1(pub) {
 		return "", errors.New("subdid: public key must be a point on secp256k1")
 	}
 	if err := checkDID(rootDID); err != nil {

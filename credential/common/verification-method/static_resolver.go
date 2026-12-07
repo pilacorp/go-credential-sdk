@@ -102,7 +102,13 @@ func NewRSAVM(did, fragment string, pub *rsa.PublicKey) VerificationMethodEntry 
 // key. This is the representation the W3C ecdsa-rdfc-2019 and ecdsa-sd-2023
 // suites specify; NewP256VM publishes the same key as a JWK instead.
 func NewP256MultikeyVM(did, fragment string, pub *ecdsa.PublicKey) (VerificationMethodEntry, error) {
-	if pub == nil || pub.Curve != elliptic.P256() {
+	if pub == nil {
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256MultikeyVM requires a non-nil public key")
+	}
+	if !eckey.IsPoint(pub) {
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256MultikeyVM: %w", ErrKeyNotPoint)
+	}
+	if pub.Curve != elliptic.P256() {
 		return VerificationMethodEntry{}, fmt.Errorf("NewP256MultikeyVM requires a P-256 key")
 	}
 	mb, err := EncodePubMultibase(pub)
@@ -123,12 +129,15 @@ func NewP256VM(did, fragment string, pub *ecdsa.PublicKey) (VerificationMethodEn
 	if pub == nil {
 		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM requires a non-nil public key")
 	}
+	if !eckey.IsPoint(pub) {
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM: %w", ErrKeyNotPoint)
+	}
 	if pub.Curve != elliptic.P256() {
 		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM requires a P-256 key")
 	}
 	point, err := eckey.UncompressedBytes(pub)
 	if err != nil {
-		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM requires a valid P-256 key: %w", err)
+		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM: %w", err)
 	}
 	xb, yb := point[1:33], point[33:65]
 	return VerificationMethodEntry{

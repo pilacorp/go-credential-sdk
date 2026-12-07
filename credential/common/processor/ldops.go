@@ -14,6 +14,9 @@ import (
 // nodes should canonicalize with an id map instead (see CanonicalizeWithIdMap).
 func ToNQuads(input interface{}) (result []string, err error) {
 	defer finishJSONLD(&err, "to nquads")
+	if input, err = asJSONData(input); err != nil {
+		return nil, fmt.Errorf("to nquads: %w", err)
+	}
 	proc, opts := newProcessor()
 	opts.Format = "application/n-quads"
 	if err := limitInlineContexts(opts, input); err != nil {

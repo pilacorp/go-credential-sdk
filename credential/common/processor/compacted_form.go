@@ -32,8 +32,12 @@ var ErrNotCompactedForm = errors.New("document is not in compacted form")
 // limits, when given, bounds the work of its expansion and compactions
 // (JSONLDLimits).
 func CompactedForms(body map[string]interface{}, limits ...JSONLDLimits) (own, known map[string]interface{}, err error) {
+	defer finishJSONLD(&err, "compact document form")
 	l, err := limitsFor(body, limits)
 	if err != nil {
+		return nil, nil, fmt.Errorf("compact document form: %w", err)
+	}
+	if body, err = standardizeForCanonicalization(body); err != nil {
 		return nil, nil, fmt.Errorf("compact document form: %w", err)
 	}
 	ctx, ok := body["@context"]
@@ -98,15 +102,12 @@ func knownContext(ctx interface{}) []interface{} {
 	return out
 }
 
-// expandPermissive expands a JSON-LD document without SafeMode, under the
+// expandPermissive expands std, a document standardizeForCanonicalization
+// returned, without SafeMode, under the
 // same inline-context limit ExpandJSONLD applies, since this runs on every
 // verified document whatever proof suite verified it.
-func expandPermissive(doc map[string]interface{}, limits JSONLDLimits) (result []interface{}, err error) {
+func expandPermissive(std map[string]interface{}, limits JSONLDLimits) (result []interface{}, err error) {
 	defer finishJSONLD(&err, "expand")
-	std, err := standardizeForCanonicalization(doc)
-	if err != nil {
-		return nil, fmt.Errorf("expand: standardize: %w", err)
-	}
 	opts := ld.NewJsonLdOptions("")
 	opts.Algorithm = ld.AlgorithmURDNA2015
 	opts.DocumentLoader = newContextBudget()

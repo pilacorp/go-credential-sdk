@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 )
 
@@ -86,6 +87,9 @@ func (m *SigningMethodES256K) Verify(signingString string, signature []byte, key
 func VerifyECDSA(signingString string, signature []byte, publicKey *ecdsa.PublicKey) error {
 	if publicKey == nil {
 		return fmt.Errorf("public key is nil")
+	}
+	if !eckey.IsPoint(publicKey) {
+		return eckey.ErrNotPoint
 	}
 	if len(signature) != 64 {
 		return fmt.Errorf("invalid signature length")

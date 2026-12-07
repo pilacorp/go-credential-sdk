@@ -4,13 +4,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
 )
 
 // ErrAlreadyRevoked is wrapped by RevokeVerificationMethod and
@@ -362,17 +362,13 @@ func normalizeSecp256k1Hex(h string) string {
 	if err != nil {
 		return trimmed
 	}
-	// UnmarshalPubkey checks the curve equation mod p only, so a coordinate in
-	// [p, 2^256) passes it and then panics CompressPubkey; SEC 1 v2.0 §2.3.6
-	// bounds a coordinate to [0, p-1].
-	if pub, err := crypto.UnmarshalPubkey(raw); err == nil {
-		p := crypto.S256().Params().P
-		if new(big.Int).SetBytes(raw[1:33]).Cmp(p) < 0 && new(big.Int).SetBytes(raw[33:]).Cmp(p) < 0 {
-			return hex.EncodeToString(crypto.CompressPubkey(pub))
-		}
-		return trimmed
+	// CompressPubkey reads the point as given; ecpoint owns the rule that it
+	// is a point on secp256k1 with coordinates in [0, p) (SEC 1 v2.0 §2.3.6).
+	pub, err := crypto.UnmarshalPubkey(raw)
+	if err != nil {
+		pub, err = crypto.DecompressPubkey(raw)
 	}
-	if pub, err := crypto.DecompressPubkey(raw); err == nil {
+	if err == nil && ecpoint.OnSecp256k1(pub) {
 		return hex.EncodeToString(crypto.CompressPubkey(pub))
 	}
 

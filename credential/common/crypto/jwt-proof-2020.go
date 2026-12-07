@@ -49,10 +49,13 @@ func VerifyJwtProofToken(body map[string]interface{}, jwtToken string, pub *ecds
 
 	// A JwtProof2020 token is ES256K, so only a secp256k1 key verifies it.
 	// go-ethereum panics on a point that is not on secp256k1, and the method
-	// named by the token can hold a key on another curve, so it is checked
-	// here: P picks the curve whatever library made the key, and
-	// eckey.UncompressedBytes checks the point is on it.
-	if pub.Curve == nil || pub.Curve.Params().P.Cmp(crypto.S256().Params().P) != 0 {
+	// named by the token can hold a key on another curve: IsPoint checks the
+	// point is on its own curve, then P picks secp256k1 whatever library made
+	// the key.
+	if !eckey.IsPoint(pub) {
+		return time.Time{}, fmt.Errorf("verification method key: %w", eckey.ErrNotPoint)
+	}
+	if pub.Curve.Params().P.Cmp(crypto.S256().Params().P) != 0 {
 		return time.Time{}, fmt.Errorf("JwtProof2020 is signed with ES256K; the verification method's key is not a secp256k1 key")
 	}
 	point, err := eckey.UncompressedBytes(pub)

@@ -77,6 +77,12 @@ go get github.com/pilacorp/json-gold/ld
 This release needs Go 1.27: update Docker images, CI, and golangci-lint (built with Go 1.27
 or later) before bumping the SDK.
 
+JSON-LD errors now come from `github.com/pilacorp/json-gold/ld`: every `*ld.JsonLdError` in
+an error the SDK returns, `processor.ErrContextLoad` and `processor.ErrContextOverflow`
+included, is the fork's type, and the deprecated `processor.WithDocumentLoader` takes the
+fork's `DocumentLoader`. Code that calls `errors.As` with the `piprate/json-gold` type no
+longer matches; use `errors.Is` with the SDK's errors, or the fork's type.
+
 Canonicalization now follows JSON-LD 1.1 and RDFC-1.0, so the canonical N-Quads, and with
 them signatures and `Hash()`, change for documents that hold the values listed below.
 
@@ -104,7 +110,9 @@ case that names no path applies to both.
 - a value of an `@json` term that is an array, a string or null: earlier releases signed an
   error text in its place, so the signature did not cover the value. It is now signed in
   its JCS form, so re-issue it. On the multibase path a fractional number under an `@json`
-  term also changes, from `1.5E0` to `1.5`;
+  term also changes, from `1.5E0` to `1.5`. On the legacy hex path a number or boolean
+  inside the value is first written as the value object that path writes for it, so `[1]`
+  is signed as `[{"@type":"http://www.w3.org/2001/XMLSchema#string","@value":"1"}]`;
 - on the multibase path, an integer from 2^63 up to 10^21, such as `1e20`: earlier releases
   wrote it as an `xsd:double` (and 2^63 on arm64 as the integer 9223372036854775807), and it
   is now the exact `xsd:integer`;
@@ -121,7 +129,8 @@ presentation with an embedded credential now signs that credential as its own na
 graph, so one signed by an earlier release does not verify here, and one signed here does
 not verify on an earlier release: re-sign stored presentations, and move the holders and
 verifiers of one flow in the same release. A JSON presentation that holds a JWT credential
-no longer verifies, and building or signing one is refused with `vp.ErrCredentialNotObject`.
+is refused with `vp.ErrCredentialNotObject` when it is built or signed, and when it is
+verified, unless every proof on it is `JwtProof2020`.
 
 ---
 

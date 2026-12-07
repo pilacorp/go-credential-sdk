@@ -351,3 +351,63 @@ func testP256VM(t *testing.T, did, fragment string) VerificationMethod {
 
 	return vm
 }
+
+// The VM is built from the key's point, so a P-256 key without one is
+// refused, not dereferenced.
+func TestNewP256MultikeyVM_KeyWithoutPoint(t *testing.T) {
+	for name, key := range map[string]*ecdsa.PublicKey{
+		"curve only":    {Curve: elliptic.P256()},
+		"no Y":          {Curve: elliptic.P256(), X: elliptic.P256().Params().Gx},
+		"off the curve": {Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)},
+	} {
+		if _, err := NewP256MultikeyVM("did:example:a", "#k", key); err == nil {
+			t.Errorf("%s: key accepted", name)
+		}
+	}
+}
+
+// A key pair whose public key is not a point on secp256k1 gives "", as a nil
+// key does: CompressPubkey panics on a coordinate of p or more, and the
+// address of a reduced coordinate is another key's.
+func TestKeyPair_PublicKeyNotAPoint(t *testing.T) {
+	k, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := crypto.S256().Params().P
+	for name, pub := range map[string]*ecdsa.PublicKey{
+		"no X":       {Curve: crypto.S256(), Y: k.Y},
+		"negative X": {Curve: crypto.S256(), X: new(big.Int).Neg(k.X), Y: k.Y},
+		"X plus p":   {Curve: crypto.S256(), X: new(big.Int).Add(k.X, p), Y: k.Y},
+		"X minus p":  {Curve: crypto.S256(), X: new(big.Int).Sub(k.X, p), Y: k.Y},
+		"Y minus p":  {Curve: crypto.S256(), X: k.X, Y: new(big.Int).Sub(k.Y, p)},
+	} {
+		kp := &KeyPair{PublicKey: pub}
+		if got := kp.GetAddress(); got != "" {
+			t.Errorf("%s: GetAddress = %q, want empty", name, got)
+		}
+		if got := kp.GetDID("did:nda"); got != "" {
+			t.Errorf("%s: GetDID = %q, want empty", name, got)
+		}
+		if got := kp.GetPublicKeyHex(); got != "" {
+			t.Errorf("%s: GetPublicKeyHex = %q, want empty", name, got)
+		}
+	}
+}
+
+// FromECDSA reads the curve and the scalar, so a private key without them
+// gives "".
+func TestKeyPair_PrivateKeyWithoutScalar(t *testing.T) {
+	k, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, priv := range map[string]*ecdsa.PrivateKey{
+		"no scalar": {PublicKey: k.PublicKey},
+		"no curve":  {D: k.D},
+	} {
+		if got := (&KeyPair{PrivateKey: priv}).GetPrivateKeyHex(); got != "" {
+			t.Errorf("%s: GetPrivateKeyHex = %q, want empty", name, got)
+		}
+	}
+}

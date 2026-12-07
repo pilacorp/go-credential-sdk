@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 )
 
@@ -393,5 +395,16 @@ func TestVerify_PurposeNotStated_RefusedBeforeResolving(t *testing.T) {
 		if resolver.calls != 0 || checked {
 			t.Fatalf("Purpose(%d): resolved %d documents, signature checked %v; want neither", p, resolver.calls, checked)
 		}
+	}
+}
+
+// Accept folds the signature on the key's curve, so a key without a curve or
+// point is refused before it is read.
+func TestAccept_KeyWithoutCurveOrPoint(t *testing.T) {
+	sig := make([]byte, 64)
+	sig[31], sig[63] = 1, 1
+	verify := func([]byte) error { return nil }
+	if _, err := Accept("JWS", &ecdsa.PublicKey{}, sig, verify); !errors.Is(err, eckey.ErrNotPoint) {
+		t.Fatalf("Accept err = %v, want eckey.ErrNotPoint", err)
 	}
 }

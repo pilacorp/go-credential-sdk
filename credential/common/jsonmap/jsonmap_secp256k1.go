@@ -99,6 +99,10 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 	if proofPurpose == "" {
 		return fmt.Errorf("jsonmap: proof purpose is required")
 	}
+	options, err := newProofOptions(opts...)
+	if err != nil {
+		return err
+	}
 
 	// The document is only mutated on the way to a signature; a failure must
 	// leave the caller's document exactly as it was.
@@ -114,8 +118,6 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 	if err = m.addSuiteContextWithoutChangingMeaning(secp256k1Suite); err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
-
-	options := newProofOptions(opts...)
 
 	// The suite binds to a secp256k1 key, so refuse another curve before
 	// signing rather than at the verifier — the same check

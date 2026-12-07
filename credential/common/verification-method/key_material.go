@@ -168,6 +168,17 @@ const (
 	maxRSABits = 8192
 )
 
+// ErrKeyNotPoint is wrapped by every error of this module that refuses a
+// non-nil *ecdsa.PublicKey argument which is not a point on its curve: no
+// curve or coordinate, a coordinate outside [0, p) (SEC 1 v2.0 §2.3.6), a
+// point its curve does not hold, or a bare elliptic.CurveParams other than
+// P-224, P-256, P-384 or P-521. The verifiers, the signers, the binding of a
+// signer to its verification method and the verification method encoders
+// return it. Key material read from a DID document (publicKeyHex,
+// publicKeyJwk, publicKeyMultibase) is refused by its parser with the
+// parser's own error, and module didv2 has its own check.
+var ErrKeyNotPoint = eckey.ErrNotPoint
+
 // errPrivateJWK refuses a verification method JWK that carries the private key.
 var errPrivateJWK = fmt.Errorf("publicKeyJwk must not contain private key members such as d (CID 1.0 §2.2.3)")
 
@@ -323,6 +334,9 @@ func pubMulticodecFor(c elliptic.Curve) ([]byte, error) {
 func PubToMultikeyBytes(pub *ecdsa.PublicKey) ([]byte, error) {
 	if pub == nil {
 		return nil, fmt.Errorf("public key is nil")
+	}
+	if !eckey.IsPoint(pub) {
+		return nil, ErrKeyNotPoint // before pubMulticodecFor reads the curve
 	}
 
 	prefix, err := pubMulticodecFor(pub.Curve)

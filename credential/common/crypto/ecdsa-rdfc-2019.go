@@ -17,6 +17,9 @@ func ECDSAVerifySignature(pubKey *ecdsa.PublicKey, signature string, msg []byte)
 	if pubKey == nil {
 		return false, fmt.Errorf("public key is nil")
 	}
+	if !eckey.IsPoint(pubKey) {
+		return false, eckey.ErrNotPoint
+	}
 
 	// Decode hex-encoded signature
 	sigBytes, err := hex.DecodeString(signature)
@@ -51,6 +54,9 @@ func ECDSAVerifySignature(pubKey *ecdsa.PublicKey, signature string, msg []byte)
 // points, not Curve values, so a secp256k1 key from btcec matches the same key
 // from go-ethereum.
 func VerifyKeyPair(privateKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey) bool {
+	if privateKey == nil {
+		return false
+	}
 	derived, err := eckey.UncompressedBytes(&privateKey.PublicKey)
 	if err != nil {
 		return false

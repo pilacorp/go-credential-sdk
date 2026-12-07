@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -532,5 +533,21 @@ func TestSecp256k1KeyRefusesACoordinateOutsideTheField(t *testing.T) {
 	vm := &VerificationMethodEntry{Type: "EcdsaSecp256k1VerificationKey2019", PublicKeyHex: "04" + hex.EncodeToString(xb) + hex.EncodeToString(yb)}
 	if _, err := ECPubFromVM(vm); err == nil {
 		t.Error("a publicKeyHex with x = x0 + p was read")
+	}
+}
+
+// Encoding reads the key's curve and point, so a key without them is an
+// error, not a panic.
+func TestPubToMultikeyBytes_KeyWithoutCurveOrPoint(t *testing.T) {
+	for name, key := range map[string]*ecdsa.PublicKey{
+		"zero value": {},
+		"no Y":       {Curve: elliptic.P256(), X: elliptic.P256().Params().Gx},
+	} {
+		if _, err := PubToMultikeyBytes(key); !errors.Is(err, ErrKeyNotPoint) {
+			t.Errorf("PubToMultikeyBytes %s: err = %v, want ErrKeyNotPoint", name, err)
+		}
+		if _, err := EncodePubMultibase(key); !errors.Is(err, ErrKeyNotPoint) {
+			t.Errorf("EncodePubMultibase %s: err = %v, want ErrKeyNotPoint", name, err)
+		}
 	}
 }

@@ -158,8 +158,8 @@ github.com/pilacorp/go-credential-sdk/digitalcredential v0.2.2-0.20261130160624-
 github.com/pilacorp/go-credential-sdk/digitalcredential v0.2.2-0.20261130160624-3e3add839350/go.mod h1:2HEsipW3SN6cQP7rn+qgXria+aWlXnCgbo56Q2KpK/Q=
 github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261130094411-48d519952ef0 h1:xk4CXPMBNGUwmFECD9AaFbAq5lgRNimhiCHfrPLBUyQ=
 github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261130094411-48d519952ef0/go.mod h1:H++RuDqmQyJCTXcTiEUBzWxDhS5OVfkkLni+v4icdQI=
-github.com/pilacorp/json-gold v0.9.1-pila.8 h1:rKdswRoz90XsC2Jshfkh4XfJHNWovzj55IlivVWiG98=
-github.com/pilacorp/json-gold v0.9.1-pila.8/go.mod h1:uX1EirW/MDwsj//qdvSWaSOFMml7atktBvCT4bH5Sfo=
+github.com/pilacorp/json-gold v0.9.1-pila.9 h1:f/VchJovOFOTpm0iR68rd3dfyuTvR8D1B5XMdSHp2ic=
+github.com/pilacorp/json-gold v0.9.1-pila.9/go.mod h1:uX1EirW/MDwsj//qdvSWaSOFMml7atktBvCT4bH5Sfo=
 github.com/pion/dtls/v2 v2.2.7 h1:cSUBsETxepsCSFSxC3mc/aDo14qQLMSL+O6IjG28yV8=
 github.com/pion/dtls/v2 v2.2.7/go.mod h1:8WiMkebSHFD0T+dIU+UeBaoV7kDhOW5oDCzZ7WZ/F9s=
 github.com/pion/logging v0.2.2 h1:M9+AIj/+pxNsDfAT64+MAVgJO0rsyLnoJKCqf//DoeY=
