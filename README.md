@@ -13,6 +13,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Upgrading from piprate/json-gold](#upgrading-from-pipratejson-gold)
+- [Behaviour changes since v1.15.0](#behaviour-changes-since-v1150)
 - [Verifiable Credential (VC) Package](#verifiable-credential-vc-package)
   - [Features](#vc-features)
   - [Usage](#vc-usage)
@@ -138,6 +139,107 @@ proof on it is `JwtProof2020`; a VC 1.1 JWT at build (present it with `NewJWTPre
 or issue it as vc+jwt with `NewJOSECredential`);
 and an enveloped credential in a presentation whose `@context` does not start with the v2
 context (VCDM 2.0 §4.3), at build, parse, signing and verification.
+
+## Behaviour changes since v1.15.0
+
+This section lists the main changes since v1.15.0, not all of them.
+
+A `JwtProof2020` proof is now verified from its signed JWT. v1.15.0 checked only the
+signature over the JWT, with the key `proof.verificationMethod` named or else the `kid` in
+the header of `proof.jws`, and read nothing else from the JWT. A document that verified
+there may now be refused. `crypto.VerifyJwtProof`, which takes the key from its caller,
+applies the header and signature rules and compares the body with the JWT as below; it does
+not check `proof.created`, `iat`, the key's revocation or which DID signed.
+
+- The key must belong to the DID in `iss` or, when the JWT has no `iss`, to the DID the
+  signed `vc.issuer` or `vp.holder` names. A `kid` or `proof.verificationMethod` naming
+  another DID's key is refused. With no `kid`, as did-jwt-vc writes it, each key the DID
+  lists for the purpose is tried, so a did-jwt-vc credential or presentation now
+  verifies. Verifying one credential or presentation tries at most 16 keys this way,
+  across all of its proofs; a proof without `kid` past that is refused with
+  `jsonmap.ErrTooManyKeyTries`. The key that verified one such proof is tried first for
+  the next proof of the same DID, in the same document or in another credential of the
+  same presentation, so copies and credentials of one issuer cost one check each after
+  the first. Each credential embedded in a presentation has 16 tries of its own, so
+  credentials from many DIDs can still cost up to 16 checks each: a presentation from an
+  untrusted presenter is best verified with `vp.WithMaxCredentials`.
+- A presentation is checked against the holder's `authentication` keys, a credential
+  against the issuer's `assertionMethod` keys; v1.15.0 used `assertionMethod` for both.
+  The call says which it is, never the JWT: `vc` reads a credential and `vp` a
+  presentation, whatever the document's `type` names, as in v1.15.0. The JWT must carry
+  the matching claim: a JWT with a `vp` claim is refused on a credential, one with a `vc`
+  claim on a presentation, and one with both is refused. A direct `jsonmap.VerifyProof`
+  caller names the kind with `jsonmap.WithDocumentKind`. Without it, and always in
+  `crypto.VerifyJwtProof`, the document's `type` names it, and a `type` that names neither
+  or both is refused.
+- The header must have `alg` `ES256K` and, when present, `typ` `JWT`; `ES256K-R`, another
+  `alg`, `cty` `JWT` and `crit` are refused. The signature must be the 64-byte R‖S: a
+  65-byte signature with a recovery byte is refused. `Hash()` of such a document does not
+  change.
+- The body must say what the JWT signs, read either by the VC Data Model 1.1 §6.3.1
+  mapping or as did-jwt-vc decodes it; a member that differs is refused with
+  `crypto.ErrJwtProofBinding`. A credential body must have `issuer`, a presentation body
+  `holder`, whose id is `iss` when the JWT has one. `proof.created`, when present, must
+  equal `iat`, or `nbf` when there is no `iat`; an `iat` that is not a number is refused.
+  An object did-jwt-vc returns is refused when its top level hides or contradicts
+  something the JWT signs under `vc` or `vp` or in a registered claim, for example:
+  - a member did-jwt-vc leaves only under `vc` or `vp`: `id` with no `jti` claim,
+    `issuanceDate` with no `nbf` or `iat`, `expirationDate` with no `exp`, `issuer` with no
+    `iss`, or a member it does not move up;
+  - a date there at another instant than the one did-jwt-vc sets from its claim (an `exp`
+    with a fraction of a second beside a `vc.expirationDate` without one);
+  - an `issuer` or `holder` object there with members the top-level object lacks; when one
+    of the two is a string, only the ids are compared.
+
+  An object decoded with `removeOriginalFields: false` is refused too.
+- A key revoked for a reason other than key compromise is judged by `iat`, no longer by
+  the unsigned `proof.created`. A JWT with no `iat` is refused on such a key; did-jwt-vc
+  (5.0.2) writes no `iat` by default, so its JWTs are refused on a key revoked for a
+  reason other than key compromise.
+- For a presentation, `vp.WithExpectedChallenge` reads the JWT's `nonce` and
+  `vp.WithExpectedDomain` its `aud`. v1.15.0 read `proof.challenge` and `proof.domain`,
+  which the JWT does not sign.
+- `vc.WithExpectedProofPurpose` and `vp.WithExpectedProofPurpose` apply to the proof: a
+  credential's is checked under `assertionMethod` and a presentation's under
+  `authentication`, and another expected purpose is refused. The option never makes a
+  credential read as a presentation or the reverse.
+- With `vc.WithCheckExpiration` or `vp.WithCheckExpiration`, the JWT's `exp` and `nbf` are
+  checked as well; a status list credential's always are.
+
+On every JWT route, `exp` and `nbf` keep their fraction of a second when compared, and a
+null `exp`, `nbf` or `iat` is refused; v1.15.0 dropped the fraction and read null as
+absent. Zero and negative `exp`, `nbf` and `iat` are dates before or at
+1970-01-01T00:00:00Z (RFC 7519 §2); v1.15.0 refused them as invalid. With
+`vp.WithExpectedDomain`, an `aud` array holding a member that is not a string is refused
+(RFC 7519 §4.1.3); v1.15.0 skipped such members.
+
+A verification method's `expires` (W3C CID 1.0 §2.2) is now read. A proof is refused once
+the key is at or past its `expires`, and such a key is never used to sign; the latest-active
+selectors skip it. v1.15.0 ignored the property.
+
+With schema validation, a `credentialSchema` entry whose `type` is a well-formed value
+other than `JsonSchema` or `JsonSchemaValidator2018` is skipped; v1.15.0 validated every
+entry as a JSON Schema. A credential whose entries are all skipped passes schema
+validation, so a verifier that requires a schema checks the type itself.
+
+A presentation whose `verifiableCredential` is present but null or empty is refused (VC
+Data Model 1.1 §4.10, 2.0 §4.13). A holder with nothing to present leaves the property
+out. did-jwt-vc's decoder returns `verifiableCredential: []` for a presentation without
+credentials, so the object it decodes does not verify.
+
+A verified body can hold members that differ from a member the data model defines only in
+letter case. did-jwt-vc 5.0.2 builds the decoded credential or presentation from a copy of
+the whole JWT payload and moves, adds or removes only members whose exact names it maps,
+so a private claim such as `Issuer` stays beside `issuer`. VC Data Model 1.1 names the
+issuer in `issuer` and the holder in `holder`. Verification refuses such a variant of
+`issuer` (credential) or `holder` (presentation) inside the `vc` or `vp` claim, where the
+signer is read; at the top level of a VC 1.1 JWT payload it is left in place. On the JOSE
+and COSE routes the payload is the document itself, so such a variant is refused there.
+Read every member you use by exact key:
+`encoding/json` matches object keys to struct fields ignoring case and keeps the last
+match. On the bytes as received, and on what `GetContents` returns for COSE, that is the
+sender's order. For JSON, JWT and JOSE `GetContents` returns the keys sorted, so a variant
+such as `credentialsubject` sorts after `credentialSubject` and wins.
 
 ---
 
