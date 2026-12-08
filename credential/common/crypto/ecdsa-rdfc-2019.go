@@ -21,9 +21,14 @@ func ECDSAVerifySignature(pubKey *ecdsa.PublicKey, signature string, msg []byte)
 		return false, fmt.Errorf("failed to decode signature: %v", err)
 	}
 
-	// Handle signature length (64 bytes for r,s or 65 bytes for r,s,v)
+	// 64 bytes r||s, or 65 with v; v must be a real recovery id.
 	var rsBytes []byte
 	if len(sigBytes) == 65 {
+		switch sigBytes[64] {
+		case 0, 1, 27, 28:
+		default:
+			return false, fmt.Errorf("invalid signature recovery byte: got %d, want 0, 1, 27 or 28", sigBytes[64])
+		}
 		rsBytes = sigBytes[:64]
 	} else if len(sigBytes) == 64 {
 		rsBytes = sigBytes

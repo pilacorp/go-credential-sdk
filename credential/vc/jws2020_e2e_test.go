@@ -1,12 +1,14 @@
 package vc_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
@@ -157,5 +159,52 @@ func TestJWS2020EndToEnd_WrongKeyRejected(t *testing.T) {
 	}
 	if err := cred.Verify(vc.WithResolver(badResolver)); err == nil {
 		t.Fatal("credential must not verify against the wrong issuer key")
+	}
+}
+
+// Only the canonical base64url spelling of the signature may verify.
+func TestJWS2020EndToEnd_NonCanonicalSignatureRejected(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("gen rsa key: %v", err)
+	}
+	resolver := &memResolver{docs: map[string]*verificationmethod.DIDDocument{
+		jwsIssuerDID: rsaJWKDIDDoc(t, jwsIssuerDID, &priv.PublicKey),
+	}}
+	signedBytes := issueJWS(t, resolver, priv)
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(signedBytes, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	proof := doc["proof"].(map[string]interface{})
+	jws := proof["jws"].(string)
+	sig := jws[strings.LastIndex(jws, ".")+1:]
+	want, _ := base64.RawURLEncoding.DecodeString(sig)
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	alt := ""
+	for _, c := range alphabet {
+		cand := sig[:len(sig)-1] + string(c)
+		if cand == sig {
+			continue
+		}
+		if got, err := base64.RawURLEncoding.DecodeString(cand); err == nil && bytes.Equal(got, want) {
+			alt = cand
+			break
+		}
+	}
+	if alt == "" {
+		t.Skip("signature length leaves no spare bits in the last character")
+	}
+	proof["jws"] = jws[:len(jws)-len(sig)] + alt
+	editedBytes, _ := json.Marshal(doc)
+
+	edited, err := vc.ParseJSONCredential(editedBytes)
+	if err != nil {
+		t.Fatalf("parse edited: %v", err)
+	}
+	if err := edited.Verify(vc.WithResolver(resolver)); err == nil {
+		t.Fatal("a non-canonical base64url signature must not verify")
 	}
 }

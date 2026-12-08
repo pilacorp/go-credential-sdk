@@ -152,18 +152,26 @@ func recoverJSONLD(err *error, op string) {
 	}
 }
 
-// CanonicalizeDocument canonicalizes a document using JSON-LD processing.
-func CanonicalizeDocument(doc map[string]interface{}) (out []byte, err error) {
+// CanonicalizeDocument drops undefined terms silently; only for digests already anchored on chain.
+func CanonicalizeDocument(doc map[string]interface{}) ([]byte, error) {
+	return canonicalizeDocument(doc, false)
+}
+
+// CanonicalizeDocumentLossless errors on undefined terms; otherwise same bytes as CanonicalizeDocument.
+func CanonicalizeDocumentLossless(doc map[string]interface{}) ([]byte, error) {
+	return canonicalizeDocument(doc, true)
+}
+
+func canonicalizeDocument(doc map[string]interface{}, safeMode bool) (out []byte, err error) {
 	if doc == nil {
 		return nil, fmt.Errorf("failed to canonicalize document: document is nil")
 	}
 	defer recoverJSONLD(&err, "canonicalize document")
 	processor := ld.NewJsonLdProcessor()
-	// The two steps of processor.Normalize, which cannot stop between them to
-	// check the cost. Like it, this leaves SafeMode off: see
-	// TestCanonicalizeDocument_SilentlyDropsUndefinedTerm.
+	// The two steps of processor.Normalize, which drops SafeMode.
 	jsonldOptions := ld.NewJsonLdOptions("")
 	jsonldOptions.DocumentLoader = newContextBudget()
+	jsonldOptions.SafeMode = safeMode
 
 	standardizedDoc, err := standardizeToJSONLD(doc)
 	if err != nil {

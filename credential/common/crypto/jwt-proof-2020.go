@@ -37,7 +37,7 @@ func getSignatureAndMessage(jwtToken string) ([]byte, []byte, error) {
 
 	headerB64, payloadB64, signatureB64 := parts[0], parts[1], parts[2]
 
-	signature, err := base64.RawURLEncoding.DecodeString(signatureB64)
+	signature, err := base64.RawURLEncoding.Strict().DecodeString(signatureB64)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to decode signature: %w", err)
 	}

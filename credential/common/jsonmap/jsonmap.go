@@ -72,6 +72,7 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 // any proof option (challenge, domain, created, ...), so it must only be used
 // to verify those proofs, never to issue new ones — ecdsaHashData is the Data
 // Integrity replacement.
+// Undefined terms are an error: they were never signed.
 func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
 	mCopy := make(JSONMap)
 	for k, v := range *m {
@@ -90,7 +91,7 @@ func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
 		return nil, fmt.Errorf("failed to unmarshal JSONMap copy: %w", err)
 	}
 
-	canonicalDoc, err := processor.CanonicalizeDocument(doc)
+	canonicalDoc, err := processor.CanonicalizeDocumentLossless(doc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
