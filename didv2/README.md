@@ -434,62 +434,189 @@ A capability names no document and no nonce: it covers every later update of tha
 
 ### One transaction per chain
 
-A DID anchored on several chains needs one transaction per chain, each with that chain's id, registry address and nonce, and all committing to the same `DocHash`. Build one generator per chain:
+A DID anchored on several chains needs one transaction per chain, each with that chain's id, registry address and nonce, and all committing to the same `DocHash`. Build one generator per chain.
+
+#### What authen-service returns
+
+Three routes give what a transaction is signed with. They take the issuer's credential (`Authorization` or `x-api-key`) and answer only chains granted to it. `{code}` is the chain code from the catalog.
+
+| Route | Response body |
+|---|---|
+| `GET /api/v3/chains/{code}/signing-params` | `{"evm_chain_id":"704","did_registry":"0x5fbd…0aa3"}` |
+| `GET /api/v3/chains/{code}/accounts/{address}/nonce` | `{"nonce":"5"}` |
+| `GET /api/v3/chains/{code}/issuers/{address}/capability-epoch` | `{"capability_epoch":"0"}` |
+
+The gateway writes protobuf JSON: field names are snake_case, every 64-bit integer is a JSON **string**, and a zero is still written (`"0"`). Decode with `,string` tags. A struct with no tag, or one guessing `chainId` or `capabilityEpoch`, decodes to an error or to 0 and signs at nonce or epoch 0.
+
+The nonce is per address: read it for the address that **signs the transaction**. That is the DID's address when the DID signs (`setAttribute`) and the issuer's address when the issuer signs (`setAttributeByIssuer`). The capability epoch is always the issuer's.
+
+#### Submitting
+
+`POST /api/v3/did/{did}/document`, with the full DID (`did:nda:0x…`) in the path and the issuer's credential:
+
+```json
+{
+  "document": { "id": "did:nda:0x…", "verificationMethod": [ … ] },
+  "transactions": [
+    { "chain": "chain-a", "transaction": { "TxHex": "0xf9…", "TxHash": "0x8c…" } },
+    { "chain": "chain-b", "transaction": { "TxHex": "0xf9…", "TxHash": "0x41…" } }
+  ]
+}
+```
+
+- `document` is `update.Document`; one transaction per chain the DID is on.
+- `TxHex` and `TxHash` are spelled exactly so: that is how authen's proto names them, and `json.Marshal` of a `*didcontract.Transaction` writes them that way. The gateway drops unknown fields without an error. A body with `tx_hex` or `txHex` arrives with an empty transaction, and the registrar refuses it as `CHAIN_TX_UNDECODABLE` without naming the field.
+- `TxHash` may be left out. If it is sent, the registrar checks it against the hash of `TxHex`.
+- `kind` may be left out. The registrar reads it off the calldata and ignores a kind that is sent.
+
+#### Example
 
 ```go
 import (
+    "bytes"
     "context"
-    "time"
+    "encoding/json"
+    "fmt"
+    "net/http"
 
     "github.com/pilacorp/go-credential-sdk/didv2"
     "github.com/pilacorp/go-credential-sdk/didv2/attribute"
+    "github.com/pilacorp/go-credential-sdk/didv2/did"
     "github.com/pilacorp/go-credential-sdk/didv2/didcontract"
+    "github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
-ctx := context.Background()
+const authenURL = "https://authen.example.com/api/v3"
 
-update, _ := attribute.RevokeVerificationMethod(&doc, "#key-2", "keyCompromise", time.Time{})
+var apiKey string // the issuer's API key
 
-// One entry per chain the DID is on, from authen-service:
-//   GET /api/v3/chains/{code}/signing-params                     ChainID, Registry
-//   GET /api/v3/chains/{code}/accounts/{didAddress}/nonce        Nonce
-//   GET /api/v3/chains/{code}/issuers/{issuerAddress}/capability-epoch  Epoch
-// The capability is checked against the issuer's epoch, not the DID's.
-type chain struct {
-    Code     string
-    ChainID  int64
-    Registry string
-    Nonce    uint64 // the DID's next nonce on this chain
-    Epoch    uint64 // the issuer's capability epoch on this chain
+// The bodies of authen-service's signing routes. 64-bit integers are JSON strings.
+type signingParams struct {
+    EVMChainID  int64  `json:"evm_chain_id,string"`
+    DIDRegistry string `json:"did_registry"`
 }
 
-var txs []*didcontract.Transaction
-for _, c := range chains {
-    gen, _ := didv2.NewDIDGenerator(
-        didv2.WithDIDChainID(c.ChainID),
-        didv2.WithDIDAddressSMC(c.Registry),
-        didv2.WithIssuerSignerProvider(issuerSigner),
-    )
-
-    // The DID signs its own update (holder, or an issuer updating its own DID).
-    // Sign the capability at the issuer's current epoch; without WithEpoch the
-    // capability is signed at epoch 0, and once the issuer bumps its epoch the
-    // contract recovers another signer and the update reverts.
-    capability, _ := gen.GenerateUpdateCapability(ctx, didAddr, didv2.WithEpoch(c.Epoch))
-    tx, _ := gen.GenerateSetAttributeTransaction(ctx, update.DocHash, update.Name, update.Value, capability,
-        didv2.WithDIDSignerProvider(didSigner), didv2.WithNonce(c.Nonce))
-
-    // Or the issuer signs it:
-    // tx, _ := gen.GenerateSetAttributeByIssuerTransaction(ctx, update.DocHash, didAddr, update.Name, update.Value,
-    //     didv2.WithNonce(c.Nonce))
-
-    txs = append(txs, tx)
+type nonceResp struct {
+    Nonce uint64 `json:"nonce,string"`
 }
 
-// Submit update.Document with every tx in one request to the registrar.
+type epochResp struct {
+    CapabilityEpoch uint64 `json:"capability_epoch,string"`
+}
+
+type chainTx struct {
+    Chain       string                   `json:"chain"`
+    Transaction *didcontract.Transaction `json:"transaction"` // {"TxHex", "TxHash"}
+}
+
+type updateDocumentReq struct {
+    Document     *did.DIDDocument `json:"document"`
+    Transactions []chainTx        `json:"transactions"`
+}
+
+func call(ctx context.Context, method, path string, body []byte, out any) error {
+    req, err := http.NewRequestWithContext(ctx, method, authenURL+path, bytes.NewReader(body))
+    if err != nil {
+        return err
+    }
+    req.Header.Set("x-api-key", apiKey)
+    req.Header.Set("Content-Type", "application/json")
+
+    resp, err := http.DefaultClient.Do(req)
+    if err != nil {
+        return err
+    }
+    defer resp.Body.Close()
+
+    if resp.StatusCode != http.StatusOK {
+        return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+    }
+    if out == nil {
+        return nil
+    }
+
+    return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// publishUpdate signs one transaction per chain and submits them with the
+// document. With didSigner nil the issuer signs (setAttributeByIssuer);
+// otherwise the DID signs (setAttribute) under a CAP_UPDATE from the issuer.
+func publishUpdate(
+    ctx context.Context, didID, didAddr string, update *attribute.Update, chains []string,
+    issuerSigner, didSigner signer.SignerProvider,
+) error {
+    issuerAddr := issuerSigner.GetAddress()
+    body := updateDocumentReq{Document: update.Document}
+
+    for _, code := range chains {
+        var params signingParams
+        if err := call(ctx, http.MethodGet, "/chains/"+code+"/signing-params", nil, &params); err != nil {
+            return err
+        }
+
+        gen, err := didv2.NewDIDGenerator(
+            didv2.WithDIDChainID(params.EVMChainID),
+            didv2.WithDIDAddressSMC(params.DIDRegistry),
+            didv2.WithIssuerSignerProvider(issuerSigner),
+        )
+        if err != nil {
+            return err
+        }
+
+        var tx *didcontract.Transaction
+
+        if didSigner == nil {
+            // The issuer sends the transaction: its own nonce.
+            var nonce nonceResp
+            if err := call(ctx, http.MethodGet, "/chains/"+code+"/accounts/"+issuerAddr+"/nonce", nil, &nonce); err != nil {
+                return err
+            }
+
+            tx, err = gen.GenerateSetAttributeByIssuerTransaction(ctx, update.DocHash, didAddr, update.Name, update.Value,
+                didv2.WithNonce(nonce.Nonce))
+        } else {
+            // The DID sends the transaction: the DID's nonce, and a capability
+            // signed at the issuer's current epoch. Without WithEpoch it is
+            // signed at epoch 0, and once the issuer has bumped its epoch the
+            // contract recovers another signer and the update reverts.
+            var nonce nonceResp
+            if err := call(ctx, http.MethodGet, "/chains/"+code+"/accounts/"+didAddr+"/nonce", nil, &nonce); err != nil {
+                return err
+            }
+
+            var epoch epochResp
+            if err := call(ctx, http.MethodGet, "/chains/"+code+"/issuers/"+issuerAddr+"/capability-epoch", nil, &epoch); err != nil {
+                return err
+            }
+
+            capability, capErr := gen.GenerateUpdateCapability(ctx, didAddr, didv2.WithEpoch(epoch.CapabilityEpoch))
+            if capErr != nil {
+                return capErr
+            }
+
+            tx, err = gen.GenerateSetAttributeTransaction(ctx, update.DocHash, update.Name, update.Value, capability,
+                didv2.WithDIDSignerProvider(didSigner), didv2.WithNonce(nonce.Nonce))
+        }
+
+        if err != nil {
+            return err
+        }
+
+        body.Transactions = append(body.Transactions, chainTx{Chain: code, Transaction: tx})
+    }
+
+    raw, err := json.Marshal(body)
+    if err != nil {
+        return err
+    }
+
+    return call(ctx, http.MethodPost, "/did/"+didID+"/document", raw, nil)
+}
 ```
 
-The capability is signed per chain because it binds the registry address. Take the nonce from the registrar rather than `WithSyncNonce`: the node's pending nonce does not count transactions the registrar has reserved but not yet sent.
+Call it with the `Update` from one of the helpers, for example `attribute.RevokeVerificationMethod(&doc, "#key-2", "keyCompromise", time.Time{})`.
+
+The capability is signed per chain because it binds the registry address, and it records that registry: `GenerateSetAttributeTransaction` refuses one signed for another chain's registry. Take the nonce from authen rather than `WithSyncNonce`: the node's pending nonce does not count transactions the registrar has reserved but not yet sent. Read the nonce once per signer per request. A second read before the first transaction is recorded returns the same number.
 
 ## Updating an existing DID Document (multi verification methods, metadata, etc.)
 
