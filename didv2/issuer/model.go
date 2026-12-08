@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 )
 
@@ -108,9 +109,28 @@ func signatureFromBytes(sig []byte) (*Signature, error) {
 
 	rInt := new(big.Int).SetBytes(sig[:32])
 	sInt := new(big.Int).SetBytes(sig[32:64])
-	vInt := new(big.Int).SetBytes(sig[64:])
 
-	return &Signature{V: vInt, R: rInt, S: sInt}, nil
+	// The contract recovers with OpenZeppelin's ECDSA.recover, which reverts on
+	// an s above n/2. A SignerProvider backed by an HSM or a cloud KMS may
+	// return one: (r, n-s) with the other recovery id is the same signature
+	// for the same key, so write that instead.
+	if sInt.Cmp(secp256k1HalfN) > 0 && (v == 27 || v == 28) {
+		sInt.Sub(secp256k1N, sInt)
+		v = 55 - v
+	}
+
+	return &Signature{V: new(big.Int).SetUint64(uint64(v)), R: rInt, S: sInt}, nil
+}
+
+var (
+	secp256k1N     = crypto.S256().Params().N
+	secp256k1HalfN = new(big.Int).Rsh(secp256k1N, 1)
+)
+
+// IsLowS reports whether s is at most n/2, the only s OpenZeppelin's
+// ECDSA.recover accepts.
+func IsLowS(s *big.Int) bool {
+	return s.Cmp(secp256k1HalfN) <= 0
 }
 
 // UpdateCapabilityPayload is what an authority signs to let a DID send its own

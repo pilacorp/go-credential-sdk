@@ -139,7 +139,8 @@ func BuildUpdateCapabilityPayload(input *UpdateCapabilityPayload) ([]byte, error
 // SignPayload signs the provided payload using the issuer signer.
 //
 // The payload should be the hash of the EIP-191 payload (from BuildIssueDIDPayload).
-// The signature is normalized to Ethereum format (V = 27 or 28).
+// The signature is normalized to Ethereum format (V = 27 or 28) and to low s
+// (s <= n/2), which the contract's ECDSA.recover requires.
 //
 // Returns a Signature with R, S, V components, or an error if signing fails.
 func SignPayload(

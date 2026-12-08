@@ -101,3 +101,41 @@ func TestRequestsRefuseAHashThatIsNotHex(t *testing.T) {
 		}
 	}
 }
+
+// review-636 S5: the contract recovers with OpenZeppelin's ECDSA.recover, which
+// reverts on s > n/2. A capability or issuer signature carrying one is refused
+// before a transaction spends its nonce on it, on every request that carries
+// one. n/2 itself is the largest s accepted.
+func TestRequestsRefuseAHighSSignature(t *testing.T) {
+	hash := "0x" + strings.Repeat("a", 64)
+	addr := "0x00000000000000000000000000000000000000a1"
+
+	n, _ := new(big.Int).SetString("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
+	half := new(big.Int).Rsh(n, 1)
+	high := new(big.Int).Add(half, big.NewInt(1))
+
+	sig := func(s *big.Int) *issuer.Signature {
+		return &issuer.Signature{V: big.NewInt(27), R: big.NewInt(1), S: s}
+	}
+
+	for name, validate := range map[string]func(*issuer.Signature) error{
+		"SetAttribute": func(s *issuer.Signature) error {
+			return (&SetAttributeRequest{IssuerAddress: addr, Name: "key/1", Value: []byte("v"),
+				DocHash: hash, CapID: hash, CapabilitySig: s}).Validate()
+		},
+		"CreateDID": func(s *issuer.Signature) error {
+			return (&CreateDIDRequest{IssuerAddress: addr, DocHash: hash, CapID: hash, IssuerSig: s}).Validate()
+		},
+		"SetDocumentHash": func(s *issuer.Signature) error {
+			return (&SetDocumentHashRequest{DIDAddress: addr, DocHash: hash, CapID: hash, IssuerSig: s}).Validate()
+		},
+	} {
+		if err := validate(sig(high)); err == nil || !strings.Contains(err.Error(), "high-S") {
+			t.Errorf("%s: s = n/2 + 1: %v", name, err)
+		}
+
+		if err := validate(sig(half)); err != nil {
+			t.Errorf("%s: s = n/2 refused: %v", name, err)
+		}
+	}
+}
