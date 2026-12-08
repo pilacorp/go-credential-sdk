@@ -2,6 +2,7 @@ package attribute_test
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -300,26 +301,24 @@ func TestAJsonWebKeyMethodIsNotPublishedYet(t *testing.T) {
 		PublicKeyJwk: map[string]any{"kty": "EC", "crv": "P-256", "x": "x", "y": "y"},
 	})
 
-	const wantMsg = "JsonWebKey records are not accepted by did-registrar yet"
-
-	if _, _, err := attribute.KeyAttribute(doc, "#key-3"); err == nil || !strings.Contains(err.Error(), wantMsg) {
-		t.Errorf("KeyAttribute: %v", err)
+	if _, _, err := attribute.KeyAttribute(doc, "#key-3"); !errors.Is(err, attribute.ErrJsonWebKeyNotAccepted) {
+		t.Errorf("KeyAttribute: got %v, want ErrJsonWebKeyNotAccepted", err)
 	}
 
-	if _, _, err := attribute.BundleAttribute(doc); err == nil || !strings.Contains(err.Error(), wantMsg) {
-		t.Errorf("BundleAttribute: %v", err)
+	if _, _, err := attribute.BundleAttribute(doc); !errors.Is(err, attribute.ErrJsonWebKeyNotAccepted) {
+		t.Errorf("BundleAttribute: got %v, want ErrJsonWebKeyNotAccepted", err)
 	}
 
 	// Encode and EncodeVMBundle refuse it directly, not only through the
 	// higher-level helpers.
 	rec := &attribute.Record{PublicKey: `{"crv":"P-256","kty":"EC","x":"x","y":"y"}`, Purposes: []string{"auth"}, KeyType: attribute.KeyTypeJsonWebKey}
-	if _, err := rec.Encode(); err == nil || !strings.Contains(err.Error(), wantMsg) {
-		t.Errorf("Record.Encode: %v", err)
+	if _, err := rec.Encode(); !errors.Is(err, attribute.ErrJsonWebKeyNotAccepted) {
+		t.Errorf("Record.Encode: got %v, want ErrJsonWebKeyNotAccepted", err)
 	}
 
 	bundle := []attribute.VMRecord{{ID: "#key-3", Record: *rec}}
-	if _, err := attribute.EncodeVMBundle(bundle); err == nil || !strings.Contains(err.Error(), wantMsg) {
-		t.Errorf("EncodeVMBundle: %v", err)
+	if _, err := attribute.EncodeVMBundle(bundle); !errors.Is(err, attribute.ErrJsonWebKeyNotAccepted) {
+		t.Errorf("EncodeVMBundle: got %v, want ErrJsonWebKeyNotAccepted", err)
 	}
 
 	// The other methods of the same document still publish.

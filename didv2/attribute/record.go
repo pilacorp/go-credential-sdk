@@ -100,7 +100,7 @@ func (r *Record) Validate() error {
 // Encode validates the record and marshals it to the setAttribute value.
 func (r *Record) Encode() ([]byte, error) {
 	if r.KeyType == KeyTypeJsonWebKey {
-		return nil, errJsonWebKeyNotPublishable
+		return nil, ErrJsonWebKeyNotAccepted
 	}
 
 	if err := r.Validate(); err != nil {
@@ -142,7 +142,7 @@ func EncodeVMBundle(records []VMRecord) ([]byte, error) {
 
 	for _, r := range records {
 		if r.KeyType == KeyTypeJsonWebKey {
-			return nil, fmt.Errorf("verification method %s: %w", r.ID, errJsonWebKeyNotPublishable)
+			return nil, fmt.Errorf("verification method %s: %w", r.ID, ErrJsonWebKeyNotAccepted)
 		}
 	}
 
@@ -278,9 +278,11 @@ func JWKRecordKey(jwk map[string]any) string {
 	return string(b)
 }
 
-// errJsonWebKeyNotPublishable goes away once pilacorp/did-registrar#348 is
-// deployed; unexported so that removing it breaks no caller.
-var errJsonWebKeyNotPublishable = errors.New("JsonWebKey records are not accepted by did-registrar yet")
+// ErrJsonWebKeyNotAccepted is returned for a JsonWebKey method, which
+// did-registrar refuses until pilacorp/did-registrar#348 is deployed. Once it
+// is, the check goes and this stays, marked Deprecated, so callers still build.
+var ErrJsonWebKeyNotAccepted = errors.New("did-registrar does not accept JsonWebKey methods yet; " +
+	"publish a secp256k1 key as publicKeyHex or a P-256 key as publicKeyMultibase")
 
 // KeyAttribute is the key/N attribute that publishes one verification method of
 // the document.
