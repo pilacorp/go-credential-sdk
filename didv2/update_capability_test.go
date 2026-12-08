@@ -530,3 +530,75 @@ func TestSetAttributeRequestsRefuseWhatTheRegistrarWould(t *testing.T) {
 		}
 	}
 }
+
+// WithDIDAddressSMC and WithDIDChainID passed to GenerateUpdateCapability,
+// GenerateSetAttributeTransaction and GenerateSetAttributeByIssuerTransaction
+// must override the contract address in the capability payload and the
+// transaction target and chain id. Before the fix, these three read the shared
+// base config instead.
+func TestPerCallOverride_AttributeBuilders(t *testing.T) {
+	baseContract := "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	baseChain := int64(111)
+	overrideContract := "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	overrideChain := int64(999)
+
+	g, issuerSigner := newTestGenerator(t, baseContract, baseChain)
+	didSigner := newSigner(t)
+
+	// GenerateUpdateCapability: the capability must be signed over the override
+	// contract, so ECDSA.recover against that address returns the issuer.
+	capability, err := g.GenerateUpdateCapability(context.Background(), didSigner.GetAddress(),
+		WithCapID(testCapID), WithEpoch(0),
+		WithDIDAddressSMC(overrideContract),
+	)
+	if err != nil {
+		t.Fatalf("GenerateUpdateCapability: %v", err)
+	}
+
+	overrideHash := capUpdateHash(overrideContract, issuerSigner.GetAddress(), didSigner.GetAddress(), 0, testCapID)
+	if got := recoverSigner(t, overrideHash, capability.Signature); got != common.HexToAddress(issuerSigner.GetAddress()) {
+		t.Fatalf("capability recovers to %s over the override contract, want the issuer %s",
+			got.Hex(), issuerSigner.GetAddress())
+	}
+	baseHash := capUpdateHash(baseContract, issuerSigner.GetAddress(), didSigner.GetAddress(), 0, testCapID)
+	if got := recoverSigner(t, baseHash, capability.Signature); got == common.HexToAddress(issuerSigner.GetAddress()) {
+		t.Fatal("capability also recovers the issuer over the base contract")
+	}
+
+	value := []byte(`{"k":"0x02aa","p":["auth"]}`)
+
+	// GenerateSetAttributeTransaction: tx targets the override contract and chain.
+	tx, err := g.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", value, capability,
+		WithDIDSignerProvider(didSigner), WithNonce(1),
+		WithDIDAddressSMC(overrideContract), WithDIDChainID(overrideChain),
+	)
+	if err != nil {
+		t.Fatalf("GenerateSetAttributeTransaction: %v", err)
+	}
+
+	_, rawTx, _, _ := decodeCall(t, tx.TxHex)
+	if got := rawTx.To(); got == nil || !strings.EqualFold(got.Hex(), common.HexToAddress(overrideContract).Hex()) {
+		t.Errorf("setAttribute To() = %v, want %s", got, overrideContract)
+	}
+	if got := rawTx.ChainId().Int64(); got != overrideChain {
+		t.Errorf("setAttribute ChainId() = %d, want %d", got, overrideChain)
+	}
+
+	// GenerateSetAttributeByIssuerTransaction: same check.
+	txByIssuer, err := g.GenerateSetAttributeByIssuerTransaction(context.Background(), testDocHash,
+		didSigner.GetAddress(), "key/2", value,
+		WithNonce(2),
+		WithDIDAddressSMC(overrideContract), WithDIDChainID(overrideChain),
+	)
+	if err != nil {
+		t.Fatalf("GenerateSetAttributeByIssuerTransaction: %v", err)
+	}
+
+	_, rawByIssuer, _, _ := decodeCall(t, txByIssuer.TxHex)
+	if got := rawByIssuer.To(); got == nil || !strings.EqualFold(got.Hex(), common.HexToAddress(overrideContract).Hex()) {
+		t.Errorf("setAttributeByIssuer To() = %v, want %s", got, overrideContract)
+	}
+	if got := rawByIssuer.ChainId().Int64(); got != overrideChain {
+		t.Errorf("setAttributeByIssuer ChainId() = %d, want %d", got, overrideChain)
+	}
+}

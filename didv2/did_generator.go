@@ -521,8 +521,14 @@ func (d *DIDGenerator) GenerateUpdateCapability(
 
 	issuerAddr := cfg.IssuerSigner.GetAddress()
 
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncEpoch)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if cfg.SyncEpoch {
-		epoch, err := d.didContract.GetCapabilityEpoch(ctx, issuerAddr)
+		epoch, err := contract.GetCapabilityEpoch(ctx, issuerAddr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get capability epoch: %w", err)
 		}
@@ -531,7 +537,7 @@ func (d *DIDGenerator) GenerateUpdateCapability(
 	}
 
 	sig, err := issuer.GenerateUpdateCapabilitySignature(&issuer.UpdateCapabilityPayload{
-		ContractAddress: d.baseConfig.DIDSMCAddr,
+		ContractAddress: cfg.DIDSMCAddr,
 		IssuerAddress:   issuerAddr,
 		DidAddress:      didAddr,
 		CapID:           cfg.CapID,
@@ -583,8 +589,14 @@ func (d *DIDGenerator) GenerateSetAttributeTransaction(
 			capability.DIDAddress, cfg.DIDSigner.GetAddress())
 	}
 
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if cfg.SyncNonce {
-		nonce, err := d.didContract.GetNonce(ctx, common.HexToAddress(cfg.DIDSigner.GetAddress()))
+		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.DIDSigner.GetAddress()))
 		if err != nil {
 			return nil, fmt.Errorf("failed to get nonce: %w", err)
 		}
@@ -592,7 +604,7 @@ func (d *DIDGenerator) GenerateSetAttributeTransaction(
 		cfg.Nonce = nonce
 	}
 
-	tx, err := d.didContract.SetAttributeTx(ctx, &didcontract.SetAttributeRequest{
+	tx, err := contract.SetAttributeTx(ctx, &didcontract.SetAttributeRequest{
 		IssuerAddress: capability.IssuerAddress,
 		Name:          name,
 		Value:         value,
@@ -630,8 +642,14 @@ func (d *DIDGenerator) GenerateSetAttributeByIssuerTransaction(
 		return nil, fmt.Errorf("issuer signer is required")
 	}
 
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if cfg.SyncNonce {
-		nonce, err := d.didContract.GetNonce(ctx, common.HexToAddress(cfg.IssuerSigner.GetAddress()))
+		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.IssuerSigner.GetAddress()))
 		if err != nil {
 			return nil, fmt.Errorf("failed to get nonce: %w", err)
 		}
@@ -639,7 +657,7 @@ func (d *DIDGenerator) GenerateSetAttributeByIssuerTransaction(
 		cfg.Nonce = nonce
 	}
 
-	tx, err := d.didContract.SetAttributeByIssuerTx(ctx, &didcontract.SetAttributeByIssuerRequest{
+	tx, err := contract.SetAttributeByIssuerTx(ctx, &didcontract.SetAttributeByIssuerRequest{
 		DIDAddress: didAddr,
 		Name:       name,
 		Value:      value,
