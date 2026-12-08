@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
+	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
 // CapCreateAction is the action string used in issuer signature payloads.
@@ -88,53 +88,21 @@ func (p *IssueDIDPayload) Validate() error {
 	return validateCapID(p.CapID)
 }
 
-// signatureFromBytes parses a raw 65-byte signature into R, S, V components.
-//
-// The signature format is: [R (32 bytes)][S (32 bytes)][V (1 byte)].
-// The V component is normalized to 27 or 28 for Ethereum compatibility.
-// Returns a Signature struct or an error if the signature format is invalid.
+// signatureFromBytes parses a raw 65-byte signature, [R (32 bytes)][S (32
+// bytes)][V (1 byte)], into R, S, V, through signer.NormalizeSignature: V as
+// 27 or 28 and a high S folded to the low one, which the contract's
+// ECDSA.recover requires.
 func signatureFromBytes(sig []byte) (*Signature, error) {
-	if len(sig) != 65 {
-		return nil, fmt.Errorf("signature must be 65 bytes, got %d", len(sig))
+	normalized, err := signer.NormalizeSignature(sig)
+	if err != nil {
+		return nil, err
 	}
 
-	// Normalize recovery ID to 27 or 28.
-	// Because crypto.Sign returns signature with recovery ID (v) as 0 or 1 but Ethereum expects 27 or 28.
-	v := sig[64]
-	if v < 27 {
-		v += 27
-	}
-
-	sig[64] = v
-
-	rInt := new(big.Int).SetBytes(sig[:32])
-	sInt := new(big.Int).SetBytes(sig[32:64])
-
-	if rInt.Sign() == 0 || rInt.Cmp(secp256k1N) >= 0 || sInt.Sign() == 0 || sInt.Cmp(secp256k1N) >= 0 {
-		return nil, fmt.Errorf("signature r and s must be in [1, n-1]")
-	}
-
-	// The contract recovers with OpenZeppelin's ECDSA.recover, which reverts on
-	// an s above n/2. A SignerProvider backed by an HSM or a cloud KMS may
-	// return one: (r, n-s) with the other recovery id is the same signature
-	// for the same key, so write that instead.
-	if sInt.Cmp(secp256k1HalfN) > 0 && (v == 27 || v == 28) {
-		sInt.Sub(secp256k1N, sInt)
-		v = 55 - v
-	}
-
-	return &Signature{V: new(big.Int).SetUint64(uint64(v)), R: rInt, S: sInt}, nil
-}
-
-var (
-	secp256k1N     = crypto.S256().Params().N
-	secp256k1HalfN = new(big.Int).Rsh(secp256k1N, 1)
-)
-
-// IsLowS reports whether s is at most n/2, the only s OpenZeppelin's
-// ECDSA.recover accepts.
-func IsLowS(s *big.Int) bool {
-	return s.Cmp(secp256k1HalfN) <= 0
+	return &Signature{
+		V: new(big.Int).SetUint64(uint64(normalized[64])),
+		R: new(big.Int).SetBytes(normalized[:32]),
+		S: new(big.Int).SetBytes(normalized[32:64]),
+	}, nil
 }
 
 // UpdateCapabilityPayload is what an authority signs to let a DID send its own

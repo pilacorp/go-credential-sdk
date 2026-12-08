@@ -1065,8 +1065,8 @@ type CustomSigner struct {
 func (cs *CustomSigner) Sign(payload []byte) ([]byte, error) {
     // Implement your signing logic
     // Must return a 65-byte signature: [r (32 bytes)][s (32 bytes)][v (1 byte)], v 0/1 or 27/28.
-    // For an issuer or capability signature a high s is accepted: the SDK writes (r, n-s),
-    // since the contract requires a low s.
+    // A high s is accepted: for transactions, issuer and capability signatures and Sub-DID
+    // signatures the SDK writes (r, n-s) with the other v, since the chain requires a low s.
     signature := yourSigningFunction(payload)
     return signature, nil
 }

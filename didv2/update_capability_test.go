@@ -660,3 +660,72 @@ func TestSetAttributeTransactionRefusesACapabilityForAnotherRegistry(t *testing.
 		t.Error("a capability without a registry was accepted")
 	}
 }
+
+// txSignerVariant re-encodes what a SignerProvider returns: a high s (n-s with
+// the recovery id flipped), as an HSM or cloud KMS may, and/or v as 27/28.
+type txSignerVariant struct {
+	signer.SignerProvider
+	highS, v27 bool
+}
+
+func (w txSignerVariant) Sign(payload []byte) ([]byte, error) {
+	sig, err := w.SignerProvider.Sign(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	if w.highS {
+		n := crypto.S256().Params().N
+		s := new(big.Int).SetBytes(sig[32:64])
+		s.Sub(n, s).FillBytes(sig[32:64])
+		sig[64] ^= 1
+	}
+
+	if w.v27 {
+		sig[64] += 27
+	}
+
+	return sig, nil
+}
+
+// Review of #230 (F1, F2): the transaction signature from a provider that
+// writes a high s, or v as 27/28, still gives a transaction whose sender is
+// the signer on the configured chain. Without normalising, go-ethereum's
+// Sender refuses the high s, and v = 27/28 lands as another chain id.
+func TestTransactionFromAHighSOr27Signer(t *testing.T) {
+	for name, variant := range map[string]txSignerVariant{
+		"high s":        {highS: true},
+		"v 27/28":       {v27: true},
+		"high s, 27/28": {highS: true, v27: true},
+	} {
+		issuerSigner := newSigner(t)
+		variant.SignerProvider = issuerSigner
+
+		g, err := NewDIDGenerator(WithIssuerSignerProvider(variant), WithDIDChainID(704))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tx, err := g.GenerateSetAttributeByIssuerTransaction(context.Background(), testDocHash, newSigner(t).GetAddress(),
+			"key/2", []byte(`{"k":"0x02aa","p":["auth"]}`), WithNonce(1))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+
+			continue
+		}
+
+		raw := new(types.Transaction)
+		if err := raw.UnmarshalBinary(common.FromHex(tx.TxHex)); err != nil {
+			t.Fatalf("%s: decode: %v", name, err)
+		}
+
+		if raw.ChainId().Int64() != 704 {
+			t.Errorf("%s: chain id %s, want 704", name, raw.ChainId())
+		}
+
+		sender, err := types.Sender(types.LatestSignerForChainID(big.NewInt(704)), raw)
+		if err != nil || sender != common.HexToAddress(issuerSigner.GetAddress()) {
+			t.Errorf("%s: sender %s (%v), want the issuer %s", name, sender.Hex(), err, issuerSigner.GetAddress())
+		}
+	}
+}

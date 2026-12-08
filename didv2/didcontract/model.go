@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
+	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
 // DefaultGasLimit is the default gas limit for DID creation transactions.
@@ -300,7 +301,7 @@ func validateSignatureRange(which string, sig *issuer.Signature) error {
 	}
 	// The contract recovers with OpenZeppelin's ECDSA.recover, which reverts
 	// on an s above n/2, with the nonce spent.
-	if !issuer.IsLowS(sig.S) {
+	if !signer.IsLowS(sig.S) {
 		return fmt.Errorf("%s S must be at most n/2: the contract refuses a high-S signature", which)
 	}
 

@@ -10,6 +10,11 @@ import (
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
+var (
+	secp256k1N     = crypto.S256().Params().N
+	secp256k1HalfN = new(big.Int).Rsh(secp256k1N, 1)
+)
+
 // highSSigner signs as an HSM or cloud KMS may: the same signature as
 // crypto.Sign, with s replaced by n-s and the recovery id flipped. It recovers
 // to the same key under ecrecover, and OpenZeppelin's ECDSA.recover reverts on
@@ -40,7 +45,7 @@ func TestUpdateCapabilityFromAHighSSignerIsLowS(t *testing.T) {
 	s := highSSigner{inner}
 
 	raw, err := s.Sign(crypto.Keccak256([]byte("x")))
-	if err != nil || IsLowS(new(big.Int).SetBytes(raw[32:64])) {
+	if err != nil || signer.IsLowS(new(big.Int).SetBytes(raw[32:64])) {
 		t.Fatalf("the test signer does not return a high s: %v", err)
 	}
 
@@ -57,7 +62,7 @@ func TestUpdateCapabilityFromAHighSSignerIsLowS(t *testing.T) {
 		t.Fatalf("GenerateUpdateCapabilitySignature: %v", err)
 	}
 
-	if !IsLowS(sig.S) {
+	if !signer.IsLowS(sig.S) {
 		t.Fatalf("s = %s is above n/2", sig.S)
 	}
 

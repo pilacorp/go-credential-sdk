@@ -466,6 +466,17 @@ func (e *Contract) getTransactOpts(ctx context.Context, provider signer.SignerPr
 		if err != nil {
 			return nil, err
 		}
+
+		// WithSignature reads v as the recovery id 0 or 1, and the node and
+		// did-registrar refuse a high s (homestead rule). A provider may write
+		// v as 27/28, and one backed by an HSM or a cloud KMS may return a
+		// high s: normalise both, then pass v as 0 or 1.
+		sig, err = signer.NormalizeSignature(sig)
+		if err != nil {
+			return nil, fmt.Errorf("tx signer: %w", err)
+		}
+		sig[64] -= 27
+
 		return tx.WithSignature(eip155Signer, sig)
 	}
 

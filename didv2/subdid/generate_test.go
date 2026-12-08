@@ -3,7 +3,10 @@ package subdid
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
@@ -87,4 +90,41 @@ func ExampleGenerateSubDID() {
 	// Output:
 	// did:nda:0x86b2efd244acb31eb238a65ca05476ab42558071
 	// true
+}
+
+// highSProvider returns n-s with the recovery id flipped, as an HSM or cloud
+// KMS signer may: the same signature for the same key.
+type highSProvider struct{ signer.SignerProvider }
+
+func (h highSProvider) Sign(payload []byte) ([]byte, error) {
+	sig, err := h.SignerProvider.Sign(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	s := new(big.Int).SetBytes(sig[32:64])
+	s.Sub(crypto.S256().Params().N, s).FillBytes(sig[32:64])
+	sig[64] ^= 1
+
+	return sig, nil
+}
+
+// Review of #230 (F4): GenerateSubDID with signers that return a high s gives
+// the same document and signature as the vector: the package folds its own
+// signers' output, while the verifiers still refuse a high s they are given.
+func TestGenerateSubDIDFoldsAHighSSigner(t *testing.T) {
+	res, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDTypePeople, nil,
+		highSProvider{provider(t, rootR1PrivateKeyHex)}, highSProvider{provider(t, row1PrivateKeyHex)})
+	if err != nil {
+		t.Fatalf("GenerateSubDID: %v", err)
+	}
+
+	stored, err := json.Marshal(res.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(stored) != createSubDIDJSON || res.Signature != createSignature {
+		t.Errorf("document %s signature %s, want the vectors", stored, res.Signature)
+	}
 }
