@@ -24,15 +24,11 @@ func docWithUndefinedTerm() map[string]interface{} {
 	}
 }
 
-// TestCanonicalizeDocument_SilentlyDropsUndefinedTerm pins current behaviour.
-// CanonicalizeDocument sets SafeMode, but json-gold's Normalize builds a fresh
-// JsonLdOptions for its internal ToRDF call and copies only ProcessingMode,
-// Format and DocumentLoader across, so expansion runs with SafeMode=false and
-// falls back to the JSON-LD default of dropping the term.
-//
-// A credential signed through this path (JsonWebSignature2020) therefore does
-// not commit to fields outside its @context. When the forwarding is fixed this
-// test fails: replace it with an error assertion.
+// TestCanonicalizeDocument_SilentlyDropsUndefinedTerm pins the lax behaviour
+// CanonicalizeDocument keeps on purpose: SafeMode off, so an undefined term is
+// dropped. Only JSONCredential.Hash uses it, so digests already anchored on
+// chain do not change. Signing and verifying go through
+// CanonicalizeDocumentLossless, which refuses the same document.
 func TestCanonicalizeDocument_SilentlyDropsUndefinedTerm(t *testing.T) {
 	nquads, err := CanonicalizeDocument(docWithUndefinedTerm())
 	if err != nil {
