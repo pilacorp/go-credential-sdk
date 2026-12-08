@@ -162,9 +162,7 @@ func TestJWS2020EndToEnd_WrongKeyRejected(t *testing.T) {
 	}
 }
 
-// The detached JWS signature is base64url. Its last character carries spare
-// bits, so a lax decoder maps several spellings to the same bytes; only the
-// canonical one may verify (RFC 4648 § 3.5).
+// Only the canonical base64url spelling of the signature may verify.
 func TestJWS2020EndToEnd_NonCanonicalSignatureRejected(t *testing.T) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

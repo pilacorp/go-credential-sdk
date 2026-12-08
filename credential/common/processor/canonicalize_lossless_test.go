@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// CanonicalizeDocumentLossless is what legacy hex and JsonWebSignature2020
-// proofs are signed and verified over. VC Data Integrity § "Securing Data
-// Losslessly" requires an error, not a silent drop, when a term is undefined:
-// a dropped field is not covered by the signature.
 func TestCanonicalizeDocumentLossless_RejectsUndefinedTerm(t *testing.T) {
 	_, err := CanonicalizeDocumentLossless(docWithUndefinedTerm())
 	if err == nil {
@@ -20,8 +16,7 @@ func TestCanonicalizeDocumentLossless_RejectsUndefinedTerm(t *testing.T) {
 	}
 }
 
-// For a document whose every term is defined the bytes must not change, or
-// every legacy proof already issued would stop verifying.
+// Same bytes as before, or issued legacy proofs stop verifying.
 func TestCanonicalizeDocumentLossless_SameBytesWhenNothingDropped(t *testing.T) {
 	doc := func() map[string]interface{} {
 		return map[string]interface{}{

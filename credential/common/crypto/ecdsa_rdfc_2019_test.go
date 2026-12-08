@@ -7,9 +7,6 @@ import (
 	gcrypto "github.com/ethereum/go-ethereum/crypto"
 )
 
-// A legacy hex proof is r||s (64 bytes) or r||s||v (65 bytes). v plays no part
-// in verifying against a known key, so only the recovery ids a signer can emit
-// are accepted; any other last byte would give one signature many spellings.
 func TestECDSAVerifySignature_RecoveryByte(t *testing.T) {
 	key, err := gcrypto.GenerateKey()
 	if err != nil {

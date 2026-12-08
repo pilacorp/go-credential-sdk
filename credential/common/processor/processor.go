@@ -152,19 +152,12 @@ func recoverJSONLD(err *error, op string) {
 	}
 }
 
-// CanonicalizeDocument canonicalizes a document using JSON-LD processing. It
-// leaves SafeMode off, so a term no context defines is dropped silently (see
-// TestCanonicalizeDocument_SilentlyDropsUndefinedTerm). Use it only where the
-// bytes must stay what they always were, such as digests already anchored on
-// chain; anything signed or verified goes through CanonicalizeDocumentLossless.
+// CanonicalizeDocument drops undefined terms silently; only for digests already anchored on chain.
 func CanonicalizeDocument(doc map[string]interface{}) ([]byte, error) {
 	return canonicalizeDocument(doc, false)
 }
 
-// CanonicalizeDocumentLossless is CanonicalizeDocument with SafeMode on: a term
-// no context defines is an error instead of being left out of the output, as
-// VC Data Integrity (Securing Data Losslessly) requires. For a document whose
-// every term is defined the bytes are the same as CanonicalizeDocument's.
+// CanonicalizeDocumentLossless errors on undefined terms; otherwise same bytes as CanonicalizeDocument.
 func CanonicalizeDocumentLossless(doc map[string]interface{}) ([]byte, error) {
 	return canonicalizeDocument(doc, true)
 }
@@ -175,9 +168,7 @@ func canonicalizeDocument(doc map[string]interface{}, safeMode bool) (out []byte
 	}
 	defer recoverJSONLD(&err, "canonicalize document")
 	processor := ld.NewJsonLdProcessor()
-	// The two steps of processor.Normalize, which cannot stop between them to
-	// check the cost. Normalize itself does not forward SafeMode to ToRDF, so
-	// it is set here.
+	// The two steps of processor.Normalize, which drops SafeMode.
 	jsonldOptions := ld.NewJsonLdOptions("")
 	jsonldOptions.DocumentLoader = newContextBudget()
 	jsonldOptions.SafeMode = safeMode

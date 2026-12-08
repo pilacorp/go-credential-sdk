@@ -24,11 +24,7 @@ func docWithUndefinedTerm() map[string]interface{} {
 	}
 }
 
-// TestCanonicalizeDocument_SilentlyDropsUndefinedTerm pins the lax behaviour
-// CanonicalizeDocument keeps on purpose: SafeMode off, so an undefined term is
-// dropped. Only JSONCredential.Hash uses it, so digests already anchored on
-// chain do not change. Signing and verifying go through
-// CanonicalizeDocumentLossless, which refuses the same document.
+// CanonicalizeDocument stays lax on purpose: Hash() digests are anchored on chain.
 func TestCanonicalizeDocument_SilentlyDropsUndefinedTerm(t *testing.T) {
 	nquads, err := CanonicalizeDocument(docWithUndefinedTerm())
 	if err != nil {

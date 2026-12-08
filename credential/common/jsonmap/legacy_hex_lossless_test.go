@@ -21,9 +21,7 @@ func legacyHexVC(ctx []interface{}, cccd string) JSONMap {
 	}
 }
 
-// A legacy hex proof signed over a document that drops a claim does not cover
-// that claim. Verification must refuse it rather than report the edited claim
-// as signed (VC Data Integrity, Securing Data Losslessly).
+// A claim the signature does not cover must fail verification.
 func TestVerifyECDSA_LegacyHex_RejectsUndefinedTerm(t *testing.T) {
 	key, err := gcrypto.GenerateKey()
 	if err != nil {
@@ -54,8 +52,7 @@ func TestVerifyECDSA_LegacyHex_RejectsUndefinedTerm(t *testing.T) {
 	}
 }
 
-// With every term defined (credentials/v2 + examples/v2, as authen-service
-// signs) a legacy hex proof still verifies, and editing a claim breaks it.
+// Fully defined terms (v2 + examples/v2) still verify.
 func TestVerifyECDSA_LegacyHex_DefinedTermsStillVerify(t *testing.T) {
 	key, err := gcrypto.GenerateKey()
 	if err != nil {
