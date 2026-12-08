@@ -469,27 +469,13 @@ func issuedAt(registered map[string]interface{}) (*time.Time, error) {
 	return &tm, nil
 }
 
-// strictPurposeCheck mirrors the post-crypto checks used by jsonmap.VerifyProof
-// for embedded ECDSA proofs. JWT and COSE carry no proof.created field, so the
-// timestamp check is omitted here: verifiers that need it should encode the
-// signing time as iat and add their own enforcement.
+// strictPurposeCheck runs, after the signature verifies, the key checks
+// jsonmap.VerifyProof runs for embedded proofs: the key not revoked at
+// signedAt, the iat, and not expired (RequireUsableToVerify), and listed for
+// the purpose.
 func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose Purpose, signedAt *time.Time) error {
-	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
+	if err := vm.RequireUsableToVerify(signedAt, "iat"); err != nil {
 		return err
 	}
-	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
-		return fmt.Errorf("verification method %q revoked with hard reason %q", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason))
-	}
-	if vm.Revoked != nil {
-		if signedAt == nil {
-			return fmt.Errorf("verification method %q was revoked at %s (missing iat for time-based revocation check)",
-				errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
-		}
-		if !signedAt.Before(*vm.Revoked) {
-			return fmt.Errorf("verification method %q was revoked at %s; iat %s is not earlier",
-				errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), signedAt.UTC().Format(time.RFC3339))
-		}
-	}
-
 	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose.String())
 }

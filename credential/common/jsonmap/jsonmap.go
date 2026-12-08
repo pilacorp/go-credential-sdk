@@ -1143,45 +1143,22 @@ func parseCreated(s string) (time.Time, error) {
 	return t, nil
 }
 
-// strictPurposeCheck enforces the post-crypto checks for multi-VM:
-//  1. Key past its expires time → reject.
-//  2. Hard revocation reason → reject (key compromised, all signatures invalid).
-//  3. Revoked timestamp set and proof.created on/after revoked → reject.
-//  4. VM id missing from the relationship array for proofPurpose → reject.
-//
-// Order is significant: expires and hard reasons short-circuit before the
-// timestamp comparison so the verifier returns the strongest failure reason
-// first.
+// strictPurposeCheck runs the key checks after the signature verifies: a
+// present proof.created a dateTimeStamp (DI 1.0 §2.1), the key not revoked at
+// that time and not expired (RequireUsableToVerify), and the key listed for
+// proofPurpose.
 func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose, proofCreated string) error {
-	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
-		return err
-	}
-
-	if verificationmethod.IsHardRevocationReason(vm.RevocationReason) {
-		return fmt.Errorf("verification method %q revoked with hard reason %q", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason))
-	}
-
-	// DI 1.0 §2.1: a present created must be an XML Schema dateTimeStamp
-	// string. A revoked key needs created to show the proof came first.
-	if proofCreated == "" && vm.Revoked != nil {
-		return fmt.Errorf("verification method %q was revoked at %s; the proof has no created to show it was made earlier",
-			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
-	}
-	var created time.Time
+	var signedAt *time.Time
 	if proofCreated != "" {
 		// parseCreated's error already names the field and the value.
-		parsed, err := parseCreated(proofCreated)
+		created, err := parseCreated(proofCreated)
 		if err != nil {
 			return err
 		}
-		created = parsed
+		signedAt = &created
 	}
-
-	if vm.Revoked != nil {
-		if !created.Before(*vm.Revoked) {
-			return fmt.Errorf("verification method %q was revoked at %s; proof.created %s is not earlier",
-				errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339))
-		}
+	if err := vm.RequireUsableToVerify(signedAt, "proof.created"); err != nil {
+		return err
 	}
 
 	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)

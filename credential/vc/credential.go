@@ -298,8 +298,9 @@ func WithBaseURL(baseURL string) CredentialOpt {
 
 // WithVerificationMethodKey sets the verification method fragment used when
 // signing — e.g. "key-2". When omitted, the SDK resolves the issuer DID and
-// picks its only VM, or the latest active VM listed in the assertionMethod
-// relationship array (authentication for VPs).
+// picks its only VM, or the latest VM listed in the assertionMethod
+// relationship array (authentication for VPs) that may sign now: no revoked
+// time, a future one included, not expired, and no hard reason (keyCompromise).
 //
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds
 // keys of DIFFERENT types (e.g. secp256k1 and RSA), you MUST pin the VM here:

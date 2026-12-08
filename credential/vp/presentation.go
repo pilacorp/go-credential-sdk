@@ -262,8 +262,9 @@ func WithBaseURL(baseURL string) PresentationOpt {
 
 // WithVerificationMethodKey sets the verification method fragment used when
 // signing — e.g. "key-2". When omitted, the SDK resolves the holder DID and
-// picks its only VM, or the latest active VM in the authentication
-// relationship array.
+// picks its only VM, or the latest VM in the authentication relationship
+// array that may sign now: no revoked time, a future one included, not
+// expired, and no hard reason (keyCompromise).
 //
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds
 // keys of DIFFERENT types, you MUST pin the VM here, otherwise the selected

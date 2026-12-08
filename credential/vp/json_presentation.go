@@ -154,7 +154,7 @@ func (e *JSONPresentation) AddProof(priv string, opts ...PresentationOpt) error 
 
 // AddProofByProvider signs the presentation, bound to the VM
 // WithVerificationMethodKey pins, or by default the holder's only VM / latest
-// active authentication VM.
+// active authentication VM (verificationmethod.SelectDefaultSigningVM).
 //
 // The proof suite follows the verification method's key: a P-256 key produces
 // an ecdsa-rdfc-2019 proof, a secp256k1 key an EcdsaSecp256k1Signature2019 one.
@@ -222,7 +222,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 }
 
 // resolveSigningVMEntry resolves the verification method to sign with (pinned
-// kid > latest active authentication VM) and returns the entry so the caller
+// kid > SelectDefaultSigningVM for authentication) and returns the entry so the caller
 // can read its key type and choose the cryptosuite.
 func (e *JSONPresentation) resolveSigningVMEntry(opts ...PresentationOpt) (*verificationmethod.VerificationMethodEntry, string, error) {
 	holder, ok := jsonmap.DIDFromField(e.presentationData["holder"])

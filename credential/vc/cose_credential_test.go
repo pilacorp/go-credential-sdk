@@ -1821,8 +1821,8 @@ func TestCOSECredential_SoftRevocationReadsHeaderIat(t *testing.T) {
 	}{
 		{"header iat before revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(earlier)}, nil), ""},
 		{"header iat after revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}, nil), "is not earlier"},
-		{"iat in the payload only", coseWithClaims(t, did, key, nil, map[string]interface{}{"iat": earlier}), "missing iat"},
-		{"iat in the unprotected bucket only", withUnprotected(t, coseWithClaims(t, did, key, nil, nil), unprot), "missing iat"},
+		{"iat in the payload only", coseWithClaims(t, did, key, nil, map[string]interface{}{"iat": earlier}), "proof has no iat"},
+		{"iat in the unprotected bucket only", withUnprotected(t, coseWithClaims(t, did, key, nil, nil), unprot), "proof has no iat"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := vc.ParseCOSECredential(tc.raw)
@@ -1836,8 +1836,8 @@ func TestCOSECredential_SoftRevocationReadsHeaderIat(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("Verify error = %v, want %q", err, tc.wantErr)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !errors.Is(err, vmpkg.ErrKeyRevoked) {
+				t.Fatalf("Verify error = %v, want %q wrapping verificationmethod.ErrKeyRevoked", err, tc.wantErr)
 			}
 		})
 	}

@@ -36,6 +36,18 @@ var ErrDIDNotSupported = errors.New("verificationmethod: the DID resolver does n
 // transport failure.
 var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 
+// ErrKeyRevoked is returned when a verification method is revoked: on signing,
+// when the key to sign with was revoked at any time or carries a hard reason
+// (with no key pinned: the only key, or the latest listed key when no listed
+// key may sign; see SelectDefaultSigningVM); on picking a key to sign with
+// by the same rule, when no listed key may sign (SelectLatestActiveVMForPurpose,
+// SelectLatestActiveVMForKey, and SelectVMForPurpose with no kid, so there it
+// can name a key a verifier would still accept); on verifying, for a reason that revokes every signature
+// or a revocation at or before the time the document states it was signed
+// (proof.created, or iat for a JWT or CWT), or with no such time to compare.
+// Use errors.Is to test.
+var ErrKeyRevoked = errors.New("verificationmethod: key revoked")
+
 // ResolverProvider resolves a DID Document by DID.
 //
 // Implementations should only concern themselves with fetching/parsing a DID

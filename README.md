@@ -217,6 +217,23 @@ A verification method's `expires` (W3C CID 1.0 §2.2) is now read. A proof is re
 the key is at or past its `expires`, and such a key is never used to sign; the latest-active
 selectors skip it. v1.15.0 ignored the property.
 
+These refusals can be told apart with `errors.Is`, so match on the error, not its text:
+
+- a revoked key wraps `verificationmethod.ErrKeyRevoked` on every `vc`, `vp`, `jsonmap`
+  and `jwt` route that verifies, and when the key picked or pinned to sign with is revoked
+  or carries the `keyCompromise` reason; v1.15.0 signed with a `keyCompromise` key that had
+  no revoked time, and every SDK `vc` and `vp` verifier refused the result. When no key is pinned, such a key
+  is skipped and the next active one signs, and `verificationmethod.SelectLatestActiveVMForPurpose`
+  and `SelectLatestActiveVMForKey` skip it too. When no listed key may sign, the error of
+  these two selectors still starts with `no active`, now followed by the reason the latest
+  listed key was refused, wrapping `ErrKeyRevoked` when that key was revoked or marked
+  `keyCompromise`; v1.15.0 gave no reason and no sentinel. A revoked key with no signing
+  time to compare now reads `the proof has no iat` (or `proof.created`) instead of `missing
+  iat for time-based revocation check` on a JWT and `invalid proof.created timestamp ''` on
+  an embedded proof.
+  `digitalcredential` does not use this error: a key its DID resolver drops is reported as
+  `ISSUER_KEY_NOT_FOUND`.
+
 With schema validation, a `credentialSchema` entry whose `type` is a well-formed value
 other than `JsonSchema` or `JsonSchemaValidator2018` is skipped; v1.15.0 validated every
 entry as a JSON Schema. A credential whose entries are all skipped passes schema
@@ -600,8 +617,10 @@ cred, _ := vc.ParseJSONCredential(signed) // verifies like any other proof
 > NOT from the provider. If the issuer DID holds keys of different types (e.g. a
 > secp256k1 key and a P-256 key, which select different JSON-LD suites), pin the
 > right one
-> with `vc.WithVerificationMethodKey("key-2")`; otherwise the latest active VM is
-> used and a mismatched signer is rejected at signing time.
+> with `vc.WithVerificationMethodKey("key-2")`; otherwise the latest VM that may sign
+> now (no revoked time, a future one included, not expired, not marked
+> `keyCompromise`) is used and a mismatched
+> signer is rejected at signing time.
 
 For a complete, runnable issuer → holder → derive → present → verify flow, see
 [`examples/ecdsasd`](examples/ecdsasd).
@@ -777,7 +796,7 @@ credential, err := vc.ParseCredential(data, vc.WithBaseURL("https://custom-did-r
 
 #### **vc.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest active one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs).
+Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that may sign now: no revoked time, a future one included, not expired, and not marked `keyCompromise`.
 
 For JSON credentials pass it when signing (`AddProofByProvider`); `NewJSONCredential` / `ParseJSONCredential` ignore it. For JWT credentials pass it to `NewJWTCredential`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 
@@ -1669,7 +1688,7 @@ err = presentation.Verify(vp.WithBaseURL("https://did-resolver.prod.company.com/
 
 #### **vp.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest active one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs).
+Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that may sign now: no revoked time, a future one included, not expired, and not marked `keyCompromise`.
 
 For JSON presentations pass it when signing (`AddProofByProvider`); `NewJSONPresentation` / `ParseJSONPresentation` ignore it. For JWT presentations pass it to `NewJWTPresentation`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 

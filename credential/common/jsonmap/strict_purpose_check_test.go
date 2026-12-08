@@ -1,6 +1,7 @@
 package jsonmap
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -168,7 +169,7 @@ func TestStrictPurposeCheck(t *testing.T) {
 			revoked:         "2026-06-01T00:00:00Z",
 			reason:          verificationmethod.ReasonSuperseded,
 			proofPurpose:    "assertionMethod",
-			wantErr:         "proof has no created",
+			wantErr:         "proof has no proof.created",
 		},
 		{
 			// DI 1.0 §2.1: when created is present it is a dateTimeStamp,
@@ -210,6 +211,11 @@ func TestStrictPurposeCheck(t *testing.T) {
 			}
 			if err == nil {
 				t.Fatalf("accepted, want an error mentioning %q", tc.wantErr)
+			}
+			if tc.revoked != "" || tc.reason == verificationmethod.ReasonKeyCompromise {
+				if !errors.Is(err, verificationmethod.ErrKeyRevoked) && !strings.Contains(tc.wantErr, "timestamp") {
+					t.Fatalf("err = %v, want one wrapping verificationmethod.ErrKeyRevoked", err)
+				}
 			}
 			// The error names the field and the value once (#199 review).
 			if n := strings.Count(err.Error(), tc.wantErr); n != 1 {
