@@ -110,6 +110,10 @@ func signatureFromBytes(sig []byte) (*Signature, error) {
 	rInt := new(big.Int).SetBytes(sig[:32])
 	sInt := new(big.Int).SetBytes(sig[32:64])
 
+	if rInt.Sign() == 0 || rInt.Cmp(secp256k1N) >= 0 || sInt.Sign() == 0 || sInt.Cmp(secp256k1N) >= 0 {
+		return nil, fmt.Errorf("signature r and s must be in [1, n-1]")
+	}
+
 	// The contract recovers with OpenZeppelin's ECDSA.recover, which reverts on
 	// an s above n/2. A SignerProvider backed by an HSM or a cloud KMS may
 	// return one: (r, n-s) with the other recovery id is the same signature

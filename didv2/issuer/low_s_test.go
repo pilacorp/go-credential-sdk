@@ -80,3 +80,23 @@ func TestUpdateCapabilityFromAHighSSignerIsLowS(t *testing.T) {
 		t.Errorf("recovers to %s, want the issuer %s", crypto.PubkeyToAddress(*pub).Hex(), inner.GetAddress())
 	}
 }
+
+// review of the S5 fix: an r or s outside [1, n-1] is no signature. It is
+// refused, not turned into a zero or negative s by the low-s flip.
+func TestSignatureFromBytesRefusesOutOfRangeRS(t *testing.T) {
+	word := func(x *big.Int) []byte { b := make([]byte, 32); x.FillBytes(b); return b }
+	one := big.NewInt(1)
+
+	for name, rs := range map[string][2]*big.Int{
+		"s = n":     {one, secp256k1N},
+		"s = n + 1": {one, new(big.Int).Add(secp256k1N, one)},
+		"s = 0":     {one, big.NewInt(0)},
+		"r = n":     {secp256k1N, one},
+		"r = 0":     {big.NewInt(0), one},
+	} {
+		sig := append(append(word(rs[0]), word(rs[1])...), 0)
+		if got, err := signatureFromBytes(sig); err == nil {
+			t.Errorf("%s: accepted as r=%s s=%s", name, got.R, got.S)
+		}
+	}
+}

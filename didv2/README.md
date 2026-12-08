@@ -477,6 +477,7 @@ import (
     "context"
     "encoding/json"
     "fmt"
+    "io"
     "net/http"
 
     "github.com/pilacorp/go-credential-sdk/didv2"
@@ -529,7 +530,9 @@ func call(ctx context.Context, method, path string, body []byte, out any) error 
     defer resp.Body.Close()
 
     if resp.StatusCode != http.StatusOK {
-        return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+        // The body carries the reason, e.g. the nonce the registrar expects.
+        reason, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+        return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, reason)
     }
     if out == nil {
         return nil
@@ -616,7 +619,7 @@ func publishUpdate(
 
 Call it with the `Update` from one of the helpers, for example `attribute.RevokeVerificationMethod(&doc, "#key-2", "keyCompromise", time.Time{})`.
 
-The capability is signed per chain because it binds the registry address, and it records that registry: `GenerateSetAttributeTransaction` refuses one signed for another chain's registry. Take the nonce from authen rather than `WithSyncNonce`: the node's pending nonce does not count transactions the registrar has reserved but not yet sent. Read the nonce once per signer per request. A second read before the first transaction is recorded returns the same number.
+The capability is signed per chain because it binds the registry address (not the chain id), and it records that registry: `GenerateSetAttributeTransaction` refuses one signed for another registry address. Two chains whose registries share an address accept the same capability while the issuer's epoch is the same on both. Take the nonce from authen rather than `WithSyncNonce`: the node's pending nonce does not count transactions the registrar has reserved but not yet sent. Read the nonce once per signer per request. A second read before the first transaction is recorded returns the same number.
 
 ## Updating an existing DID Document (multi verification methods, metadata, etc.)
 
@@ -1061,7 +1064,9 @@ type CustomSigner struct {
 
 func (cs *CustomSigner) Sign(payload []byte) ([]byte, error) {
     // Implement your signing logic
-    // Must return 65-byte signature: [v (1 byte)][r (32 bytes)][s (32 bytes)]
+    // Must return a 65-byte signature: [r (32 bytes)][s (32 bytes)][v (1 byte)], v 0/1 or 27/28.
+    // For an issuer or capability signature a high s is accepted: the SDK writes (r, n-s),
+    // since the contract requires a low s.
     signature := yourSigningFunction(payload)
     return signature, nil
 }

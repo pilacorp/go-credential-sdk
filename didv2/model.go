@@ -48,13 +48,15 @@ type Secret struct {
 // GenerateSetAttributeTransaction: the transaction has to carry the same
 // issuer, CapID and signature, which is why they travel together.
 //
-// The signature also covers the DID registry and the issuer's epoch, so a
-// capability is good on one chain only, and only until the issuer bumps its
-// epoch. Registry and Epoch record what it was signed over.
-// GenerateSetAttributeTransaction refuses a capability whose Registry is not
-// the registry the transaction goes to. It cannot check Epoch without reading
-// the chain: a capability signed at an epoch the issuer has since left recovers
-// to another signer, and the contract reverts the transaction.
+// The signature also covers the DID registry address and the issuer's epoch,
+// not the chain id: a capability is good only at that registry address (on
+// every chain where the registry has that address), and only while the
+// issuer's epoch there stays the same. Registry and Epoch record what it was
+// signed over. GenerateSetAttributeTransaction refuses a capability whose
+// Registry is not the registry the transaction goes to. It cannot check Epoch
+// without reading the chain: a capability signed at an epoch the issuer has
+// since left recovers to another signer, and the contract reverts the
+// transaction.
 type UpdateCapability struct {
 	// IssuerAddress is the authority that signed it.
 	IssuerAddress string `json:"issuer_address"`
