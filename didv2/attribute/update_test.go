@@ -211,6 +211,19 @@ func TestChangingPurposesPublishesTheMethodsNewPurposes(t *testing.T) {
 	if rec := record(t, removed); removed.Name != "key/1" || !slices.Equal(rec.Purposes, []string{attribute.PurposeAssert}) {
 		t.Errorf("%s %+v", removed.Name, rec)
 	}
+
+	// Every purpose of #key-2 removed: the record lists none as [], not null.
+	emptied, err := attribute.RemoveVerificationMethodPurposes(doc, "#key-2",
+		[]did.VerificationPurpose{did.PurposeAssertionMethod, did.PurposeAuthentication})
+	if err != nil {
+		t.Fatalf("RemoveVerificationMethodPurposes #key-2: %v", err)
+	}
+
+	requireUpdate(t, before, doc, emptied)
+
+	if !strings.Contains(string(emptied.Value), `"p":[]`) {
+		t.Errorf("key/2 with no purpose: %s", emptied.Value)
+	}
 }
 
 // A rotation changes two methods, the new one and the revoked one; a key/N

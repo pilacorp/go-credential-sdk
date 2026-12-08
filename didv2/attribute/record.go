@@ -121,7 +121,19 @@ func (r *Record) Encode() ([]byte, error) {
 		return nil, err
 	}
 
-	return json.Marshal(r)
+	return json.Marshal(r.withPurposeList())
+}
+
+// withPurposeList is a copy of the record whose purposes encode as [] when it
+// has none. did-registrar and its indexer read null and [] alike, but a reader
+// outside Go that iterates "p" fails on null.
+func (r *Record) withPurposeList() Record {
+	out := *r
+	if out.Purposes == nil {
+		out.Purposes = []string{}
+	}
+
+	return out
 }
 
 // Validate requires a "#fragment" id, then the record's own rules.
@@ -154,7 +166,12 @@ func EncodeVMBundle(records []VMRecord) ([]byte, error) {
 		return nil, err
 	}
 
-	return json.Marshal(records)
+	out := make([]VMRecord, len(records))
+	for i := range records {
+		out[i] = VMRecord{ID: records[i].ID, Record: records[i].withPurposeList()}
+	}
+
+	return json.Marshal(out)
 }
 
 // DecodeVMBundle parses and validates a "vm" value.

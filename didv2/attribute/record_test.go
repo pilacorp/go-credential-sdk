@@ -61,3 +61,31 @@ func TestRecordValidateRefusesWhatTheRegistrarRefuses(t *testing.T) {
 		t.Errorf("long kt: %v", err)
 	}
 }
+
+// review-636 S7: a method with no purposes publishes "p":[], not "p":null, in a
+// key/N record and in a "vm" bundle; the caller's record is not changed.
+func TestAMethodWithNoPurposesPublishesAnEmptyList(t *testing.T) {
+	rec := attribute.Record{PublicKey: "0x02aa"}
+
+	value, err := rec.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(value) != `{"k":"0x02aa","p":[]}` {
+		t.Errorf("key/N value %s", value)
+	}
+
+	bundle, err := attribute.EncodeVMBundle([]attribute.VMRecord{{ID: "#key-1", Record: rec}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(bundle) != `[{"id":"#key-1","k":"0x02aa","p":[]}]` {
+		t.Errorf("vm value %s", bundle)
+	}
+
+	if rec.Purposes != nil {
+		t.Error("Encode changed the caller's record")
+	}
+}
