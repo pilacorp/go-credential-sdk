@@ -72,8 +72,9 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 		body    map[string]interface{}
 		accept  bool
 		wantErr string
-		// malformed: a claim of the wrong type is refused before the body
-		// is compared with it (RFC 7519 §2).
+		// malformed: a claim of the wrong type (RFC 7519 §2), or an issuer
+		// under vc that is not a non-empty string or an object whose id is
+		// one (jwtutil.Party), is refused before the body is compared with it.
 		malformed bool
 	}{
 		{
@@ -226,6 +227,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"issuer": "did:example:issuer", "vc": withMember(didJwtVcClaim(), "issuer", "")},
 			body: didJwtVcBody(map[string]interface{}{"iss": "did:example:issuer", "issuer": "did:example:issuer",
 				"issuanceDate": "2023-11-14T22:13:20.000Z", "vc": map[string]interface{}{"issuer": ""}}),
+			malformed: true,
 		},
 		{
 			name: "nbf that is not a number beside epoch dates",
@@ -248,6 +250,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"vc": withMember(didJwtVcClaim(), "issuer", "")},
 			body: didJwtVcBody(map[string]interface{}{"issuer": map[string]interface{}{},
 				"issuanceDate": "2023-11-14T22:13:20.000Z", "vc": map[string]interface{}{"issuer": ""}}),
+			malformed: true,
 		},
 		{
 			// did-jwt-vc ignores a falsy sub, but it is still a signed claim

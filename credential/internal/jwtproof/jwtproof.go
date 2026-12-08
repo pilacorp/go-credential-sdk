@@ -76,9 +76,10 @@ func Parse(jwt string) (Token, error) {
 	if err != nil {
 		return Token{}, fmt.Errorf("JWT payload is not a JSON object: %w", err)
 	}
-	// iss, exp, nbf and iat are read when the body is bound to the claims
-	// (jwtbind) and when the signer is chosen (signerkey), before their own
-	// checks; their types are settled once, here.
+	// iss, sub, jti, exp, nbf, iat, the vc or vp claim and the issuer or
+	// holder under it are read when the body is bound to the claims (jwtbind)
+	// and when the signer is chosen (signerkey), before their own checks; their
+	// types are settled once, here.
 	if err := jwtutil.CheckClaimTypes(claims); err != nil {
 		return Token{}, fmt.Errorf("JWT %w", err)
 	}

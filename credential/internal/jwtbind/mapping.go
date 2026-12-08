@@ -95,9 +95,6 @@ func checkMappedBody(body, container, claims map[string]interface{}, isVP bool) 
 		}
 		bodyVal := body[k]
 		if cVal, inContainer := container[k]; inContainer {
-			if isParty(k) {
-				cVal = partyWithIss(cVal, claims)
-			}
 			if sameAsSigned(k, bodyVal, cVal) {
 				continue
 			}
@@ -363,24 +360,6 @@ func partyID(v interface{}) interface{} {
 		return m["id"]
 	}
 	return v
-}
-
-// partyWithIss is the issuer or holder the JWT signs when the vc or vp claim
-// holds it as an object without an id: that object with iss as its id, as
-// sub gives the subject its id (checkSubjectIDMovedToSub). Any other value is
-// returned as it is.
-func partyWithIss(v interface{}, claims map[string]interface{}) interface{} {
-	m, ok := v.(map[string]interface{})
-	iss, signed := claims["iss"]
-	if _, hasID := m["id"]; !ok || hasID || !signed {
-		return v
-	}
-	out := make(map[string]interface{}, len(m)+1)
-	for k, val := range m {
-		out[k] = val
-	}
-	out["id"] = iss
-	return out
 }
 
 // memberTime reads a date member, a string.

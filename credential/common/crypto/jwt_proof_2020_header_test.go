@@ -199,3 +199,67 @@ func TestVerifyJwtProof_TypeAsGoStringSlice(t *testing.T) {
 		t.Fatalf("VerifyJwtProof: %v", err)
 	}
 }
+
+// A claim the proof is read by that has the wrong type is malformed input, as
+// on the VC 1.1 JWT route, and not a body that disagrees with its JWT: VCDM
+// 1.1 §6.3.1 makes vc a JSON object, RFC 7519 §4.1.2 and §4.1.7 make sub and
+// jti strings.
+func TestVerifyJwtProof_ClaimOfWrongTypeIsMalformed(t *testing.T) {
+	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := credentialBody()
+	if err := verifyToken(body, signJWTWithHeader(t, map[string]interface{}{"alg": "ES256K"}, sdkPayload(body), false), &priv.PublicKey); err != nil {
+		t.Fatalf("well-formed token: %v", err)
+	}
+	for name, claim := range map[string]map[string]interface{}{
+		"vc null":   {"vc": nil},
+		"vc number": {"vc": 5},
+		"jti":       {"jti": 5},
+		"sub":       {"sub": 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload := sdkPayload(body)
+			for k, v := range claim {
+				payload[k] = v
+			}
+			err := verifyToken(body, signJWTWithHeader(t, map[string]interface{}{"alg": "ES256K"}, payload, false), &priv.PublicKey)
+			if !errors.Is(err, jose.ErrMalformed) || errors.Is(err, ErrJwtProofBinding) {
+				t.Fatalf("err = %v, want jose.ErrMalformed and not ErrJwtProofBinding", err)
+			}
+		})
+	}
+}
+
+// An issuer under the vc claim that is not a non-empty string or an object
+// whose id is a non-empty string (jwtutil.Party) is a malformed JWT, the same
+// error whichever route reads it first, even where the body carries the same
+// value.
+func TestVerifyJwtProof_IssuerOfWrongShapeIsMalformed(t *testing.T) {
+	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, issuer := range map[string]interface{}{
+		"number":            5,
+		"empty string":      "",
+		"array":             []interface{}{"did:example:issuer"},
+		"object with no id": map[string]interface{}{"name": "Acme"},
+		"object id number":  map[string]interface{}{"id": 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := credentialBody()
+			body["issuer"] = issuer
+			payload := sdkPayload(body)
+			delete(payload, "iss")
+			if name == "object with no id" {
+				payload["iss"] = "did:example:issuer"
+			}
+			err := verifyToken(body, signJWTWithHeader(t, map[string]interface{}{"alg": "ES256K"}, payload, false), &priv.PublicKey)
+			if !errors.Is(err, jose.ErrMalformed) || errors.Is(err, ErrJwtProofBinding) {
+				t.Fatalf("err = %v, want jose.ErrMalformed and not ErrJwtProofBinding", err)
+			}
+		})
+	}
+}

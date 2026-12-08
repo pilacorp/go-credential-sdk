@@ -284,6 +284,59 @@ func TestCheckTimeClaimsAt_FractionAndNull(t *testing.T) {
 	}
 }
 
+// RFC 7519 §4.1.2 and §4.1.7 make sub and jti strings; VCDM 1.1 §6.3.1 makes
+// vc and vp JSON objects. A present claim of another type is malformed; an
+// absent one is left to the reader.
+func TestCheckClaimTypes_SubJtiVcVp(t *testing.T) {
+	if err := CheckClaimTypes(map[string]interface{}{"sub": "did:example:s", "jti": "urn:uuid:1", "vp": map[string]interface{}{}}); err != nil {
+		t.Fatalf("well-typed claims: %v", err)
+	}
+	if err := CheckClaimTypes(map[string]interface{}{}); err != nil {
+		t.Fatalf("no claims: %v", err)
+	}
+	for _, claims := range []map[string]interface{}{
+		{"vc": map[string]interface{}{"issuer": "did:example:i"}},
+		{"vc": map[string]interface{}{"issuer": map[string]interface{}{"id": "did:example:i", "name": "Acme"}}},
+		{"vp": map[string]interface{}{"holder": map[string]interface{}{"id": "did:example:h"}}},
+		// Only the member that names the signer is held to the rule.
+		{"vp": map[string]interface{}{"issuer": 5.0}},
+	} {
+		if err := CheckClaimTypes(claims); err != nil {
+			t.Errorf("%v: %v", claims, err)
+		}
+	}
+	for _, claims := range []map[string]interface{}{
+		{"sub": nil}, {"sub": 5.0}, {"jti": []interface{}{"a"}},
+		{"vc": "x"}, {"vp": nil}, {"vp": []interface{}{}},
+		{"vc": map[string]interface{}{"issuer": 5.0}},
+		{"vc": map[string]interface{}{"issuer": ""}},
+		{"vc": map[string]interface{}{"issuer": nil}},
+		{"vc": map[string]interface{}{"issuer": map[string]interface{}{"name": "Acme"}}},
+		{"vc": map[string]interface{}{"issuer": map[string]interface{}{"id": ""}}},
+		{"vp": map[string]interface{}{"holder": []interface{}{"did:example:h"}}},
+		{"vp": map[string]interface{}{"holder": map[string]interface{}{"id": 5.0}}},
+	} {
+		if err := CheckClaimTypes(claims); !errors.Is(err, jose.ErrMalformed) {
+			t.Errorf("%v: err = %v, want jose.ErrMalformed", claims, err)
+		}
+	}
+}
+
+// A claim of the wrong type is shown as the JSON the token carries.
+func TestMalformedClaimShowsTheJSONValue(t *testing.T) {
+	_, err := Iss(map[string]interface{}{"iss": map[string]interface{}{"id": "did:example:a"}})
+	_, err2 := Party("issuer", map[string]interface{}{"id": 5.0})
+	err3 := CheckClaimTypes(map[string]interface{}{"sub": []interface{}{"did:example:a"}})
+	for _, c := range []struct {
+		err  error
+		want string
+	}{{err, `got {"id":"did:example:a"}:`}, {err2, `got {"id":5}:`}, {err3, `got ["did:example:a"]:`}} {
+		if c.err == nil || !strings.Contains(c.err.Error(), c.want) {
+			t.Errorf("err = %v, want it to show %q", c.err, c.want)
+		}
+	}
+}
+
 // A value that is not a NumericDate (RFC 7519 §2) is refused, not read as a
 // date.
 func TestNumericDate_RefusesWhatIsNotANumber(t *testing.T) {

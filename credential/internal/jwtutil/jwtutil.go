@@ -126,7 +126,9 @@ func AudText(claims map[string]interface{}) string {
 // §4.1.1 makes iss a StringOrURI, VC-JOSE-COSE §4.1.2 has it match issuer,
 // and VCDM 1.1 §6.3.1 maps it to the issuer or the holder, so a present iss
 // that is not a non-empty string (a number, null, an array, an object, "")
-// names no one: it wraps jose.ErrMalformed and is never read as absent.
+// names no one: it wraps jose.ErrMalformed and is never read as absent. Only
+// the type is checked, not the URI syntax StringOrURI asks of a value with a
+// colon.
 func Iss(claims map[string]interface{}) (string, error) {
 	raw, present := claims["iss"]
 	if !present {
@@ -139,11 +141,33 @@ func Iss(claims map[string]interface{}) (string, error) {
 	return iss, nil
 }
 
-// CheckClaimTypes settles the type of the registered claims a JWT is bound
-// and checked by: iss (see Iss) and the NumericDates exp, nbf and iat (RFC
-// 7519 §2, §4.1.4-§4.1.6). A present claim of the wrong type wraps
-// jose.ErrMalformed, so a reader that runs before the claim's own check
-// never reports it as something else.
+// Party is the DID an issuer or holder member names: a non-empty string, or
+// an object whose id is a non-empty string. Any other value names no one and
+// wraps jose.ErrMalformed, as Iss does for iss. That is the shape VCDM 1.1
+// §4.5 and 2.0 §4.7 give an issuer and VCDM 2.0 §4.13 a holder; VCDM 1.1
+// §4.10 only expects a holder to be a URI, and the SDK applies the 2.0 shape
+// to 1.1 presentations too. Only the shape is checked, not URI or URL syntax
+// (VCDM 1.1 §4.5 and §4.2; 2.0 §4.7, §4.13 and §4.4). name is the member's
+// name, for the error.
+func Party(name string, v interface{}) (string, error) {
+	id := v
+	if obj, isObject := v.(map[string]interface{}); isObject {
+		id = obj["id"]
+	}
+	if s, ok := id.(string); ok && s != "" {
+		return s, nil
+	}
+	return "", fmt.Errorf("%s must be a non-empty string or an object whose id is a non-empty string, got %s: %w",
+		name, errtext.Value(v), jose.ErrMalformed)
+}
+
+// CheckClaimTypes settles the type of the claims a JWT is bound and checked
+// by: iss (see Iss), the NumericDates exp, nbf and iat (RFC 7519 §2,
+// §4.1.4-§4.1.6), the strings sub and jti (RFC 7519 §4.1.2, §4.1.7), the
+// JSON objects vc and vp (VCDM 1.1 §6.3.1), and the issuer under vc and the
+// holder under vp (see Party). A present claim of the wrong type wraps
+// jose.ErrMalformed, so a reader that runs before the claim's own check never
+// reports it as something else.
 func CheckClaimTypes(claims map[string]interface{}) error {
 	if _, err := Iss(claims); err != nil {
 		return err
@@ -151,6 +175,29 @@ func CheckClaimTypes(claims map[string]interface{}) error {
 	for _, name := range []string{"exp", "nbf", "iat"} {
 		if _, _, err := NumericClaim(claims, name); err != nil {
 			return err
+		}
+	}
+	for _, name := range []string{"sub", "jti"} {
+		if raw, ok := claims[name]; ok {
+			if _, isString := raw.(string); !isString {
+				return fmt.Errorf("%s must be a string, got %s: %w", name, errtext.Value(raw), jose.ErrMalformed)
+			}
+		}
+	}
+	for _, c := range [...]struct{ name, party string }{{"vc", "issuer"}, {"vp", "holder"}} {
+		name, party := c.name, c.party
+		raw, ok := claims[name]
+		if !ok {
+			continue
+		}
+		doc, isObject := raw.(map[string]interface{})
+		if !isObject {
+			return fmt.Errorf("%s claim must be a JSON object, got %T: %w", name, raw, jose.ErrMalformed)
+		}
+		if v, present := doc[party]; present {
+			if _, err := Party(name+"."+party, v); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

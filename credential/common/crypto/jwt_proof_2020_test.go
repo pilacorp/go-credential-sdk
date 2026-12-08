@@ -14,6 +14,7 @@ import (
 	btcec "github.com/btcsuite/btcd/btcec/v2"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // signJWT builds a compact JWT (header.payload.signature) signed with the
@@ -349,8 +350,8 @@ func TestVerifyJwtProof_TC08_MalformedJWTPayload(t *testing.T) {
 		if ok {
 			t.Fatal("a JWT whose vc is not an object was accepted")
 		}
-		if !errors.Is(err, ErrJwtProofBinding) {
-			t.Fatalf("err = %v, want one wrapping ErrJwtProofBinding", err)
+		if !errors.Is(err, jose.ErrMalformed) {
+			t.Fatalf("err = %v, want one wrapping jose.ErrMalformed", err)
 		}
 	})
 

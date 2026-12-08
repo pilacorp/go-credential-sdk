@@ -248,12 +248,25 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   such an `iss` as absent and took the signer from the body; it read no `iss` from a
   `JwtProof2020` JWT. The non-normative VC-JWT example in VC Data Model 1.1 §4.5 has an
   object `iss`; a token shaped like it is refused. A CWT `iss` that is not a text string
-  is refused when the message is parsed.
-- A `JwtProof2020` JWT whose `exp`, `nbf` or `iat` is not a NumericDate (RFC 7519 §2)
-  is refused with `jose.ErrMalformed`, by `vc` and `vp` `Verify` and by
-  `crypto.VerifyJwtProof`, which checks no time claim; v1.15.0 read nothing from the JWT
-  but its signature and accepted it. The NumericDate rule is jose/jwt's on every JWT route:
+  is refused when the message is parsed. Only the type is checked, not URI syntax.
+- A `JwtProof2020` JWT whose `exp`, `nbf` or `iat` is not a NumericDate (RFC 7519 §2),
+  whose `sub` or `jti` is not a string (RFC 7519 §4.1.2, §4.1.7), or whose `vc` or `vp`
+  claim is present but not a JSON object (VC Data Model 1.1 §6.3.1) is refused with
+  `jose.ErrMalformed`, by `vc` and `vp` `Verify` and by `crypto.VerifyJwtProof`, which
+  does not compare them with the clock; v1.15.0 read nothing from the JWT but its signature and accepted
+  it. The NumericDate rule is jose/jwt's on every JWT route:
   a value is read as a float64, so an integer past 2^53 is read as the nearest float64.
+- An `issuer` or `holder` that the signer is read from and that is not a non-empty string
+  or an object whose `id` is a non-empty string wraps `jose.ErrMalformed`, on VC 1.1 JWT,
+  `vc+jwt`, `vc+sd-jwt`, `vp+jwt`, `vp+sd-jwt`, COSE and `JwtProof2020`. That is the shape
+  VC Data Model 1.1 §4.5 and 2.0 §4.7 give an issuer and 2.0 §4.13 a holder; the SDK
+  applies it to 1.1 presentations too. Only the shape is checked, not URI or URL syntax.
+  In a `JwtProof2020` JWT, a `vc.issuer` or `vp.holder` of that kind is refused before the
+  body is compared, even where the body holds the same value, and an object without `id`
+  is not given the id of `iss`; v1.15.0 read nothing from the JWT but its signature. A
+  `vc+jwt`, `vc+sd-jwt`, COSE or JSON credential (`JwtProof2020` included) whose `issuer`
+  is null, an empty string, an empty array or an empty object is still refused first as a
+  missing member, with no sentinel.
 - Malformed input now wraps `jose.ErrMalformed`: a non-empty `JwtProof2020` `jwt`, VC 1.1 JWT or
   `vc+jwt`/`vp+jwt` token that is not three dot-separated parts,
   a VC 1.1 JWT whose `vc` or `vp` claim is absent or not an object, non-empty input

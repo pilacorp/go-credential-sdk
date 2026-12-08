@@ -401,11 +401,12 @@ func signerOf(format string, claims, registered map[string]interface{}, purpose 
 	// this function cannot compare, and treating that as absent let an attacker
 	// sign with its own key, put its own DID in iss, and name the victim in
 	// issuer: the mismatch branch needs claimed != "" and never ran.
-	raw, present := doc[field]
-	claimed := didFromClaim(raw)
-	if present && claimed == "" {
-		return "", fmt.Errorf("%s %s must be a string or an object with a string id, got %T",
-			format, field, raw)
+	claimed := ""
+	if raw, present := doc[field]; present {
+		var err error
+		if claimed, err = jwtutil.Party(field, raw); err != nil {
+			return "", fmt.Errorf("%s %w", format, err)
+		}
 	}
 
 	// The same two questions for iss: absent leaves the signer to the field,
@@ -440,20 +441,6 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("relative kid %q requires an iss claim", errtext.Clip(kid))
 	}
 	return iss + kid, nil
-}
-
-// didFromClaim reads a DID out of a property the data model allows in two
-// shapes: a bare string, or an object carrying it under id.
-func didFromClaim(v interface{}) string {
-	switch t := v.(type) {
-	case string:
-		return t
-	case map[string]interface{}:
-		if id, ok := t["id"].(string); ok {
-			return id
-		}
-	}
-	return ""
 }
 
 // issuedAt extracts iat (issued at) as UTC time when present, and returns

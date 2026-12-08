@@ -12,6 +12,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // claimsOf is payload as a verifier reads it: encoded, then decoded by the
@@ -149,7 +150,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"issuer": []interface{}{"did:example:victim"},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			name:    "issuer as an object without an id",
@@ -158,7 +159,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"issuer": map[string]interface{}{"name": "did:example:victim"},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			name:    "issuer as an object whose id is not a string",
@@ -167,7 +168,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"issuer": map[string]interface{}{"id": 123},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			name:    "holder as an array on a presentation",
@@ -176,7 +177,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"holder": []interface{}{"did:example:victim"},
 			},
-			wantErr: "holder must be a string or an object with a string id",
+			wantErr: "holder must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			// The VC 1.1 shape: the document lives under vc, so that is the map
@@ -187,7 +188,7 @@ func TestSignerOf(t *testing.T) {
 				"iss": "did:example:attacker",
 				"vc":  map[string]interface{}{"issuer": []interface{}{"did:example:victim"}},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			// Absent is still fine: iss alone names the signer.
@@ -264,6 +265,12 @@ func TestSignerOf(t *testing.T) {
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
+				}
+				// A member that is not a non-empty string or an object whose id
+				// is one (jwtutil.Party) is a malformed token, on every route
+				// that reads the signer here.
+				if strings.Contains(tc.wantErr, "must be a non-empty string or an object") && !errors.Is(err, jose.ErrMalformed) {
+					t.Fatalf("error = %v, want one wrapping jose.ErrMalformed", err)
 				}
 				return
 			}

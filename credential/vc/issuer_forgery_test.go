@@ -379,8 +379,8 @@ func TestVC_IssuerForgeryThroughTheSignerBinding(t *testing.T) {
 	}
 }
 
-// didFromClaim reads a DID from a string or from an object with a string id.
-// Anything else returned "" — and "" was indistinguishable from "the field is
+// The signer is read from a non-empty string or from an object whose id is a
+// non-empty string (jwtutil.Party). Anything else once gave "" — and "" was indistinguishable from "the field is
 // absent", which is the one case that legitimately leaves the signer to iss. So
 // an issuer the function could not read was treated as an issuer that was not
 // there, and the mismatch branch never ran.
@@ -480,7 +480,7 @@ func TestVC_IssuerShapesThatNameNoDID(t *testing.T) {
 					t.Fatalf("a credential signed by %s verified as issued by %v",
 						attackerDID, cred.ExtractField("issuer"))
 				}
-				if !strings.Contains(err.Error(), "must be a string or an object with a string id") {
+				if !strings.Contains(err.Error(), "must be a non-empty string or an object whose id is a non-empty string") {
 					t.Fatalf("refused, but not for the unreadable issuer: %v", err)
 				}
 			})
