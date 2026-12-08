@@ -500,7 +500,8 @@ func (d *DIDGenerator) GenerateSetDocumentHashByIssuerTransaction(
 // its own DID.
 //
 // The epoch is cfg.Epoch, or the contract's when SyncEpoch is set. The CapID is
-// cfg.CapID, generated when empty, and returned in the capability.
+// cfg.CapID, generated when empty. The capability carries the CapID, the
+// registry (cfg.DIDSMCAddr) and the epoch it was signed over.
 //
 // The contract does not bind a capability to a document or a nonce: it stays
 // valid for every later update of didAddr until the issuer revokes CapID or
@@ -547,7 +548,10 @@ func (d *DIDGenerator) GenerateUpdateCapability(
 		return nil, fmt.Errorf("failed to create update capability: %w", err)
 	}
 
-	return &UpdateCapability{IssuerAddress: issuerAddr, DIDAddress: didAddr, CapID: cfg.CapID, Signature: sig}, nil
+	return &UpdateCapability{
+		IssuerAddress: issuerAddr, DIDAddress: didAddr, CapID: cfg.CapID,
+		Registry: cfg.DIDSMCAddr, Epoch: cfg.Epoch, Signature: sig,
+	}, nil
 }
 
 // GenerateSetAttributeTransaction signs the DID's own document update:
@@ -555,7 +559,8 @@ func (d *DIDGenerator) GenerateUpdateCapability(
 //	setAttribute(signer, name, value, docHash, capId, v, r, s)
 //
 // The tx is signed by cfg.DIDSigner, which must be the DID the capability was
-// signed for. name and value are the attribute an attribute.Update carries;
+// signed for, and goes to cfg.DIDSMCAddr, which must be the capability's
+// Registry. name and value are the attribute an attribute.Update carries;
 // docHash is its DocHash.
 //
 // The nonce is cfg.Nonce, or the node's pending nonce when SyncNonce is set. A
@@ -587,6 +592,14 @@ func (d *DIDGenerator) GenerateSetAttributeTransaction(
 		common.HexToAddress(capability.DIDAddress) != common.HexToAddress(cfg.DIDSigner.GetAddress()) {
 		return nil, fmt.Errorf("update capability is for %s, the did signer is %s",
 			capability.DIDAddress, cfg.DIDSigner.GetAddress())
+	}
+
+	// The signature covers the registry: sent to another, the contract
+	// recovers another signer and reverts.
+	if !common.IsHexAddress(capability.Registry) ||
+		common.HexToAddress(capability.Registry) != common.HexToAddress(cfg.DIDSMCAddr) {
+		return nil, fmt.Errorf("update capability is signed for registry %.42q, the transaction goes to %s",
+			capability.Registry, cfg.DIDSMCAddr)
 	}
 
 	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)

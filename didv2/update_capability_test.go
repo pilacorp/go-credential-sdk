@@ -159,8 +159,12 @@ func TestUpdateCapabilityJSONRoundTrip(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	if back.IssuerAddress != capability.IssuerAddress || back.DIDAddress != capability.DIDAddress || back.CapID != capability.CapID {
+	if back.IssuerAddress != capability.IssuerAddress || back.DIDAddress != capability.DIDAddress || back.CapID != capability.CapID ||
+		back.Registry != capability.Registry || back.Epoch != capability.Epoch {
 		t.Errorf("fields differ: %+v vs %+v", back, capability)
+	}
+	if capability.Epoch != 5 || !strings.EqualFold(capability.Registry, DefaultDIDSMCAddress) {
+		t.Errorf("capability records registry %s epoch %d, want %s and 5", capability.Registry, capability.Epoch, DefaultDIDSMCAddress)
 	}
 	if back.Signature.V.Cmp(capability.Signature.V) != 0 ||
 		back.Signature.R.Cmp(capability.Signature.R) != 0 ||
@@ -600,5 +604,59 @@ func TestPerCallOverride_AttributeBuilders(t *testing.T) {
 	}
 	if got := rawByIssuer.ChainId().Int64(); got != overrideChain {
 		t.Errorf("setAttributeByIssuer ChainId() = %d, want %d", got, overrideChain)
+	}
+}
+
+// review-636 S4: a capability is signed over one registry. Sent to another, the
+// contract would recover another signer and revert with the nonce spent; the
+// builder refuses it by name. One decoded without its registry is refused too.
+func TestSetAttributeTransactionRefusesACapabilityForAnotherRegistry(t *testing.T) {
+	issuerSigner := newSigner(t)
+	didSigner := newSigner(t)
+	chainA := "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	chainB := "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	genA, err := NewDIDGenerator(WithIssuerSignerProvider(issuerSigner), WithDIDAddressSMC(chainA))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	genB, err := NewDIDGenerator(WithIssuerSignerProvider(issuerSigner), WithDIDAddressSMC(chainB))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	capability, err := genA.GenerateUpdateCapability(context.Background(), didSigner.GetAddress(), WithCapID(testCapID))
+	if err != nil {
+		t.Fatalf("GenerateUpdateCapability: %v", err)
+	}
+
+	value := []byte(`{"k":"0x02aa","p":["auth"]}`)
+
+	_, err = genB.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", value, capability,
+		WithDIDSignerProvider(didSigner))
+	if err == nil || !strings.Contains(err.Error(), "registry") {
+		t.Errorf("capability for %s sent to %s: %v", chainA, chainB, err)
+	}
+
+	// The same capability on its own registry, in another case, is accepted.
+	capability.Registry = strings.ToUpper(capability.Registry[2:])
+	if _, err := genA.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", value, capability,
+		WithDIDSignerProvider(didSigner)); err != nil {
+		t.Errorf("capability on its own registry: %v", err)
+	}
+
+	// HexToAddress keeps the last 20 bytes of a longer value; that is not the
+	// registry either.
+	capability.Registry = "0x00" + chainA[2:]
+	if _, err := genA.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", value, capability,
+		WithDIDSignerProvider(didSigner)); err == nil {
+		t.Error("a 21-byte registry was read as its last 20 bytes")
+	}
+
+	capability.Registry = ""
+	if _, err := genA.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", value, capability,
+		WithDIDSignerProvider(didSigner)); err == nil {
+		t.Error("a capability without a registry was accepted")
 	}
 }

@@ -47,6 +47,14 @@ type Secret struct {
 // UpdateCapability is a CAP_UPDATE an authority signed for one DID. Pass it to
 // GenerateSetAttributeTransaction: the transaction has to carry the same
 // issuer, CapID and signature, which is why they travel together.
+//
+// The signature also covers the DID registry and the issuer's epoch, so a
+// capability is good on one chain only, and only until the issuer bumps its
+// epoch. Registry and Epoch record what it was signed over.
+// GenerateSetAttributeTransaction refuses a capability whose Registry is not
+// the registry the transaction goes to. It cannot check Epoch without reading
+// the chain: a capability signed at an epoch the issuer has since left recovers
+// to another signer, and the contract reverts the transaction.
 type UpdateCapability struct {
 	// IssuerAddress is the authority that signed it.
 	IssuerAddress string `json:"issuer_address"`
@@ -54,6 +62,10 @@ type UpdateCapability struct {
 	DIDAddress string `json:"did_address"`
 	// CapID is the capability id the signature covers.
 	CapID string `json:"cap_id"`
+	// Registry is the DID registry contract the signature covers.
+	Registry string `json:"registry"`
+	// Epoch is the issuer's capability epoch the signature covers.
+	Epoch uint64 `json:"epoch"`
 	// Signature is the CAP_UPDATE signature.
 	Signature *issuer.Signature `json:"-"`
 }
@@ -65,6 +77,8 @@ type updateCapabilityJSON struct {
 	IssuerAddress string `json:"issuer_address"`
 	DIDAddress    string `json:"did_address"`
 	CapID         string `json:"cap_id"`
+	Registry      string `json:"registry"`
+	Epoch         uint64 `json:"epoch"`
 	V             string `json:"v"`
 	R             string `json:"r"`
 	S             string `json:"s"`
@@ -78,6 +92,7 @@ func (c UpdateCapability) MarshalJSON() ([]byte, error) {
 
 	return json.Marshal(updateCapabilityJSON{
 		IssuerAddress: c.IssuerAddress, DIDAddress: c.DIDAddress, CapID: c.CapID,
+		Registry: c.Registry, Epoch: c.Epoch,
 		V: hexutil.EncodeBig(c.Signature.V), R: hexutil.EncodeBig(c.Signature.R), S: hexutil.EncodeBig(c.Signature.S),
 	})
 }
@@ -106,6 +121,7 @@ func (c *UpdateCapability) UnmarshalJSON(b []byte) error {
 
 	*c = UpdateCapability{
 		IssuerAddress: w.IssuerAddress, DIDAddress: w.DIDAddress, CapID: w.CapID,
+		Registry: w.Registry, Epoch: w.Epoch,
 		Signature: &issuer.Signature{V: v, R: r, S: s},
 	}
 
