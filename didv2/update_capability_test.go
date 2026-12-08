@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
 	"strings"
@@ -726,6 +727,48 @@ func TestTransactionFromAHighSOr27Signer(t *testing.T) {
 		sender, err := types.Sender(types.LatestSignerForChainID(big.NewInt(704)), raw)
 		if err != nil || sender != common.HexToAddress(issuerSigner.GetAddress()) {
 			t.Errorf("%s: sender %s (%v), want the issuer %s", name, sender.Hex(), err, issuerSigner.GetAddress())
+		}
+	}
+}
+
+// failingSigner has an address but cannot sign: the contract's last step,
+// building the transaction, fails.
+type failingSigner struct{ signer.SignerProvider }
+
+func (failingSigner) Sign([]byte) ([]byte, error) { return nil, errors.New("signer offline") }
+
+// Review of #230 (N3): the attribute builders return the contract's error as
+// it is; it already names the call, and is not wrapped again with the same text.
+func TestAttributeBuilderErrorsNameTheCallOnce(t *testing.T) {
+	issuerSigner := newSigner(t)
+	didSigner := newSigner(t)
+
+	g, err := NewDIDGenerator(WithIssuerSignerProvider(issuerSigner))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	capability, err := g.GenerateUpdateCapability(context.Background(), didSigner.GetAddress(), WithCapID(testCapID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	value := []byte(`{"k":"0x02aa","p":["auth"]}`)
+
+	_, errByIssuer := g.GenerateSetAttributeByIssuerTransaction(context.Background(), testDocHash, didSigner.GetAddress(), "key/1", value,
+		WithIssuerSignerProvider(failingSigner{issuerSigner}))
+	_, errByDID := g.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/1", value, capability,
+		WithDIDSignerProvider(failingSigner{didSigner}))
+
+	for name, err := range map[string]error{"setAttributeByIssuer": errByIssuer, "setAttribute": errByDID} {
+		if err == nil || !strings.Contains(err.Error(), "signer offline") {
+			t.Errorf("%s: %v", name, err)
+
+			continue
+		}
+
+		if n := strings.Count(err.Error(), "failed to generate "+name+" Tx"); n != 1 {
+			t.Errorf("%s: %q names the call %d times", name, err, n)
 		}
 	}
 }

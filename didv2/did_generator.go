@@ -627,7 +627,8 @@ func (d *DIDGenerator) GenerateSetAttributeTransaction(
 		Nonce:         cfg.Nonce,
 	}, cfg.DIDSigner)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate setAttribute Tx: %w", err)
+		// The contract's error already says which call failed.
+		return nil, err
 	}
 
 	return tx, nil
@@ -678,7 +679,8 @@ func (d *DIDGenerator) GenerateSetAttributeByIssuerTransaction(
 		Nonce:      cfg.Nonce,
 	}, cfg.IssuerSigner)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate setAttributeByIssuer Tx: %w", err)
+		// The contract's error already says which call failed.
+		return nil, err
 	}
 
 	return tx, nil

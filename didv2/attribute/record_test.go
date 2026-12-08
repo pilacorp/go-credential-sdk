@@ -128,3 +128,44 @@ func TestDecodingAcceptsWhatTheChainCarries(t *testing.T) {
 		}
 	}
 }
+
+// Review of #230 (N4): a revoked block without a time is refused on write, and
+// read as no revocation on decode, as did-registrar's RevokedAt reads it. A
+// time that is not RFC 3339 is still refused; a real one is kept.
+func TestDecodingReadsARevokedBlockWithoutATimeAsNotRevoked(t *testing.T) {
+	for _, revoked := range []string{`{}`, `{"t":""}`, `{"t":" ","reason":"keyCompromise"}`, `{"reason":"keyCompromise"}`} {
+		value := `{"k":"0x02aa","p":[],"revoked":` + revoked + `}`
+
+		rec, err := attribute.DecodeRecord([]byte(value))
+		if err != nil || rec.Revoked != nil {
+			t.Errorf("DecodeRecord %s: %+v, %v", value, rec, err)
+		}
+
+		records, err := attribute.DecodeVMBundle([]byte(`[{"id":"#key-1",` + value[1:] + `]`))
+		if err != nil || records[0].Revoked != nil {
+			t.Errorf("DecodeVMBundle %s: %+v, %v", value, records, err)
+		}
+	}
+
+	if _, err := (&attribute.Record{PublicKey: "0x02aa", Revoked: &attribute.RevokedRecord{Reason: "x"}}).Encode(); err == nil {
+		t.Error("Encode wrote a revoked block without a time")
+	}
+
+	if _, err := attribute.DecodeRecord([]byte(`{"k":"0x02aa","p":[],"revoked":{"t":"yesterday"}}`)); err == nil {
+		t.Error("DecodeRecord read a revoked.t that is not RFC 3339")
+	}
+
+	rec, err := attribute.DecodeRecord([]byte(`{"k":"0x02aa","p":[],"revoked":{"t":"2026-12-08T01:02:03.5Z","reason":"keyCompromise"}}`))
+	if err != nil || rec.Revoked == nil || rec.Revoked.Time.Nanosecond() != 500000000 || rec.Revoked.Reason != "keyCompromise" {
+		t.Errorf("a real revocation: %+v, %v", rec, err)
+	}
+}
+
+// Review of #230 (N2): on write, an unknown kt is answered with the kinds that
+// can be written; JsonWebKey is not one of them yet.
+func TestWriteRefusalDoesNotOfferJsonWebKey(t *testing.T) {
+	err := (&attribute.Record{PublicKey: "0x02aa", KeyType: "Ed25519VerificationKey2020"}).Validate()
+	if err == nil || strings.Contains(err.Error(), attribute.KeyTypeJsonWebKey) {
+		t.Errorf("write refusal: %v", err)
+	}
+}

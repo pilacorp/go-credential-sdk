@@ -62,12 +62,47 @@ type Record struct {
 	Revoked *RevokedRecord `json:"revoked,omitempty"`
 }
 
+// dropRevokedWithoutTime reads a revoked block without a time as no
+// revocation, as did-registrar's RevokedAt does.
+func (r *Record) dropRevokedWithoutTime() {
+	if r.Revoked != nil && r.Revoked.Time.IsZero() {
+		r.Revoked = nil
+	}
+}
+
 // RevokedRecord carries when a method was revoked and why.
 type RevokedRecord struct {
 	// Time is the moment the method was revoked.
 	Time time.Time `json:"t"`
 	// Reason is the revocation reason code (RFC 5280 §5.3.1).
 	Reason string `json:"reason"`
+}
+
+// UnmarshalJSON reads "t" as did-registrar does: empty or white space is no
+// time, anything else must be RFC 3339.
+func (r *RevokedRecord) UnmarshalJSON(b []byte) error {
+	var w struct {
+		T      string `json:"t"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+
+	*r = RevokedRecord{Reason: w.Reason}
+
+	if strings.TrimSpace(w.T) == "" {
+		return nil
+	}
+
+	t, err := time.Parse(time.RFC3339, w.T)
+	if err != nil {
+		return fmt.Errorf("revoked.t: %w", err)
+	}
+
+	r.Time = t
+
+	return nil
 }
 
 // VMRecord is one entry of a "vm" bundle: a record and the "#fragment" of the
@@ -109,6 +144,11 @@ func (r *Record) check(write bool) error {
 			return fmt.Errorf("record.kt %q: %w", r.KeyType, ErrJsonWebKeyNotAccepted)
 		}
 	default:
+		if write {
+			return fmt.Errorf("unsupported record.kt %.32q: want %q, %q or none",
+				r.KeyType, KeyTypeSecp256k1, KeyTypeMultikey)
+		}
+
 		return fmt.Errorf("unsupported record.kt %.32q: want %q, %q, %q or none",
 			r.KeyType, KeyTypeSecp256k1, KeyTypeMultikey, KeyTypeJsonWebKey)
 	}
@@ -119,7 +159,9 @@ func (r *Record) check(write bool) error {
 		}
 	}
 
-	if r.Revoked != nil && r.Revoked.Time.IsZero() {
+	// did-registrar refuses a revoked block without a time on write; a chain
+	// reader (its RevokedAt) reads one as not revoked, and the decoders drop it.
+	if write && r.Revoked != nil && r.Revoked.Time.IsZero() {
 		return errors.New("revoked.t is required when revoked is set")
 	}
 
@@ -172,6 +214,8 @@ func DecodeRecord(value []byte) (*Record, error) {
 		return nil, err
 	}
 
+	r.dropRevokedWithoutTime()
+
 	return &r, nil
 }
 
@@ -200,6 +244,10 @@ func DecodeVMBundle(value []byte) ([]VMRecord, error) {
 
 	if err := validateBundle(records, false); err != nil {
 		return nil, err
+	}
+
+	for i := range records {
+		records[i].dropRevokedWithoutTime()
 	}
 
 	return records, nil
