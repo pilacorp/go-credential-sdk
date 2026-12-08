@@ -1,6 +1,7 @@
 package vp
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -48,13 +49,22 @@ func checkExpiration(c PresentationData, leeway time.Duration) error {
 // it after the signature is verified, so the values compared are the signed
 // ones.
 func checkChallengeAndDomain(claims map[string]interface{}, options *presentationOptions) error {
+	if err := checkChallenge(claims, options); err != nil {
+		return err
+	}
+	return checkAudience(claims, options)
+}
+
+// checkChallenge checks the nonce claim against WithExpectedChallenge, when
+// the verifier gave one.
+func checkChallenge(claims map[string]interface{}, options *presentationOptions) error {
 	if options.expectedChallenge != "" {
 		nonce, _ := claims["nonce"].(string)
 		if nonce != options.expectedChallenge {
 			return fmt.Errorf("nonce %.64q does not match expected challenge %q: %w", nonce, options.expectedChallenge, ErrChallengeMismatch)
 		}
 	}
-	return checkAudience(claims["aud"], options)
+	return nil
 }
 
 // envelopeCredentials wraps each credential as the EnvelopedVerifiableCredential
@@ -155,6 +165,12 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
 	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
+	// The verifier of the presentation is the verifier of what it carries: the
+	// one a verifier names, or, for a holder checking what it carries while it
+	// builds, the one it signs the presentation for.
+	if aud := cmp.Or(options.expectedDomain, options.domain); aud != "" {
+		vcOpts = append(vcOpts, vc.WithExpectedAudience(aud))
+	}
 	vcOpts = append(vcOpts, options.vcOpts...)
 	// One answer per DID for the whole list, from whichever resolver the
 	// options end with: N credentials from one issuer resolved it N times, a

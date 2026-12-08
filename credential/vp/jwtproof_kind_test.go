@@ -38,7 +38,7 @@ func TestVP_JwtProof2020_RefusesVcClaim(t *testing.T) {
 			"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 		}
 		h, _ := json.Marshal(map[string]interface{}{"alg": "ES256K", "typ": "JWT"})
-		c, _ := json.Marshal(map[string]interface{}{"iss": signer, claim: body, "iat": 1704067200})
+		c, _ := json.Marshal(map[string]interface{}{"iss": signer, "aud": testVerifierAudience, claim: body, "iat": 1704067200})
 		input := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(c)
 		digest := sha256.Sum256([]byte(input))
 		sig, err := ethcrypto.Sign(digest[:], priv)
@@ -52,7 +52,7 @@ func TestVP_JwtProof2020_RefusesVcClaim(t *testing.T) {
 		raw, _ := json.Marshal(doc)
 		return raw
 	}
-	if _, err := vp.ParseJSONPresentation(presentation(t, "vp", "VerifiablePresentation", signer), vp.WithVerifyProof(), vp.WithResolver(resolver)); err != nil {
+	if _, err := vp.ParseJSONPresentation(presentation(t, "vp", "VerifiablePresentation", signer), vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("a presentation its holder signed is refused, the test would prove nothing: %v", err)
 	}
 	for _, c := range []struct {
@@ -62,7 +62,7 @@ func TestVP_JwtProof2020_RefusesVcClaim(t *testing.T) {
 		{"type names a credential", "VerifiableCredential", "", "has no vp claim"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := vp.ParseJSONPresentation(presentation(t, "vc", c.typ, victim), vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithExpectedProofPurpose(c.purpose))
+			_, err := vp.ParseJSONPresentation(presentation(t, "vc", c.typ, victim), vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience), vp.WithExpectedProofPurpose(c.purpose))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want the vc claim refused on a presentation", err)
 			}

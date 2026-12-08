@@ -51,11 +51,8 @@ func Parse(jwt string) (Token, error) {
 	if alg := header.Alg(); alg != Alg {
 		return Token{}, fmt.Errorf("JWT header alg %q is not supported: want %s: %w", errtext.Clip(alg), Alg, jose.ErrUnsupportedAlg)
 	}
-	if typ, present := header["typ"]; present {
-		s, ok := typ.(string)
-		if !ok || !(jws.Header{"typ": s}).TypIs("JWT") {
-			return Token{}, fmt.Errorf("JWT header typ must be JWT: %w", jws.ErrUnsupportedHeader)
-		}
+	if err := jwtutil.CheckVC11Typ(header); err != nil {
+		return Token{}, err
 	}
 	if cty, present := header["cty"]; present {
 		s, ok := cty.(string)
@@ -78,6 +75,12 @@ func Parse(jwt string) (Token, error) {
 	claims, err := jwtutil.DecodeJSONObject(payload)
 	if err != nil {
 		return Token{}, fmt.Errorf("JWT payload is not a JSON object: %w", err)
+	}
+	// iss, exp, nbf and iat are read when the body is bound to the claims
+	// (jwtbind) and when the signer is chosen (signerkey), before their own
+	// checks; their types are settled once, here.
+	if err := jwtutil.CheckClaimTypes(claims); err != nil {
+		return Token{}, fmt.Errorf("JWT %w", err)
 	}
 	return Token{Raw: jwt, Header: header, Claims: claims}, nil
 }

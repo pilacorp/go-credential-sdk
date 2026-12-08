@@ -45,7 +45,7 @@ func TestCOSEPresentation_ES256_RoundTrip(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new cose presentation: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestCOSEPresentation_ES256_RoundTrip(t *testing.T) {
 		t.Fatalf("add proof: %v", err)
 	}
 
-	if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 
@@ -85,7 +85,7 @@ func TestCOSEPresentation_ES256_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse cose presentation: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify after parse: %v", err)
 	}
 
@@ -115,7 +115,7 @@ func TestCOSEPresentation_ProtectedHeader(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestCOSEPresentation_EnvelopedCOSEVC(t *testing.T) {
 		VerifiableCredentials: []vc.Credential{cred},
 	}
 	pres, err := vp.NewCOSEPresentation(vpContents,
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new cose pres: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestCOSEPresentation_EnvelopedCOSEVC(t *testing.T) {
 	}
 
 	// 3. Verify the presentation
-	if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify cose presentation: %v", err)
 	}
 
@@ -300,7 +300,7 @@ func TestCOSEPresentation_WrongKey_Rejected(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestCOSEPresentation_WrongKey_Rejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(wrongResolver)); err == nil {
+	if err := parsed.Verify(vp.WithResolver(wrongResolver), vp.WithExpectedDomain(testVerifierAudience)); err == nil {
 		t.Fatal("expected verification to fail with wrong key")
 	}
 }
@@ -339,7 +339,7 @@ func TestCOSEPresentation_TamperedPayload_Rejected(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestCOSEPresentation_TamperedPayload_Rejected(t *testing.T) {
 	if err != nil {
 		return // Tamper may break CBOR parsing, fine
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err == nil {
 		t.Fatal("expected verification to fail on tampered COSE presentation")
 	}
 }
@@ -385,7 +385,7 @@ func TestCOSEPresentation_AuthOnlyKey_ForVP_Passes(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestCOSEPresentation_AuthOnlyKey_ForVP_Passes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(authOnlyResolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(authOnlyResolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("expected VP verification to pass with auth-only key, got: %v", err)
 	}
 }
@@ -435,7 +435,7 @@ func TestCOSEPresentation_AssertionOnlyKey_ForVP_Refused(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -462,7 +462,7 @@ func TestCOSEPresentation_AssertionOnlyKey_ForVP_Refused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	err = parsed.Verify(vp.WithResolver(assertOnlyResolver))
+	err = parsed.Verify(vp.WithResolver(assertOnlyResolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("expected verification to fail: key is not under authentication")
 	}
@@ -488,7 +488,7 @@ func TestCOSEPresentation_HardRevoked_Refused(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(sigResolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -516,7 +516,7 @@ func TestCOSEPresentation_HardRevoked_Refused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	err = parsed.Verify(vp.WithResolver(revokedResolver))
+	err = parsed.Verify(vp.WithResolver(revokedResolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("expected VP verification to fail: key is hard-revoked")
 	}
@@ -583,7 +583,7 @@ func TestCOSEPresentation_WithVCValidation_TamperedInnerVC(t *testing.T) {
 		VerifiableCredentials: []vc.Credential{cred},
 	}
 	goodPres, err := vp.NewCOSEPresentation(vpWithVC,
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new good pres: %v", err)
 	}
@@ -597,7 +597,7 @@ func TestCOSEPresentation_WithVCValidation_TamperedInnerVC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse good: %v", err)
 	}
-	if err := parsedGood.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsedGood.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify good VP (no VC validation): %v", err)
 	}
 
@@ -609,14 +609,14 @@ func TestCOSEPresentation_WithVCValidation_TamperedInnerVC(t *testing.T) {
 		vmpkg.NewDIDDocument(issuerDID, wrongIssuerVM),
 		vmpkg.NewDIDDocument(holderDID, holderVM),
 	)
-	err = parsedGood.Verify(vp.WithResolver(wrongResolver), vp.WithVCValidation())
+	err = parsedGood.Verify(vp.WithResolver(wrongResolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("expected verification to fail: inner COSE VC should not verify with wrong issuer key")
 	}
 
 	// Also verify that WithVCValidation with correct resolver passes.
 	parsedGood2, _ := vp.ParseCOSEPresentation(goodBytes.([]byte))
-	if err := parsedGood2.Verify(vp.WithResolver(resolver), vp.WithVCValidation()); err != nil {
+	if err := parsedGood2.Verify(vp.WithResolver(resolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("expected VP+VC validation to pass with correct resolver, got: %v", err)
 	}
 
@@ -640,7 +640,7 @@ func TestCOSEPresentation_WrongChallenge_Refused(t *testing.T) {
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
 		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver),
-		vp.WithChallenge("correct-nonce"))
+		vp.WithChallenge("correct-nonce"), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -660,7 +660,7 @@ func TestCOSEPresentation_WrongChallenge_Refused(t *testing.T) {
 	}
 
 	// Verify with wrong challenge.
-	err = parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("wrong-nonce"))
+	err = parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("wrong-nonce"), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("expected verification to fail: wrong challenge")
 	}
@@ -670,7 +670,7 @@ func TestCOSEPresentation_WrongChallenge_Refused(t *testing.T) {
 
 	// Verify with correct challenge → passes.
 	parsed2, _ := vp.ParseCOSEPresentation(vpBytes)
-	if err := parsed2.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("correct-nonce")); err != nil {
+	if err := parsed2.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("correct-nonce"), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("expected verification to pass with correct challenge, got: %v", err)
 	}
 }
@@ -766,7 +766,7 @@ func TestCOSEPresentation_TypeNamingBothKindsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
 		t.Fatalf("Verify = %v, want the ambiguous type refused", err)
 	}
 }
@@ -786,6 +786,7 @@ func TestCOSEPresentation_RelativeKid_NoIss_Rejected(t *testing.T) {
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-kid-noiss-001",
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	})
 	prot := cose.Protected{
 		Alg:         cose.AlgES256,
@@ -803,7 +804,7 @@ func TestCOSEPresentation_RelativeKid_NoIss_Rejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	err = parsed.Verify(vp.WithResolver(resolver))
+	err = parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("expected rejection: relative kid without iss")
 	}
@@ -827,6 +828,7 @@ func TestCOSEPresentation_RelativeKid_MatchingIss_Accepted(t *testing.T) {
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-kid-iss-001",
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	})
 	prot := cose.Protected{
 		Alg:         cose.AlgES256,
@@ -844,7 +846,7 @@ func TestCOSEPresentation_RelativeKid_MatchingIss_Accepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("expected acceptance: relative kid with matching iss, got: %v", err)
 	}
 }
@@ -864,6 +866,7 @@ func TestCOSEPresentation_AbsoluteKid_NoIss_Accepted(t *testing.T) {
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-abs-kid-001",
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	})
 	prot := cose.Protected{
 		Alg:         cose.AlgES256,
@@ -881,7 +884,7 @@ func TestCOSEPresentation_AbsoluteKid_NoIss_Accepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("expected acceptance: absolute kid, got: %v", err)
 	}
 }
@@ -909,6 +912,7 @@ func TestCOSEPresentation_RelativeKid_IssNotHolder_Rejected(t *testing.T) {
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-kid-iss-mismatch-001",
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	})
 	prot := cose.Protected{
 		Alg:         cose.AlgES256,
@@ -926,7 +930,7 @@ func TestCOSEPresentation_RelativeKid_IssNotHolder_Rejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	err = parsed.Verify(vp.WithResolver(resolver))
+	err = parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "does not match holder") {
 		t.Fatalf("Verify error = %v, want iss/holder mismatch", err)
 	}
@@ -950,6 +954,7 @@ func TestCOSEPresentation_ExpiredExp_RejectedByVerify(t *testing.T) {
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:cose-vp-exp-001",
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	})
 	prot := cose.Protected{
 		Alg:         cose.AlgES256,
@@ -968,7 +973,7 @@ func TestCOSEPresentation_ExpiredExp_RejectedByVerify(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = parsed.Verify(vp.WithResolver(resolver))
+	err = parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("expected Verify to reject an expired presentation (exp in the past)")
 	}
@@ -993,6 +998,7 @@ func TestCOSEPresentation_ValidUntilPassed_CheckExpiration(t *testing.T) {
 		"type":       []interface{}{"VerifiablePresentation"},
 		"id":         "urn:uuid:cose-vp-validuntil-001",
 		"holder":     did,
+		"aud":        testVerifierAudience,
 		"validFrom":  time.Now().Add(-2 * time.Hour).Format(time.RFC3339),
 		"validUntil": time.Now().Add(-time.Hour).Format(time.RFC3339),
 	})
@@ -1014,13 +1020,13 @@ func TestCOSEPresentation_ValidUntilPassed_CheckExpiration(t *testing.T) {
 	}
 
 	// Without WithCheckExpiration, Verify passes.
-	err = parsed.Verify(vp.WithResolver(resolver))
+	err = parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Verify without expiration check should pass: %v", err)
 	}
 
 	// With WithCheckExpiration, it must fail.
-	err = parsed.Verify(vp.WithResolver(resolver), vp.WithCheckExpiration())
+	err = parsed.Verify(vp.WithResolver(resolver), vp.WithCheckExpiration(), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("expected Verify+WithCheckExpiration to reject a presentation past validUntil")
 	}
@@ -1047,7 +1053,7 @@ func TestCOSEPresentation_ParsedPresentation_AddProof_Refused(t *testing.T) {
 	}
 
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -1137,6 +1143,7 @@ func TestCOSEPresentation_MixedCaseEnvelope_WithVCValidation(t *testing.T) {
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:cose-vp-mc-001",
 		"holder":   holderDID,
+		"aud":      testVerifierAudience,
 		"verifiableCredential": []interface{}{
 			map[string]interface{}{
 				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
@@ -1168,7 +1175,7 @@ func TestCOSEPresentation_MixedCaseEnvelope_WithVCValidation(t *testing.T) {
 	}
 
 	// Verify with WithVCValidation — this exercises the mixed-case envelope path.
-	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithVCValidation()); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify+WithVCValidation with mixed-case COSE envelope: %v", err)
 	}
 }
@@ -1189,14 +1196,14 @@ func TestCOSEPresentation_ForeignControllerRefused(t *testing.T) {
 		t.Fatalf("p256 provider: %v", err)
 	}
 	pres, err := vp.NewCOSEPresentation(coseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Skipf("refused at build already: %v", err)
 	}
 	if err := pres.AddProofByProvider(provider); err != nil {
 		t.Fatalf("add proof: %v", err)
 	}
-	err = pres.Verify(vp.WithResolver(resolver))
+	err = pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "controller") {
 		t.Fatalf("verify err = %v, want a controller refusal", err)
 	}
@@ -1245,6 +1252,7 @@ func TestCOSEPresentation_AbsoluteKid_IssNotHolder_Rejected(t *testing.T) {
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-abs-kid-iss-001",
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	})
 	prot := cose.Protected{Alg: cose.AlgES256, ContentType: "application/vp", Kid: did + "#key-1", Typ: "application/vp+cose", Claims: &cose.CWTClaims{Iss: "did:example:someone-else", HasIss: true, Iat: cose.IntDate(time.Now().Unix())}}
 	coseBytes, err := cose.Sign1(prot, payloadJSON, signP256COSE(p256Key))
@@ -1255,7 +1263,7 @@ func TestCOSEPresentation_AbsoluteKid_IssNotHolder_Rejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "does not match holder") {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err == nil || !strings.Contains(err.Error(), "does not match holder") {
 		t.Fatalf("Verify error = %v, want iss/holder mismatch", err)
 	}
 }
@@ -1267,6 +1275,7 @@ func cosePresentedBy(t *testing.T, holder, kid string, key *ecdsa.PrivateKey) []
 		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"holder":   holder,
+		"aud":      testVerifierAudience,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1294,7 +1303,7 @@ func TestCOSEPresentation_DocumentOfAnotherDIDRefused(t *testing.T) {
 	attackerDoc.ID = attacker
 
 	msg := cosePresentedBy(t, victim, attacker+"#key-1", key)
-	_, err = vp.ParseCOSEPresentation(msg, vp.WithVerifyProof(), vp.WithResolver(resolver))
+	_, err = vp.ParseCOSEPresentation(msg, vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "is not the DID") {
 		t.Fatalf("err = %v, want the attacker's document refused for the holder's DID", err)
 	}
@@ -1318,7 +1327,7 @@ func TestCOSEPresentation_EmbeddedAuthenticationAccepted(t *testing.T) {
 	}
 
 	msg := cosePresentedBy(t, did, did+"#key-e", key)
-	if _, err := vp.ParseCOSEPresentation(msg, vp.WithVerifyProof(), vp.WithResolver(vmpkg.NewStaticResolver(&doc))); err != nil {
+	if _, err := vp.ParseCOSEPresentation(msg, vp.WithVerifyProof(), vp.WithResolver(vmpkg.NewStaticResolver(&doc)), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("presentation signed with an embedded authentication key refused: %v", err)
 	}
 }
@@ -1370,7 +1379,7 @@ func TestCOSEPresentation_UnparsableRefusedBeforeResolving(t *testing.T) {
 	contents := coseVPContents("did:example:cose-vp-parse-back")
 	contents.CustomFields = map[string]interface{}{"deep": deep}
 	r := &coseDownResolver{}
-	_, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(r))
+	_, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(r), vp.WithDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "cannot parse back") || r.calls != 0 {
 		t.Fatalf("err = %v after %d resolver calls, want a parse-back refusal before resolving", err, r.calls)
 	}
@@ -1390,12 +1399,12 @@ func TestCOSEPresentation_OptionsRunAtBuildAndSign(t *testing.T) {
 	contents := coseVPContents(did)
 	contents.ValidUntil = time.Now().Add(-time.Hour)
 
-	_, err = vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithCheckExpiration())
+	_, err = vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithCheckExpiration(), vp.WithDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "check expiration") {
 		t.Fatalf("build: err = %v, want the expiry check to refuse it", err)
 	}
 
-	pres, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	pres, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1470,7 +1479,7 @@ func TestCOSEPresentation_NoSigningInput(t *testing.T) {
 	}
 	did := "did:example:cose-vp-no-input"
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
-	pres, err := vp.NewCOSEPresentation(coseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	pres, err := vp.NewCOSEPresentation(coseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1504,7 +1513,7 @@ func TestCOSEPresentation_SerializeReturnsACopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pres, err := vp.NewCOSEPresentation(coseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	pres, err := vp.NewCOSEPresentation(coseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1526,7 +1535,7 @@ func TestCOSEPresentation_SerializeReturnsACopy(t *testing.T) {
 	if after, _ := pres.Hash(); after != hash {
 		t.Fatalf("Hash changed from %s to %s after the caller wrote into Serialize's result", hash, after)
 	}
-	if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify after the caller wrote into Serialize's result: %v", err)
 	}
 }
@@ -1563,7 +1572,7 @@ func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 
 	builders := map[string]func(vp.PresentationContents) error{
 		"NewJWTPresentation": func(c vp.PresentationContents) error {
-			_, err := vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			_, err := vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			return err
 		},
 		"NewJSONPresentation": func(c vp.PresentationContents) error {
@@ -1609,7 +1618,7 @@ func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                issuerDID,
 		VerifiableCredentials: []vc.Credential{wrappedCredential{cred}},
-	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "carries only *vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)") {
 		t.Fatalf("NewCOSEPresentation with a wrapped credential: err = %v, want the accepted types named", err)
 	}
@@ -1719,7 +1728,7 @@ func TestNewJWTPresentation_CarriesStringOrObjectForms(t *testing.T) {
 				Types:                 []string{"VerifiablePresentation"},
 				Holder:                holderDID,
 				VerifiableCredentials: []vc.Credential{shapedCredential{cred, tc.out}},
-			}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)
 			}
@@ -1757,7 +1766,7 @@ func TestNewJWTPresentation_CarriesStringOrObjectForms(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParsePresentation: %v", err)
 			}
-			if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+			if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
 		})
@@ -1791,7 +1800,7 @@ func TestNewJWTPresentation_RefusesOtherForms(t *testing.T) {
 				Types:                 []string{"VerifiablePresentation"},
 				Holder:                holderDID,
 				VerifiableCredentials: []vc.Credential{shapedCredential{cred, tc.out}},
-			}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "token string or a JSON object") {
 				t.Fatalf("err = %v, want a refusal naming %q", err, tc.want)
 			}
@@ -1857,7 +1866,7 @@ func TestNewJWTPresentation_SignsTheEncodingItChecked(t *testing.T) {
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
 		VerifiableCredentials: []vc.Credential{shapedCredential{cred, changingCredential{&calls}}},
-	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("NewJWTPresentation: %v", err)
 	}
@@ -1892,11 +1901,11 @@ func TestEnvelopingBuilders_CheckPresentationTypeFirst(t *testing.T) {
 	}
 	for name, build := range map[string]func() error{
 		"NewJOSEPresentation": func() error {
-			_, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			_, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			return err
 		},
 		"NewCOSEPresentation": func() error {
-			_, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			_, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			return err
 		},
 	} {
@@ -1999,8 +2008,13 @@ func TestCOSEPresentation_PayloadUntouched_IatInHeader(t *testing.T) {
 	if got, _ := parsed.GetContents(); string(got) != string(built) {
 		t.Fatalf("parsed contents differ from the built contents:\n got %s\nwant %s", got, built)
 	}
+	// Signed without WithDomain, the payload has no aud: a verifier that names
+	// itself refuses it, and one that names nobody reads it.
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); !errors.Is(err, vp.ErrDomainMismatch) {
+		t.Fatalf("verify with an expected domain: err = %v, want ErrDomainMismatch", err)
+	}
 	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
-		t.Fatalf("verify: %v", err)
+		t.Fatalf("verify without an expected domain: %v", err)
 	}
 }
 

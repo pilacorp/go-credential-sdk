@@ -813,8 +813,10 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 	// Elsewhere, the root included, claims may be concealed (RFC 9901 §4.2).
 	// A withheld root digest may be a claim a check reads, so that check does
 	// not run on its absence (RFC 9901 §9.7): here validUntil, already past.
+	// The proof check reads exp, nbf and aud, so the token carries all three.
 	t.Run("SD elsewhere is accepted; a withheld root claim stops the check that reads it", func(t *testing.T) {
-		times := map[string]interface{}{"nbf": float64(1767225600), "exp": float64(4102444800)}
+		const audience = "https://verifier.example"
+		times := map[string]interface{}{"nbf": float64(1767225600), "exp": float64(4102444800), "aud": audience}
 		with := func(extra map[string]interface{}) map[string]interface{} {
 			for k, v := range times {
 				extra[k] = v
@@ -838,10 +840,10 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parse: %v", err)
 				}
-				if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
+				if err := cred.Verify(vc.WithResolver(resolver), vc.WithExpectedAudience(audience)); err != nil {
 					t.Fatalf("verify: %v", err)
 				}
-				err = cred.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration())
+				err = cred.Verify(vc.WithResolver(resolver), vc.WithExpectedAudience(audience), vc.WithCheckExpiration())
 				if tc.rootHides && (err == nil || !strings.Contains(err.Error(), "lacks validUntil")) {
 					t.Fatalf("expiration check: err = %v, want it refused on a withheld root claim", err)
 				}
@@ -859,15 +861,15 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 			t.Fatalf("err = %v, want the disclosed validUntil refused", err)
 		}
 
-		// Without exp or nbf, the proof check itself cannot rule them out.
+		// Without exp, nbf or aud, the proof check itself cannot rule them out.
 		token = signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
 			payload(map[string]interface{}{"_sd": []interface{}{digestOf(withheld)}})) + "~"
 		cred, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver))
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		if err := cred.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "lacks exp, nbf") {
-			t.Fatalf("verify: err = %v, want exp and nbf named", err)
+		if err := cred.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "lacks exp, nbf, aud") {
+			t.Fatalf("verify: err = %v, want exp, nbf and aud named", err)
 		}
 
 		// Each check names what it reads: the 1.1 validity pair beside a
@@ -886,7 +888,7 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 			"revocation": {vc.WithCheckRevocation(), "lacks credentialStatus"},
 			"schema":     {vc.WithSchemaValidation(), "lacks credentialSchema"},
 		} {
-			if err := cred.Verify(vc.WithResolver(resolver), tc.opt); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := cred.Verify(vc.WithResolver(resolver), vc.WithExpectedAudience(audience), tc.opt); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 			}
 		}

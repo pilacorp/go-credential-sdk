@@ -1322,13 +1322,17 @@ func TestJOSEStrict_VerificationMethodControllerChecked(t *testing.T) {
 // withheld, or with root decoys alone.
 func TestJOSEStrict_RootConcealmentRefusedAtBuild(t *testing.T) {
 	did, _, resolver := joseSetup(t)
-	for name, opt := range map[string]vc.CredentialOpt{
-		"path":  vc.WithSDSelectivePaths([]string{"id"}),
-		"decoy": vc.WithSDDecoyDigests([]vc.Decoy{{Path: "", Count: 2}}),
+	for _, tc := range []struct {
+		name, cause string
+		opt         vc.CredentialOpt
+	}{
+		{"path", `the top-level claim "id" is concealed,`, vc.WithSDSelectivePaths([]string{"id"})},
+		{"path with a trailing dot", `the top-level claim "id" is concealed,`, vc.WithSDSelectivePaths([]string{"id."})},
+		{"decoy", "2 top-level digest(s) have no disclosure,", vc.WithSDDecoyDigests([]vc.Decoy{{Path: "", Count: 2}})},
 	} {
-		_, err := vc.NewJOSECredential(joseContents(did), opt, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
-		if err == nil || !strings.Contains(err.Error(), "fails Verify") {
-			t.Errorf("%s: err = %v, want the root concealment refused", name, err)
+		_, err := vc.NewJOSECredential(joseContents(did), tc.opt, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+		if err == nil || !strings.Contains(err.Error(), tc.cause) || !strings.Contains(err.Error(), "the credential fails Verify") {
+			t.Errorf("%s: err = %v, want the root concealment refused naming %q", tc.name, err, tc.cause)
 		}
 	}
 }

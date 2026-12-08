@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // The accepted bodies below are what did-jwt-vc 5.0.2 (normalizeCredential and
@@ -71,6 +72,9 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 		body    map[string]interface{}
 		accept  bool
 		wantErr string
+		// malformed: a claim of the wrong type is refused before the body
+		// is compared with it (RFC 7519 §2).
+		malformed bool
 	}{
 		{
 			name:    "iat and nbf: iat stays in the body",
@@ -229,6 +233,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"issuanceDate": "1970-01-01T00:00:00Z", "validFrom": "1970-01-01T00:00:00Z", "vc": didJwtVcClaim()},
 			body: didJwtVcBody(map[string]interface{}{"iat": 1700000100.0, "nbf": "2099-01-01",
 				"issuanceDate": "1970-01-01T00:00:00Z", "validFrom": "1970-01-01T00:00:00Z"}),
+			malformed: true,
 		},
 		{
 			name: "top-level issuer string differs from iss",
@@ -429,9 +434,10 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 			body:    didJwtVcBody(map[string]interface{}{"issuanceDate": 1700000000.0}),
 		},
 		{
-			name:    "moved issuanceDate a date string equal to a string nbf",
-			payload: map[string]interface{}{"nbf": "2023-11-14T22:13:20Z", "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
-			body:    didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20Z"}),
+			name:      "moved issuanceDate a date string equal to a string nbf",
+			payload:   map[string]interface{}{"nbf": "2023-11-14T22:13:20Z", "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
+			body:      didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20Z"}),
+			malformed: true,
 		},
 		{
 			name: "validUntil not a date, the same in vc and at the top level",
@@ -441,9 +447,10 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"validUntil": "never", "vc": map[string]interface{}{"validUntil": "never"}}),
 		},
 		{
-			name:    "moved issuanceDate a bool equal to nbf",
-			payload: map[string]interface{}{"nbf": true, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
-			body:    didJwtVcBody(map[string]interface{}{"issuanceDate": true}),
+			name:      "moved issuanceDate a bool equal to nbf",
+			payload:   map[string]interface{}{"nbf": true, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
+			body:      didJwtVcBody(map[string]interface{}{"issuanceDate": true}),
+			malformed: true,
 		},
 		{
 			// Mapping form: the body moves issuanceDate to nbf.
@@ -509,6 +516,12 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("err = %v, want %q", err, c.wantErr)
+				}
+				return
+			}
+			if c.malformed {
+				if !errors.Is(err, jose.ErrMalformed) {
+					t.Fatalf("err = %v, want one wrapping %v", err, jose.ErrMalformed)
 				}
 				return
 			}

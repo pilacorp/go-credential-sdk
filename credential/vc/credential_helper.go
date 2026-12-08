@@ -734,7 +734,11 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 		issuerDID, _ = jsonmap.DIDFromField(c["issuer"])
 	}
 
-	clientOpts := []credentialstatus.Option{credentialstatus.WithResolver(options.resolver), credentialstatus.WithMaxProofs(options.maxProofs)}
+	clientOpts := []credentialstatus.Option{
+		credentialstatus.WithResolver(options.resolver),
+		credentialstatus.WithMaxProofs(options.maxProofs),
+		credentialstatus.WithExpectedAudience(options.expectedAudience),
+	}
 	if options.acceptLegacyStatusList {
 		clientOpts = append(clientOpts, credentialstatus.WithLegacyStatusList())
 	}

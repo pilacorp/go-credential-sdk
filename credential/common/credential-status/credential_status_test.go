@@ -24,6 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -471,10 +472,11 @@ func TestVerifyAndCheckStatus_ExpiredCredential_Refused(t *testing.T) {
 	assert.Contains(t, err.Error(), "expired")
 }
 
-// A status list whose VCDM 1.1 expirationDate has passed is refused like one
-// past validUntil. It is a JwtProof2020 list: a Data Integrity proof cannot
-// carry 1.1 dates under the 2.0 context these lists use.
-func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
+// jwtProofStatusList returns a VCDM 1.1 status list secured by a
+// JwtProof2020 proof, with extra claims added to the JWT, and a resolver for
+// its key.
+func jwtProofStatusList(t *testing.T, expirationDate time.Time, extra map[string]interface{}) (map[string]interface{}, verificationmethod.ResolverProvider) {
+	t.Helper()
 	priv, err := ethcrypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
 	require.NoError(t, err)
 	vm := verificationmethod.NewSecp256k1VM(testIssuerDID, "jwt-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey)))
@@ -485,14 +487,18 @@ func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
 		"type":           []interface{}{"VerifiableCredential", "BitstringStatusListCredential"},
 		"issuer":         testIssuerDID,
 		"issuanceDate":   time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339),
-		"expirationDate": time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339),
+		"expirationDate": expirationDate.UTC().Format(time.RFC3339),
 		"credentialSubject": map[string]interface{}{
 			"type": "BitstringStatusList", "statusPurpose": "revocation",
 			"encodedList": buildLegacyEncodedList(t, 128, []int{}),
 		},
 	}
+	claims := map[string]interface{}{"iss": testIssuerDID, "vc": list}
+	for k, v := range extra {
+		claims[k] = v
+	}
 	header, _ := json.Marshal(map[string]interface{}{"typ": "JWT", "alg": "ES256K", "kid": testIssuerDID + "#jwt-1"})
-	payload, _ := json.Marshal(map[string]interface{}{"iss": testIssuerDID, "vc": list})
+	payload, _ := json.Marshal(claims)
 	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
 	digest := sha256.Sum256([]byte(input))
 	sig, err := ethcrypto.Sign(digest[:], priv)
@@ -503,12 +509,53 @@ func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
 	}
 	body["proof"] = map[string]interface{}{"type": "JwtProof2020", "jwt": input + "." + base64.RawURLEncoding.EncodeToString(sig[:64]),
 		"verificationMethod": testIssuerDID + "#jwt-1"}
+	return body, resolver
+}
 
+// A status list whose VCDM 1.1 expirationDate has passed is refused like one
+// past validUntil. It is a JwtProof2020 list: a Data Integrity proof cannot
+// carry 1.1 dates under the 2.0 context these lists use.
+func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
+	body, resolver := jwtProofStatusList(t, time.Now().Add(-time.Hour), nil)
 	server := serveStatusList(t, body)
 	client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
-	err = client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+	err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "expired")
+}
+
+// A list JWT naming an audience is read only by a reader that names itself
+// with WithExpectedAudience and is listed (RFC 7519 §4.1.3). A list without
+// aud is read by any reader.
+func TestVerifyAndCheckStatus_JwtProofAudience(t *testing.T) {
+	const verifier = "https://verifier.example"
+	for _, tc := range []struct {
+		name     string
+		extra    map[string]interface{}
+		audience string
+		want     error
+	}{
+		{"no aud", nil, "", nil},
+		{"no aud, reader names itself", nil, verifier, nil},
+		{"aud, reader names nobody", map[string]interface{}{"aud": verifier}, "", josejwt.ErrAudience},
+		{"aud names the reader", map[string]interface{}{"aud": verifier}, verifier, nil},
+		{"aud lists the reader", map[string]interface{}{"aud": []interface{}{"https://other.example", verifier}}, verifier, nil},
+		{"aud names another reader", map[string]interface{}{"aud": "https://other.example"}, verifier, josejwt.ErrAudience},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, resolver := jwtProofStatusList(t, time.Now().Add(time.Hour), tc.extra)
+			server := serveStatusList(t, body)
+			client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList(), WithExpectedAudience(tc.audience))
+			err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorIs(t, err, ErrStatusVerification)
+			require.Contains(t, err.Error(), "WithExpectedAudience")
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 const expiryTestDID = "did:example:issuer"
@@ -40,7 +42,8 @@ func signExpiryJWT(t *testing.T, payload map[string]interface{}) (string, verifi
 }
 
 // A VC-JWT in JSON form with a VC Data Model 2.0 context and a 1.1
-// expirationDate, moved from exp, is refused once expired.
+// expirationDate, moved from exp, is refused once expired: the JWT's exp
+// binds on every Verify (RFC 7519 §4.1.4), whatever the context says.
 func TestJwtProof2020_ExpiredWithV2Context(t *testing.T) {
 	exp := time.Now().Add(-time.Hour).Unix()
 	jwt, resolver := signExpiryJWT(t, map[string]interface{}{
@@ -63,12 +66,13 @@ func TestJwtProof2020_ExpiredWithV2Context(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := c.Verify(vc.WithResolver(resolver)); err != nil {
-		t.Fatalf("proof refused, the test would prove nothing: %v", err)
-	}
-	err = c.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration())
-	if err == nil || !strings.Contains(err.Error(), "credential is expired") {
-		t.Fatalf("err = %v, want the credential expired", err)
+	for _, opts := range [][]vc.CredentialOpt{
+		{vc.WithResolver(resolver)},
+		{vc.WithResolver(resolver), vc.WithCheckExpiration()},
+	} {
+		if err := c.Verify(opts...); !errors.Is(err, josejwt.ErrExpired) {
+			t.Fatalf("err = %v, want jwt.ErrExpired", err)
+		}
 	}
 }
 
@@ -81,7 +85,7 @@ func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
 		t.Run(typeKey, func(t *testing.T) {
 			exp := time.Now().Add(-time.Hour).Unix()
 			jwt, resolver := signExpiryJWT(t, map[string]interface{}{
-				"iss": expiryTestDID, "exp": exp,
+				"iss": expiryTestDID, "exp": exp, "aud": "https://verifier.example",
 				"vp": map[string]interface{}{
 					"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"},
 					"type":     []interface{}{"VerifiablePresentation"},
@@ -97,12 +101,8 @@ func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			if err := p.Verify(vp.WithResolver(resolver)); err != nil {
-				t.Fatalf("proof refused, the test would prove nothing: %v", err)
-			}
-			err = p.Verify(vp.WithResolver(resolver), vp.WithCheckExpiration())
-			if err == nil || !strings.Contains(err.Error(), "jwt: expired") {
-				t.Fatalf("err = %v, want the exp claim refused", err)
+			if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("https://verifier.example")); !errors.Is(err, josejwt.ErrExpired) {
+				t.Fatalf("err = %v, want the exp claim refused with jwt.ErrExpired", err)
 			}
 		})
 	}
@@ -166,11 +166,8 @@ func TestJwtProof2020_ZeroExpRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := c.Verify(vc.WithResolver(resolver)); err != nil {
-		t.Fatalf("proof refused, the test would prove nothing: %v", err)
-	}
-	if err := c.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration()); err == nil || !strings.Contains(err.Error(), "exp") {
-		t.Fatalf("err = %v, want the exp claim refused", err)
+	if err := c.Verify(vc.WithResolver(resolver)); !errors.Is(err, josejwt.ErrExpired) {
+		t.Fatalf("err = %v, want the exp claim refused with jwt.ErrExpired", err)
 	}
 }
 

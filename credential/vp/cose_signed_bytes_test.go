@@ -144,7 +144,7 @@ func signedCOSEPresentation(t *testing.T) (*vp.COSEPresentation, []vp.Presentati
 	contents := coseVPContents(holderDID)
 	contents.Types = []string{"VerifiablePresentation", "ExamplePresentation"}
 	contents.VerifiableCredentials = []vc.Credential{cred}
-	pres, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	pres, err := vp.NewCOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func signedCOSEPresentation(t *testing.T) (*vp.COSEPresentation, []vp.Presentati
 		t.Fatal(err)
 	}
 	return pres, []vp.PresentationOpt{
-		vp.WithResolver(resolver), vp.WithExpectedChallenge("n-0001"),
+		vp.WithResolver(resolver), vp.WithExpectedChallenge("n-0001"), vp.WithExpectedDomain(testVerifierAudience),
 		vp.WithVCValidation(vc.WithCheckExpiration()), vp.WithCheckExpiration(),
 	}
 }

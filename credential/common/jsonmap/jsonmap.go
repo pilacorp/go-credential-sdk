@@ -33,7 +33,7 @@ type JSONMap map[string]interface{}
 const (
 	proofField string = "proof"
 
-	JwtProof2020                string = "JwtProof2020"
+	JwtProof2020                string = jwtproof.ProofType
 	EcdsaSecp256k1Signature2019 string = "EcdsaSecp256k1Signature2019"
 	DataIntegrityProof          string = "DataIntegrityProof"
 	ECDSARDFC2019               string = "ecdsa-rdfc-2019"
@@ -371,6 +371,11 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 //
 // resolver is required; callers must construct it (e.g. via
 // verificationmethod.NewHTTPResolver(baseURL)) before invoking VerifyProof.
+//
+// A JwtProof2020 JWT's exp, nbf and aud are not checked here, since what aud
+// must name depends on the document kind and the verifier: vc Verify and the
+// status list check them through jwtproof.CheckClaims, vp Verify per proof of
+// VerifiedProofs.
 func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targetVM string, opts ...ProofVerifyOpt) (bool, error) {
 	if m == nil {
 		return false, fmt.Errorf("JSONMap is nil")
@@ -395,19 +400,18 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 
 	// Verify a single, caller-selected proof.
 	if targetVM != "" {
-		for i := range proofs {
-			if proofs[i].VerificationMethod == targetVM {
-				if err := rejectPreviousProof(raw[i]); err != nil {
-					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
-				}
-				ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, signerkey.NewKeyBudget())
-				if err != nil {
-					return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
-				}
-				return ok, nil
-			}
+		i, found := proofFor(proofs, targetVM)
+		if !found {
+			return false, fmt.Errorf("no proof found for verification method %q", targetVM)
 		}
-		return false, fmt.Errorf("no proof found for verification method %q", targetVM)
+		if err := rejectPreviousProof(raw[i]); err != nil {
+			return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
+		}
+		ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, signerkey.NewKeyBudget())
+		if err != nil {
+			return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
+		}
+		return ok, nil
 	}
 
 	// W3C proof set: every proof must verify, each against its own
@@ -874,31 +878,33 @@ func (m *JSONMap) CheckProofCount(n int) error {
 	return nil
 }
 
-// CheckJwtProofTimes checks the nbf and exp of the JWT of each JwtProof2020
-// proof at the current time, widened by leeway, as the JWT path does
-// (jwtutil.CheckTimeClaims). Such a document is a VC-JWT or VP-JWT in JSON
-// form and its validity is in those claims (VCDM 1.1 §6.3.1 moves
-// issuanceDate to nbf and expirationDate to exp). Proofs are read with
-// Proofs, as VerifyProof reads them, so both see the same set.
-func (m *JSONMap) CheckJwtProofTimes(leeway time.Duration) error {
+// VerifiedProofs returns the proofs VerifyProof(resolver, targetVM, ...)
+// verifies: every proof when targetVM is "", else the first proof whose
+// verificationMethod is targetVM, or none. A check on what a proof carries
+// beyond its signature reads this set, so it judges exactly the proofs whose
+// signatures were checked and not one a caller merely attached.
+func (m *JSONMap) VerifiedProofs(targetVM string) ([]dto.Proof, error) {
 	proofs, err := m.Proofs()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if targetVM == "" {
+		return proofs, nil
+	}
+	if i, ok := proofFor(proofs, targetVM); ok {
+		return proofs[i : i+1], nil
+	}
+	return nil, nil
+}
+
+// proofFor is the index of the proof VerifyProof verifies for targetVM.
+func proofFor(proofs []dto.Proof, targetVM string) (int, bool) {
 	for i := range proofs {
-		if proofs[i].Type != JwtProof2020 {
-			continue
-		}
-		jwtStr, _ := proofs[i].Extra["jwt"].(string)
-		claims, err := jwtutil.DecodePayload(jwtStr)
-		if err != nil {
-			return fmt.Errorf("JwtProof2020 proof: %w", err)
-		}
-		if err := jwtutil.CheckTimeClaims(claims, leeway); err != nil {
-			return err
+		if proofs[i].VerificationMethod == targetVM {
+			return i, true
 		}
 	}
-	return nil
+	return 0, false
 }
 
 // SignsCanonicalForm reports whether any proof on the document signs its

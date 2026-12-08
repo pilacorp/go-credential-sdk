@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
@@ -138,11 +139,14 @@ func TestNumericClaim(t *testing.T) {
 		{name: "negative fraction falls in the second before", value: -1.5, want: -2},
 		{name: "json.Number negative fraction", value: json.Number("-1.5"), want: -2},
 		{name: "int64 at the first second time.Time computes", value: int64(-9223372028741760000), want: -9223372028741760000},
-		{name: "int64 before the first second time.Time computes", value: int64(-9223372028741760001), wantErr: true},
+		// Read as a float64, as jose/jwt reads every NumericDate: near ±2^63
+		// float64 values are 1024 apart.
+		{name: "int64 a float64 step before the first second time.Time computes", value: int64(-9223372028741761024), wantErr: true},
 		{name: "float64 below the first second time.Time computes", value: -9.3e18, wantErr: true},
 		{name: "json.Number with a fraction", value: json.Number("1700000000.5"), want: 1700000000},
-		{name: "json.Number above 2^53", value: json.Number("9007199254740993"), want: 9007199254740993},
-		{name: "int64 at the last second time.Time holds", value: int64(9223371974719179007), want: 9223371974719179007},
+		{name: "json.Number above 2^53 is read as the nearest float64", value: json.Number("9007199254740993"), want: 9007199254740992},
+		{name: "int64 at the last float64 below the last second time.Time holds", value: int64(9223371974719177728), want: 9223371974719177728},
+		{name: "int64 at the last second time.Time holds rounds to the bound and is refused", value: int64(9223371974719179007), wantErr: true},
 		{name: "int64 past the last second time.Time holds", value: int64(9223371974719179008), wantErr: true},
 		{name: "json.Number past the last second time.Time holds", value: json.Number("9223371974719179008"), wantErr: true},
 		{name: "float64 below the last second time.Time holds", value: 9.2e18, want: 9200000000000000000},
@@ -277,5 +281,68 @@ func TestCheckTimeClaimsAt_FractionAndNull(t *testing.T) {
 	}
 	if _, _, err := NumericClaim(map[string]interface{}{"iat": nil}, "iat"); err == nil {
 		t.Fatal("null iat read as absent")
+	}
+}
+
+// A value that is not a NumericDate (RFC 7519 §2) is refused, not read as a
+// date.
+func TestNumericDate_RefusesWhatIsNotANumber(t *testing.T) {
+	for _, raw := range []interface{}{"0", nil, true, []interface{}{0.0}} {
+		if sec, err := NumericDate(raw); !errors.Is(err, jose.ErrMalformed) {
+			t.Errorf("NumericDate(%#v) = %d, %v, want jose.ErrMalformed", raw, sec, err)
+		}
+	}
+}
+
+// A refusal of a reader whose option is WithExpectedAudience names the aud
+// the token carries, what it was compared with, and the option.
+func TestCheckExpectedAudience_NamesWhatWasCompared(t *testing.T) {
+	claims := map[string]interface{}{"aud": []interface{}{"https://a.example", "https://b.example"}}
+	err := CheckExpectedAudience(claims, "https://c.example")
+	want := `aud ["https://a.example" "https://b.example"] does not list "https://c.example", the verifier WithExpectedAudience names`
+	if !errors.Is(err, jwt.ErrAudience) || !strings.Contains(err.Error(), want) {
+		t.Errorf("mismatch: err = %v, want ErrAudience with %q", err, want)
+	}
+	err = CheckExpectedAudience(map[string]interface{}{"aud": "https://a.example"}, "")
+	want = `aud "https://a.example" names a verifier, and WithExpectedAudience names none`
+	if !errors.Is(err, jwt.ErrAudience) || !strings.Contains(err.Error(), want) {
+		t.Errorf("no audience: err = %v, want ErrAudience with %q", err, want)
+	}
+	if err := CheckExpectedAudience(map[string]interface{}{"aud": 7.0}, "x"); !errors.Is(err, jose.ErrMalformed) {
+		t.Errorf("aud 7: err = %v, want jose.ErrMalformed", err)
+	}
+	if err := CheckExpectedAudience(map[string]interface{}{}, "x"); err != nil {
+		t.Errorf("no aud: err = %v, want accepted", err)
+	}
+}
+
+// The aud an error message carries is bounded however large the claim is, and
+// the work to build it stops at that bound: a holder can sign an aud array of
+// any length and send it to a verifier that names no domain.
+func TestAudText_Bounded(t *testing.T) {
+	big := make([]interface{}, 100000)
+	for i := range big {
+		big[i] = "https://verifier.example/" + strings.Repeat("x", 40)
+	}
+	claims := map[string]interface{}{"aud": big}
+	if got := AudText(claims); len(got) > errtext.MaxValue+len("...") || !strings.HasPrefix(got, `["https://verifier.example/`) {
+		t.Fatalf("AudText = %q (%d bytes), want a quoted prefix of at most %d bytes", got, len(got), errtext.MaxValue+3)
+	}
+	if allocs := testing.AllocsPerRun(5, func() { AudText(claims) }); allocs > 50 {
+		t.Fatalf("AudText made %.0f allocations for a 100000-entry aud, want it to stop at the bound", allocs)
+	}
+	// Quoting writes a control character as a 4-byte escape, so the bound
+	// holds only when the text is clipped after quoting.
+	ctl := strings.Repeat("\x01", 2000)
+	for _, aud := range []interface{}{ctl, []interface{}{ctl}} {
+		if got := AudText(map[string]interface{}{"aud": aud}); len(got) > errtext.MaxValue+len("...") {
+			t.Fatalf("AudText of a %T of control characters = %d bytes, want at most %d", aud, len(got), errtext.MaxValue+3)
+		}
+	}
+	if got := AudText(map[string]interface{}{"aud": []interface{}{"a", "b"}}); got != `["a" "b"]` {
+		t.Fatalf("AudText = %s, want [\"a\" \"b\"]", got)
+	}
+	if got := AudText(map[string]interface{}{}); got != "(absent)" {
+		t.Fatalf("AudText = %s, want (absent)", got)
 	}
 }

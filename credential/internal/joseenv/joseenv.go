@@ -95,7 +95,7 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 		}
 		issuerJWT, tok.Disclosures, tok.KBJWT = ij, ds, kb
 	} else if !compactJWS.MatchString(raw) {
-		return Token{}, nil, fmt.Errorf("invalid JWT or SD-JWT format")
+		return Token{}, nil, fmt.Errorf("invalid JWT or SD-JWT format: %w", jose.ErrMalformed)
 	}
 
 	// Three parts: compactJWS matched, or jose/sdjwt.Split checked the
@@ -109,10 +109,17 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 	if err != nil {
 		return Token{}, nil, fmt.Errorf("failed to decode header: %w", err)
 	}
-	typ, _ := header["typ"].(string)
-	if !p.Accepts(typ) {
-		return Token{}, nil, fmt.Errorf("invalid typ header for %s: got %.64q, want %q or %q",
-			p.TypeName, typ, p.PlainTyp, p.SDTyp)
+	// A typ that is absent, not a string, or names another type wraps
+	// jws.ErrUnsupportedHeader, as the VC 1.1 JWT route's typ rule does.
+	rawTyp, present := header["typ"]
+	typ, isString := rawTyp.(string)
+	if !isString || !p.Accepts(typ) {
+		got := "no typ"
+		if present {
+			got = errtext.Value(rawTyp)
+		}
+		return Token{}, nil, fmt.Errorf("invalid typ header for %s: got %s, want %q or %q: %w",
+			p.TypeName, got, p.PlainTyp, p.SDTyp, jws.ErrUnsupportedHeader)
 	}
 	// The media type says how the token was secured. The plain one is a JWS,
 	// so _sd or _sd_alg in its payload are claims like any other (RFC 7519
@@ -357,8 +364,12 @@ func (t Token) Recreate() (*josesdjwt.Recreated, error) {
 	if err != nil {
 		return nil, err
 	}
-	given := make([]josesdjwt.Disclosure, len(t.Disclosures))
-	for i, d := range t.Disclosures {
+	return recreate(payload, t.Disclosures)
+}
+
+func recreate(payload map[string]interface{}, disclosures []string) (*josesdjwt.Recreated, error) {
+	given := make([]josesdjwt.Disclosure, len(disclosures))
+	for i, d := range disclosures {
 		given[i] = josesdjwt.Disclosure{Encoded: d}
 	}
 	r, err := josesdjwt.RecreateWithOptions(payload, given, josesdjwt.RecreateOptions{Algorithms: sdjwt.SupportedHashAlgorithms()})
@@ -366,6 +377,88 @@ func (t Token) Recreate() (*josesdjwt.Recreated, error) {
 		return nil, fmt.Errorf("read the token's disclosures: %w", err)
 	}
 	return r, nil
+}
+
+// RequireNoRootDigests is the builder's side of RequireNotWithheld: it
+// refuses to sign an SD-JWT whose payload root holds digests, a concealed
+// top-level claim or a digest with no disclosure (a decoy). The builders
+// write no exp or nbf, so once a top-level digest is undisclosed, Verify
+// cannot rule out a withheld exp or nbf and refuses the token. The refusal
+// names the concealed claims as the disclosures give them, not as the
+// caller's paths spell them. Root concealment arises only in tokens from
+// other signers.
+func RequireNoRootDigests(kind string, payload map[string]interface{}, disclosures []string) error {
+	if _, ok := payload["_sd"]; !ok {
+		return nil
+	}
+	r, err := recreate(payload, disclosures)
+	if err != nil {
+		return err
+	}
+	root := r.Issued()
+	var causes, names []string
+	for name, n := range root.Fields {
+		if n.Disclosed {
+			names = append(names, fmt.Sprintf("%q", name))
+		}
+	}
+	switch len(names) {
+	case 0:
+	case 1:
+		causes = append(causes, "the top-level claim "+names[0]+" is concealed")
+	default:
+		slices.Sort(names)
+		causes = append(causes, "the top-level claims "+strings.Join(names, ", ")+" are concealed")
+	}
+	if root.HiddenFields > 0 {
+		causes = append(causes, fmt.Sprintf("%d top-level digest(s) have no disclosure", root.HiddenFields))
+	}
+	if len(causes) == 0 {
+		return nil // an empty _sd: no digest, as RequireNotWithheld reads it
+	}
+	return fmt.Errorf("%s, and this builder writes no exp or nbf, so the %s fails Verify "+
+		"whenever a top-level digest is undisclosed: conceal claims below the top level instead",
+		strings.Join(causes, " and "), kind)
+}
+
+// RequireNotWithheld refuses an SD-JWT whose claims, the payload the checks
+// about to run read, lack one of the claims in read while the signed payload
+// root holds digests with no disclosure: one of them may be that claim,
+// withheld by the holder, and a verifier cannot tell (RFC 9901 §9.7:
+// verifiers "need to operate as though security-critical claims might be
+// selectively disclosable"). A token that is not an SD-JWT, whose claims
+// carry every claim in read, or whose root digests are all disclosed, passes.
+func (t Token) RequireNotWithheld(kind string, claims map[string]interface{}, read []string) error {
+	if !t.SD || len(read) == 0 {
+		return nil
+	}
+	payload, err := t.Signed()
+	if err != nil {
+		return err
+	}
+	if _, ok := payload["_sd"]; !ok {
+		return nil // nothing at the root is concealed
+	}
+	var missing []string
+	for _, c := range read {
+		if _, ok := claims[c]; !ok {
+			missing = append(missing, c)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	r, err := t.Recreate()
+	if err != nil {
+		return err
+	}
+	if n := r.Issued().HiddenFields; n > 0 {
+		return fmt.Errorf("the %s lacks %s while %d top-level claim(s) are concealed and not disclosed; "+
+			"any of them may be one of those, so the checks that read them cannot run: "+
+			"present the %s with its top-level disclosures",
+			kind, strings.Join(missing, ", "), n, kind)
+	}
+	return nil
 }
 
 // SDHash is the sd_hash a KB-JWT on t carries: the digest of SDJWT under the

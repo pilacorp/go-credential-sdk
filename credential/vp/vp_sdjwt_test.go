@@ -84,7 +84,7 @@ func vpSDJWTFixture(t *testing.T) (token string, holderDID string, resolver vmpk
 	pres, err := vp.NewJOSEPresentation(vpContents,
 		vp.WithSDSelectivePaths([]string{"termsOfAgreement.consentedTo"}),
 		vp.WithVerificationMethodKey("key-1"),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)
@@ -131,7 +131,7 @@ func TestVPSDJWT_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseJOSEPresentation: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 
@@ -162,7 +162,7 @@ func TestVPSDJWT_ParsePresentation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePresentation: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 }
@@ -186,7 +186,7 @@ func TestVPSDJWT_SelectivePresent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-parse after withholding: %v", err)
 	}
-	if err := reparsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := reparsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify after withholding: %v", err)
 	}
 
@@ -271,9 +271,10 @@ func TestVPSDJWT_EnvelopedCredentialMediaTypes(t *testing.T) {
 	}
 }
 
-// S1: A top-level custom claim can be withheld via SD-JWT (root _sd is
-// allowed; only secured properties like holder are protected).
-func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
+// S1: A custom claim below the top level can be withheld via SD-JWT; only
+// secured properties like holder are protected. A top-level one is refused
+// at build (TestVPSDJWT_RootConcealmentRefusedAtBuild).
+func TestVPSDJWT_CustomClaimWithheld(t *testing.T) {
 	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	const issuerDID = "did:example:vp-sd-toplevel-issuer"
@@ -309,8 +310,8 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 		t.Fatalf("sign cred: %v", err)
 	}
 
-	// A top-level custom claim made selectively disclosable: its digest goes
-	// into the root _sd array.
+	// A nested custom claim made selectively disclosable: its digest goes
+	// into the _sd array of its parent object.
 	vpContents := vp.PresentationContents{
 		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		ID:                    "urn:uuid:vp-sd-toplevel",
@@ -318,19 +319,23 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 		Holder:                holderDID,
 		VerifiableCredentials: []vc.Credential{cred},
 		CustomFields: map[string]interface{}{
-			"termsOfAgreement": "I agree to the terms",
+			"consent": map[string]interface{}{"termsOfAgreement": "I agree to the terms"},
 		},
 	}
 	pres, err := vp.NewJOSEPresentation(vpContents,
-		vp.WithSDSelectivePaths([]string{"termsOfAgreement"}),
+		vp.WithSDSelectivePaths([]string{"consent.termsOfAgreement"}),
 		vp.WithVerificationMethodKey("key-1"),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)
 	}
 	if err := pres.AddProofByProvider(holderProv, vp.WithResolver(resolver)); err != nil {
 		t.Fatalf("sign vp: %v", err)
+	}
+	consent := func(payload map[string]interface{}) map[string]interface{} {
+		c, _ := payload["consent"].(map[string]interface{})
+		return c
 	}
 
 	// Round-trip with the disclosure: claim is present.
@@ -353,7 +358,7 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseJOSEPresentation (disclosed): %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify (disclosed): %v", err)
 	}
 	contents, _ := parsed.GetContents()
@@ -361,8 +366,8 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 	if err := json.Unmarshal(contents, &payload); err != nil {
 		t.Fatalf("contents: %v", err)
 	}
-	if payload["termsOfAgreement"] != "I agree to the terms" {
-		t.Fatalf("termsOfAgreement = %v, want 'I agree to the terms'", payload["termsOfAgreement"])
+	if got := consent(payload)["termsOfAgreement"]; got != "I agree to the terms" {
+		t.Fatalf("consent.termsOfAgreement = %v, want 'I agree to the terms'", got)
 	}
 
 	// Round-trip without the disclosure: claim is withheld.
@@ -375,7 +380,7 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseJOSEPresentation (withheld): %v", err)
 	}
-	if err := wParsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := wParsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify (withheld): %v", err)
 	}
 	wContents, _ := wParsed.GetContents()
@@ -383,8 +388,46 @@ func TestVPSDJWT_TopLevelCustomClaimWithheld(t *testing.T) {
 	if err := json.Unmarshal(wContents, &wPayload); err != nil {
 		t.Fatalf("contents (withheld): %v", err)
 	}
-	if _, found := wPayload["termsOfAgreement"]; found {
-		t.Fatal("termsOfAgreement should be withheld when no disclosures are presented")
+	if _, found := consent(wPayload)["termsOfAgreement"]; found || consent(wPayload) == nil {
+		t.Fatalf("consent = %v, want it present without termsOfAgreement when no disclosures are presented", wPayload["consent"])
+	}
+}
+
+// A top-level path is refused at build: the builder writes no exp or nbf, so
+// Verify would refuse the presentation once the top-level digest is
+// withheld, as it does a credential.
+func TestVPSDJWT_RootConcealmentRefusedAtBuild(t *testing.T) {
+	const did = "did:example:vp-sd-root"
+	resolver, _ := vpRulesHolder(t, did)
+	for _, path := range []string{"note", "note.", ".note"} {
+		_, err := vp.NewJOSEPresentation(vp.PresentationContents{
+			Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Types:        []string{"VerifiablePresentation"},
+			Holder:       did,
+			CustomFields: map[string]interface{}{"note": "hello"},
+		}, vp.WithSDSelectivePaths([]string{path}), vp.WithVerificationMethodKey("key-1"),
+			vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
+		if err == nil || !strings.Contains(err.Error(), `the top-level claim "note" is concealed, and this builder writes no exp or nbf, so the presentation fails Verify`) {
+			t.Errorf("path %q: err = %v, want the top-level claim refused by name", path, err)
+		}
+	}
+	two := func(custom map[string]interface{}, paths ...string) error {
+		_, err := vp.NewJOSEPresentation(vp.PresentationContents{
+			Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Types:        []string{"VerifiablePresentation"},
+			Holder:       did,
+			CustomFields: custom,
+		}, vp.WithSDSelectivePaths(paths), vp.WithVerificationMethodKey("key-1"),
+			vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
+		return err
+	}
+	if err := two(map[string]interface{}{"n": "a", "note": "b"}, "note", "n"); err == nil ||
+		!strings.Contains(err.Error(), `the top-level claims "n", "note" are concealed,`) {
+		t.Errorf("two top-level paths: err = %v, want both claims named", err)
+	}
+	// An empty root _sd holds no digest, which Verify does not refuse either.
+	if err := two(map[string]interface{}{"_sd": []interface{}{}, "n": map[string]interface{}{"x": "a"}}, "n.x"); err != nil {
+		t.Errorf("empty root _sd: err = %v, want it built", err)
 	}
 }
 
@@ -553,7 +596,7 @@ func TestVPSDJWT_TamperedInnerCredentialRefused(t *testing.T) {
 		VerifiableCredentials: []vc.Credential{tampered},
 		CustomFields:          map[string]interface{}{"termsOfAgreement": map[string]interface{}{"consentedTo": "policy-v2"}},
 	}, vp.WithSDSelectivePaths([]string{"termsOfAgreement.consentedTo"}),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)
 	}
@@ -566,8 +609,8 @@ func TestVPSDJWT_TamperedInnerCredentialRefused(t *testing.T) {
 	}
 
 	for name, opts := range map[string][]vp.PresentationOpt{
-		"default":          {vp.WithResolver(resolver)},
-		"WithVCValidation": {vp.WithResolver(resolver), vp.WithVCValidation()},
+		"default":          {vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)},
+		"WithVCValidation": {vp.WithResolver(resolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)},
 	} {
 		parsed, err := vp.ParseJOSEPresentation(token.(string))
 		if err != nil {

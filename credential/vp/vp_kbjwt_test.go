@@ -90,7 +90,7 @@ func vpKBJWTFixture(t *testing.T, audience, nonce string) (token string, resolve
 	pres, err := vp.NewJOSEPresentation(vpContents,
 		vp.WithSDSelectivePaths([]string{"termsOfAgreement.consentedTo"}),
 		vp.WithVerificationMethodKey("key-1"),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)
@@ -157,13 +157,13 @@ func TestVPKBJWT_IgnoredWithoutPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse without WithKBJWT: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify() without WithKBJWT = %v, want the KB-JWT left unchecked", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithKBJWT("verifier-1", "nonce-1")); err != nil {
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithKBJWT("verifier-1", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify(WithKBJWT) after parse: %v", err)
 	}
-	if _, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver), vp.WithVerifyProof()); err != nil {
+	if _, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("parse with WithVerifyProof and no WithKBJWT = %v, want the KB-JWT left unchecked", err)
 	}
 }
@@ -175,7 +175,7 @@ func TestVPKBJWT_ValidWithPolicy(t *testing.T) {
 	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
 	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("verifier-1", "nonce-1"),
+		vp.WithKBJWT("verifier-1", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("Verify with valid KB-JWT: %v", err)
@@ -189,7 +189,7 @@ func TestVPKBJWT_WrongNonce(t *testing.T) {
 	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
 	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("verifier-1", "wrong-nonce"),
+		vp.WithKBJWT("verifier-1", "wrong-nonce"), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("expected nonce mismatch error")
@@ -206,7 +206,7 @@ func TestVPKBJWT_WrongAudience(t *testing.T) {
 	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
 	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("verifier-2", "nonce-1"),
+		vp.WithKBJWT("verifier-2", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("expected aud mismatch error")
@@ -224,7 +224,7 @@ func TestVPKBJWT_MissingKBJWT(t *testing.T) {
 	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
 	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("verifier-1", "nonce-1"),
+		vp.WithKBJWT("verifier-1", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("expected error for missing KB-JWT")
@@ -262,7 +262,7 @@ func TestVPKBJWT_WrongSDHash(t *testing.T) {
 
 	_, err := vp.ParseJOSEPresentation(tamperedToken,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("verifier-1", "nonce-1"),
+		vp.WithKBJWT("verifier-1", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("expected sd_hash mismatch error")
@@ -280,7 +280,7 @@ func TestVPKBJWT_EmptyAudienceRefused(t *testing.T) {
 	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
 	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("", "nonce-1"),
+		vp.WithKBJWT("", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("expected error for empty audience")
@@ -297,7 +297,7 @@ func TestVPKBJWT_EmptyNonceRefused(t *testing.T) {
 	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
 	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("verifier-1", ""),
+		vp.WithKBJWT("verifier-1", ""), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("expected error for empty nonce")
@@ -315,7 +315,7 @@ func TestVPKBJWT_EmptyAudienceDoesNotSkipRequirement(t *testing.T) {
 	// The verifier's policy goes with the parse (RFC 9901 §7.3 step 1).
 	_, err := vp.ParseJOSEPresentation(token,
 		vp.WithResolver(resolver),
-		vp.WithKBJWT("", "nonce-1"),
+		vp.WithKBJWT("", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("expected error: WithKBJWT(\"\", \"nonce\") must not silently verify without KB-JWT")

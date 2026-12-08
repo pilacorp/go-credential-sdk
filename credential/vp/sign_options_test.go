@@ -28,15 +28,15 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 	}
 	return []signPath{
 		{"JWT AddProofByProvider", func(t *testing.T, c vp.PresentationContents, s signer.SignerProvider, opts ...vp.PresentationOpt) (func() error, func() bool, error) {
-			p, err := vp.NewJWTPresentation(c, vp.WithResolver(resolver))
+			p, err := vp.NewJWTPresentation(c, vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)
 			}
 			err = p.AddProofByProvider(s, opts...)
-			return func() error { return p.Verify(vp.WithResolver(resolver)) }, jwtAttached(p), err
+			return func() error { return p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)) }, jwtAttached(p), err
 		}},
 		{"JWT AddCustomProof", func(t *testing.T, c vp.PresentationContents, s signer.SignerProvider, opts ...vp.PresentationOpt) (func() error, func() bool, error) {
-			p, err := vp.NewJWTPresentation(c, vp.WithResolver(resolver))
+			p, err := vp.NewJWTPresentation(c, vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)
 			}
@@ -45,7 +45,7 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 				t.Fatalf("GetSigningInput: %v", err)
 			}
 			err = p.AddCustomProof(&dto.Proof{Signature: jwttest.SignExternally(t, s, string(input))}, opts...)
-			return func() error { return p.Verify(vp.WithResolver(resolver)) }, jwtAttached(p), err
+			return func() error { return p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)) }, jwtAttached(p), err
 		}},
 		{"JSON AddCustomProof", func(t *testing.T, c vp.PresentationContents, s signer.SignerProvider, opts ...vp.PresentationOpt) (func() error, func() bool, error) {
 			p, err := vp.NewJSONPresentation(c)
@@ -205,7 +205,7 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 	// The refusal comes before applyChallengeDomain: a refused call leaves the
 	// payload untouched even when WithChallenge is passed alongside.
 	t.Run("AddProofByProvider leaves the payload untouched", func(t *testing.T) {
-		p, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithResolver(resolver))
+		p, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 		if err != nil {
 			t.Fatalf("new: %v", err)
 		}
@@ -222,7 +222,7 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 	// The same external signature without the option is accepted and verifies:
 	// the refusal is about the option, not the signature.
 	t.Run("plain AddCustomProof still verifies", func(t *testing.T) {
-		p, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithResolver(resolver))
+		p, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 		if err != nil {
 			t.Fatalf("new: %v", err)
 		}
@@ -230,7 +230,7 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 		if err := p.AddCustomProof(&dto.Proof{Signature: jwttest.SignExternally(t, p256, string(input))}); err != nil {
 			t.Fatalf("plain AddCustomProof: %v", err)
 		}
-		if err := p.Verify(vp.WithResolver(resolver)); err != nil {
+		if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
 	})

@@ -185,9 +185,11 @@ func TestJOSEPresentationPresentRefusesMissingParent(t *testing.T) {
 	const did = "did:example:vp-parents"
 	resolver, prov := vpHolderFixture(t, did)
 	pres, err := vp.NewJOSEPresentation(vpContentsWith(did, map[string]interface{}{
-		"termsOfAgreement": map[string]interface{}{"type": "ConsentReceipt", "consentedTo": "policy-v2"},
+		"consent": map[string]interface{}{
+			"termsOfAgreement": map[string]interface{}{"type": "ConsentReceipt", "consentedTo": "policy-v2"},
+		},
 	}),
-		vp.WithSDSelectivePaths([]string{"termsOfAgreement", "termsOfAgreement.consentedTo"}),
+		vp.WithSDSelectivePaths([]string{"consent.termsOfAgreement", "consent.termsOfAgreement.consentedTo"}),
 		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)

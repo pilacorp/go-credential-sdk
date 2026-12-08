@@ -20,7 +20,7 @@ func TestEmptyVP_WithVCValidation(t *testing.T) {
 
 	p, err := vp.NewJOSEPresentation(contents,
 		vp.WithVerificationMethodKey("key-1"),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)
@@ -38,7 +38,7 @@ func TestEmptyVP_WithVCValidation(t *testing.T) {
 	_, err = vp.ParsePresentation([]byte(token),
 		vp.WithVCValidation(),
 		vp.WithVerifyProof(),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("ParsePresentation(empty VP + WithVCValidation) = %v, want nil", err)
@@ -56,13 +56,14 @@ func TestEmptyVP_NoVerifiableCredentialKey(t *testing.T) {
 		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	}
 	token := signJOSEVP(t, prov, kid, payload)
 
 	_, err := vp.ParsePresentation([]byte(token),
 		vp.WithVCValidation(),
 		vp.WithVerifyProof(),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("ParsePresentation(no VC key + WithVCValidation) = %v, want nil", err)
@@ -82,6 +83,7 @@ func TestEmptyVP_EmptyArrayRejected(t *testing.T) {
 		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		"type":                 []interface{}{"VerifiablePresentation"},
 		"holder":               did,
+		"aud":                  testVerifierAudience,
 		"verifiableCredential": []interface{}{},
 	}
 	token := signJOSEVP(t, prov, kid, payload)
@@ -89,7 +91,7 @@ func TestEmptyVP_EmptyArrayRejected(t *testing.T) {
 	_, err := vp.ParsePresentation([]byte(token),
 		vp.WithVCValidation(),
 		vp.WithVerifyProof(),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("ParsePresentation(empty array VC) should error")

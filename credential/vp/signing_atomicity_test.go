@@ -68,7 +68,7 @@ func presentationKinds(t *testing.T) []struct {
 	return []kind{
 		{"VC 1.1 JWT", func(t *testing.T) jwtShapedPresentation {
 			p, err := vp.NewJWTPresentation(contents, vp.WithResolver(resolver),
-				vp.WithVerificationMethodKey("key-1"), vp.WithChallenge("nonce-AAA"))
+				vp.WithVerificationMethodKey("key-1"), vp.WithChallenge("nonce-AAA"), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)
 			}
@@ -79,7 +79,7 @@ func presentationKinds(t *testing.T) []struct {
 		}, resolver, prov},
 		{"vp+jwt", func(t *testing.T) jwtShapedPresentation {
 			p, err := vp.NewJOSEPresentation(contents, vp.WithResolver(resolver),
-				vp.WithVerificationMethodKey("key-1"), vp.WithChallenge("nonce-AAA"))
+				vp.WithVerificationMethodKey("key-1"), vp.WithChallenge("nonce-AAA"), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJOSEPresentation: %v", err)
 			}
@@ -126,7 +126,7 @@ func TestSigning_FailedResignLeavesThePresentationSigned(t *testing.T) {
 			if after := tokenOf(t, pres); after != before {
 				t.Errorf("the failed call changed the token:\n%s\nwant\n%s", after, before)
 			}
-			if err := pres.Verify(vp.WithResolver(k.resolver), vp.WithExpectedChallenge("nonce-AAA")); err != nil {
+			if err := pres.Verify(vp.WithResolver(k.resolver), vp.WithExpectedChallenge("nonce-AAA"), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Errorf("the presentation stopped verifying with the challenge it was signed with: %v", err)
 			}
 		})
@@ -143,10 +143,10 @@ func TestSigning_ResignWithANewChallengeStillWorks(t *testing.T) {
 				vp.WithChallenge("nonce-BBB"), vp.WithReplaceProof()); err != nil {
 				t.Fatalf("re-sign: %v", err)
 			}
-			if err := pres.Verify(vp.WithResolver(k.resolver), vp.WithExpectedChallenge("nonce-BBB")); err != nil {
+			if err := pres.Verify(vp.WithResolver(k.resolver), vp.WithExpectedChallenge("nonce-BBB"), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("verify with the new challenge: %v", err)
 			}
-			if err := pres.Verify(vp.WithResolver(k.resolver), vp.WithExpectedChallenge("nonce-AAA")); err == nil {
+			if err := pres.Verify(vp.WithResolver(k.resolver), vp.WithExpectedChallenge("nonce-AAA"), vp.WithExpectedDomain(testVerifierAudience)); err == nil {
 				t.Fatal("the old challenge must no longer verify")
 			}
 		})
@@ -175,7 +175,7 @@ func TestSigning_RefusesToReplaceASignature(t *testing.T) {
 			if err := pres.AddProofByProvider(k.signer, vp.WithResolver(k.resolver), vp.WithReplaceProof()); err != nil {
 				t.Fatalf("WithReplaceProof must allow re-signing: %v", err)
 			}
-			if err := pres.Verify(vp.WithResolver(k.resolver)); err != nil {
+			if err := pres.Verify(vp.WithResolver(k.resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("the replacement signature must verify: %v", err)
 			}
 		})

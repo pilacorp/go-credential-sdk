@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 func TestSign1Verify_ES256_RoundTrip(t *testing.T) {
@@ -1182,7 +1184,13 @@ func TestParse1_CWTClaims(t *testing.T) {
 			CWTClaims{Iss: "did:example:i", HasIss: true, Exp: IntDate(2000000000), Nbf: IntDate(1000), Iat: IntDate(-5)}, ""},
 		{"float time", map[int]interface{}{6: 1500.5}, CWTClaims{Iat: FloatDate(1500.5)}, ""},
 		{"half-precision float time", map[int]interface{}{6: cbor.RawMessage{0xf9, 0x3c, 0x00}}, CWTClaims{Iat: FloatDate(1.0)}, ""},
-		{"claims not read are ignored", map[interface{}]interface{}{2: 5, 3: []int{1}, 7: "x", 8: true, "iat": "x", -1: 1}, CWTClaims{}, ""},
+		{"claims not read are ignored", map[interface{}]interface{}{2: 5, 7: "x", 8: true, "iat": "x", "aud": 1, -1: 1}, CWTClaims{}, ""},
+		{"aud text", map[int]interface{}{3: "https://v.example"}, CWTClaims{Aud: []string{"https://v.example"}, HasAud: true}, ""},
+		{"aud array", map[int]interface{}{3: []string{"a", "b"}}, CWTClaims{Aud: []string{"a", "b"}, HasAud: true}, ""},
+		{"aud empty array", map[int]interface{}{3: []string{}}, CWTClaims{HasAud: true}, ""},
+		{"aud integer", map[int]interface{}{3: 7}, CWTClaims{}, "aud (3) must be a text string or an array of text strings (RFC 8392 §3.1.3), got an unsigned integer"},
+		{"aud array holding an integer", map[int]interface{}{3: []interface{}{"a", 1}}, CWTClaims{}, "aud (3) element must be a text string (RFC 8392 §3.1.3), got an unsigned integer"},
+		{"aud element not UTF-8", map[int]interface{}{3: cbor.RawMessage{0x81, 0x62, 0xff, 0xfe}}, CWTClaims{}, "aud (3) element is not valid UTF-8"},
 		{"iss not text", map[int]interface{}{1: 7}, CWTClaims{}, "iss (1) must be a text string (RFC 8392 §4), got an unsigned integer"},
 		{"iss bytes", map[int]interface{}{1: []byte("did:example:i")}, CWTClaims{}, "iss (1) must be a text string"},
 		{"iss not UTF-8", cbor.RawMessage{0xa1, 0x01, 0x62, 0xff, 0xfe}, CWTClaims{}, "iss (1) is not valid UTF-8"},
@@ -1210,12 +1218,15 @@ func TestParse1_CWTClaims(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
 				}
+				if !errors.Is(err, jose.ErrMalformed) {
+					t.Fatalf("err = %v, want it to wrap %v", err, jose.ErrMalformed)
+				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("Parse1: %v", err)
 			}
-			if m.Protected.Claims == nil || *m.Protected.Claims != tc.want {
+			if m.Protected.Claims == nil || !reflect.DeepEqual(*m.Protected.Claims, tc.want) {
 				t.Fatalf("claims = %+v, want %+v", m.Protected.Claims, tc.want)
 			}
 		})
@@ -1224,7 +1235,7 @@ func TestParse1_CWTClaims(t *testing.T) {
 	// RFC 9597 §2: "The header parameter MUST only occur once in either the
 	// protected or unprotected header".
 	unprotClaims := []byte{0xa1, 0x0f, 0xa1, 0x06, 0x01} // {15: {6: 1}}
-	if _, err := Parse1(message(t, map[int]interface{}{6: 1}, unprotClaims)); err == nil ||
+	if _, err := Parse1(message(t, map[int]interface{}{6: 1}, unprotClaims)); !errors.Is(err, jose.ErrMalformed) ||
 		!strings.Contains(err.Error(), "CWT Claims (label 15) is in both header buckets") {
 		t.Fatalf("label 15 in both buckets: err = %v, want refused", err)
 	}
@@ -1244,7 +1255,7 @@ func TestParse1_CWTClaims(t *testing.T) {
 		{0xa1, 0x0f, 0x61, 0x78}, // {15: "x"}
 		{0xa1, 0x0f, 0x80},       // {15: []}
 	} {
-		if _, err := Parse1(rawSign1(prot, unprot, []byte(`{}`))); err == nil ||
+		if _, err := Parse1(rawSign1(prot, unprot, []byte(`{}`))); !errors.Is(err, jose.ErrMalformed) ||
 			!strings.Contains(err.Error(), "CWT Claims (label 15) in the unprotected header must be a map (RFC 9597 §2)") {
 			t.Fatalf("unprotected label 15 %x: err = %v, want refused as not a map", unprot, err)
 		}
@@ -1280,7 +1291,7 @@ func TestNumericDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (CWTClaims{Exp: FloatDate(1500.5), Iat: IntDate(0)}); m.Protected.Claims == nil || *m.Protected.Claims != want {
+	if want := (CWTClaims{Exp: FloatDate(1500.5), Iat: IntDate(0)}); m.Protected.Claims == nil || !reflect.DeepEqual(*m.Protected.Claims, want) {
 		t.Fatalf("claims = %+v, want %+v", m.Protected.Claims, want)
 	}
 }

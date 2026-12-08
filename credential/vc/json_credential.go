@@ -15,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -408,6 +409,17 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		if !isValid {
 			return fmt.Errorf("credential verification failed: invalid proof")
 		}
+		// The JWT of a JwtProof2020 proof is checked as the JWT routes check
+		// theirs once the signature holds: exp, nbf and aud bound the
+		// signature, so they belong here and not to WithCheckExpiration, which
+		// reads the document's dates.
+		proofs, err := (*jsonmap.JSONMap)(&e.credentialData).VerifiedProofs(options.proofVerificationMethod)
+		if err == nil {
+			err = jwtproof.CheckClaims(proofs, options.leeway, options.expectedAudience)
+		}
+		if err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
 
 		// Step 2: the properties the SDK reads by name must say what the signed
 		// document says (see vcCompactedForm). The raw data is not mutated.
@@ -447,14 +459,22 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 
 	// checkExpiration always runs sequentially after parallel validations
 	if options.isCheckExpiration {
+		// Without a proof check, the document's own window is reported
+		// first, as before. With one, the JWT's exp and nbf already refused
+		// in the proof step above.
 		if err := checkExpiration(e.credentialData, options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
-		// The JWT of a JwtProof2020 proof is checked as the JWT path checks
-		// it. Its body dates are not a substitute: a date at the claim's
-		// second can lie later in that second, and a falsy exp (0) has no date.
-		if err := (*jsonmap.JSONMap)(&e.credentialData).CheckJwtProofTimes(options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
+		// Without a proof check, nothing above read the JWT's exp and nbf,
+		// so WithCheckExpiration reads them here, as on the VC 1.1 JWT route.
+		if !options.isVerifyProof {
+			proofs, err := (*jsonmap.JSONMap)(&e.credentialData).VerifiedProofs(options.proofVerificationMethod)
+			if err == nil {
+				err = jwtproof.CheckTimes(proofs, options.leeway)
+			}
+			if err != nil {
+				return fmt.Errorf("failed to check expiration: %w", err)
+			}
 		}
 	}
 

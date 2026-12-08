@@ -38,6 +38,9 @@ func NewJWTVerifier(
 // jose/jws.Verify, which applies the stricter parsing the jose module
 // enforces: strict base64url (no pad-bit aliases), UTF-8 header, crit
 // rejection, and a header size bound.
+//
+// It checks the signature and the signer only: aud, exp and nbf (RFC 7519
+// §4.1.3-§4.1.5) are left to the caller. vc and vp Verify check them.
 func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	// Read the header before the crypto check to get kid and determine
 	// purpose and signer. jws.UnverifiedHeader applies the same structural

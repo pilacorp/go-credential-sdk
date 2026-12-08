@@ -147,7 +147,7 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 		return nil, fmt.Errorf("ParseJWTCredential: token is in SD-JWT combined form: %w", ErrSDJWTRequiresJOSE)
 	}
 	if !isJWTCredential(rawJWT) {
-		return nil, fmt.Errorf("invalid JWT format")
+		return nil, fmt.Errorf("invalid JWT format: %w", jose.ErrMalformed)
 	}
 
 	parts := strings.Split(rawJWT, ".")
@@ -155,8 +155,12 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	payloadEncoded := parts[1]
 	// Read by the rules VerifyJWT reads it with, so parsing refuses what
 	// verifying would.
-	if _, err := jwtutil.DecodeHeaderSegment(headerEncoded); err != nil {
+	header, err := jwtutil.DecodeHeaderSegment(headerEncoded)
+	if err != nil {
 		return nil, fmt.Errorf("invalid JWT header: %w", err)
+	}
+	if err := jwtutil.CheckVC11Typ(header); err != nil {
+		return nil, err
 	}
 	signature := ""
 	if len(parts) == 3 {
@@ -182,12 +186,12 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 
 	vcData, ok := payloadMap["vc"]
 	if !ok {
-		return nil, fmt.Errorf("vc claim not found in JWT payload")
+		return nil, fmt.Errorf("vc claim not found in JWT payload: %w", jose.ErrMalformed)
 	}
 
 	vcMap, ok := vcData.(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("vc claim is not a valid JSON object")
+		return nil, fmt.Errorf("vc claim is not a valid JSON object: %w", jose.ErrMalformed)
 	}
 
 	signingInput := headerEncoded + "." + payloadEncoded
@@ -398,6 +402,15 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 			if err := verifier.VerifyJWT(issuerJWT); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
+			// exp and nbf bound the signature, not the credential, so they
+			// belong to this check, as on vc+jwt, and not to the optional
+			// expiry check on the document's dates.
+			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+				return fmt.Errorf("verify proof: %w", err)
+			}
+			if err := jwtutil.CheckExpectedAudience(j.jwtClaims, options.expectedAudience); err != nil {
+				return fmt.Errorf("verify proof: %w", err)
+			}
 			return nil
 		})
 	}
@@ -419,26 +432,18 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 	}
 
 	if options.isCheckExpiration {
-		// Two time windows, in two places. validFrom/validUntil (or
-		// issuanceDate/expirationDate) live inside the vc claim and describe the
-		// credential; exp/nbf live beside it, at the top
-		// level, and describe the token. This path writes both — exp and nbf are
-		// derived from ValidUntil and ValidFrom at signing — so checking only the
-		// inner pair let a token past its own exp verify.
-		//
-		// Unlike the vc+jwt path, which enforces exp and nbf on every Verify,
-		// this stays behind the option: credentials already issued carry an exp
-		// mirroring validUntil, and making it unconditional would start refusing
-		// them on a plain Verify that accepts them today.
-		//
-		// The credential's own window is reported first, so a credential that was
-		// already refused keeps the message it had; the RFC 7519 wording appears
-		// only for tokens whose exp or nbf nothing else covers.
+		// Without a proof check, the document's own window is reported
+		// first, as before. With one, the JWT's exp and nbf already refused
+		// in the proof step above.
 		if err := checkExpiration(j.payloadData, options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
-		if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
+		// Without a proof check, nothing above read the JWT's exp and nbf,
+		// and WithCheckExpiration has always included them.
+		if !options.isVerifyProof {
+			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+				return fmt.Errorf("failed to check expiration: %w", err)
+			}
 		}
 	}
 

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestJOSEPresentation_MultiKey_IssueVerify(t *testing.T) {
 			resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(tc.did, tc.vm))
 
 			pres, err := vp.NewJOSEPresentation(joseVPContents(tc.did),
-				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("new jose presentation: %v", err)
 			}
@@ -146,7 +147,7 @@ func TestJOSEPresentation_MultiKey_IssueVerify(t *testing.T) {
 			if err := pres.AddProofByProvider(tc.provider(t)); err != nil {
 				t.Fatalf("add proof: %v", err)
 			}
-			if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+			if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("verify: %v", err)
 			}
 
@@ -166,7 +167,7 @@ func TestJOSEPresentation_MultiKey_IssueVerify(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse jose presentation: %v", err)
 			}
-			if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
+			if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("verify after parse: %v", err)
 			}
 			if parsed.GetType() != "JOSE" {
@@ -181,7 +182,7 @@ func TestJOSEPresentation_MultiKey_IssueVerify(t *testing.T) {
 			if autoParsed.GetType() != "JOSE" {
 				t.Fatalf("auto-detected presentation type = %q, want 'JOSE'", autoParsed.GetType())
 			}
-			if err := autoParsed.Verify(vp.WithResolver(resolver)); err != nil {
+			if err := autoParsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("auto-detected verify error: %v", err)
 			}
 		})
@@ -271,7 +272,7 @@ func TestJOSEPresentation_WithVCValidation_EnvelopedVC(t *testing.T) {
 		VerifiableCredentials: []vc.Credential{cred},
 	}
 	pres, err := vp.NewJOSEPresentation(vpContents,
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jose pres: %v", err)
 	}
@@ -280,7 +281,7 @@ func TestJOSEPresentation_WithVCValidation_EnvelopedVC(t *testing.T) {
 	}
 
 	// 3. Verify presentation AND validate embedded VC
-	if err := pres.Verify(vp.WithResolver(resolver), vp.WithVCValidation()); err != nil {
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify presentation with VC validation failed: %v", err)
 	}
 
@@ -439,7 +440,7 @@ func TestJOSEPresentation_CarriesCOSECredential(t *testing.T) {
 	}
 	contents := joseVPContents(did)
 	contents.VerifiableCredentials = []vc.Credential{cred}
-	pres, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	pres, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("vp+jwt with a vc+cose credential refused: %v", err)
 	}
@@ -450,7 +451,7 @@ func TestJOSEPresentation_CarriesCOSECredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := vp.ParseJOSEPresentation(token.(string), vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithVCValidation()); err != nil {
+	if _, err := vp.ParseJOSEPresentation(token.(string), vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("parse back: %v", err)
 	}
 }
@@ -470,7 +471,7 @@ func TestJOSEPresentation_RejectsUnsignedCredential(t *testing.T) {
 	contents := joseVPContents(did)
 	contents.VerifiableCredentials = []vc.Credential{cred}
 	_, err = vp.NewJOSEPresentation(contents,
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "is not signed") {
 		t.Fatalf("error = %v, want a refusal of an unsigned credential", err)
 	}
@@ -511,7 +512,7 @@ func TestJOSEPresentation_LabelsEnvelopeByScheme(t *testing.T) {
 			contents := joseVPContents(did)
 			contents.VerifiableCredentials = []vc.Credential{tc.cred}
 			pres, err := vp.NewJOSEPresentation(contents,
-				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("new jose vp: %v", err)
 			}
@@ -555,7 +556,7 @@ func TestParsePresentation_RejectsSDJWTShape(t *testing.T) {
 	resolver, prov := joseVPFixture(t, did)
 
 	pres, err := vp.NewJOSEPresentation(joseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jose vp: %v", err)
 	}
@@ -633,8 +634,9 @@ func TestJOSEPresentation_FailedSigningLeavesNoChallengeOrDomain(t *testing.T) {
 	if aud, ok := payload["aud"]; ok {
 		t.Fatalf("aud %v survived the failed attempt", aud)
 	}
-	if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
-		t.Fatalf("verify: %v", err)
+	// The second signature carries no aud, so a verifier naming itself refuses it.
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); !errors.Is(err, vp.ErrDomainMismatch) {
+		t.Fatalf("verify: err = %v, want ErrDomainMismatch", err)
 	}
 }
 
@@ -668,10 +670,11 @@ func TestJOSEPresentation_ChallengeAndDomainAreSigned(t *testing.T) {
 	}
 }
 
-// RFC 7519 §4.1.3: a verifier that does not name itself must reject a
-// presentation that names an audience. Enforcing that by default would break
-// verifiers that never named themselves, so it is opt-in — and this test pins
-// both sides of that choice.
+// A vp+jwt verifier that names itself with WithExpectedDomain refuses an aud
+// that is absent or lists someone else (ErrDomainMismatch), with or without
+// WithRequireAudience. One that names nobody reads a vp+jwt without aud and
+// refuses one with aud (ErrAudienceUnbound, RFC 7519 §4.1.3).
+// WithRequireAudience only turns "names nobody" into a configuration error.
 func TestJOSEPresentation_RequireAudience(t *testing.T) {
 	const did = "did:example:vp-aud"
 	resolver, prov := joseVPFixture(t, did)
@@ -704,7 +707,7 @@ func TestJOSEPresentation_RequireAudience(t *testing.T) {
 		name    string
 		token   string
 		opts    []vp.PresentationOpt
-		wantErr string
+		wantErr error
 	}{
 		{
 			name:  "bank-a names itself",
@@ -712,10 +715,16 @@ func TestJOSEPresentation_RequireAudience(t *testing.T) {
 			opts:  []vp.PresentationOpt{vp.WithRequireAudience(), vp.WithExpectedDomain("https://bank-a.example")},
 		},
 		{
+			// Naming itself is what asks for the binding; the option adds nothing.
+			name:  "bank-a names itself, without the option",
+			token: forBankA,
+			opts:  []vp.PresentationOpt{vp.WithExpectedDomain("https://bank-a.example")},
+		},
+		{
 			name:    "bank-b names itself",
 			token:   forBankA,
 			opts:    []vp.PresentationOpt{vp.WithRequireAudience(), vp.WithExpectedDomain("https://bank-b.example")},
-			wantErr: "does not match expected domain",
+			wantErr: vp.ErrDomainMismatch,
 		},
 		{
 			// The option cannot do its job without knowing who is verifying, so
@@ -724,24 +733,23 @@ func TestJOSEPresentation_RequireAudience(t *testing.T) {
 			name:    "the option alone, on a presentation that names bank-a",
 			token:   forBankA,
 			opts:    []vp.PresentationOpt{vp.WithRequireAudience()},
-			wantErr: "needs WithExpectedDomain",
+			wantErr: vp.ErrAudienceUnbound,
 		},
 		{
-			// The default is deliberately unchanged, so a verifier that never
-			// named itself keeps working across a version bump.
-			name:  "bank-b names nobody, without the option",
-			token: forBankA,
-			opts:  nil,
+			// A presentation bound to bank-a is not meant for a verifier that
+			// cannot say it is bank-a.
+			name:    "the verifier names nobody, without the option",
+			token:   forBankA,
+			opts:    nil,
+			wantErr: vp.ErrAudienceUnbound,
 		},
 		{
-			// This is the case that used to pass, and it is the worst one: a
-			// presentation bound to nobody, accepted by a verifier that asked
-			// for binding. Having an aud used to be refused while having none
-			// was accepted — exactly backwards.
+			// A verifier that asked for binding but did not name itself is
+			// refused whatever the presentation carries.
 			name:    "the option alone, on a presentation that names nobody",
 			token:   noAudience,
 			opts:    []vp.PresentationOpt{vp.WithRequireAudience()},
-			wantErr: "needs WithExpectedDomain",
+			wantErr: vp.ErrAudienceUnbound,
 		},
 		{
 			// Paired, it does what it says: no aud means not bound to this
@@ -749,13 +757,19 @@ func TestJOSEPresentation_RequireAudience(t *testing.T) {
 			name:    "paired, on a presentation that names nobody",
 			token:   noAudience,
 			opts:    []vp.PresentationOpt{vp.WithRequireAudience(), vp.WithExpectedDomain("https://bank-b.example")},
-			wantErr: "does not match expected domain",
+			wantErr: vp.ErrDomainMismatch,
 		},
 		{
 			name:    "no aud, but the verifier names itself",
 			token:   noAudience,
 			opts:    []vp.PresentationOpt{vp.WithExpectedDomain("https://bank-b.example")},
-			wantErr: "does not match expected domain",
+			wantErr: vp.ErrDomainMismatch,
+		},
+		{
+			// Neither side asked for binding.
+			name:  "no aud, the verifier names nobody, without the option",
+			token: noAudience,
+			opts:  nil,
 		},
 	}
 
@@ -767,14 +781,14 @@ func TestJOSEPresentation_RequireAudience(t *testing.T) {
 			}
 			opts := append(tc.opts, vp.WithResolver(resolver))
 			err = parsed.Verify(opts...)
-			if tc.wantErr == "" {
+			if tc.wantErr == nil {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tc.wantErr)
 			}
 		})
 	}

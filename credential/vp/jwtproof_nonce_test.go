@@ -69,7 +69,7 @@ func TestVP_JwtProof2020_ChallengeAndDomainFromTheJWT(t *testing.T) {
 		{"aud array holds the domain", []interface{}{"v-0", "v-1"}, nil,
 			[]vp.PresentationOpt{vp.WithExpectedDomain("v-1")}, ""},
 		{"proof.challenge rewritten for another verifier", "v-1", map[string]interface{}{"challenge": "n-2"},
-			[]vp.PresentationOpt{vp.WithExpectedChallenge("n-2")}, "nonce"},
+			[]vp.PresentationOpt{vp.WithExpectedChallenge("n-2"), vp.WithExpectedDomain("v-1")}, "nonce"},
 		{"proof.domain rewritten for another verifier", "v-1", map[string]interface{}{"domain": "v-2"},
 			[]vp.PresentationOpt{vp.WithExpectedDomain("v-2")}, "aud"},
 		{"no aud signed", nil, map[string]interface{}{"domain": "v-1"},

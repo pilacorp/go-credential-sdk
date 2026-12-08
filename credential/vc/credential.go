@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ErrSDJWTRequiresJOSE is returned when selective disclosure is asked of the VC
@@ -185,6 +186,10 @@ type credentialOptions struct {
 	bindHolder bool
 	// expectedProofPurpose overrides the assertionMethod a VC verifier expects.
 	expectedProofPurpose string
+	// expectedAudience is this verifier's identity, compared with the aud of
+	// a credential secured as a JWT or CWT and of a JwtProof2020 status list.
+	// Set by WithExpectedAudience.
+	expectedAudience string
 	// maxProofs caps the proofs a JSON-LD credential may carry; 0 means no cap.
 	maxProofs int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
@@ -262,6 +267,25 @@ func (o *credentialOptions) diProofPurpose() string {
 		return o.expectedProofPurpose
 	}
 	return "assertionMethod"
+}
+
+// WithExpectedAudience (verifying) names this verifier, for a credential
+// secured as a JWT or CWT (vc+jwt, vc+sd-jwt, VC 1.1 JWT, vc+cose, a
+// JwtProof2020 proof). RFC 7519 §4.1.3 makes a verifier refuse a token whose
+// aud does not name it, so a credential that carries aud is refused unless
+// aud lists this value, compared byte for byte; without the option, any aud
+// is refused. A credential without aud is not affected. Refusals wrap
+// jwt.ErrAudience (jose/jwt). Implies WithVerifyProof, since aud is only
+// trustworthy on a verified proof. The status lists the credential points to
+// get the same rule: one secured by a JwtProof2020 proof whose aud does not
+// list this value is refused. vp.WithExpectedDomain passes its value here for
+// every embedded credential. It writes no aud: a constructor, a signing call
+// or AddCustomProof refuses it with ErrOptionNotApplicable.
+func WithExpectedAudience(audience string) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.expectedAudience = audience
+		c.isVerifyProof = true
+	}
 }
 
 // WithProofVerificationMethod restricts proof verification to the single proof
@@ -342,9 +366,14 @@ func WithVerifyProof() CredentialOpt {
 // (VCDM 2.0 §4.9) and issuanceDate/expirationDate (VCDM 1.1 §4.6, §4.8), each
 // when present and whatever @context says. A date member that is there but is
 // not a date-time string, empty included, is an error; one without a time
-// zone is read as UTC. For a JWT credential, and for the JWT of a
-// JwtProof2020 proof, it also enforces nbf and exp (RFC 7519 §4.1.4,
-// §4.1.5).
+// zone is read as UTC. A JWT's or CWT's nbf and exp (RFC 7519 §4.1.4,
+// §4.1.5), the JWT of a JwtProof2020 proof included, are checked on every
+// Verify, with or without this option. On a parse without a proof check this
+// option reads them only on a VC 1.1 JWT and a JwtProof2020 proof, where exp
+// is the document's expirationDate (VCDM 1.1 §6.3.1); on vc+jwt, vc+sd-jwt
+// and vc+cose they bound the signature, not the document (VC-JOSE-COSE
+// §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
+// Verify reads them.
 func WithCheckExpiration() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckExpiration = true
@@ -760,10 +789,12 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		return ParseJWTCredential(valStr, opts...)
 	}
 
-	return nil, fmt.Errorf("failed to parse credential: not a valid JSON, SD-JWT, JWT, or COSE credential")
+	return nil, fmt.Errorf("failed to parse credential: not a valid JSON, SD-JWT, JWT, or COSE credential: %w", jose.ErrMalformed)
 }
 
 // ParseCredentialWithValidation parses a credential from various formats into a Credential with validation.
+// It names no verifier, so a credential secured as a JWT or CWT that carries
+// aud is refused; parse one with ParseCredential and WithExpectedAudience.
 func ParseCredentialWithValidation(rawCredential []byte) (Credential, error) {
 	return ParseCredential(rawCredential, WithSchemaValidation(), WithVerifyProof())
 }

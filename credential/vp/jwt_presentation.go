@@ -2,6 +2,7 @@ package vp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/jose"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 type JWTPresentation struct {
@@ -115,7 +117,7 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 		return nil, err
 	}
 	if !isJWTPresentation(rawJWT) {
-		return nil, fmt.Errorf("invalid JWT format")
+		return nil, fmt.Errorf("invalid JWT format: %w", jose.ErrMalformed)
 	}
 
 	// prevent " from marshalling to json
@@ -129,8 +131,12 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	payloadEncoded := parts[1]
 	// Read by the rules VerifyJWT reads it with, so parsing refuses what
 	// verifying would.
-	if _, err := jwtutil.DecodeHeaderSegment(headerEncoded); err != nil {
+	header, err := jwtutil.DecodeHeaderSegment(headerEncoded)
+	if err != nil {
 		return nil, fmt.Errorf("invalid JWT header: %w", err)
+	}
+	if err := jwtutil.CheckVC11Typ(header); err != nil {
+		return nil, err
 	}
 	signature := ""
 	if len(parts) == 3 {
@@ -151,12 +157,12 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	// Store the vp claim in payload as payloadData
 	vpData, ok := payloadMap["vp"]
 	if !ok {
-		return nil, fmt.Errorf("vp claim not found in JWT payload")
+		return nil, fmt.Errorf("vp claim not found in JWT payload: %w", jose.ErrMalformed)
 	}
 
 	vpMap, ok := vpData.(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("vp claim is not a valid JSON object")
+		return nil, fmt.Errorf("vp claim is not a valid JSON object: %w", jose.ErrMalformed)
 	}
 	if err := refuseEmptyCredentialList(PresentationData(vpMap)); err != nil {
 		return nil, err
@@ -298,24 +304,24 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 	}
 
 	if options.isCheckExpiration {
-		// Same split as the credential path: validFrom/validUntil (or
-		// issuanceDate/expirationDate) describe the presentation and sit in the
-		// payload, exp/nbf describe the token and sit
-		// in the top-level claims this builder also writes. Checking one pair and
-		// not the other let a presentation past its own exp verify.
-		//
-		// The document's own window is reported first, so a presentation that was
-		// already refused keeps the message it had; the RFC 7519 wording appears
-		// only for tokens whose exp or nbf nothing else covers.
+		// The document's own window is reported first, as before: the proof
+		// step, which reads the JWT's exp and nbf, runs after this block.
 		if err := checkExpiration(PresentationData(j.payloadData), options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
-		if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
+		// Without a proof check, nothing below reads the JWT's exp and nbf,
+		// and WithCheckExpiration has always included them.
+		if !options.isVerifyProof {
+			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+				return fmt.Errorf("failed to check expiration: %w", err)
+			}
 		}
 	}
 
 	if options.isVerifyProof {
+		if err := requireVerifier(options); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
 		// Same reason as the vp+jwt path: Serialize returns any and, when there
 		// is no signature, returns the two-segment signing input — which reaches
 		// VerifyJWT as "invalid JWT format" instead of saying it is unsigned.
@@ -325,6 +331,12 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 
 		verifier := jwt.NewJWTVerifier(options.resolver)
 		if err := verifier.VerifyJWT(j.signingInput + "." + j.signature); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+		// exp and nbf bound the signature, not the presentation, so they
+		// belong to this check, as on vp+jwt, and not to the optional expiry
+		// check on the document's dates.
+		if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 		if err := checkChallengeAndDomain(j.jwtClaims, options); err != nil {
@@ -390,59 +402,25 @@ func challengeDomainClaims(options *presentationOptions) map[string]interface{} 
 }
 
 // checkAudience checks a presentation's aud claim against WithExpectedDomain,
-// the verifier's identity: a present aud must list it (RFC 7519 §4.1.3). With
-// no expected domain a present aud is not checked, which §4.1.3 does not
-// allow a verifier; WithRequireAudience makes that an error instead.
-//
-// WithRequireAudience alone used to pass a presentation that named no audience
-// at all, and refuse one that did — exactly backwards from what the option says,
-// and it left a verifier believing it had closed the replay the aud claim exists
-// to prevent while accepting the unbound presentations it meant to reject.
-func checkAudience(aud interface{}, options *presentationOptions) error {
-	if options.expectedDomain != "" {
-		ok, err := audContains(aud, options.expectedDomain)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("aud %q does not match expected domain %q: %w", errtext.Clip(fmt.Sprint(aud)), options.expectedDomain, ErrDomainMismatch)
-		}
-		return nil
+// the verifier's identity. An aud that is not a string or an array of strings
+// wraps jose.ErrMalformed, whatever the options. aud is optional (RFC 7519
+// §4.1.3), so a verifier that names no domain accepts a presentation without
+// one. A verifier that names itself asks for the binding RFC 8725 §3.9
+// describes: the aud must be present and list it, else ErrDomainMismatch (a
+// proof without proof.domain fails the same way, Data Integrity 1.0 §4.4).
+// A present aud must name the
+// verifier (RFC 7519 §4.1.3), which a verifier without WithExpectedDomain
+// cannot do, so it fails with ErrAudienceUnbound. Both refusals wrap
+// jwt.ErrAudience as well.
+func checkAudience(claims map[string]interface{}, options *presentationOptions) error {
+	err := jwtutil.CheckAudience(claims, options.expectedDomain, options.expectedDomain != "")
+	switch {
+	case err == nil || !errors.Is(err, josejwt.ErrAudience):
+		return err
+	case options.expectedDomain == "":
+		return fmt.Errorf("aud %s: %w (%w)", jwtutil.AudText(claims), ErrAudienceUnbound, err)
+	default:
+		return fmt.Errorf("aud %s does not name the expected domain %q: %w (%w)",
+			jwtutil.AudText(claims), errtext.Clip(options.expectedDomain), ErrDomainMismatch, err)
 	}
-	if options.requireAudience {
-		return ErrAudienceUnbound
-	}
-
-	return nil
-}
-
-// audContains reports whether the aud claim includes domain. RFC 7519 §4.1.3
-// makes aud a string or an array of strings, so any other value, or an array
-// with a member that is not a string, is an error rather than a miss. An
-// absent aud (nil) includes nothing.
-func audContains(aud interface{}, domain string) (bool, error) {
-	switch v := aud.(type) {
-	case nil:
-		return false, nil
-	case string:
-		return v == domain, nil
-	case []interface{}:
-		found := false
-		for _, item := range v {
-			s, ok := item.(string)
-			if !ok {
-				return false, fmt.Errorf("aud must be a string or an array of strings, got an array holding %T", item)
-			}
-			found = found || s == domain
-		}
-		return found, nil
-	case []string:
-		for _, s := range v {
-			if s == domain {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-	return false, fmt.Errorf("aud must be a string or an array of strings, got %T", aud)
 }

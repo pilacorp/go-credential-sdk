@@ -148,8 +148,9 @@ A `JwtProof2020` proof is now verified from its signed JWT. v1.15.0 checked only
 signature over the JWT, with the key `proof.verificationMethod` named or else the `kid` in
 the header of `proof.jws`, and read nothing else from the JWT. A document that verified
 there may now be refused. `crypto.VerifyJwtProof`, which takes the key from its caller,
-applies the header and signature rules and compares the body with the JWT as below; it does
-not check `proof.created`, `iat`, the key's revocation or which DID signed.
+applies the header and signature rules and compares the body with the JWT as below; it
+checks the type of `exp`, `nbf` and `iat` but not their values, and does not check
+`proof.created`, the key's revocation or which DID signed.
 
 - The key must belong to the DID in `iss` or, when the JWT has no `iss`, to the DID the
   signed `vc.issuer` or `vp.holder` names. A `kid` or `proof.verificationMethod` naming
@@ -203,15 +204,72 @@ not check `proof.created`, `iat`, the key's revocation or which DID signed.
   credential's is checked under `assertionMethod` and a presentation's under
   `authentication`, and another expected purpose is refused. The option never makes a
   credential read as a presentation or the reverse.
-- With `vc.WithCheckExpiration` or `vp.WithCheckExpiration`, the JWT's `exp` and `nbf` are
-  checked as well; a status list credential's always are.
+- **Breaking change.** On the VC 1.1 JWT route and on a `JwtProof2020` proof, the JWT's
+  `exp` and `nbf` are checked on every `Verify` (RFC 7519 §4.1.4, §4.1.5: the verifier
+  MUST NOT accept the token outside them), as on `vc+jwt`, `vp+jwt` and the COSE routes.
+  v1.15.0 checked a VC 1.1 JWT's only with `vc.WithCheckExpiration` or
+  `vp.WithCheckExpiration`, and never read a `JwtProof2020` JWT's. A verifier that left
+  those options out to accept expired credentials, or that relied on the body's dates
+  alone for a `JwtProof2020` proof, now gets `jwt.ErrExpired` or `jwt.ErrNotYetValid`.
+  `vc.WithLeeway` and `vp.WithLeeway` widen the window by the duration passed, with no
+  upper bound; RFC 7519 §4.1.4 allows "some small leeway, usually no more than a few
+  minutes". `WithCheckExpiration` still checks the body's own validity dates, and now
+  reads `issuanceDate` and `expirationDate` beside `validFrom` and `validUntil`, on every
+  route and whatever `@context` says; v1.15.0 read only the last two, so a credential past
+  its `expirationDate` whose JWT has no `exp` was accepted and is now refused. On a parse
+  without a proof check it also reads the JWT's `exp` and `nbf`, as v1.15.0 did on the
+  VC 1.1 JWT route; on a `JwtProof2020` proof that read is new. On `vc+jwt`,
+  `vc+sd-jwt`, `vp+jwt`, `vp+sd-jwt`, `vc+cose` and `vp+cose` such a parse reads
+  neither, since there `exp` is the signature's expiration, not the document's
+  (VC-JOSE-COSE REC-20250515 §3.3.3 for COSE; §3.1.3 says the same of JOSE in a
+  non-normative section); `Verify` checks them. On a VC 1.1 JWT credential and on a
+  `JwtProof2020` credential or presentation, a `Verify` of a JWT past its `exp` now
+  fails in the proof step (`credential verification failed: verify proof: ...`,
+  `failed to verify presentation: ...`) wrapping `jwt.ErrExpired`, even with
+  `WithCheckExpiration` and an expired body; on a body past its `validUntil` v1.15.0
+  reported `failed to check expiration: credential is expired` (or `presentation is
+  expired`) with no sentinel. A
+  VC 1.1 JWT presentation checks its dates before its proof, so with
+  `WithCheckExpiration` an expired body is still reported first, as v1.15.0 did for
+  `validUntil`.
+- On the VC 1.1 JWT, `vc+jwt`, `vc+sd-jwt` and `vc+cose` credential routes,
+  `WithSchemaValidation` runs beside the proof step and the first error is returned. A
+  credential that fails its schema and also a check of the proof step (signature,
+  `exp`, `nbf`, `aud`) may report either one, from call to call.
+- A VC 1.1 JWT whose header `typ` is present and is not `JWT` is refused, wrapping
+  `jws.ErrUnsupportedHeader` (VC Data Model 1.1 §6.3.1: "typ, if present, MUST be set to
+  JWT"). The value is compared as a media type (RFC 7515 §4.1.9), so `jwt` and
+  `application/jwt` pass. v1.15.0 refused only a `typ` naming the other kind of document
+  (`vp+jwt` on a credential, `vc+jwt` or `vc+sd-jwt` on a presentation).
+- A JWT whose `iss` is present but is not a non-empty string (a number, null, an array,
+  an object, `""`) is refused with `jose.ErrMalformed`: RFC 7519 §4.1.1 makes `iss` a
+  StringOrURI, VC-JOSE-COSE §4.1.2 has it match `issuer`, and VC Data Model 1.1 §6.3.1
+  maps it to the issuer or the holder. On VC 1.1 JWT, `vc+jwt` and `vp+jwt`, v1.15.0 read
+  such an `iss` as absent and took the signer from the body; it read no `iss` from a
+  `JwtProof2020` JWT. The non-normative VC-JWT example in VC Data Model 1.1 §4.5 has an
+  object `iss`; a token shaped like it is refused. A CWT `iss` that is not a text string
+  is refused when the message is parsed.
+- A `JwtProof2020` JWT whose `exp`, `nbf` or `iat` is not a NumericDate (RFC 7519 §2)
+  is refused with `jose.ErrMalformed`, by `vc` and `vp` `Verify` and by
+  `crypto.VerifyJwtProof`, which checks no time claim; v1.15.0 read nothing from the JWT
+  but its signature and accepted it. The NumericDate rule is jose/jwt's on every JWT route:
+  a value is read as a float64, so an integer past 2^53 is read as the nearest float64.
+- Malformed input now wraps `jose.ErrMalformed`: a non-empty `JwtProof2020` `jwt`, VC 1.1 JWT or
+  `vc+jwt`/`vp+jwt` token that is not three dot-separated parts,
+  a VC 1.1 JWT whose `vc` or `vp` claim is absent or not an object, non-empty input
+  `vc.ParseCredential` or `vp.ParsePresentation` reads as none of the formats it accepts,
+  and every CWT Claims header error on COSE.
+- A `vc+jwt` or `vp+jwt` token whose `typ` is absent, not a string or another type wraps
+  `jws.ErrUnsupportedHeader`, as the VC 1.1 JWT `typ` rule does. The text shows the value
+  as JSON, or `got no typ` when `typ` is absent, where v1.15.0 wrote `got ""`.
+  `vc.ParseCredential` and `vp.ParsePresentation` read a token with no `typ` as a VC 1.1
+  JWT, so there it wraps `jose.ErrMalformed` for the missing `vc` or `vp` claim.
 
-On every JWT route, `exp` and `nbf` keep their fraction of a second when compared, and a
-null `exp`, `nbf` or `iat` is refused; v1.15.0 dropped the fraction and read null as
-absent. Zero and negative `exp`, `nbf` and `iat` are dates before or at
-1970-01-01T00:00:00Z (RFC 7519 §2); v1.15.0 refused them as invalid. With
-`vp.WithExpectedDomain`, an `aud` array holding a member that is not a string is refused
-(RFC 7519 §4.1.3); v1.15.0 skipped such members.
+On every JWT route, `exp` and `nbf` keep their fraction of a second when compared, a
+null `exp`, `nbf` or `iat` is refused, and zero and negative values are dates before or at
+1970-01-01T00:00:00Z (RFC 7519 §2). On VC 1.1 JWT, `vc+jwt` and `vp+jwt`, v1.15.0 dropped
+the fraction, read null as absent and refused zero and negative values as invalid;
+`digitalcredential/statuslist` already read them this way.
 
 A verification method's `expires` (W3C CID 1.0 §2.2) is now read. A proof is refused once
 the key is at or past its `expires`, and such a key is never used to sign; the latest-active
@@ -254,6 +312,94 @@ A presentation whose `verifiableCredential` is present but null or empty is refu
 Data Model 1.1 §4.10, 2.0 §4.13). A holder with nothing to present leaves the property
 out. did-jwt-vc's decoder returns `verifiableCredential: []` for a presentation without
 credentials, so the object it decodes does not verify.
+
+### Audience (`aud`) is checked on every JWT and CWT
+
+**Breaking change.** `vc` and `vp` `Verify`, and the status list check, now read `aud` on
+every JWT and CWT they verify. `aud` is optional (RFC 7519 §4.1.3), but a verifier must
+refuse a token whose `aud` does not name it. A presentation verifier that names itself
+with `vp.WithExpectedDomain` asks for the binding RFC 8725 §3.9 describes, so it also
+refuses a presentation with no `aud`, as Data Integrity 1.0 §4.4 does for `proof.domain`.
+v1.15.0 did the same for a `vp+jwt` or VC 1.1 JWT presentation, but accepted any `aud`
+when the verifier named no domain, and never read a `JwtProof2020` JWT's `aud`:
+`vp.WithExpectedDomain` compared the unsigned `proof.domain`.
+
+| Presentation (`vp+jwt`, `vp+sd-jwt`, VC 1.1 JWT, `vp+cose`, `JwtProof2020`) | no `vp.WithExpectedDomain` | `vp.WithExpectedDomain(id)` |
+|---|---|---|
+| no `aud` | accepted | `vp.ErrDomainMismatch` |
+| `aud` lists `id` | `vp.ErrAudienceUnbound` | accepted |
+| `aud` does not list `id` | `vp.ErrAudienceUnbound` | `vp.ErrDomainMismatch` |
+
+A `vp+sd-jwt` that leaves a top-level digest undisclosed is first held, in every row, to
+the withheld-claim rule below: when it lacks a claim that rule lists, it is refused with no
+sentinel before `aud` is compared. With every top-level digest disclosed, the table applies
+as written.
+
+What clients change:
+
+- **Verifiers of presentations** that name no domain and receive presentations carrying
+  `aud` now get `vp.ErrAudienceUnbound` (v1.15.0 accepted them). They pass
+  `vp.WithExpectedDomain(<this verifier's identity>)`, taken from their own request or
+  configuration and never from the token's `aud`. A party that verifies a presentation
+  addressed to another verifier, for example to store or forward it, passes that
+  verifier's identity. Both refusals that come from `aud` also wrap `jwt.ErrAudience`
+  from `jose/jwt`. A verifier that names no domain and receives presentations without `aud`
+  changes nothing. Holders change nothing, `vp.WithDomain` writing `aud` (`proof.domain` on a
+  Data Integrity presentation) as before, except one that checks the credentials it
+  carries (`vp.WithVCValidation`) when one of them carries `aud`: it passes
+  `vp.WithDomain` in the same call (see below), or, to leave the presentation unbound,
+  `vp.WithVCValidation(vc.WithExpectedAudience(<the identity aud names>))`.
+- A `JwtProof2020` presentation is now checked against its signed `aud`, not the unsigned
+  `proof.domain`, by the table above.
+- **Verifiers of credentials** that carry `aud` (`vc+jwt`, `vc+sd-jwt`, VC 1.1 JWT,
+  `vc+cose`, a `JwtProof2020` proof) pass `vc.WithExpectedAudience(<this verifier's
+  identity>)`. Without it such a credential is refused; with it, one whose `aud` does not
+  list the value is. Both wrap `jwt.ErrAudience`. A credential without `aud` verifies as
+  before; the SDK never adds `aud` to a credential it issues.
+- Inside a presentation, `vp.WithExpectedDomain` is passed to every embedded credential
+  as `vc.WithExpectedAudience`. A `vc.WithExpectedAudience` given in `vp.WithVCValidation`
+  takes its place. A holder that passes `vp.WithVCValidation` and `vp.WithDomain` in
+  the same build or signing call checks the credentials it carries for that domain the
+  same way; a domain given in an earlier call is not read back, so a credential that
+  carries `aud` is refused there.
+- A status list credential whose `JwtProof2020` JWT carries `aud` is read only when the
+  credential's verifier names itself with `vc.WithExpectedAudience` (or
+  `vp.WithExpectedDomain`) and the `aud` lists it; otherwise it is refused, wrapping
+  `credentialstatus.ErrStatusVerification` and `jwt.ErrAudience`. A caller of
+  `credentialstatus` directly passes `credentialstatus.WithExpectedAudience`.
+- A `vc+sd-jwt` or `vp+sd-jwt` that leaves a top-level digest undisclosed is refused by
+  `Verify` when it lacks a claim the checks about to run read, since the digest may hide
+  that claim (RFC 9901 §9.7): `exp`, `nbf` and `aud`, and under `WithCheckExpiration`
+  each of `validFrom`, `validUntil`, `issuanceDate` and `expirationDate`. A `vc+sd-jwt`
+  is also held to `credentialStatus` under `vc.WithCheckRevocation` and to
+  `credentialSchema` under `vc.WithSchemaValidation`. A `vp+sd-jwt` verified with
+  `vp.WithExpectedDomain` is not held to `aud`: one that lacks `aud` and no other claim
+  listed here gets `vp.ErrDomainMismatch` from the table above. The refusal has no sentinel yet. A
+  credential or presentation the SDK builds never conceals a top-level claim.
+- On `vc+cose` and `vp+cose`, `aud` (key 3) in the protected CWT Claims header is read
+  (RFC 8392 §3.1.3) and held to the same rule. One that is neither a text string nor an
+  array of text strings is refused when the message is parsed.
+- An `aud` claim of another type, or an array holding a member that is not a string, is
+  refused with `jose.ErrMalformed`; when matching `vp.WithExpectedDomain`, v1.15.0 skipped
+  such members, so `["x", 1]` matched `x`.
+- On `vp+cose`, `aud` may sit in the CWT Claims header, in the payload, or in both; each
+  one present must list the verifier, and a verifier that names itself needs one of them.
+  This combination rule is the SDK's own, not taken from a standard.
+- `vp.WithRequireAudience` without `vp.WithExpectedDomain` now fails with
+  `vp.ErrAudienceUnbound` on every presentation, before any DID is resolved or any
+  signature checked, since it depends on the options alone. v1.15.0 returned it after the
+  signature check, so a token that was also badly signed now fails with this error instead.
+- `credential/common/jwt.JWTVerifier.VerifyJWT` checks the signature and the signer only,
+  as before: it checks neither `aud` nor `exp` and `nbf`. A caller of it checks those
+  claims itself.
+- `vp.ErrAudienceUnbound` now reads `the presentation's audience cannot be checked: pass
+  WithExpectedDomain with this verifier's identity` (it read `WithRequireAudience needs
+  WithExpectedDomain`). Match it with `errors.Is`, not its text.
+
+Data Integrity presentations, bound by `proof.domain`, keep their behaviour: the Verify
+Proof algorithm of Data Integrity 1.0 checks the domain only when the verifier gives one.
+For JWT and CWT presentations, the table above is the rule; `vp.WithRequireAudience`
+turns leaving out `vp.WithExpectedDomain` into an error on every format.
 
 A verified body can hold members that differ from a member the data model defines only in
 letter case. did-jwt-vc 5.0.2 builds the decoded credential or presentation from a copy of
@@ -713,6 +859,17 @@ Import: `verificationmethod "github.com/pilacorp/go-credential-sdk/credential/co
 
 Costs one DID resolution and one canonicalization, and only when you pass the option — without it the proof is attached unchecked, as before. Only `ecdsa-rdfc-2019` can be checked this way (the suite the external signing flow produces); with the option set, another suite is refused rather than checked against bytes nobody signed — attach it without the option and call `Verify()`. The signing calls that make their own signature (`AddProof`, `AddProofByProvider`) already check it against the verification method, so the option changes nothing there.
 
+#### **vc.WithExpectedAudience(audience)**
+
+Names this verifier, for a credential secured as a JWT or CWT (`vc+jwt`, `vc+sd-jwt`, VC 1.1 JWT, `vc+cose`, a `JwtProof2020` proof). RFC 7519 §4.1.3 makes a verifier refuse a token whose `aud` does not name it, so a credential that carries `aud` is refused unless `aud` lists this value, byte for byte; without the option, any `aud` is refused. A credential without `aud` is not affected. Refusals wrap `jwt.ErrAudience` from `jose/jwt`. Implies `WithVerifyProof`. The status lists the credential points to get the same rule: one secured by a `JwtProof2020` proof whose `aud` does not list this value is refused. `vp.WithExpectedDomain` passes its value here for every credential a presentation carries. The option writes no `aud`: a constructor, a signing call or `AddCustomProof` refuses it with `vc.ErrOptionNotApplicable`.
+
+```go
+err := cred.Verify(vc.WithResolver(r), vc.WithExpectedAudience("https://verifier.example"))
+if errors.Is(err, jwt.ErrAudience) {
+    // the credential was issued for another verifier
+}
+```
+
 #### **vc.WithMaxProofs(n)**
 
 Refuses a JSON-LD credential that carries more than `n` proofs, before any DID
@@ -848,9 +1005,14 @@ err = pres.AddProofByProvider(holderSigner,
 #### **vp.WithExpectedChallenge(nonce)** / **vp.WithExpectedDomain(domain)**
 
 The verifying halves. `WithExpectedChallenge` refuses a presentation whose nonce is not
-the one this verifier issued — that is what makes it fresh. `WithExpectedDomain` refuses
-one not addressed to this verifier — that is what makes it unreplayable. Both imply
-`WithVerifyProof`, since neither value means anything on an unverified proof.
+the one this verifier issued — that is what makes it fresh. `WithExpectedDomain` names
+this verifier and refuses a presentation not addressed to it — that is what makes it
+unreplayable. On a presentation secured as a JWT or CWT it compares `aud`, and refuses
+one with no `aud` (Data Integrity 1.0 §4.4 does the same for `proof.domain`). Without
+the option, a presentation with no `aud` is accepted and one that carries `aud` fails
+with `vp.ErrAudienceUnbound`: a verifier that does not name itself cannot be the one
+`aud` names (RFC 7519 §4.1.3). Both imply `WithVerifyProof`, since neither value means
+anything on an unverified proof.
 
 ```go
 err = pres.Verify(
@@ -864,18 +1026,22 @@ err = pres.Verify(
 
 #### **vp.WithRequireAudience()**
 
-Requires the presentation to be bound to this verifier — and **must be paired with
-`vp.WithExpectedDomain`**. Alone it is a configuration error: verification fails with
-`WithRequireAudience needs WithExpectedDomain`, on both the JWT and the JSON-LD path.
+Requires a presentation of any format to be bound to this verifier — and **must be
+paired with `vp.WithExpectedDomain`**, which does the checking. Alone it is a
+configuration error: verification fails with `vp.ErrAudienceUnbound` before any DID is
+resolved. Its use is to make a verifier that forgot `vp.WithExpectedDomain` fail instead
+of accepting a presentation that names no verifier.
 
 ```go
 err = pres.Verify(
     vp.WithRequireAudience(),
     vp.WithExpectedDomain("https://verifier.example"))
 
-// Callers who need to tell a misconfiguration apart from a bad presentation:
+// ErrAudienceUnbound means this verifier did not name itself. With
+// WithRequireAudience and no WithExpectedDomain it is a configuration error;
+// otherwise the presentation carries an aud addressed to some verifier.
 if errors.Is(err, vp.ErrAudienceUnbound) {
-    // this verifier asked for binding without saying who it is
+    // name this verifier with vp.WithExpectedDomain
 }
 ```
 
@@ -883,8 +1049,8 @@ Why it cannot stand alone: checking that *some* audience exists checks nothing w
 having, because a presentation minted for a different verifier carries one too. Binding
 needs both halves — the claim in the presentation, and the identity of whoever reads it.
 
-RFC 7519 §4.1.3 states the rule it enforces, but enforcing it by default would break
-every verifier that does not name itself today, so it is opt-in.
+The Verify Proof algorithm of Data Integrity 1.0 checks `proof.domain` only when the
+verifier gives one, so this option is what makes the domain required there.
 
 Note: Setup DID resolver baseURL for resolve DID by call vc.Init(url), vp.Init(url)
 
@@ -930,7 +1096,7 @@ Selective disclosure is issued as **`vc+sd-jwt`**, the media type [vc-jose-cose]
 | `credentialSubject.tags[0]` | First element of array `tags` |
 | `credentialSubject.person.children[0].name` | Nested array element |
 
-Only the claims at these paths are put into disclosures; all other claims remain in the JWT payload. The Issuer signs the payload that contains digests (e.g. `_sd`) for those claims; the actual values are in the disclosure strings. Claims a verifier decides on may not be disclosable (vc-jose-cose §3.2.1, RFC 9901 §9.7): `@context`, `type`, `issuer`, both validity pairs, `credentialStatus`, `credentialSchema`, `relatedResource`, `iss`, `exp`, `nbf`, `cnf`, and `aud` as a whole (its entries may be). The SDK refuses a path to or inside one of them (except `aud` entries), at build and at parse. Other claims may be disclosable, below the top level for credentials this SDK builds. A token from another issuer may conceal top-level claims; a withheld top-level digest cannot be told from one of the claims above, so `Verify` then refuses a credential that lacks `exp` or `nbf`, or a claim a requested check reads (both validity pairs for `WithCheckExpiration`, `credentialStatus` for `WithCheckRevocation`, `credentialSchema` for `WithSchemaValidation`).
+Only the claims at these paths are put into disclosures; all other claims remain in the JWT payload. The Issuer signs the payload that contains digests (e.g. `_sd`) for those claims; the actual values are in the disclosure strings. Claims a verifier decides on may not be disclosable (vc-jose-cose §3.2.1, RFC 9901 §9.7): `@context`, `type`, `issuer`, both validity pairs, `credentialStatus`, `credentialSchema`, `relatedResource`, `iss`, `exp`, `nbf`, `cnf`, and `aud` as a whole (its entries may be). The SDK refuses a path to or inside one of them (except `aud` entries), at build and at parse. Other claims may be disclosable, below the top level for credentials this SDK builds. A token from another issuer may conceal top-level claims; a withheld top-level digest cannot be told from one of the claims above, so `Verify` then refuses a credential that lacks `exp`, `nbf` or `aud`, or a claim a requested check reads (both validity pairs for `WithCheckExpiration`, `credentialStatus` for `WithCheckRevocation`, `credentialSchema` for `WithSchemaValidation`).
 
 ```go
 // Issuer: create a vc+sd-jwt with selective disclosure
@@ -976,10 +1142,10 @@ cred, err := vc.NewJOSECredential(contents,
 )
 ```
 
-> **Decoys go inside `credentialSubject`, not at the root.** A root path writes `_sd`
-> beside `issuer`, `type` and `credentialStatus`, and the SDK refuses that — `the payload
-> carries _sd at the root…` — because a digest there is indistinguishable from a
-> top-level property a holder withheld, and nothing at that level may be withheld.
+> **Decoys go inside `credentialSubject`, not at the root.** A root decoy writes `_sd`
+> beside `issuer`, `type` and `credentialStatus`, and the builder refuses it: a digest
+> there cannot be told from a withheld `exp`, `nbf` or `aud`, and the builder writes
+> none of them, so `Verify` would refuse the credential.
 
 **Alternative (advanced):** If you build the disclosures yourself, put the processed claims — digests and all — into the contents and pass the matching disclosures with `vc.WithSDDisclosures(disclosures)`:
 
@@ -1163,15 +1329,23 @@ Pass `vp.WithSDSelectivePaths(paths)` (and, if you want another hash than sha-25
 `vp.WithSDHashAlgorithm`) to `NewJOSEPresentation` to issue a `vp+sd-jwt` instead. A
 path to a claim the verifier decides on is refused (`@context`, `type`, `holder`,
 `verifiableCredential`, `iss`, `aud`, `exp`, `nbf`, `cnf`, `nonce`, `iat`, the validity
-window, `credentialStatus`, `credentialSchema`, `relatedResource`). A parsed token is
+window, `credentialStatus`, `credentialSchema`, `relatedResource`), and so is a
+top-level path: the builder writes no `exp` or `nbf`. A parsed token is
 refused when a disclosure supplies `type`, `holder`, `iss` or `cnf`, which the proof and
-key-binding checks read from the signed payload. The holder reveals a subset with
-`pres.Present(disclosures)`. A verifier requires a KB-JWT with `vp.WithKBJWT(audience,
-nonce)`, checked against the `cnf.jwk` in the signed payload; the SDK has no option to
-write that `cnf` nor a call to sign a KB-JWT for a presentation, so the holder puts
+key-binding checks read from the signed payload. A token from another holder may
+conceal top-level claims; a withheld top-level digest cannot be told from `exp`, `nbf`
+or `aud`, so `Verify` then refuses a presentation that lacks any of them, and under
+`WithCheckExpiration` one that lacks any of `validFrom`, `validUntil`, `issuanceDate`
+and `expirationDate`, whatever its `@context`. The refusal has no sentinel yet, except
+that under `vp.WithExpectedDomain` a presentation that lacks `aud` and no other claim
+listed here is refused with `vp.ErrDomainMismatch`. The holder reveals a subset with
+`pres.Present(disclosures)`.
+A verifier requires a KB-JWT with `vp.WithKBJWT(audience, nonce)`, checked against the
+`cnf.jwk` in the signed payload; the SDK has no option to write that `cnf` nor a call
+to sign a KB-JWT for a presentation, so the holder puts
 `cnf` in `CustomFields` and signs the KB-JWT with `jose/sdjwt.NewKBJWT`. Without
 `vp.WithKBJWT`, `WithExpectedChallenge` and `WithExpectedDomain` bind the presentation
-to the verifier through `nonce` and `aud`.
+to the verifier through `nonce` and `aud`; `aud` follows the rule of `vp+jwt` either way.
 
 #### Binding a presentation to the verifier
 
@@ -1180,8 +1354,8 @@ carry that binding, in different places:
 
 | Data model | Where | Verify with |
 |---|---|---|
-| `vp+jwt` / VC 1.1 JWT | the `aud` claim | `WithExpectedDomain` |
-| JSON-LD | `proof.domain` | `WithExpectedDomain` |
+| `vp+jwt`, `vp+sd-jwt`, VC 1.1 JWT, `vp+cose`, `JwtProof2020` | the `aud` claim: must list the verifier when it names itself, must be absent when it does not | `WithExpectedDomain`, plus `WithRequireAudience` to require it |
+| JSON-LD Data Integrity | `proof.domain`, checked when the verifier names itself | `WithExpectedDomain`, plus `WithRequireAudience` to require it |
 
 ```go
 err = pres.Verify(
@@ -1192,17 +1366,19 @@ err = pres.Verify(
 ```
 
 `WithRequireAudience` **must** be paired with `WithExpectedDomain`. Alone it is a
-configuration error and verification fails with `WithRequireAudience needs
-WithExpectedDomain` — checking that *some* audience exists checks nothing worth having,
-because a presentation minted for a different verifier carries one too.
+configuration error and verification fails with `vp.ErrAudienceUnbound` — checking that
+*some* audience exists checks nothing worth having, because a presentation minted for a
+different verifier carries one too. `WithExpectedDomain` is also passed to every
+embedded credential as `vc.WithExpectedAudience`.
 
 ### <a name="vc-cose"></a>Credentials and presentations secured with COSE (`vc+cose`, `vp+cose`)
 
 `NewCOSECredential` and `NewCOSEPresentation` secure a VC 2.0 document as a COSE_Sign1
 message ([vc-jose-cose](https://www.w3.org/TR/vc-jose-cose/) §3.3, RFC 9052). The document
 is the payload. The SDK writes the signing time as `iat` (VC-JOSE-COSE §3.3.3) in the
-protected CWT Claims header and no other claim there; it reads `iss`, `exp` and `nbf`
-another issuer puts there. On a presentation, `WithChallenge` and `WithDomain` go
+protected CWT Claims header and no other claim there; it reads `iss`, `aud`, `exp` and
+`nbf` another issuer puts there, and holds `aud` to the rule of a JWT's (RFC 8392
+§3.1.3). On a presentation, `WithChallenge` and `WithDomain` go
 into the payload as `nonce` and `aud`, as on `vp+jwt` (see below for why). The
 protected header carries
 `alg` (ES256 for P-256, ES256K for secp256k1), the verification method as `kid`, the
@@ -1300,15 +1476,19 @@ What these routes enforce:
   reads a nested `vc` or `vp` object as the VC 1.1 document. The builders run
   the parser on the message before resolving the DID, so a document the parser would
   refuse is refused at build.
-- `iss` (1), `exp` (4), `nbf` (5) and `iat` (6) are read from the CWT Claims header in
-  the protected header only, and play the roles their `vc+jwt` namesakes play: `iss`
-  must match `issuer` (or `issuer.id`; `holder` on a presentation), `exp` and `nbf`
-  bound the signature and are checked by `Verify` with the same leeway, and `iat` is
-  the signing time a soft-revoked key is judged by (vc-jose-cose §3.3.3). Members of
-  those names in the payload are document data and are not read. A CWT Claims header in
+- `iss` (1), `aud` (3), `exp` (4), `nbf` (5) and `iat` (6) are read from the CWT Claims
+  header in the protected header only, and play the roles their `vc+jwt` namesakes play:
+  `iss` must match `issuer` (or `issuer.id`; `holder` on a presentation), `aud` is held
+  to the rule in [Audience (`aud`) is checked on every JWT and CWT](#audience-aud-is-checked-on-every-jwt-and-cwt),
+  `exp` and `nbf` bound the signature and are checked by `Verify` with the same leeway,
+  and `iat` is the signing time a soft-revoked key is judged by (vc-jose-cose §3.3.3). Members of
+  those names in the payload are document data and are not read, except a presentation's
+  `aud`, which `WithDomain` writes there and which is held to the same rule (see the
+  `vp+cose` bullet under Audience). A CWT Claims header in
   the unprotected header must be a map but is not read (RFC 9597 §1, §2); one in both
-  headers is refused (RFC 9597 §2). `iss` must be a text string and `exp`, `nbf`, `iat` an integer or a
-  floating-point number, with no CBOR tag (RFC 8392 §4, §5); other claims are ignored
+  headers is refused (RFC 9597 §2). `iss` must be a text string, non-empty when the
+  message is verified, `aud` a text string or an array of text strings, and `exp`,
+  `nbf`, `iat` an integer or a floating-point number, with no CBOR tag (RFC 8392 §4, §5); other claims are ignored
   (RFC 8392 §3).
 - The key is looked up as on the JWT routes: the resolved document must be the
   issuer's (or holder's) DID document, and the `kid` must be granted `assertionMethod`
@@ -2177,7 +2357,7 @@ josePres, err := vp.NewJOSEPresentation(contents)
 holderSigner, err := signer.NewDefaultProvider(privateKeyHex) // secp256k1, local/dev only
 err = jsonPres.AddProofByProvider(holderSigner, vp.WithVerificationMethodKey("key-1"))
 result, err := jsonPres.Serialize()
-err = pres.Verify()
+err = pres.Verify() // a JWT or CWT presentation that carries aud also needs WithExpectedDomain
 
 // Bind the presentation to this verifier
 err = pres.Verify(
@@ -2224,6 +2404,9 @@ credential, err := vc.ParseCredentialWithValidation(data)
 
 presentation, err := vp.ParsePresentationWithValidation(data)
 // Equivalent to: vp.ParsePresentation(data, vp.WithVCValidation(), vp.WithVerifyProof())
+// A JWT or CWT presentation that carries aud fails here with vp.ErrAudienceUnbound, and
+// any presentation carrying a credential with aud fails with jwt.ErrAudience: verify it with
+// vp.ParsePresentation(data, vp.WithVCValidation(), vp.WithExpectedDomain(verifierID)).
 ```
 
 #### **vc.WithSDSelectivePaths(paths)** / **vc.WithSDDisclosures(disclosures)**

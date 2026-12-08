@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -54,6 +55,7 @@ type Client struct {
 	resolver         verificationmethod.ResolverProvider
 	acceptLegacyList bool
 	maxProofs        int
+	audience         string
 	// acceptedListIssuers maps a credential issuer to the list issuers trusted
 	// for its credentials besides itself.
 	acceptedListIssuers map[string]map[string]bool
@@ -106,6 +108,14 @@ func WithLegacyStatusList() Option {
 // the default.
 func WithMaxProofs(n int) Option {
 	return func(c *Client) { c.maxProofs = n }
+}
+
+// WithExpectedAudience names this verifier to VerifyStatusList. A status list
+// whose JwtProof2020 JWT carries aud is accepted only when that aud lists
+// audience (RFC 7519 §4.1.3); without this option no aud can name the reader,
+// so any aud is refused. A list without aud is not affected.
+func WithExpectedAudience(audience string) Option {
+	return func(c *Client) { c.audience = audience }
 }
 
 // WithAcceptedListIssuers makes VerifyStatusList accept, for credentials
@@ -441,7 +451,10 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	if err := vcdm.CheckValidity("status list credential", vcMap, statusListClockSkew); err != nil {
 		return sl, withKind(ErrStatusVerification, err)
 	}
-	if err := vcMap.CheckJwtProofTimes(statusListClockSkew); err != nil {
+	// A JwtProof2020 JWT's exp and nbf, with the same drift, and its aud,
+	// which must list this reader when present (RFC 7519 §4.1.3,
+	// WithExpectedAudience).
+	if err := jwtproof.CheckClaims(proofs, statusListClockSkew, c.audience); err != nil {
 		return sl, withKind(ErrStatusVerification, err)
 	}
 	// Refuse legacy lists unless the caller opted in.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
@@ -210,7 +211,11 @@ func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
 			p.Kid, err = decodeKid(v)
 			hasKid = true
 		case HeaderCWTClaims:
-			p.Claims, err = decodeCWTClaims(v)
+			// A claim of the wrong type is a malformed token, as on the JWT
+			// routes, so callers can tell it apart with errors.Is.
+			if p.Claims, err = decodeCWTClaims(v); err != nil {
+				err = fmt.Errorf("%w: %w", err, jose.ErrMalformed)
+			}
 		case HeaderTyp:
 			p.Typ, err = decodeTextOrInt(v, "typ (label 16)", false)
 		}
@@ -265,7 +270,7 @@ func decodeUnprotected(m []byte) (u unprotected, err error) {
 			// RFC 9597 §2 types the value a map of claims. Its claims are
 			// still not read: an unprotected one bounds nothing.
 			if h := readHead(v, 0); h.major != majorMap {
-				return fmt.Errorf("CWT Claims (label 15) in the unprotected header must be a map (RFC 9597 §2), got %s", itemName(h))
+				return fmt.Errorf("CWT Claims (label 15) in the unprotected header must be a map (RFC 9597 §2), got %s: %w", itemName(h), jose.ErrMalformed)
 			}
 			u.hasCWTClaims = true
 		}
@@ -279,7 +284,8 @@ func decodeUnprotected(m []byte) (u unprotected, err error) {
 
 // decodeCWTClaims reads the value of label 15, a map of claims (RFC 9597
 // §2), by the types RFC 8392 §4 registers for the claims the SDK reads: iss
-// a text string, exp, nbf and iat an integer or a floating-point number.
+// a text string, aud a text string or an array of them (§3.1.3), exp, nbf
+// and iat an integer or a floating-point number.
 // RFC 8392 §5: claim values "MUST NOT be prefixed with any CBOR tag", tag 1
 // on a NumericDate included (§2). Any other claim is ignored (RFC 8392 §3).
 func decodeCWTClaims(v []byte) (*CWTClaims, error) {
@@ -292,8 +298,11 @@ func decodeCWTClaims(v []byte) (*CWTClaims, error) {
 		var err error
 		switch l.v {
 		case ClaimIss:
-			c.Iss, err = decodeClaimText(cv, "iss (1)")
+			c.Iss, err = decodeClaimText(cv, "iss (1)", "RFC 8392 §4")
 			c.HasIss = true
+		case ClaimAud:
+			c.Aud, err = decodeClaimAud(cv)
+			c.HasAud = true
 		case ClaimExp:
 			c.Exp, err = decodeNumericDate(cv, "exp (4)")
 		case ClaimNbf:
@@ -312,16 +321,43 @@ func decodeCWTClaims(v []byte) (*CWTClaims, error) {
 	return c, nil
 }
 
-// decodeClaimText reads a claim RFC 8392 §4 types "text string".
-func decodeClaimText(v []byte, claim string) (string, error) {
+// decodeClaimText reads a claim that rule, the section that types it, makes a
+// text string.
+func decodeClaimText(v []byte, claim, rule string) (string, error) {
 	if h := readHead(v, 0); h.major != majorText {
-		return "", fmt.Errorf("%s must be a text string (RFC 8392 §4), got %s", claim, itemName(h))
+		return "", fmt.Errorf("%s must be a text string (%s), got %s", claim, rule, itemName(h))
 	}
 	text, _ := readString(v, 0)
 	if !utf8.Valid(text) {
 		return "", fmt.Errorf("%s is not valid UTF-8", claim)
 	}
 	return string(text), nil
+}
+
+// decodeClaimAud reads aud, a text string or an array of text strings
+// (RFC 8392 §3.1.3), as its values. An empty array is kept: it names no
+// verifier, which the reader refuses.
+func decodeClaimAud(v []byte) ([]string, error) {
+	h := readHead(v, 0)
+	if h.major == majorText {
+		s, err := decodeClaimText(v, "aud (3)", "RFC 8392 §3.1.3")
+		return []string{s}, err
+	}
+	if h.major != majorArray {
+		return nil, fmt.Errorf("aud (3) must be a text string or an array of text strings (RFC 8392 §3.1.3), got %s", itemName(h))
+	}
+	var aud []string
+	off := h.size
+	for n := uint64(0); h.indefinite && v[off] != cborBreak || !h.indefinite && n < h.arg; n++ {
+		end := skipItem(v, off)
+		s, err := decodeClaimText(v[off:end], "aud (3) element", "RFC 8392 §3.1.3")
+		if err != nil {
+			return nil, err
+		}
+		aud = append(aud, s)
+		off = end
+	}
+	return aud, nil
 }
 
 // decodeNumericDate reads a NumericDate claim: an integer or a

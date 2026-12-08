@@ -118,6 +118,12 @@ var credentialRules = optrules.Table[*credentialOptions]{
 			Formats: []optrules.Format{optrules.JSONLD},
 			Why:     "proofs are appended to the proof set, not replaced; build a new credential without the proof to re-sign",
 		},
+		{
+			Options: []string{"WithExpectedAudience"},
+			Set:     (*credentialOptions).hasExpectedAudience,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it names the verifier a received credential is checked for and writes no aud; pass it to Verify or a Parse function",
+		},
 	},
 }
 
@@ -140,6 +146,8 @@ func (o *credentialOptions) hasKBBoundsOnly() bool { return o.kb.BoundsOnly() }
 func (o *credentialOptions) bindsHolder() bool { return o.bindHolder }
 
 func (o *credentialOptions) replacesProof() bool { return o.replaceProof }
+
+func (o *credentialOptions) hasExpectedAudience() bool { return o.expectedAudience != "" }
 
 // checkOptions parses opts and refuses one that does not apply at this entry
 // and format. Every public entry calls it first, before any DID is resolved

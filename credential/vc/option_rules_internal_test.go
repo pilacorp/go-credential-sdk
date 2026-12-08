@@ -29,6 +29,7 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithKBJWTClockSkew":        getOptions(WithKBJWTClockSkew(time.Second)),
 		"WithConfirmationKey":       getOptions(WithConfirmationKey(&holder.PublicKey)),
 		"WithReplaceProof":          getOptions(WithReplaceProof()),
+		"WithExpectedAudience":      getOptions(WithExpectedAudience("did:example:verifier")),
 	}
 	const (
 		verifying = "a verifier's check or limit; building and signing never read it, and it was accepted there before the option table"

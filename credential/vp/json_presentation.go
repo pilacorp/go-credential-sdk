@@ -14,7 +14,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -388,6 +388,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// RDF, so it accepts any equivalent JSON shape. All later checks read the
 	// raw JSON by key name, so they need the compacted form.
 	if options.isVerifyProof {
+		if err := requireVerifier(options); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
 		isValid, err := (*jsonmap.JSONMap)(&e.presentationData).VerifyProof(
 			options.resolver,
 			options.proofVerificationMethod,
@@ -417,6 +420,16 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			}
 		}
 
+		// The JWT of a JwtProof2020 proof binds the presentation by its exp
+		// and nbf once the signature holds; its nonce and aud are read by
+		// checkChallengeAndDomain.
+		proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+		if err == nil {
+			err = jwtproof.CheckTimes(proofs, options.leeway)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
 		if err := e.checkChallengeAndDomain(options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
@@ -433,14 +446,22 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// Expiry runs after the proof, as for a credential: a forged document is
 	// reported as a proof failure, not as an expired one.
 	if options.isCheckExpiration {
+		// Without a proof check, the document's own window is reported
+		// first, as before. With one, the JWT's exp and nbf already refused
+		// in the proof step above.
 		if err := checkExpiration(PresentationData(e.presentationData), options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
-		// The JWT of a JwtProof2020 proof is checked as the JWT path checks
-		// it: VCDM 1.1 §6.3.1 moves no exp of a presentation to a member, so
-		// the JWT may be the only place its expiry is.
-		if err := (*jsonmap.JSONMap)(&e.presentationData).CheckJwtProofTimes(options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
+		// Without a proof check, nothing above read the JWT's exp and nbf,
+		// so WithCheckExpiration reads them here, as on the VC 1.1 JWT route.
+		if !options.isVerifyProof {
+			proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+			if err == nil {
+				err = jwtproof.CheckTimes(proofs, options.leeway)
+			}
+			if err != nil {
+				return fmt.Errorf("failed to check expiration: %w", err)
+			}
 		}
 	}
 
@@ -474,40 +495,28 @@ func (e *JSONPresentation) verifyCompactedForm(limits processor.JSONLDLimits) er
 }
 
 // checkChallengeAndDomain enforces WithExpectedChallenge / WithExpectedDomain
-// on the proofs VerifyProof just validated: every checked proof (or only the
-// WithProofVerificationMethod one) must carry the expected values.
+// on the proofs VerifyProof just validated (jsonmap.VerifiedProofs): every
+// checked proof (or only the WithProofVerificationMethod one) must carry the
+// expected values.
 //
 // It runs after signature verification. ecdsa-rdfc-2019,
 // EcdsaSecp256k1Signature2019 and JsonWebSignature2020 proofs sign their
 // challenge and domain. A JwtProof2020 proof signs neither proof member: its
 // JWT carries them as nonce and aud (VCDM 1.1 §6.3.1 maps aud; did-jwt-vc
-// reads nonce as the challenge), and those are read in their place. A legacy
+// reads nonce as the challenge), and those are read in their place. That JWT
+// is held to the aud rule of every JWT presentation (checkAudience), so a
+// present aud fails without WithExpectedDomain. A legacy
 // hex signature covers the document alone, so on such a proof these values
 // are not bound to the signer and prove nothing about who the presentation
 // was made for.
 func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	// The same rule the JWT path applies, so the option cannot mean one thing
-	// here and another there. A JSON-LD presentation names its verifier in
-	// proof.domain rather than in aud, and WithExpectedDomain is what checks it;
-	// asking to require an audience without saying who is verifying has no
-	// reading that binds anything.
-	if options.requireAudience && options.expectedDomain == "" {
-		return ErrAudienceUnbound
-	}
-
-	if options.expectedChallenge == "" && options.expectedDomain == "" {
-		return nil
-	}
-	proofs, err := (*jsonmap.JSONMap)(&e.presentationData).Proofs()
+	proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
 	if err != nil {
 		return err
 	}
 	for _, p := range proofs {
-		if options.proofVerificationMethod != "" && p.VerificationMethod != options.proofVerificationMethod {
-			continue
-		}
 		if p.Type == jsonmap.JwtProof2020 {
-			if err := checkJwtNonceAndAud(p, options); err != nil {
+			if err := checkJwtProofClaims(p, options); err != nil {
 				return err
 			}
 			continue
@@ -534,13 +543,12 @@ func domainContains(domain dto.StringOrStrings, expected string) bool {
 	return false
 }
 
-// checkJwtNonceAndAud holds a JwtProof2020 proof's signed nonce and aud to
-// the expected challenge and domain, by the rule a JWT presentation's claims
-// meet. VerifyProof has verified this JWT, so its payload is read without a
-// second signature check.
-func checkJwtNonceAndAud(p dto.Proof, options *presentationOptions) error {
-	jwt, _ := p.Extra["jwt"].(string)
-	claims, err := jwtutil.DecodePayload(jwt)
+// checkJwtProofClaims holds a JwtProof2020 proof's JWT to the presentation
+// rules for its signed nonce and aud: the expected challenge and domain.
+// VerifyProof has verified this JWT, so its payload is read without a second
+// signature check; its exp and nbf are checked by jwtproof.CheckTimes.
+func checkJwtProofClaims(p dto.Proof, options *presentationOptions) error {
+	claims, err := jwtproof.Claims(p)
 	if err == nil {
 		err = checkChallengeAndDomain(claims, options)
 	}

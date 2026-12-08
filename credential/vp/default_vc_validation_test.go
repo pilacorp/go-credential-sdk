@@ -14,6 +14,10 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
+// testVerifierAudience is the identity the verifier passes to
+// WithExpectedDomain and the holder puts in aud with WithDomain.
+const testVerifierAudience = "https://verifier.example"
+
 // TC-B08: A VP with a tampered inner VC is rejected by default (no options).
 // Before this change, inner VCs were only checked when WithVCValidation was
 // passed explicitly.
@@ -87,7 +91,7 @@ func TestVerify_HolderProofBeforeCredentials(t *testing.T) {
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holder,
 		VerifiableCredentials: []vc.Credential{cred},
-	}, WithResolver(signing))
+	}, WithResolver(signing), WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +104,7 @@ func TestVerify_HolderProofBeforeCredentials(t *testing.T) {
 		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
 		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &otherKey.PublicKey)),
 	)}
-	if err := pres.Verify(WithResolver(verifying), WithVerifyProof()); err == nil {
+	if err := pres.Verify(WithResolver(verifying), WithVerifyProof(), WithExpectedDomain(testVerifierAudience)); err == nil {
 		t.Fatal("a presentation signed with another key verified")
 	}
 	if n := verifying.calls[issuer]; n != 0 {
@@ -140,7 +144,7 @@ func TestVerify_HolderProofBeforeCredentials_VPJWT(t *testing.T) {
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holder,
 		VerifiableCredentials: []vc.Credential{cred},
-	}, WithVerificationMethodKey("key-1"), WithResolver(signing))
+	}, WithVerificationMethodKey("key-1"), WithResolver(signing), WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +156,7 @@ func TestVerify_HolderProofBeforeCredentials_VPJWT(t *testing.T) {
 		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
 		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &otherKey.PublicKey)),
 	)}
-	if err := pres.Verify(WithResolver(verifying)); err == nil {
+	if err := pres.Verify(WithResolver(verifying), WithExpectedDomain(testVerifierAudience)); err == nil {
 		t.Fatal("a presentation signed with another key verified")
 	}
 	if n := verifying.calls[issuer]; n != 0 {
@@ -217,14 +221,14 @@ func TestVerify_MaxCredentials(t *testing.T) {
 	if err := ld.AddProofByProvider(holderProv, WithResolver(docs)); err != nil {
 		t.Fatal(err)
 	}
-	jwt11, err := NewJWTPresentation(contents(ldCreds), WithResolver(docs))
+	jwt11, err := NewJWTPresentation(contents(ldCreds), WithResolver(docs), WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := jwt11.AddProofByProvider(holderProv, WithResolver(docs)); err != nil {
 		t.Fatal(err)
 	}
-	jose, err := NewJOSEPresentation(contents(joseCreds), WithVerificationMethodKey("key-1"), WithResolver(docs))
+	jose, err := NewJOSEPresentation(contents(joseCreds), WithVerificationMethodKey("key-1"), WithResolver(docs), WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,21 +236,35 @@ func TestVerify_MaxCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for name, pres := range map[string]interface {
+	type verifiable interface {
 		Verify(...PresentationOpt) error
-	}{"JSON-LD": ld, "VC 1.1 JWT": jwt11, "vp+jwt": jose} {
+	}
+	// Only the JWT-secured routes check aud; a JSON-LD proof binds a domain
+	// only when the caller asks for one.
+	for name, route := range map[string]struct {
+		pres verifiable
+		aud  []PresentationOpt
+	}{
+		"JSON-LD":    {ld, nil},
+		"VC 1.1 JWT": {jwt11, []PresentationOpt{WithExpectedDomain(testVerifierAudience)}},
+		"vp+jwt":     {jose, []PresentationOpt{WithExpectedDomain(testVerifierAudience)}},
+	} {
+		pres := route.pres
+		verify := func(opts ...PresentationOpt) error {
+			return pres.Verify(append(opts, route.aud...)...)
+		}
 		counting := &countingResolver{calls: map[string]int{}, inner: docs}
-		err := pres.Verify(WithResolver(counting), WithMaxCredentials(2))
+		err := verify(WithResolver(counting), WithMaxCredentials(2))
 		if !errors.Is(err, ErrTooManyCredentials) {
 			t.Errorf("%s: 3 credentials under WithMaxCredentials(2): err = %v, want ErrTooManyCredentials", name, err)
 		}
 		if len(counting.calls) != 0 {
 			t.Errorf("%s: resolved %v before the count was refused", name, counting.calls)
 		}
-		if err := pres.Verify(WithResolver(docs), WithMaxCredentials(3)); err != nil {
+		if err := verify(WithResolver(docs), WithMaxCredentials(3)); err != nil {
 			t.Errorf("%s: 3 credentials under WithMaxCredentials(3): %v", name, err)
 		}
-		if err := pres.Verify(WithResolver(docs), WithMaxCredentials(2), WithSkipVCValidation()); err != nil {
+		if err := verify(WithResolver(docs), WithMaxCredentials(2), WithSkipVCValidation()); err != nil {
 			t.Errorf("%s: WithMaxCredentials(2) with WithSkipVCValidation: %v", name, err)
 		}
 	}
@@ -286,7 +304,7 @@ func coseVPFixture(t *testing.T, issuer, holder string, n int) (*COSEPresentatio
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holder,
 		VerifiableCredentials: creds,
-	}, WithVerificationMethodKey("key-1"), WithResolver(signing))
+	}, WithVerificationMethodKey("key-1"), WithResolver(signing), WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,11 +325,11 @@ func TestDefaultVCValidation_VPCOSE(t *testing.T) {
 		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &otherKey.PublicKey)),
 		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
 	)
-	err := pres.Verify(WithResolver(verifying))
+	err := pres.Verify(WithResolver(verifying), WithExpectedDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "verify credentials") {
 		t.Fatalf("credential signed with another key: Verify() = %v, want the credential refused", err)
 	}
-	if err := pres.Verify(WithResolver(verifying), WithSkipVCValidation()); err != nil {
+	if err := pres.Verify(WithResolver(verifying), WithSkipVCValidation(), WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify(WithSkipVCValidation) = %v, want nil", err)
 	}
 }
@@ -326,7 +344,7 @@ func TestVerify_HolderProofBeforeCredentials_VPCOSE(t *testing.T) {
 		vmpkg.NewDIDDocument(issuer, mustP256VM(t, issuer, "key-1", &issuerKey.PublicKey)),
 		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &otherKey.PublicKey)),
 	)}
-	if err := pres.Verify(WithResolver(verifying), WithVCValidation()); err == nil {
+	if err := pres.Verify(WithResolver(verifying), WithVCValidation(), WithExpectedDomain(testVerifierAudience)); err == nil {
 		t.Fatal("a presentation signed with another key verified")
 	}
 	if n := verifying.calls[issuer]; n != 0 {
@@ -344,13 +362,13 @@ func TestVerify_MaxCredentials_VPCOSE(t *testing.T) {
 		vmpkg.NewDIDDocument(holder, mustP256VM(t, holder, "key-1", &holderKey.PublicKey)),
 	)
 	counting := &countingResolver{calls: map[string]int{}, inner: docs}
-	if err := pres.Verify(WithResolver(counting), WithMaxCredentials(2)); !errors.Is(err, ErrTooManyCredentials) {
+	if err := pres.Verify(WithResolver(counting), WithMaxCredentials(2), WithExpectedDomain(testVerifierAudience)); !errors.Is(err, ErrTooManyCredentials) {
 		t.Errorf("3 credentials under WithMaxCredentials(2): err = %v, want ErrTooManyCredentials", err)
 	}
 	if len(counting.calls) != 0 {
 		t.Errorf("resolved %v before the count was refused", counting.calls)
 	}
-	if err := pres.Verify(WithResolver(docs), WithMaxCredentials(3)); err != nil {
+	if err := pres.Verify(WithResolver(docs), WithMaxCredentials(3), WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Errorf("3 credentials under WithMaxCredentials(3): %v", err)
 	}
 }

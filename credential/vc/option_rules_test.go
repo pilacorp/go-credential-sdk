@@ -78,6 +78,7 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 	kb := vc.WithKBJWT("verifier-1", "abc")
 	cnf := vc.WithConfirmationKey(&holderPriv.PublicKey)
 	vm := vc.WithVerificationMethodKey("key-1")
+	aud := vc.WithExpectedAudience("did:example:verifier")
 	build := func(f func(vc.CredentialContents, ...vc.CredentialOpt) error, opt vc.CredentialOpt) error {
 		return f(kbContents(issuerDID), opt, vc.WithResolver(resolver))
 	}
@@ -141,6 +142,18 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithConfirmationKey cannot be used when parsing or verifying a COSE_Sign1 credential", signedCOSE.Verify(vc.WithResolver(resolver), cnf)},
 		{"WithReplaceProof cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, vc.WithReplaceProof())},
 		{"WithReplaceProof cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, vc.WithReplaceProof())},
+		{"WithExpectedAudience cannot be used when building a JSON-LD credential", build(newJSON, aud)},
+		{"WithExpectedAudience cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, aud)},
+		{"WithExpectedAudience cannot be used when building a VC-JOSE-COSE credential", build(newJOSE, aud)},
+		{"WithExpectedAudience cannot be used when building a COSE_Sign1 credential", build(newCOSE, aud)},
+		{"WithExpectedAudience cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, aud)},
+		{"WithExpectedAudience cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, aud)},
+		{"WithExpectedAudience cannot be used when signing a VC-JOSE-COSE credential", jose().AddProofByProvider(signerSpy, aud)},
+		{"WithExpectedAudience cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, aud)},
+		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, aud)},
+		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, aud)},
+		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, aud)},
+		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, aud)},
 	} {
 		if !errors.Is(tc.err, vc.ErrOptionNotApplicable) || !strings.HasPrefix(tc.err.Error(), tc.want+": ") {
 			t.Errorf("want %q, got %v", tc.want, tc.err)

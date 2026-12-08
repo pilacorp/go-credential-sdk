@@ -798,8 +798,16 @@ func TestCheckRevocation_RevokedJWTCredential(t *testing.T) {
 
 	revokedJWT := "eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6bmRhOnRlc3RuZXQ6MHgyMjIxMzdmYjAwOTkxMTViZDBiMDQ0NmM0ZDY2YzgxY2NmNDFlMGJiI2tleS0xIiwidHlwIjoiSldUIn0.eyJleHAiOjE3ODc5OTQxMTEsImlhdCI6MTc1NjQ1ODExMSwiaXNzIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsImp0aSI6ImRpZDpuZGE6dGVzdG5ldDpjOGFjZjdmNC05ZDQzLTRhYjctYWRhOC03NjZmYmU3NTA2ZDMiLCJuYmYiOjE3NTY0NTgxMTEsInN1YiI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiLCJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvZXhhbXBsZXMvdjIiXSwiY3JlZGVudGlhbFNjaGVtYSI6eyJpZCI6Imh0dHBzOi8vYXV0aC1kZXYucGlsYS52bi9hcGkvdjEvc2NoZW1hcy83MWExNGNlMS1jOGZhLTRkZjQtOTYwYi1lMThiYjYyODJjZWUiLCJ0eXBlIjoiSnNvblNjaGVtYSJ9LCJjcmVkZW50aWFsU3RhdHVzIjp7ImlkIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYi9jcmVkZW50aWFscy9zdGF0dXMvMCMxNSIsInN0YXR1c0xpc3RDcmVkZW50aWFsIjoiaHR0cHM6Ly9hdXRoLWRldi5waWxhLnZuL2FwaS92MS9pc3N1ZXJzL2RpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIvY3JlZGVudGlhbHMvc3RhdHVzLzAiLCJzdGF0dXNMaXN0SW5kZXgiOiIxNSIsInN0YXR1c1B1cnBvc2UiOiJyZXZvY2F0aW9uIiwidHlwZSI6IkJpdHN0cmluZ1N0YXR1c0xpc3RFbnRyeSJ9LCJjcmVkZW50aWFsU3ViamVjdCI6eyJhZ2UiOjEwLCJkZXBhcnRtZW50IjoiRW5naW5lZXJpbmciLCJpZCI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJuYW1lIjoiVGVzdCBDcmVhdGUiLCJzYWxhcnkiOjUwMDAwfSwiaWQiOiJkaWQ6bmRhOnRlc3RuZXQ6YzhhY2Y3ZjQtOWQ0My00YWI3LWFkYTgtNzY2ZmJlNzUwNmQzIiwiaXNzdWVyIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsInR5cGUiOiJWZXJpZmlhYmxlQ3JlZGVudGlhbCIsInZhbGlkRnJvbSI6IjIwMjUtMDgtMjlUMDk6MDE6NTFaIiwidmFsaWRVbnRpbCI6IjIwMjYtMDgtMjlUMDk6MDE6NTFaIn19.P5ulGrKwY9KlxwqSN3Bs6aTQSGqS4z--brmJp3XtcTomXe8mse7gD3MHZF8C74V9zvgXV6RIM0vFzqdxzVUfnQ"
 
-	_, err := ParseCredential([]byte(revokedJWT), WithCheckRevocation(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
-	assert.Error(t, err)
+	_, err := ParseCredential([]byte(revokedJWT), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "credential status is set for purpose")
+}
+
+// devTokenLeeway lets the proof check pass on the dev server's tokens, whose
+// exp (2026-08-29T09:01:51Z) has passed and whose key this repo does not hold
+// to sign fresh ones. The tests that use it are about the status list.
+func devTokenLeeway() CredentialOpt {
+	return WithLeeway(time.Since(time.Unix(1787994111, 0)) + time.Hour)
 }
 
 func TestCheckRevocation_NotRevokedJWTCredential(t *testing.T) {
@@ -812,11 +820,11 @@ func TestCheckRevocation_NotRevokedJWTCredential(t *testing.T) {
 	// The dev server still serves the legacy list format. Without
 	// WithLegacyStatusList it is refused, because Bitstring Status List v1.0
 	// requires the multibase form; with it, it is read.
-	_, err := ParseCredential([]byte(notRevokedJWT), WithCheckRevocation(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
+	_, err := ParseCredential([]byte(notRevokedJWT), WithCheckRevocation(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "WithLegacyStatusList")
 
-	_, err = ParseCredential([]byte(notRevokedJWT), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
+	_, err = ParseCredential([]byte(notRevokedJWT), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
 	assert.NoError(t, err)
 }
 
@@ -842,10 +850,8 @@ func TestCreateCredentialJWT(t *testing.T) {
 			t, _ := time.Parse(time.RFC3339, "2024-01-01T00:00:00Z")
 			return t
 		}(),
-		ValidUntil: func() time.Time {
-			t, _ := time.Parse(time.RFC3339, "2025-01-01T00:00:00Z")
-			return t
-		}(),
+		// Verify checks the JWT's exp, which carries validUntil.
+		ValidUntil: time.Now().Add(24 * time.Hour),
 		Subject: []Subject{
 			{
 				ID: subjectDID,
@@ -939,10 +945,8 @@ func TestCredentialSignatureFlows(t *testing.T) {
 			t, _ := time.Parse(time.RFC3339, "2024-01-01T00:00:00Z")
 			return t
 		}(),
-		ValidUntil: func() time.Time {
-			t, _ := time.Parse(time.RFC3339, "2025-01-01T00:00:00Z")
-			return t
-		}(),
+		// Verify checks the JWT's exp, which carries validUntil.
+		ValidUntil: time.Now().Add(24 * time.Hour),
 		Subject: []Subject{
 			{
 				ID: subjectDID,

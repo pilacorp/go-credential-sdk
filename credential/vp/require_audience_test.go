@@ -13,6 +13,10 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
 
+// testVerifierAudience is the identity the verifier passes to
+// WithExpectedDomain and the holder puts in aud with WithDomain.
+const testVerifierAudience = "https://verifier.example"
+
 // WithRequireAudience means "bind this presentation to me", so it needs to know
 // who "me" is. Alone it used to be worse than a no-op: it refused a presentation
 // that named an audience and accepted one that named nobody, which is exactly
@@ -68,8 +72,13 @@ func TestWithRequireAudience_NeedsAVerifierIdentity(t *testing.T) {
 		// And the binding is real: named as someone else, it fails.
 		err = parsed.Verify(vp.WithResolver(resolver),
 			vp.WithRequireAudience(), vp.WithExpectedDomain("https://someone-else.example"))
-		if err == nil || !strings.Contains(err.Error(), "does not match expected domain") {
-			t.Fatalf("err = %v, want a presentation for another verifier refused", err)
+		if !errors.Is(err, vp.ErrDomainMismatch) {
+			t.Fatalf("err = %v, want a presentation for another verifier refused with ErrDomainMismatch", err)
+		}
+		// On a vp+jwt the option adds nothing: without it a verifier that does
+		// not name itself is refused all the same.
+		if err := parsed.Verify(vp.WithResolver(resolver)); !errors.Is(err, vp.ErrAudienceUnbound) {
+			t.Fatalf("without the option and without an identity: err = %v, want ErrAudienceUnbound", err)
 		}
 	})
 
@@ -118,9 +127,9 @@ func TestWithRequireAudience_NeedsAVerifierIdentity(t *testing.T) {
 	})
 }
 
-// The presentation half of the same split. NewJWTPresentation writes exp and nbf
-// beside the payload, from ValidUntil and ValidFrom, and WithCheckExpiration only
-// read the payload's own window — so a presentation past its exp verified.
+// The presentation half of the same rule. NewJWTPresentation writes exp and nbf
+// beside the payload, from ValidUntil and ValidFrom, and a check of the
+// payload's own window alone let a presentation past its exp verify.
 //
 // The token is hand-built so exp stands alone: the payload carries no validUntil
 // for the old check to catch, which is the case it could not see.
@@ -145,6 +154,7 @@ func TestJWTPresentation_ChecksExpAndNbf(t *testing.T) {
 			payload := map[string]interface{}{
 				"iss":    did,
 				"holder": did,
+				"aud":    testVerifierAudience,
 				"vp": map[string]interface{}{
 					"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
 					"type":     []interface{}{"VerifiablePresentation"},
@@ -160,23 +170,25 @@ func TestJWTPresentation_ChecksExpAndNbf(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			if err := parsed.Verify(vp.WithResolver(resolver)); err != nil {
-				t.Fatalf("a plain Verify must not look at time claims: %v", err)
-			}
-
-			err = parsed.Verify(vp.WithResolver(resolver), vp.WithCheckExpiration())
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("a token inside its window was refused: %v", err)
+			// exp and nbf bind the signature (RFC 7519 §4.1.4, §4.1.5), so a
+			// plain Verify checks them, as on vp+jwt.
+			for _, opts := range [][]vp.PresentationOpt{
+				{vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)},
+				{vp.WithResolver(resolver), vp.WithCheckExpiration(), vp.WithExpectedDomain(testVerifierAudience)},
+			} {
+				err := parsed.Verify(opts...)
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Fatalf("a token inside its window was refused: %v", err)
+					}
+					continue
 				}
-
-				return
-			}
-			if err == nil {
-				t.Fatal("a token outside its own time claims was accepted")
-			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
+				if err == nil {
+					t.Fatal("a token outside its own time claims was accepted")
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
+				}
 			}
 		})
 	}

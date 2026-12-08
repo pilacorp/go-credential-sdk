@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -64,11 +63,121 @@ func checkTimeClaimsAt(payload map[string]interface{}, now time.Time, leeway tim
 	return nil
 }
 
-// NumericClaim reads a NumericDate claim. JSON numbers decode as float64, but a
-// decoder set to UseNumber yields json.Number, and claims assembled in memory
-// before signing are still int64. A NumericDate may have a fraction (RFC 7519
-// §2), which is dropped as NumericDate drops it; a value outside the seconds
-// time.Time holds is refused, and so is null, which is not a NumericDate.
+// CheckAudience enforces RFC 7519 §4.1.3 by jose/jwt.CheckAud: a present aud
+// must list audience, the verifier's identity, and with none given it lists
+// nothing. required refuses an absent aud as well: the verifier asked for the
+// binding RFC 8725 §3.9 describes. Refusals wrap jwt.ErrAudience, and an aud
+// that is not a string or an array of strings wraps jose.ErrMalformed.
+func CheckAudience(claims map[string]interface{}, audience string, required bool) error {
+	if _, ok := claims["aud"]; !ok && required {
+		return fmt.Errorf("%w: the token has no aud, and the verifier requires one naming it", jwt.ErrAudience)
+	}
+	return jwt.CheckAud(claims, audience)
+}
+
+// CheckExpectedAudience is CheckAudience with aud optional, for the readers
+// whose WithExpectedAudience option gives audience: vc and credentialstatus.
+// A refusal also names the aud the token carries and what it was compared
+// with, so the reader sees which side to change.
+func CheckExpectedAudience(claims map[string]interface{}, audience string) error {
+	err := CheckAudience(claims, audience, false)
+	switch {
+	case err == nil || !errors.Is(err, jwt.ErrAudience):
+		return err
+	case audience == "":
+		return fmt.Errorf("aud %s names a verifier, and WithExpectedAudience names none: %w", AudText(claims), err)
+	default:
+		return fmt.Errorf("aud %s does not list %s, the verifier WithExpectedAudience names: %w",
+			AudText(claims), strconv.Quote(errtext.Clip(audience)), err)
+	}
+}
+
+// AudText is the aud claim for an error message, or "(absent)". It is called
+// only on a well-formed aud, a string or an array of strings. Each string is
+// clipped before it is quoted, an array stops once the text passes
+// errtext.MaxValue, and the quoted text is clipped again, since quoting can
+// turn one byte into four. A large aud costs no more than that bound.
+func AudText(claims map[string]interface{}) string {
+	aud, ok := claims["aud"]
+	if !ok {
+		return "(absent)"
+	}
+	if s, ok := aud.(string); ok {
+		return errtext.Clip(strconv.Quote(errtext.Clip(s)))
+	}
+	list, _ := aud.([]interface{})
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, el := range list {
+		if b.Len() > errtext.MaxValue {
+			break
+		}
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		s, _ := el.(string)
+		b.WriteString(strconv.Quote(errtext.Clip(s)))
+	}
+	b.WriteByte(']')
+	return errtext.Clip(b.String())
+}
+
+// Iss is the iss claim of a JWT or CWT claim set, "" when absent. RFC 7519
+// §4.1.1 makes iss a StringOrURI, VC-JOSE-COSE §4.1.2 has it match issuer,
+// and VCDM 1.1 §6.3.1 maps it to the issuer or the holder, so a present iss
+// that is not a non-empty string (a number, null, an array, an object, "")
+// names no one: it wraps jose.ErrMalformed and is never read as absent.
+func Iss(claims map[string]interface{}) (string, error) {
+	raw, present := claims["iss"]
+	if !present {
+		return "", nil
+	}
+	iss, ok := raw.(string)
+	if !ok || iss == "" {
+		return "", fmt.Errorf("iss must be a non-empty string, got %s: %w", errtext.Value(raw), jose.ErrMalformed)
+	}
+	return iss, nil
+}
+
+// CheckClaimTypes settles the type of the registered claims a JWT is bound
+// and checked by: iss (see Iss) and the NumericDates exp, nbf and iat (RFC
+// 7519 §2, §4.1.4-§4.1.6). A present claim of the wrong type wraps
+// jose.ErrMalformed, so a reader that runs before the claim's own check
+// never reports it as something else.
+func CheckClaimTypes(claims map[string]interface{}) error {
+	if _, err := Iss(claims); err != nil {
+		return err
+	}
+	for _, name := range []string{"exp", "nbf", "iat"} {
+		if _, _, err := NumericClaim(claims, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckVC11Typ enforces VC Data Model 1.1 (W3C REC 2022-03-03) §6.3.1 on the
+// header of a VC 1.1 JWT, a JwtProof2020 JWT included: "typ, if present, MUST
+// be set to JWT". The value is compared as a media type (RFC 7515 §4.1.9), so
+// "jwt" and "application/jwt" name the same type. A typ that is not a string,
+// or names another type, wraps jws.ErrUnsupportedHeader.
+func CheckVC11Typ(header map[string]interface{}) error {
+	typ, present := header["typ"]
+	if !present {
+		return nil
+	}
+	s, ok := typ.(string)
+	if !ok || !(jws.Header{"typ": s}).TypIs("JWT") {
+		// VCDM 1.1 §6.3.1: a VC 1.1 JWT carries typ JWT or none.
+		return fmt.Errorf("JWT header typ %s is not JWT: a JWT credential or presentation carries typ JWT or none: %w",
+			errtext.Value(typ), jws.ErrUnsupportedHeader)
+	}
+	return nil
+}
+
+// NumericClaim reads a NumericDate claim as NumericDate does; ok is false
+// when it is absent. A present value NumericDate refuses, null included,
+// wraps jose.ErrMalformed.
 func NumericClaim(payload map[string]interface{}, name string) (int64, bool, error) {
 	raw, ok := payload[name]
 	if !ok {
@@ -76,69 +185,24 @@ func NumericClaim(payload map[string]interface{}, name string) (int64, bool, err
 	}
 	sec, err := NumericDate(raw)
 	if err != nil {
-		return 0, false, fmt.Errorf("invalid %s %w", name, err)
+		return 0, false, fmt.Errorf("invalid %s: %w", name, err)
 	}
-
 	return sec, true, nil
 }
 
-// NumericDate reads one NumericDate value as NumericClaim does, as whole
-// seconds since the epoch: any number time.Time holds, zero and negative
-// values included (RFC 7519 §2). It differs from §2 only in dropping the
-// fraction to the second it falls in, the second jose/jwt reads exp and nbf
-// at, so -1.5 is second -2.
+// NumericDate reads one NumericDate value (RFC 7519 §2) by jose/jwt's rule,
+// the one exp and nbf are checked by, so a value is read or refused the same
+// way wherever the SDK reads it. jose/jwt reads the value as a float64 (about
+// 0.25 µs at present-day dates); the result is the second that value falls
+// in, so -1.5 is second -2, and a value within half that precision of the
+// next second reads as the next second. A value jose/jwt refuses wraps
+// jose.ErrMalformed.
 func NumericDate(raw interface{}) (int64, error) {
-	var sec int64
-	switch t := raw.(type) {
-	case float64:
-		v, ok := secondsFromFloat(t)
-		if !ok {
-			return 0, fmt.Errorf("value: %s", errtext.Clip(fmt.Sprint(raw)))
-		}
-		sec = v
-	case int64:
-		sec = t
-	case json.Number:
-		v, err := t.Int64()
-		if err != nil {
-			f, ferr := t.Float64()
-			if ferr != nil {
-				return 0, fmt.Errorf("value: %w", ferr)
-			}
-			var ok bool
-			if v, ok = secondsFromFloat(f); !ok {
-				return 0, fmt.Errorf("value: %s", errtext.Clip(fmt.Sprint(raw)))
-			}
-		}
-		sec = v
-	default:
-		return 0, fmt.Errorf("type: %T", raw)
+	t, err := jwt.NumericDate(raw)
+	if err != nil {
+		return 0, err
 	}
-	if sec < minUnix || sec > maxUnix {
-		return 0, fmt.Errorf("value: %s", errtext.Clip(fmt.Sprint(raw)))
-	}
-
-	return sec, nil
-}
-
-// maxUnix is the last second time.Time holds: time.Unix adds the seconds from
-// year 1 to 1970 to its argument, so a larger value wraps to a date in the
-// past and a far-future nbf would read as long gone. jose/jwt, a separate
-// module, holds the same bound.
-const maxUnix = math.MaxInt64 - 62135596800
-
-// minUnix is the first second whose date time.Time computes; jose/jwt holds
-// the same bound.
-const minUnix = -9223372028741760000
-
-// secondsFromFloat floors f to whole seconds. Go leaves the conversion of a
-// float64 outside the int64 range, or of NaN, to the CPU, so the same claim
-// would pass on one machine and fail on another; those values are refused.
-func secondsFromFloat(f float64) (int64, bool) {
-	if !(f > math.MinInt64 && f < math.MaxInt64) {
-		return 0, false
-	}
-	return int64(math.Floor(f)), true
+	return t.Unix(), nil
 }
 
 // TrimRecoveryByte drops go-ethereum's trailing recovery id, so a 65-byte
@@ -170,7 +234,7 @@ func KindClaims(claims map[string]interface{}) (vc, vp bool, err error) {
 func DecodePayload(token string) (map[string]interface{}, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return nil, errors.New("invalid JWT format")
+		return nil, fmt.Errorf("invalid JWT format: %w", jose.ErrMalformed)
 	}
 	payloadBytes, err := jose.DecodeSegment(parts[1])
 	if err != nil {

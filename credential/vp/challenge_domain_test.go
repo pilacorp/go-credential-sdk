@@ -215,24 +215,35 @@ func TestJWTVP_ChallengeDomain_SignAndVerify(t *testing.T) {
 		name    string
 		opts    []vp.PresentationOpt
 		wantErr string
+		wantIs  error
 	}{
-		{"matching both", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-123"), vp.WithExpectedDomain("verifier.example")}, ""},
-		{"no expectations", nil, ""},
-		{"wrong challenge", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-999")}, "nonce"},
-		{"wrong domain", []vp.PresentationOpt{vp.WithExpectedDomain("evil.example")}, "aud"},
+		{"matching both", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-123"), vp.WithExpectedDomain("verifier.example")}, "", nil},
+		// The presentation names a verifier in aud, so a verifier that names no
+		// identity refuses it (RFC 7519 §4.1.3), whatever the challenge says.
+		{"no expectations", nil, "", vp.ErrAudienceUnbound},
+		{"challenge only", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-123")}, "", vp.ErrAudienceUnbound},
+		{"wrong challenge", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-999"), vp.WithExpectedDomain("verifier.example")}, "nonce", nil},
+		{"wrong domain", []vp.PresentationOpt{vp.WithExpectedDomain("evil.example")}, "aud", vp.ErrDomainMismatch},
 	}
 	for _, tc := range cases {
+		check := func(t *testing.T, err error) {
+			t.Helper()
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Fatalf("err = %v, want %v", err, tc.wantIs)
+			}
+			if tc.wantIs == nil {
+				checkErr(t, err, tc.wantErr)
+			}
+		}
 		t.Run("in-memory/"+tc.name, func(t *testing.T) {
-			err := pres.Verify(append([]vp.PresentationOpt{vp.WithResolver(resolver)}, tc.opts...)...)
-			checkErr(t, err, tc.wantErr)
+			check(t, pres.Verify(append([]vp.PresentationOpt{vp.WithResolver(resolver)}, tc.opts...)...))
 		})
 		t.Run("reparsed/"+tc.name, func(t *testing.T) {
 			reparsed, err := vp.ParseJWTPresentation(token)
 			if err != nil {
 				t.Fatalf("re-parse: %v", err)
 			}
-			err = reparsed.Verify(append([]vp.PresentationOpt{vp.WithResolver(resolver)}, tc.opts...)...)
-			checkErr(t, err, tc.wantErr)
+			check(t, reparsed.Verify(append([]vp.PresentationOpt{vp.WithResolver(resolver)}, tc.opts...)...))
 		})
 	}
 }
@@ -242,18 +253,28 @@ func TestJWTVP_ChallengeDomain_SignAndVerify(t *testing.T) {
 func TestJWTVP_ChallengeDomain_MissingRejected(t *testing.T) {
 	resolver := testResolver(t)
 
-	pres, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver))
+	// Carries aud but no nonce: only the missing nonce can fail it.
+	withAud, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver), vp.WithDomain("verifier.example"))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
 	}
-	if err := pres.AddProofByProvider(mustDefaultSigner(t, testSecpPrivHex)); err != nil {
+	if err := withAud.AddProofByProvider(mustDefaultSigner(t, testSecpPrivHex)); err != nil {
 		t.Fatalf("sign jwt vp: %v", err)
 	}
-	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("nonce-123")); err == nil {
-		t.Fatal("expected verification to fail without nonce in the JWT")
+	if err := withAud.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("nonce-123"), vp.WithExpectedDomain("verifier.example")); err == nil || !strings.Contains(err.Error(), "nonce") {
+		t.Fatalf("err = %v, want verification to fail on the missing nonce in the JWT", err)
 	}
-	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("verifier.example")); err == nil {
-		t.Fatal("expected verification to fail without aud in the JWT")
+
+	// Carries neither: a verifier that names itself refuses the missing aud.
+	bare, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver))
+	if err != nil {
+		t.Fatalf("new jwt vp: %v", err)
+	}
+	if err := bare.AddProofByProvider(mustDefaultSigner(t, testSecpPrivHex)); err != nil {
+		t.Fatalf("sign jwt vp: %v", err)
+	}
+	if err := bare.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("verifier.example")); !errors.Is(err, vp.ErrDomainMismatch) {
+		t.Fatalf("err = %v, want ErrDomainMismatch for the missing aud in the JWT", err)
 	}
 }
 
@@ -302,7 +323,7 @@ func TestJWTVP_P256VerificationMethod(t *testing.T) {
 	resolver := testResolver(t)
 
 	pres, err := vp.NewJWTPresentation(jwtVPContents(),
-		vp.WithResolver(resolver), vp.WithVerificationMethodKey("#key-2"))
+		vp.WithResolver(resolver), vp.WithVerificationMethodKey("#key-2"), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
 	}
@@ -330,14 +351,14 @@ func TestJWTVP_P256VerificationMethod(t *testing.T) {
 		t.Fatalf("kid = %v, want %s#key-2", header["kid"], testDID)
 	}
 
-	if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 	reparsed, err := vp.ParseJWTPresentation(token)
 	if err != nil {
 		t.Fatalf("re-parse: %v", err)
 	}
-	if err := reparsed.Verify(vp.WithResolver(resolver)); err != nil {
+	if err := reparsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify re-parsed: %v", err)
 	}
 }
@@ -351,7 +372,7 @@ func TestJWTVP_AddProofByProvider_IgnoresVerifyOptions(t *testing.T) {
 	resolver := testResolver(t)
 
 	pres, err := vp.NewJWTPresentation(jwtVPContents(),
-		vp.WithResolver(resolver), vp.WithVerificationMethodKey("#key-1"), vp.WithChallenge("nonce-123"))
+		vp.WithResolver(resolver), vp.WithVerificationMethodKey("#key-1"), vp.WithChallenge("nonce-123"), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
 	}
@@ -364,10 +385,10 @@ func TestJWTVP_AddProofByProvider_IgnoresVerifyOptions(t *testing.T) {
 		t.Fatalf("presentation must be signed, got %q", serialized)
 	}
 
-	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("nonce-123")); err != nil {
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("nonce-123"), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("verify with the challenge that was signed: %v", err)
 	}
-	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("wrong")); err == nil {
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedChallenge("wrong"), vp.WithExpectedDomain(testVerifierAudience)); err == nil {
 		t.Fatal("verify with another challenge must fail")
 	}
 }

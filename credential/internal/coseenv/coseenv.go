@@ -101,7 +101,7 @@ func (p Profile) Open(data []byte) (Message, error) {
 
 // registeredClaims returns the protected CWT Claims (RFC 9597 §2) the SDK
 // reads, under the JWT names RFC 8392 §3.1 gives them the meaning of: iss,
-// exp, nbf, iat. VC-JOSE-COSE §3.3.3: "When the iat and/or exp CWT claims
+// aud (as an array), exp, nbf, iat. VC-JOSE-COSE §3.3.3: "When the iat and/or exp CWT claims
 // are present, they represent the issuance and expiration time of the
 // signature". The payload is the document alone: a member of the same name
 // there is document data, never read as one of these.
@@ -110,9 +110,16 @@ func registeredClaims(msg *cose.Message) map[string]interface{} {
 	if c == nil {
 		return map[string]interface{}{}
 	}
-	r := make(map[string]interface{}, 4)
+	r := make(map[string]interface{}, 5)
 	if c.HasIss {
 		r["iss"] = c.Iss
+	}
+	if c.HasAud {
+		aud := make([]interface{}, len(c.Aud))
+		for i, a := range c.Aud {
+			aud[i] = a
+		}
+		r["aud"] = aud
 	}
 	for name, d := range map[string]cose.NumericDate{"exp": c.Exp, "nbf": c.Nbf, "iat": c.Iat} {
 		if d.Present() {
@@ -299,4 +306,19 @@ func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
 // document's validFrom and validUntil.
 func (m Message) CheckSignatureTime(leeway time.Duration) error {
 	return jwtutil.CheckTimeClaims(m.registered, leeway)
+}
+
+// Registered returns the protected CWT Claims by their JWT names, as the
+// checks above read them. The map is the message's own: read it, do not
+// change it.
+func (m Message) Registered() map[string]interface{} {
+	return m.registered
+}
+
+// CheckAudience enforces aud of the protected CWT Claims, which RFC 8392
+// §3.1.3 gives the processing rules of a JWT's, by
+// jwtutil.CheckExpectedAudience: audience is the verifier's identity, given by
+// vc.WithExpectedAudience, and an absent aud passes.
+func (m Message) CheckAudience(audience string) error {
+	return jwtutil.CheckExpectedAudience(m.registered, audience)
 }

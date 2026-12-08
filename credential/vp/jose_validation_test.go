@@ -127,7 +127,7 @@ func TestNewJOSEPresentation_RefusesANonV2Context(t *testing.T) {
 	contents.Context = []interface{}{"https://www.w3.org/2018/credentials/v1"}
 
 	_, err := vp.NewJOSEPresentation(contents,
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "must name") {
 		t.Fatalf("err = %v, want a v1 context to be refused before signing", err)
 	}
@@ -217,6 +217,7 @@ func TestJOSEPresentation_RefusesBareCredentials(t *testing.T) {
 				"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				"type":                 []interface{}{"VerifiablePresentation"},
 				"holder":               did,
+				"aud":                  testVerifierAudience,
 				"verifiableCredential": shape.wrap(tc.item),
 			}), resolver)
 		}
@@ -245,7 +246,7 @@ func runCase(t *testing.T, name string, wantErr bool, vpToken string, resolver v
 		// And the credential inside is actually reached, in both shapes: a single
 		// value used to leave verifyCredentials reporting "credential input is
 		// nil" about a presentation that carried one.
-		if err := pres.Verify(vp.WithResolver(resolver), vp.WithVCValidation()); err != nil {
+		if err := pres.Verify(vp.WithResolver(resolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
 	})

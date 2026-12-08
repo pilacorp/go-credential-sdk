@@ -273,6 +273,9 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 			if err := c.env.CheckSignatureTime(options.leeway); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
+			if err := c.env.CheckAudience(options.expectedAudience); err != nil {
+				return fmt.Errorf("verify proof: %w", err)
+			}
 			return nil
 		})
 	}

@@ -35,3 +35,20 @@ func TestSDHashRefusalBoundsTheEchoedValue(t *testing.T) {
 		t.Fatalf("err = %d bytes, want a refusal under 512 bytes", len(fmt.Sprint(err)))
 	}
 }
+
+// A typ that is not a string is shown as the JSON the header carries, and an
+// absent one as absent.
+func TestOpenTypRefusalShowsTheValue(t *testing.T) {
+	seg := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	p := Profile{Kind: "credential", TypeName: "JOSECredential", PlainTyp: "vc+jwt", SDTyp: "vc+sd-jwt"}
+	for header, want := range map[string]string{
+		`{"alg":"ES256","typ":7}`:          "got 7,",
+		`{"alg":"ES256","typ":{"a":true}}`: `got {"a":true},`,
+		`{"alg":"ES256"}`:                  "got no typ,",
+	} {
+		_, _, err := Open(seg(header)+"."+seg(`{}`)+".c2ln", p)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("header %s: err = %v, want it to show %q", header, err, want)
+		}
+	}
+}

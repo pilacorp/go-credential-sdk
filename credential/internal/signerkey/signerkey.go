@@ -408,7 +408,12 @@ func signerOf(format string, claims, registered map[string]interface{}, purpose 
 			format, field, raw)
 	}
 
-	iss, _ := registered["iss"].(string)
+	// The same two questions for iss: absent leaves the signer to the field,
+	// present must name a signer to compare (jwtutil.Iss).
+	iss, err := jwtutil.Iss(registered)
+	if err != nil {
+		return "", fmt.Errorf("%s %w", format, err)
+	}
 	switch {
 	case iss != "" && claimed != "" && iss != claimed:
 		return "", fmt.Errorf("%s iss %q does not match %s %q", format, errtext.Clip(iss), field, errtext.Clip(claimed))

@@ -34,7 +34,7 @@ func TestPresentation_VerifyUnsignedSaysItIsUnsigned(t *testing.T) {
 				t.Fatalf("build: %v", err)
 			}
 
-			err = pres.Verify(vp.WithResolver(resolver))
+			err = pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 			if err == nil {
 				t.Fatal("an unsigned presentation verified")
 			}

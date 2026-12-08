@@ -87,7 +87,8 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	// Selective disclosure (vp+sd-jwt): the named fields become digests and
 	// their values disclosures. The holder signs a vp+sd-jwt, so Seal checks
 	// the signer's duty not to make vpSecuredClaims disclosable, after the
-	// parser's own rules.
+	// parser's own rules, and refuses top-level concealment as the credential
+	// builder does (joseenv.RequireNoRootDigests).
 	var disclosures []string
 	disclosable := len(options.sdSelectivePaths) > 0
 	if disclosable {
@@ -118,8 +119,10 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 			if !disclosable {
 				return nil
 			}
-			_, err := presentationProfile.Reconstruct(payloadData, disclosures, vpSecuredClaims)
-			return err
+			if _, err := presentationProfile.Reconstruct(payloadData, disclosures, vpSecuredClaims); err != nil {
+				return err
+			}
+			return joseenv.RequireNoRootDigests("presentation", payloadData, disclosures)
 		},
 		func() (jwt.SigningKey, error) {
 			return jwt.ResolveSigningKey(context.Background(), vpc.Holder,
@@ -136,8 +139,11 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 // A vp+sd-jwt is checked on its payload once the disclosures are put back
 // (RFC 9901 §7.1), so a claim made disclosable is absent when its disclosure
 // is not sent, which anyone forwarding the token can do unless WithKBJWT is
-// checked. A caller that needs exp, nbf, validFrom or validUntil checks it is
-// present (RFC 9901 §9.7), with ExtractField.
+// checked. While a root digest is undisclosed, WithVerifyProof refuses a
+// presentation lacking exp, nbf or aud, and WithCheckExpiration one lacking any
+// of validFrom, validUntil, issuanceDate and expirationDate, whatever its
+// @context (RFC 9901 §9.7); a claim the token never had otherwise reads
+// as absent, and a caller that needs it checks with ExtractField.
 func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
 		return nil, err
@@ -193,11 +199,13 @@ var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.Security
 // §7.1 reconstructs any disclosed claim, and §9.7 and vc-jose-cose §3.2.2
 // bind the signer. The other vpSecuredClaims are read after
 // reconstruction, as §7.1 step 6 does: a disclosed one is checked like a
-// signed one, and a withheld one is absent, which each check handles (a
-// missing nonce fails an expected challenge, a missing aud an expected
-// domain). iat is the exception: the revocation check reads it from the
-// signed payload, so a disclosed iat counts as missing there, which can
-// only refuse a presentation, never admit one.
+// signed one. A withheld one is absent: a missing nonce fails an expected
+// challenge and a missing aud an expected domain, and the claims a check
+// passes without (exp, nbf, aud, the validity pairs) are refused while a root
+// digest is undisclosed (requireClaimsNotWithheld). iat is the exception:
+// the revocation check reads it from the signed payload, so a disclosed iat
+// counts as missing there, which can only refuse a presentation, never
+// admit one.
 var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
 
 // TypeJOSE is what GetType reports for a presentation secured with
@@ -477,9 +485,15 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := options.kb.Admit(j.tok.KBJWT); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
+		if err := requireVerifier(options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
 	}
 
 	if err := checkCredentialCount(j.payloadData, options); err != nil {
+		return fmt.Errorf("presentation verification failed: %w", err)
+	}
+	if err := j.requireClaimsNotWithheld(options); err != nil {
 		return fmt.Errorf("presentation verification failed: %w", err)
 	}
 
@@ -532,6 +546,29 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	}
 
 	return nil
+}
+
+// requireClaimsNotWithheld lists the claims the checks about to run read
+// from a vp+sd-jwt that pass when absent, and refuses one that may be
+// withheld (joseenv.Token.RequireNotWithheld): the proof check reads exp and
+// nbf, and aud when the verifier names no domain, WithCheckExpiration both
+// validity pairs (vcdm.ValidityPairs). A withheld nonce needs no entry: an
+// expected challenge already fails when it is missing, and so does aud under
+// WithExpectedDomain.
+func (j *JOSEPresentation) requireClaimsNotWithheld(o *presentationOptions) error {
+	var read []string
+	if o.isVerifyProof {
+		read = append(read, "exp", "nbf")
+		if o.expectedDomain == "" {
+			read = append(read, "aud")
+		}
+	}
+	if o.isCheckExpiration {
+		for _, pair := range vcdm.ValidityPairs {
+			read = append(read, pair[0], pair[1])
+		}
+	}
+	return j.tok.RequireNotWithheld("presentation", j.payloadData, read)
 }
 
 // pendingChallengeDomain returns the payload and signing input that this call's

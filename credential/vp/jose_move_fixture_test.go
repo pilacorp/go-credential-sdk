@@ -2,6 +2,7 @@ package vp_test
 
 import (
 	"encoding/hex"
+	"errors"
 	"testing"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -58,8 +59,13 @@ func TestPresentationsSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
+			// The fixture carries no aud: a verifier that names nobody reads it,
+			// and one that names itself refuses it.
 			if err := p.Verify(vp.WithResolver(resolver)); err != nil {
-				t.Fatalf("verify: %v", err)
+				t.Fatalf("verify without an expected domain: %v", err)
+			}
+			if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); !errors.Is(err, vp.ErrDomainMismatch) {
+				t.Fatalf("verify with an expected domain: err = %v, want ErrDomainMismatch", err)
 			}
 			s, err := p.Serialize()
 			if err != nil {
