@@ -450,10 +450,11 @@ ctx := context.Background()
 
 update, _ := attribute.RevokeVerificationMethod(&doc, "#key-2", "keyCompromise", time.Time{})
 
-// One entry per chain the DID is on, from authen's
-// GET /api/v3/chains/signing-info: ask it with the DID's address for Nonce,
-// and with the issuer's address for Epoch (the capability is checked against
-// the issuer's epoch, not the DID's).
+// One entry per chain the DID is on, from authen-service:
+//   GET /api/v3/chains/{code}/signing-params                     ChainID, Registry
+//   GET /api/v3/chains/{code}/accounts/{didAddress}/nonce        Nonce
+//   GET /api/v3/chains/{code}/issuers/{issuerAddress}/capability-epoch  Epoch
+// The capability is checked against the issuer's epoch, not the DID's.
 type chain struct {
     Code     string
     ChainID  int64
