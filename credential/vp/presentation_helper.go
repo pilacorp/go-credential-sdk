@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
@@ -56,12 +57,18 @@ func checkChallengeAndDomain(claims map[string]interface{}, options *presentatio
 }
 
 // checkChallenge checks the nonce claim against WithExpectedChallenge, when
-// the verifier gave one.
+// the verifier gave one. A mismatch names the nonce received, a value of
+// another type than string included.
 func checkChallenge(claims map[string]interface{}, options *presentationOptions) error {
 	if options.expectedChallenge != "" {
-		nonce, _ := claims["nonce"].(string)
+		raw, present := claims["nonce"]
+		nonce, isString := raw.(string)
 		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %.64q does not match expected challenge %q: %w", nonce, options.expectedChallenge, ErrChallengeMismatch)
+			got := fmt.Sprintf("%.64q", nonce)
+			if present && !isString {
+				got = errtext.Value(raw)
+			}
+			return fmt.Errorf("nonce %s does not match expected challenge %q: %w", got, options.expectedChallenge, ErrChallengeMismatch)
 		}
 	}
 	return nil

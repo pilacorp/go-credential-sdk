@@ -281,3 +281,24 @@ func TestWithMaxProofs_RefusedBeforeVCValidation(t *testing.T) {
 		t.Fatalf("err = %v, want ErrTooManyProofs", err)
 	}
 }
+
+// A challenge mismatch names the nonce the presentation carries, also when it
+// is not a string, so the caller sees what was received.
+func TestCheckChallenge_NamesTheNonceReceived(t *testing.T) {
+	opts := &presentationOptions{expectedChallenge: "n-1"}
+	for _, c := range []struct {
+		claims map[string]interface{}
+		want   string
+	}{
+		{map[string]interface{}{"nonce": "n-2"}, `nonce "n-2"`},
+		{map[string]interface{}{"nonce": 5.0}, `nonce 5`},
+		{map[string]interface{}{"nonce": nil}, `nonce null`},
+		{map[string]interface{}{"nonce": map[string]interface{}{"n": "1"}}, `nonce {"n":"1"}`},
+		{map[string]interface{}{}, `nonce ""`},
+	} {
+		err := checkChallenge(c.claims, opts)
+		if !errors.Is(err, ErrChallengeMismatch) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want ErrChallengeMismatch naming %s", c.claims, err, c.want)
+		}
+	}
+}
