@@ -72,6 +72,12 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 // any proof option (challenge, domain, created, ...), so it must only be used
 // to verify those proofs, never to issue new ones — ecdsaHashData is the Data
 // Integrity replacement.
+//
+// The body is canonicalized losslessly: a term no context defines is an error.
+// SDK <= v1.7.0 dropped such terms, so they were never signed; reporting them
+// as verified would vouch for data nobody signed (VC Data Integrity, Securing
+// Data Losslessly). A document whose every term is defined gives the same bytes
+// as before, so its proof still verifies.
 func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
 	mCopy := make(JSONMap)
 	for k, v := range *m {
@@ -90,7 +96,7 @@ func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
 		return nil, fmt.Errorf("failed to unmarshal JSONMap copy: %w", err)
 	}
 
-	canonicalDoc, err := processor.CanonicalizeDocument(doc)
+	canonicalDoc, err := processor.CanonicalizeDocumentLossless(doc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}

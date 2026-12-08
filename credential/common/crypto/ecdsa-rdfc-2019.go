@@ -21,9 +21,18 @@ func ECDSAVerifySignature(pubKey *ecdsa.PublicKey, signature string, msg []byte)
 		return false, fmt.Errorf("failed to decode signature: %v", err)
 	}
 
-	// Handle signature length (64 bytes for r,s or 65 bytes for r,s,v)
+	// Handle signature length (64 bytes for r,s or 65 bytes for r,s,v). v is a
+	// public-key recovery id and plays no part in verifying against a known
+	// key, so it is not checked against the key; but only the values a signer
+	// emits (0/1, or 27/28 in the Ethereum form) are accepted, so one signature
+	// cannot be written 256 ways.
 	var rsBytes []byte
 	if len(sigBytes) == 65 {
+		switch sigBytes[64] {
+		case 0, 1, 27, 28:
+		default:
+			return false, fmt.Errorf("invalid signature recovery byte: got %d, want 0, 1, 27 or 28", sigBytes[64])
+		}
 		rsBytes = sigBytes[:64]
 	} else if len(sigBytes) == 64 {
 		rsBytes = sigBytes

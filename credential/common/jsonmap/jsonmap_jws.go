@@ -133,7 +133,7 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 	}
 	signingInput := jwsSigningInput(encHeader, payload)
 
-	sig, err := base64.RawURLEncoding.DecodeString(encSig)
+	sig, err := base64.RawURLEncoding.Strict().DecodeString(encSig)
 	if err != nil {
 		return false, fmt.Errorf("decode jws signature: %w", err)
 	}
