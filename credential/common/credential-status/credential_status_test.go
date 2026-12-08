@@ -558,6 +558,35 @@ func TestVerifyAndCheckStatus_JwtProofAudience(t *testing.T) {
 	}
 }
 
+// A JwtProof2020 proof names its signer in its signed JWT, and did-jwt-vc
+// writes it with no verificationMethod: such a list from the credential's
+// issuer is read. A JWT whose iss names another DID than the list's issuer is
+// still refused before that DID is resolved.
+func TestVerifyAndCheckStatus_JwtProofSignerFromJWT(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra map[string]interface{}
+		ok    bool
+	}{
+		{"issuer signs", nil, true},
+		{"another DID signs", map[string]interface{}{"iss": "did:example:other"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, resolver := jwtProofStatusList(t, time.Now().Add(time.Hour), tc.extra)
+			delete(body["proof"].(map[string]interface{}), "verificationMethod")
+			server := serveStatusList(t, body)
+			client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+			err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrStatusVerification)
+			assert.Contains(t, err.Error(), "did:example:other")
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Legacy FetchAndCheckRevocation test (unchanged)
 // ---------------------------------------------------------------------------

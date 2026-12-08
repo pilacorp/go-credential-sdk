@@ -258,7 +258,7 @@ func TestSignerOf(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := claimsOf(t, tc.payload)
-			signer, err := signerOf("JWT", claims, claims, tc.purpose)
+			signer, err := SignerOf("JWT", claims, claims, tc.purpose)
 			if tc.wantErr != "" {
 				if err == nil {
 					t.Fatalf("expected error, got signer %q", signer)

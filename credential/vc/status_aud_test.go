@@ -48,7 +48,6 @@ func serveJwtProofStatusList(t *testing.T, aud string) (url string, resolver ver
 	require.NoError(t, err)
 	body := map[string]interface{}{"proof": map[string]interface{}{
 		"type": "JwtProof2020", "jwt": input + "." + base64.RawURLEncoding.EncodeToString(sig[:64]),
-		"verificationMethod": entriesIssuer + "#key-1",
 	}}
 	for k, v := range list {
 		body[k] = v

@@ -97,7 +97,7 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return fmt.Errorf("document resolver is not configured")
 	}
 
-	signer, err := signerOf(s.Format, s.Claims, s.Registered, s.Purpose)
+	signer, err := SignerOf(s.Format, s.Claims, s.Registered, s.Purpose)
 	if err != nil {
 		return err
 	}
@@ -350,9 +350,11 @@ func FromType(format string, claims map[string]interface{}) (Purpose, error) {
 	return Unstated, nil
 }
 
-// signerOf returns the DID whose key signed the document, and refuses an iss
+// SignerOf returns the DID whose key signed the document, and refuses an iss
 // claim that disagrees with the property that names the signer. claims is the
-// document; registered holds iss (Signed.Registered).
+// document; registered holds iss (Signed.Registered). Verify looks the key up
+// in this DID; a caller that must know the signer before any DID is resolved
+// asks it here.
 //
 // A credential is signed by its issuer, a presentation by its holder. Reading
 // issuer off a presentation would let anyone name a signer the presentation
@@ -364,7 +366,7 @@ func FromType(format string, claims map[string]interface{}) (Purpose, error) {
 // match issuer value", and likewise against issuer.id when issuer is an
 // object. VC 1.1 nests the document under a vc/vp claim; the same rule applies
 // to the nested property.
-func signerOf(format string, claims, registered map[string]interface{}, purpose Purpose) (string, error) {
+func SignerOf(format string, claims, registered map[string]interface{}, purpose Purpose) (string, error) {
 	// A credential names its signer in issuer, a presentation in holder.
 	field := "holder"
 	if purpose == AssertionMethod {
@@ -429,7 +431,7 @@ func signerOf(format string, claims, registered map[string]interface{}, purpose 
 // ResolveKid resolves a relative kid ("#fragment") against iss, a DID with no
 // fragment, by appending it. vc-jose-cose §4.2 requires an absolute kid when
 // iss is absent, so a relative one without iss is refused before any DID is
-// resolved. signerOf has already required iss to name the signer, so the kid
+// resolved. SignerOf has already required iss to name the signer, so the kid
 // cannot point into another DID's document. Every route that verifies through
 // Verify, JWT and COSE alike, reads a relative kid this way.
 func ResolveKid(kid string, registered map[string]interface{}) (string, error) {

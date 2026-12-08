@@ -14,11 +14,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -437,7 +439,10 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 		return sl, withKind(ErrStatusVerification, fmt.Errorf("failed to parse status list credential proofs: %w", err))
 	}
 	for i, p := range proofs {
-		proofDID := didFromVM(p.VerificationMethod)
+		proofDID, err := listProofSigner(p)
+		if err != nil {
+			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d: %w", i, err))
+		}
 		if proofDID == "" {
 			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d has no DID in verificationMethod %q", i, errtext.Clip(p.VerificationMethod)))
 		}
@@ -656,6 +661,23 @@ func (l *StatusList) IsSet(position int) (bool, error) {
 // "revocation" and returns a statusPurpose mismatch error for any other purpose.
 func IsRevoked(position int, subject StatusListCredentialSubject) (bool, error) {
 	return CheckBitStatus(position, subject, "revocation")
+}
+
+// listProofSigner is the DID a proof of the list says signed it, read where
+// VerifyProof reads it: a JwtProof2020 proof names it in its signed JWT (iss,
+// else vc.issuer; signerkey.SignerOf) and may carry no verificationMethod, as
+// did-jwt-vc writes it; every other suite names it in verificationMethod. ""
+// when a verificationMethod is not a DID URL.
+func listProofSigner(p dto.Proof) (string, error) {
+	if p.Type != jwtproof.ProofType {
+		return didFromVM(p.VerificationMethod), nil
+	}
+	jwtStr, _ := p.Extra["jwt"].(string)
+	tok, err := jwtproof.Parse(jwtStr)
+	if err != nil {
+		return "", err
+	}
+	return signerkey.SignerOf(jwtproof.ProofType, tok.Claims, tok.Claims, signerkey.AssertionMethod)
 }
 
 // didFromVM extracts the DID prefix from a verification method URL
