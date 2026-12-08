@@ -172,6 +172,53 @@ func TestUpdateCapabilityJSONRoundTrip(t *testing.T) {
 	}
 }
 
+// A JavaScript client that sends r or s as 32 bytes writes "0x00ab…" when the
+// leading byte is zero. hexutil.Big refuses that; signatureWord must accept it.
+func TestUpdateCapabilityJSONLeadingZeros(t *testing.T) {
+	// r with a leading zero byte: "0x00" + 62 hex digits.
+	r := "0x00" + strings.Repeat("ab", 31)
+	in := `{"issuer_address":"0x0000000000000000000000000000000000000001",` +
+		`"did_address":"0x0000000000000000000000000000000000000002",` +
+		`"cap_id":"` + testCapID + `",` +
+		`"v":"0x1b",` +
+		`"r":"` + r + `",` +
+		`"s":"0x1"}`
+
+	var cap UpdateCapability
+	if err := json.Unmarshal([]byte(in), &cap); err != nil {
+		t.Fatalf("unmarshal with leading zero r: %v", err)
+	}
+
+	// The value round-trips: marshal writes the shortest form, unmarshal reads it.
+	data, err := json.Marshal(cap)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var back UpdateCapability
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatalf("unmarshal back: %v", err)
+	}
+	if cap.Signature.R.Cmp(back.Signature.R) != 0 {
+		t.Errorf("R mismatch: %s vs %s", cap.Signature.R, back.Signature.R)
+	}
+}
+
+// signatureWord refuses values that are empty, have no 0x prefix, exceed 32
+// bytes, or contain non-hex digits.
+func TestUpdateCapabilityJSONRefusals(t *testing.T) {
+	for name, json := range map[string]string{
+		"empty":     `{"v":"","r":"0x1b","s":"0x1"}`,
+		"no prefix": `{"v":"1b","r":"0x1b","s":"0x1"}`,
+		"too long":  `{"v":"0x1b","r":"0x` + strings.Repeat("ab", 33) + `","s":"0x1"}`,
+		"non-hex":   `{"v":"0x1b","r":"0xgg","s":"0x1"}`,
+	} {
+		var cap UpdateCapability
+		if err := (&cap).UnmarshalJSON([]byte(json)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
 // A signer for one address cannot sign a capability naming another as issuer:
 // the payload would claim an authority whose key did not sign it.
 // A capability id the contract cannot read as bytes32 would be signed and then

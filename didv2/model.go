@@ -1,8 +1,11 @@
 package didv2
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/big"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
@@ -59,15 +62,15 @@ type UpdateCapability struct {
 // to 77 digits, and JSON.parse in a JavaScript client rounds them into another
 // signature.
 type updateCapabilityJSON struct {
-	IssuerAddress string       `json:"issuer_address"`
-	DIDAddress    string       `json:"did_address"`
-	CapID         string       `json:"cap_id"`
-	V             *hexutil.Big `json:"v"`
-	R             *hexutil.Big `json:"r"`
-	S             *hexutil.Big `json:"s"`
+	IssuerAddress string `json:"issuer_address"`
+	DIDAddress    string `json:"did_address"`
+	CapID         string `json:"cap_id"`
+	V             string `json:"v"`
+	R             string `json:"r"`
+	S             string `json:"s"`
 }
 
-// MarshalJSON writes v, r and s as 0x hex strings.
+// MarshalJSON writes v, r and s as 0x hex strings in the shortest form.
 func (c UpdateCapability) MarshalJSON() ([]byte, error) {
 	if c.Signature == nil || c.Signature.V == nil || c.Signature.R == nil || c.Signature.S == nil {
 		return nil, errors.New("update capability: signature v, r, s are required")
@@ -75,25 +78,57 @@ func (c UpdateCapability) MarshalJSON() ([]byte, error) {
 
 	return json.Marshal(updateCapabilityJSON{
 		IssuerAddress: c.IssuerAddress, DIDAddress: c.DIDAddress, CapID: c.CapID,
-		V: (*hexutil.Big)(c.Signature.V), R: (*hexutil.Big)(c.Signature.R), S: (*hexutil.Big)(c.Signature.S),
+		V: hexutil.EncodeBig(c.Signature.V), R: hexutil.EncodeBig(c.Signature.R), S: hexutil.EncodeBig(c.Signature.S),
 	})
 }
 
-// UnmarshalJSON reads v, r and s as 0x hex strings.
+// UnmarshalJSON reads v, r and s as 0x hex strings, accepting leading zeros.
 func (c *UpdateCapability) UnmarshalJSON(b []byte) error {
 	var w updateCapabilityJSON
 	if err := json.Unmarshal(b, &w); err != nil {
 		return err
 	}
 
-	if w.V == nil || w.R == nil || w.S == nil {
-		return errors.New("update capability: signature v, r, s are required")
+	v, err := signatureWord("v", w.V)
+	if err != nil {
+		return err
+	}
+
+	r, err := signatureWord("r", w.R)
+	if err != nil {
+		return err
+	}
+
+	s, err := signatureWord("s", w.S)
+	if err != nil {
+		return err
 	}
 
 	*c = UpdateCapability{
 		IssuerAddress: w.IssuerAddress, DIDAddress: w.DIDAddress, CapID: w.CapID,
-		Signature: &issuer.Signature{V: w.V.ToInt(), R: w.R.ToInt(), S: w.S.ToInt()},
+		Signature: &issuer.Signature{V: v, R: r, S: s},
 	}
 
 	return nil
+}
+
+// signatureWord reads one signature value: 0x and 1 to 64 hex digits.
+func signatureWord(name, text string) (*big.Int, error) {
+	digits := text
+	if len(digits) >= 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X') {
+		digits = digits[2:]
+	} else {
+		digits = ""
+	}
+
+	if len(digits)%2 == 1 {
+		digits = "0" + digits
+	}
+
+	raw, err := hex.DecodeString(digits)
+	if err != nil || len(raw) == 0 || len(raw) > 32 {
+		return nil, fmt.Errorf("update capability: %s must be 0x followed by 1 to 64 hex digits, got %q", name, text)
+	}
+
+	return new(big.Int).SetBytes(raw), nil
 }
