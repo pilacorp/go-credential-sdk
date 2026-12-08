@@ -77,11 +77,29 @@ type VMRecord struct {
 	Record
 }
 
-// Validate enforces what did-registrar refuses: an empty key, a purpose other
-// than auth or assert, a revocation without a time.
+// Validate refuses what did-registrar refuses in a key/N record or a "vm"
+// entry before it is written (AttributeRecord.Validate and the update path's
+// refuseAmbiguousRecord):
+//   - an empty key, or one padded with white space;
+//   - a kt other than none, KeyTypeSecp256k1 or KeyTypeMultikey; a
+//     KeyTypeJsonWebKey gives ErrJsonWebKeyNotAccepted;
+//   - a purpose other than auth or assert;
+//   - a revoked block without a time.
+//
+// It does not check member names (the registrar's RequireExactKeys): Encode
+// writes them, and DecodeRecord reads with encoding/json, which matches them
+// in any case.
 func (r *Record) Validate() error {
-	if r.PublicKey == "" {
-		return errors.New("record.k (public key) is required")
+	if r.PublicKey == "" || strings.TrimSpace(r.PublicKey) != r.PublicKey {
+		return fmt.Errorf("record.k (public key) is empty or padded with space: %.32q", r.PublicKey)
+	}
+
+	switch r.KeyType {
+	case "", KeyTypeSecp256k1, KeyTypeMultikey:
+	case KeyTypeJsonWebKey:
+		return fmt.Errorf("record.kt %q: %w", r.KeyType, ErrJsonWebKeyNotAccepted)
+	default:
+		return fmt.Errorf("unsupported record.kt %.32q: want %q, %q or none", r.KeyType, KeyTypeSecp256k1, KeyTypeMultikey)
 	}
 
 	for _, p := range r.Purposes {
@@ -99,10 +117,6 @@ func (r *Record) Validate() error {
 
 // Encode validates the record and marshals it to the setAttribute value.
 func (r *Record) Encode() ([]byte, error) {
-	if r.KeyType == KeyTypeJsonWebKey {
-		return nil, ErrJsonWebKeyNotAccepted
-	}
-
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
@@ -138,12 +152,6 @@ func DecodeRecord(value []byte) (*Record, error) {
 func EncodeVMBundle(records []VMRecord) ([]byte, error) {
 	if err := validateBundle(records); err != nil {
 		return nil, err
-	}
-
-	for _, r := range records {
-		if r.KeyType == KeyTypeJsonWebKey {
-			return nil, fmt.Errorf("verification method %s: %w", r.ID, ErrJsonWebKeyNotAccepted)
-		}
 	}
 
 	return json.Marshal(records)
@@ -279,8 +287,9 @@ func JWKRecordKey(jwk map[string]any) string {
 }
 
 // ErrJsonWebKeyNotAccepted is returned for a JsonWebKey method, which
-// did-registrar refuses until pilacorp/did-registrar#348 is deployed. Once it
-// is, the check goes and this stays, marked Deprecated, so callers still build.
+// did-registrar refuses until pilacorp/did-registrar#348 is deployed. The check
+// is in Record.Validate. Once #348 is deployed, the check goes and this stays,
+// marked Deprecated, so callers still build.
 var ErrJsonWebKeyNotAccepted = errors.New("did-registrar does not accept JsonWebKey methods yet; " +
 	"publish a secp256k1 key as publicKeyHex or a P-256 key as publicKeyMultibase")
 
