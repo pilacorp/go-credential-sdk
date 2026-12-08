@@ -101,7 +101,7 @@ func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
 				t.Fatalf("proof refused, the test would prove nothing: %v", err)
 			}
 			err = p.Verify(vp.WithResolver(resolver), vp.WithCheckExpiration())
-			if err == nil || !strings.Contains(err.Error(), "(exp)") {
+			if err == nil || !strings.Contains(err.Error(), "jwt: expired") {
 				t.Fatalf("err = %v, want the exp claim refused", err)
 			}
 		})
@@ -200,7 +200,7 @@ func TestJwtProof2020_ExpiredInsideTheClaimSecond(t *testing.T) {
 	}
 	// Seen at exp + 0.5 s: before validUntil, after exp.
 	leeway := time.Since(time.Unix(exp, 500000000))
-	if err := c.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration(), vc.WithLeeway(leeway)); err == nil || !strings.Contains(err.Error(), "(exp)") {
+	if err := c.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration(), vc.WithLeeway(leeway)); err == nil || !strings.Contains(err.Error(), "jwt: expired") {
 		t.Fatalf("err = %v, want the exp claim refused", err)
 	}
 }

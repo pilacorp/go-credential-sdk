@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/jose"
+	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 func TestSetIssuedAt(t *testing.T) {
@@ -51,17 +52,17 @@ func TestCheckTimeClaims(t *testing.T) {
 		{
 			name:    "expired",
 			payload: map[string]interface{}{"exp": float64(now.Add(-time.Second).Unix())},
-			wantErr: "signature expired at",
+			wantErr: "jwt: expired",
 		},
 		{
 			name:    "not yet valid",
 			payload: map[string]interface{}{"nbf": float64(now.Add(time.Hour).Unix())},
-			wantErr: "not valid before",
+			wantErr: "jwt: not yet valid",
 		},
 		{
 			name:    "exp exactly now is already expired",
 			payload: map[string]interface{}{"exp": float64(now.Unix())},
-			wantErr: "signature expired at",
+			wantErr: "jwt: expired",
 		},
 		{
 			name:    "nbf ahead of the verifier clock, within leeway",
@@ -72,7 +73,7 @@ func TestCheckTimeClaims(t *testing.T) {
 			name:    "nbf ahead of the verifier clock, beyond leeway",
 			payload: map[string]interface{}{"nbf": float64(now.Add(15 * time.Second).Unix())},
 			leeway:  10 * time.Second,
-			wantErr: "not valid before",
+			wantErr: "jwt: not yet valid",
 		},
 		{
 			name:    "exp just passed, within leeway",
@@ -83,13 +84,13 @@ func TestCheckTimeClaims(t *testing.T) {
 			name:    "exp passed, beyond leeway",
 			payload: map[string]interface{}{"exp": float64(now.Add(-15 * time.Second).Unix())},
 			leeway:  10 * time.Second,
-			wantErr: "signature expired at",
+			wantErr: "jwt: expired",
 		},
 		{
 			name:    "exp exactly at the edge of leeway is expired",
 			payload: map[string]interface{}{"exp": float64(now.Add(-10 * time.Second).Unix())},
 			leeway:  10 * time.Second,
-			wantErr: "signature expired at",
+			wantErr: "jwt: expired",
 		},
 	}
 
@@ -249,10 +250,10 @@ func TestCheckTimeClaimsAt_FractionAndNull(t *testing.T) {
 		payload map[string]interface{}
 		wantErr string
 	}{
-		{"nbf 1000.5 is in the future", map[string]interface{}{"nbf": 1000.5}, "not valid before"},
+		{"nbf 1000.5 is in the future", map[string]interface{}{"nbf": 1000.5}, "jwt: not yet valid"},
 		{"nbf equal to now is valid", map[string]interface{}{"nbf": 1000.2}, ""},
 		{"exp 1000.5 is still ahead", map[string]interface{}{"exp": 1000.5}, ""},
-		{"exp equal to now is expired", map[string]interface{}{"exp": 1000.2}, "signature expired at"},
+		{"exp equal to now is expired", map[string]interface{}{"exp": 1000.2}, "jwt: expired"},
 		{"null exp", map[string]interface{}{"exp": nil}, "exp"},
 		{"null nbf", map[string]interface{}{"nbf": nil}, "nbf"},
 		{"string exp", map[string]interface{}{"exp": "2000"}, "exp"},
@@ -266,6 +267,13 @@ func TestCheckTimeClaimsAt_FractionAndNull(t *testing.T) {
 				t.Fatalf("err = %v, want one naming %q", err, c.wantErr)
 			}
 		})
+	}
+	// The refusals carry jose's sentinels, so a caller tells expiry apart.
+	if err := checkTimeClaimsAt(map[string]interface{}{"exp": 1000.2}, now, 0); !errors.Is(err, jwt.ErrExpired) {
+		t.Fatalf("err = %v, want one wrapping jwt.ErrExpired", err)
+	}
+	if err := checkTimeClaimsAt(map[string]interface{}{"nbf": 1000.5}, now, 0); !errors.Is(err, jwt.ErrNotYetValid) {
+		t.Fatalf("err = %v, want one wrapping jwt.ErrNotYetValid", err)
 	}
 	if _, _, err := NumericClaim(map[string]interface{}{"iat": nil}, "iat"); err == nil {
 		t.Fatal("null iat read as absent")

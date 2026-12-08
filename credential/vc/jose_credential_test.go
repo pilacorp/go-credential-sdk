@@ -481,7 +481,7 @@ func TestJOSECredential_ExpiredByExpClaimAlone(t *testing.T) {
 	// No WithCheckExpiration: an expired signature is a proof problem, so the
 	// bound holds on a plain Verify.
 	err = parsed.Verify(vc.WithResolver(resolver))
-	if err == nil || !strings.Contains(err.Error(), "signature expired at") {
+	if err == nil || !strings.Contains(err.Error(), "jwt: expired") {
 		t.Fatalf("error = %v, want the exp claim to be enforced", err)
 	}
 }

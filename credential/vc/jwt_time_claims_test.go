@@ -59,7 +59,7 @@ func TestJWTCredential_ChecksExpAndNbf(t *testing.T) {
 		{
 			name:    "nbf is in the future",
 			claims:  map[string]interface{}{"nbf": now.Add(time.Hour).Unix()},
-			wantErr: "not valid before",
+			wantErr: "jwt: not yet valid",
 		},
 		{
 			name:   "no time claims at all",

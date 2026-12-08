@@ -1787,7 +1787,7 @@ func TestCOSECredential_HeaderNbfInFuture_Refused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "signature is not valid before") {
+	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "jwt: not yet valid") {
 		t.Fatalf("Verify error = %v, want the nbf refusal", err)
 	}
 }

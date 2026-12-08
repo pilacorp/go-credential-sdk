@@ -10,6 +10,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
@@ -48,26 +49,26 @@ func Parse(jwt string) (Token, error) {
 		return Token{}, fmt.Errorf("invalid JWT: %w", err)
 	}
 	if alg := header.Alg(); alg != Alg {
-		return Token{}, fmt.Errorf("JWT header alg %q is not supported: want %s", errtext.Clip(alg), Alg)
+		return Token{}, fmt.Errorf("JWT header alg %q is not supported: want %s: %w", errtext.Clip(alg), Alg, jose.ErrUnsupportedAlg)
 	}
 	if typ, present := header["typ"]; present {
 		s, ok := typ.(string)
 		if !ok || !(jws.Header{"typ": s}).TypIs("JWT") {
-			return Token{}, fmt.Errorf("JWT header typ must be JWT")
+			return Token{}, fmt.Errorf("JWT header typ must be JWT: %w", jws.ErrUnsupportedHeader)
 		}
 	}
 	if cty, present := header["cty"]; present {
 		s, ok := cty.(string)
 		if !ok {
-			return Token{}, fmt.Errorf("JWT header cty must be a string")
+			return Token{}, fmt.Errorf("JWT header cty must be a string: %w", jose.ErrMalformed)
 		}
 		if (jws.Header{"typ": s}).TypIs("JWT") {
-			return Token{}, fmt.Errorf("JWT header cty must not be JWT: a nested JWT is not a JwtProof2020 proof")
+			return Token{}, fmt.Errorf("JWT header cty must not be JWT: a nested JWT is not a JwtProof2020 proof: %w", jws.ErrUnsupportedHeader)
 		}
 	}
 	if kid, present := header["kid"]; present {
 		if _, ok := kid.(string); !ok {
-			return Token{}, fmt.Errorf("JWT header kid must be a string")
+			return Token{}, fmt.Errorf("JWT header kid must be a string: %w", jose.ErrMalformed)
 		}
 	}
 	payload, err := jws.UnverifiedPayload(jwt)

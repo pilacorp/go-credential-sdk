@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -47,14 +48,15 @@ func TestVP_ChallengeDomain_SignAndVerify(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		opts    []vp.PresentationOpt
-		wantErr string
+		name     string
+		opts     []vp.PresentationOpt
+		wantErr  string
+		sentinel error
 	}{
-		{"matching challenge and domain", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-123"), vp.WithExpectedDomain("verifier.example")}, ""},
-		{"no expectation", nil, ""},
-		{"wrong challenge", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-999")}, "challenge"},
-		{"wrong domain", []vp.PresentationOpt{vp.WithExpectedDomain("attacker.example")}, "domain"},
+		{"matching challenge and domain", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-123"), vp.WithExpectedDomain("verifier.example")}, "", nil},
+		{"no expectation", nil, "", nil},
+		{"wrong challenge", []vp.PresentationOpt{vp.WithExpectedChallenge("nonce-999")}, "challenge", vp.ErrChallengeMismatch},
+		{"wrong domain", []vp.PresentationOpt{vp.WithExpectedDomain("attacker.example")}, "domain", vp.ErrDomainMismatch},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,8 +64,8 @@ func TestVP_ChallengeDomain_SignAndVerify(t *testing.T) {
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("verify: %v", err)
 			}
-			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("verify err = %v, want containing %q", err, tc.wantErr)
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr) || !errors.Is(err, tc.sentinel)) {
+				t.Fatalf("verify err = %v, want containing %q and wrapping %v", err, tc.wantErr, tc.sentinel)
 			}
 		})
 	}

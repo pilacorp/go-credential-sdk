@@ -51,7 +51,7 @@ func checkChallengeAndDomain(claims map[string]interface{}, options *presentatio
 	if options.expectedChallenge != "" {
 		nonce, _ := claims["nonce"].(string)
 		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %.64q does not match expected challenge %q", nonce, options.expectedChallenge)
+			return fmt.Errorf("nonce %.64q does not match expected challenge %q: %w", nonce, options.expectedChallenge, ErrChallengeMismatch)
 		}
 	}
 	return checkAudience(claims["aud"], options)

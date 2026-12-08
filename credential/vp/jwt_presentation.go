@@ -405,7 +405,7 @@ func checkAudience(aud interface{}, options *presentationOptions) error {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("aud %q does not match expected domain %q", errtext.Clip(fmt.Sprint(aud)), options.expectedDomain)
+			return fmt.Errorf("aud %q does not match expected domain %q: %w", errtext.Clip(fmt.Sprint(aud)), options.expectedDomain, ErrDomainMismatch)
 		}
 		return nil
 	}

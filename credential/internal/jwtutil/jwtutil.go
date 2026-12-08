@@ -52,26 +52,15 @@ func CheckTimeClaims(payload map[string]interface{}, leeway time.Duration) error
 	return checkTimeClaimsAt(payload, time.Now(), leeway)
 }
 
-// checkTimeClaimsAt is CheckTimeClaims at the time now. Each claim is read by
-// jose/jwt.DateClaim, so the fraction RFC 7519 §2 allows is compared as
-// written and a value that is not a number, null included, is refused.
+// checkTimeClaimsAt is CheckTimeClaims at the time now, by jose/jwt.CheckExpNbf:
+// the fraction RFC 7519 §2 allows is compared as the float64 it is read
+// through holds it, a value that is not a number, null included, is refused,
+// and an expired or not yet valid token wraps jwt.ErrExpired or
+// jwt.ErrNotYetValid.
 func checkTimeClaimsAt(payload map[string]interface{}, now time.Time, leeway time.Duration) error {
-	nbf, ok, err := jwt.DateClaim(payload, "nbf")
-	if err != nil {
-		return fmt.Errorf("invalid %w", err)
+	if err := jwt.CheckExpNbf(payload, now, leeway); err != nil {
+		return fmt.Errorf("signature validity: %w", err)
 	}
-	if ok && now.Add(leeway).Before(nbf) {
-		return fmt.Errorf("signature is not valid before %s (nbf)", nbf.Format(time.RFC3339Nano))
-	}
-
-	exp, ok, err := jwt.DateClaim(payload, "exp")
-	if err != nil {
-		return fmt.Errorf("invalid %w", err)
-	}
-	if ok && !now.Add(-leeway).Before(exp) {
-		return fmt.Errorf("signature expired at %s (exp)", exp.Format(time.RFC3339Nano))
-	}
-
 	return nil
 }
 

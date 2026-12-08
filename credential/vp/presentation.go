@@ -81,6 +81,17 @@ type PresentationContents struct {
 // proof.domain on JSON-LD.
 var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomain")
 
+// ErrChallengeMismatch is returned by Verify when WithExpectedChallenge is
+// set and the presentation's signed challenge differs: the nonce claim on the
+// JWT paths, a JwtProof2020 proof included, the payload's nonce on vp+cose,
+// proof.challenge on JSON-LD. Use errors.Is to test.
+var ErrChallengeMismatch = errors.New("presentation challenge does not match the expected challenge")
+
+// ErrDomainMismatch is returned by Verify when WithExpectedDomain is set and
+// the presentation is not bound to it: aud on the JWT paths, a JwtProof2020
+// proof included, and on vp+cose; proof.domain on JSON-LD. Use errors.Is to test.
+var ErrDomainMismatch = errors.New("presentation domain does not match the expected domain")
+
 // ErrCredentialNotCarried is returned when a JSON presentation is given a
 // credential it cannot carry:
 //   - an entry that is not a JSON object, such as a token string, at build,

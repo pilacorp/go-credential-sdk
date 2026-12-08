@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -82,6 +83,12 @@ func TestVP_JwtProof2020_ChallengeAndDomainFromTheJWT(t *testing.T) {
 			}
 			if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
 				t.Fatalf("err = %v, want one naming %q", err, c.wantErr)
+			}
+			if c.wantErr == "nonce" && !errors.Is(err, vp.ErrChallengeMismatch) {
+				t.Fatalf("err = %v, want one wrapping vp.ErrChallengeMismatch", err)
+			}
+			if c.wantErr == "aud" && !errors.Is(err, vp.ErrDomainMismatch) {
+				t.Fatalf("err = %v, want one wrapping vp.ErrDomainMismatch", err)
 			}
 		})
 	}

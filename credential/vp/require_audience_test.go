@@ -139,7 +139,7 @@ func TestJWTPresentation_ChecksExpAndNbf(t *testing.T) {
 		{name: "exp has passed", claims: map[string]interface{}{
 			"exp": now.Add(-time.Hour).Unix()}, wantErr: "expired"},
 		{name: "nbf is in the future", claims: map[string]interface{}{
-			"nbf": now.Add(time.Hour).Unix()}, wantErr: "not valid before"},
+			"nbf": now.Add(time.Hour).Unix()}, wantErr: "jwt: not yet valid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := map[string]interface{}{

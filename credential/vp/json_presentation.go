@@ -513,10 +513,10 @@ func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions)
 			continue
 		}
 		if options.expectedChallenge != "" && p.Challenge != options.expectedChallenge {
-			return fmt.Errorf("proof (%q): challenge %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(p.Challenge), options.expectedChallenge)
+			return fmt.Errorf("proof (%q): challenge %q does not match expected %q: %w", errtext.Clip(p.VerificationMethod), errtext.Clip(p.Challenge), options.expectedChallenge, ErrChallengeMismatch)
 		}
 		if options.expectedDomain != "" && !domainContains(p.Domain, options.expectedDomain) {
-			return fmt.Errorf("proof (%q): domain %q does not match expected %q", errtext.Clip(p.VerificationMethod), errtext.Clip(fmt.Sprint(p.Domain)), options.expectedDomain)
+			return fmt.Errorf("proof (%q): domain %q does not match expected %q: %w", errtext.Clip(p.VerificationMethod), errtext.Clip(fmt.Sprint(p.Domain)), options.expectedDomain, ErrDomainMismatch)
 		}
 	}
 	return nil

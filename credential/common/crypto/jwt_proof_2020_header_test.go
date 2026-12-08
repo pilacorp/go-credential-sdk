@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/jose"
+	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
 // signJWTWithHeader signs payload under header, with a 64-byte r||s signature
@@ -83,6 +85,13 @@ func TestVerifyJwtProof_Header(t *testing.T) {
 			}
 			if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
 				t.Fatalf("err = %v, want one naming %q", err, c.wantErr)
+			}
+			// The header refusals carry jose's sentinels.
+			if c.wantErr == "alg" && c.name != "no alg" && !errors.Is(err, jose.ErrUnsupportedAlg) {
+				t.Fatalf("err = %v, want one wrapping jose.ErrUnsupportedAlg", err)
+			}
+			if (c.wantErr == "cty" || c.name == "typ JOSE") && !errors.Is(err, jws.ErrUnsupportedHeader) {
+				t.Fatalf("err = %v, want one wrapping jws.ErrUnsupportedHeader", err)
 			}
 		})
 	}

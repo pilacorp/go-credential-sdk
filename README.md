@@ -219,6 +219,10 @@ selectors skip it. v1.15.0 ignored the property.
 
 These refusals can be told apart with `errors.Is`, so match on the error, not its text:
 
+- an expired or not-yet-valid token wraps `jwt.ErrExpired` or `jwt.ErrNotYetValid` from
+  `jose/jwt`, on every JWT and COSE route; the text now contains `jwt: expired at <exp>`
+  or `jwt: not yet valid: valid from <nbf>`, with the time as Go prints a `time.Time`
+  (not RFC 3339);
 - a revoked key wraps `verificationmethod.ErrKeyRevoked` on every `vc`, `vp`, `jsonmap`
   and `jwt` route that verifies, and when the key picked or pinned to sign with is revoked
   or carries the `keyCompromise` reason; v1.15.0 signed with a `keyCompromise` key that had
@@ -232,7 +236,14 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   iat for time-based revocation check` on a JWT and `invalid proof.created timestamp ''` on
   an embedded proof.
   `digitalcredential` does not use this error: a key its DID resolver drops is reported as
-  `ISSUER_KEY_NOT_FOUND`.
+  `ISSUER_KEY_NOT_FOUND`;
+- a presentation whose challenge or domain is not the expected one wraps
+  `vp.ErrChallengeMismatch` or `vp.ErrDomainMismatch`, on the JWT, `vp+cose` and JSON-LD
+  paths;
+- in a `JwtProof2020` header, an `alg` other than `ES256K` wraps `jose.ErrUnsupportedAlg`,
+  a refused `typ` or `cty`, or a `typ` that is not a string, wraps
+  `jws.ErrUnsupportedHeader`, and an `alg`, `cty` or `kid` that is not a string wraps
+  `jose.ErrMalformed`.
 
 With schema validation, a `credentialSchema` entry whose `type` is a well-formed value
 other than `JsonSchema` or `JsonSchemaValidator2018` is skipped; v1.15.0 validated every
