@@ -32,12 +32,17 @@ func TestRecordValidateRefusesWhatTheRegistrarRefuses(t *testing.T) {
 		}
 	}
 
+	// Reading refuses a kt no reader understands, as did-registrar does.
 	for _, value := range []string{
-		`{"k":" 0x02aa","p":[]}`,
 		`{"k":"0x02aa","p":[],"kt":"Ed25519VerificationKey2020"}`,
+		`{"k":"","p":[]}`,
 	} {
 		if _, err := attribute.DecodeRecord([]byte(value)); err == nil {
 			t.Errorf("DecodeRecord accepted %s", value)
+		}
+
+		if _, err := attribute.DecodeVMBundle([]byte(`[` + strings.Replace(value, "{", `{"id":"#key-1",`, 1) + `]`)); err == nil {
+			t.Errorf("DecodeVMBundle accepted %s", value)
 		}
 	}
 
@@ -87,5 +92,39 @@ func TestAMethodWithNoPurposesPublishesAnEmptyList(t *testing.T) {
 
 	if rec.Purposes != nil {
 		t.Error("Encode changed the caller's record")
+	}
+}
+
+// Review of #230 (F5): the decoders read records already on chain, so they
+// accept what a chain reader accepts, not only what this SDK writes: a
+// JsonWebKey record (did-registrar writes them once #348 is deployed) and a
+// padded key (refused only on write). Encoding the same record is refused.
+func TestDecodingAcceptsWhatTheChainCarries(t *testing.T) {
+	jwk := `{"k":"{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"x\",\"y\":\"y\"}","p":["auth"],"kt":"JsonWebKey"}`
+	padded := `{"k":" 0x02aa","p":[]}`
+
+	for _, value := range []string{jwk, padded} {
+		rec, err := attribute.DecodeRecord([]byte(value))
+		if err != nil {
+			t.Errorf("DecodeRecord %s: %v", value, err)
+
+			continue
+		}
+
+		if _, err := rec.Encode(); err == nil {
+			t.Errorf("Encode accepted %s", value)
+		}
+
+		bundle := `[` + strings.Replace(value, "{", `{"id":"#key-3",`, 1) + `]`
+		if _, err := attribute.DecodeVMBundle([]byte(bundle)); err != nil {
+			t.Errorf("DecodeVMBundle %s: %v", bundle, err)
+		}
+	}
+
+	rec, err := attribute.DecodeRecord([]byte(jwk))
+	if err == nil {
+		if _, err := rec.Encode(); !errors.Is(err, attribute.ErrJsonWebKeyNotAccepted) {
+			t.Errorf("Encode JsonWebKey: %v", err)
+		}
 	}
 }

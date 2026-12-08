@@ -87,19 +87,30 @@ type VMRecord struct {
 //   - a revoked block without a time.
 //
 // It does not check member names (the registrar's RequireExactKeys): Encode
-// writes them, and DecodeRecord reads with encoding/json, which matches them
-// in any case.
+// writes them. DecodeRecord and DecodeVMBundle read a record already on chain
+// and are less strict: they accept a padded key, which a chain reader stores
+// as it is, and a JsonWebKey record, which did-registrar writes once
+// pilacorp/did-registrar#348 is deployed.
 func (r *Record) Validate() error {
-	if r.PublicKey == "" || strings.TrimSpace(r.PublicKey) != r.PublicKey {
+	return r.check(true)
+}
+
+// check holds the record to the write rules, or with write false to what a
+// reader of the chain accepts.
+func (r *Record) check(write bool) error {
+	if r.PublicKey == "" || (write && strings.TrimSpace(r.PublicKey) != r.PublicKey) {
 		return fmt.Errorf("record.k (public key) is empty or padded with space: %.32q", r.PublicKey)
 	}
 
 	switch r.KeyType {
 	case "", KeyTypeSecp256k1, KeyTypeMultikey:
 	case KeyTypeJsonWebKey:
-		return fmt.Errorf("record.kt %q: %w", r.KeyType, ErrJsonWebKeyNotAccepted)
+		if write {
+			return fmt.Errorf("record.kt %q: %w", r.KeyType, ErrJsonWebKeyNotAccepted)
+		}
 	default:
-		return fmt.Errorf("unsupported record.kt %.32q: want %q, %q or none", r.KeyType, KeyTypeSecp256k1, KeyTypeMultikey)
+		return fmt.Errorf("unsupported record.kt %.32q: want %q, %q, %q or none",
+			r.KeyType, KeyTypeSecp256k1, KeyTypeMultikey, KeyTypeJsonWebKey)
 	}
 
 	for _, p := range r.Purposes {
@@ -136,23 +147,28 @@ func (r *Record) withPurposeList() Record {
 	return out
 }
 
-// Validate requires a "#fragment" id, then the record's own rules.
+// Validate requires a "#fragment" id, then the record's own write rules.
 func (r VMRecord) Validate() error {
+	return r.check(true)
+}
+
+func (r VMRecord) check(write bool) error {
 	if !strings.HasPrefix(r.ID, "#") || strings.TrimSpace(r.ID) == "#" {
 		return fmt.Errorf("record.id must be a #fragment, got %q", r.ID)
 	}
 
-	return r.Record.Validate()
+	return r.Record.check(write)
 }
 
-// DecodeRecord parses and validates a key/N value.
+// DecodeRecord parses a key/N value and holds it to what a chain reader
+// accepts (see Validate for how that differs from the write rules).
 func DecodeRecord(value []byte) (*Record, error) {
 	var r Record
 	if err := json.Unmarshal(value, &r); err != nil {
 		return nil, fmt.Errorf("decode attribute record: %w", err)
 	}
 
-	if err := r.Validate(); err != nil {
+	if err := r.check(false); err != nil {
 		return nil, err
 	}
 
@@ -162,7 +178,7 @@ func DecodeRecord(value []byte) (*Record, error) {
 // EncodeVMBundle validates a bundle and marshals it to the setAttribute value.
 // A bundle is non-empty and names no method twice.
 func EncodeVMBundle(records []VMRecord) ([]byte, error) {
-	if err := validateBundle(records); err != nil {
+	if err := validateBundle(records, true); err != nil {
 		return nil, err
 	}
 
@@ -174,21 +190,22 @@ func EncodeVMBundle(records []VMRecord) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// DecodeVMBundle parses and validates a "vm" value.
+// DecodeVMBundle parses a "vm" value and holds it to what a chain reader
+// accepts.
 func DecodeVMBundle(value []byte) ([]VMRecord, error) {
 	var records []VMRecord
 	if err := json.Unmarshal(value, &records); err != nil {
 		return nil, fmt.Errorf("decode vm bundle: %w", err)
 	}
 
-	if err := validateBundle(records); err != nil {
+	if err := validateBundle(records, false); err != nil {
 		return nil, err
 	}
 
 	return records, nil
 }
 
-func validateBundle(records []VMRecord) error {
+func validateBundle(records []VMRecord, write bool) error {
 	if len(records) == 0 {
 		return errors.New("vm bundle is empty")
 	}
@@ -196,7 +213,7 @@ func validateBundle(records []VMRecord) error {
 	seen := make(map[string]struct{}, len(records))
 
 	for i, r := range records {
-		if err := r.Validate(); err != nil {
+		if err := r.check(write); err != nil {
 			return fmt.Errorf("vm bundle entry %d: %w", i, err)
 		}
 
