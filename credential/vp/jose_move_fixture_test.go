@@ -4,10 +4,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"testing"
+	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil/jwtutiltest"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
 
@@ -83,18 +85,26 @@ func TestPresentationsSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 	}
 }
 
-// ES256K signing is deterministic (RFC 6979), and a VP-JWT 1.1 carries no
-// signing time, so issuing it again gives main's bytes.
-func TestPresentationIssuanceAfterJoseMove_SameBytesAsBefore(t *testing.T) {
+// Issuing the same contents after the move writes main's header and payload,
+// plus iat, which states the build time (RFC 7519 §4.1.6). The signature
+// covers that iat, so it is checked by verifying rather than by its bytes.
+func TestPresentationIssuanceAfterJoseMove_SameButIat(t *testing.T) {
 	prov, resolver := fixture152VP(t)
+	buildStart := time.Now().Unix()
 	p, err := vp.NewJWTPresentation(fixture152VPContents(), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatal(err)
 	}
+	buildEnd := time.Now().Unix()
 	if err := p.AddProofByProvider(prov, vp.WithResolver(resolver)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := p.Serialize(); err != nil || got != fixture152VPJWT {
-		t.Fatalf("issued token differs from main:\n got %v (%v)\nwant %s", got, err, fixture152VPJWT)
+	got, err := p.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtutiltest.SameButIAT(t, got.(string), fixture152VPJWT, buildStart, buildEnd)
+	if err := p.Verify(vp.WithResolver(resolver)); err != nil {
+		t.Fatalf("verify the issued token: %v", err)
 	}
 }

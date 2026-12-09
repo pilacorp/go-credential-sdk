@@ -361,6 +361,17 @@ Data Model 1.1 §4.10, 2.0 §4.13). A holder with nothing to present leaves the 
 out. did-jwt-vc's decoder returns `verifiableCredential: []` for a presentation without
 credentials, so the object it decodes does not verify.
 
+A VC 1.1 JWT credential or presentation the SDK builds now states its build time as `iat`
+(RFC 7519 §4.1.6), as `vc+jwt` and `vp+jwt` do, with or without `validFrom`; `nbf` still
+carries `validFrom` (for a credential, VC Data Model 1.1 §6.3.1 maps `issuanceDate` to
+`nbf`). v1.15.0 wrote `validFrom` into `iat` too, so the token stated as its issue time
+a date that may lie on either side of when it was built, and wrote no `iat` without
+`validFrom`. The SDK checks only the type of `iat`, so tokens already issued verify as
+before. `iat` is in whole seconds, so building the same contents in another second gives
+another payload, and another token (and, for a credential,
+another `Hash()`) even with a deterministic signature such as the SDK's ES256K signer makes
+(RFC 6979).
+
 ### Audience (`aud`) is checked on every JWT and CWT
 
 **Breaking change.** `vc` and `vp` `Verify`, and the status list check, now read `aud` on

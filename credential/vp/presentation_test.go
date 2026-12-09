@@ -1197,10 +1197,12 @@ func TestJWTPresentationWithTimeFields(t *testing.T) {
 	}
 
 	// Create JWT presentation
+	buildStart := time.Now().Unix()
 	presentation, err := vp.NewJWTPresentation(presentationContents, vp.WithResolver(testResolver(t)), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to create JWT presentation: %v", err)
 	}
+	buildEnd := time.Now().Unix()
 
 	// Add proof
 	err = presentation.AddProofByProvider(mustP256Signer(t))
@@ -1267,15 +1269,12 @@ func TestJWTPresentationWithTimeFields(t *testing.T) {
 		}
 	}
 
-	// Verify iat claim (issued at)
+	// iat is when the JWT was built (RFC 7519 §4.1.6), not validFrom.
 	iat, ok := payloadMap["iat"].(float64)
 	if !ok {
 		t.Errorf("Expected iat claim to be a number, got %T", payloadMap["iat"])
-	} else {
-		expectedIat := float64(validFrom.Unix())
-		if iat != expectedIat {
-			t.Errorf("Expected iat claim to be %f, got %f", expectedIat, iat)
-		}
+	} else if int64(iat) < buildStart || int64(iat) > buildEnd {
+		t.Errorf("iat = %d, want the build time in [%d, %d]", int64(iat), buildStart, buildEnd)
 	}
 
 	// Verify nbf claim (not before)
@@ -1331,10 +1330,12 @@ func TestJWTPresentationWithoutTimeFields(t *testing.T) {
 	}
 
 	// Create JWT presentation
+	buildStart := time.Now().Unix()
 	presentation, err := vp.NewJWTPresentation(presentationContents, vp.WithResolver(testResolver(t)), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to create JWT presentation: %v", err)
 	}
+	buildEnd := time.Now().Unix()
 
 	// Add proof
 	err = presentation.AddProofByProvider(mustP256Signer(t))
@@ -1372,13 +1373,14 @@ func TestJWTPresentationWithoutTimeFields(t *testing.T) {
 		t.Fatalf("Failed to unmarshal payload: %v", err)
 	}
 
-	// Verify that exp, iat, nbf are NOT present when time fields are zero
+	// exp and nbf are absent when the time fields are zero; iat states the
+	// build time either way (RFC 7519 §4.1.6).
 	if _, exists := payloadMap["exp"]; exists {
 		t.Error("Expected exp claim to be absent when ValidUntil is zero")
 	}
 
-	if _, exists := payloadMap["iat"]; exists {
-		t.Error("Expected iat claim to be absent when ValidFrom is zero")
+	if iat, ok := payloadMap["iat"].(float64); !ok || int64(iat) < buildStart || int64(iat) > buildEnd {
+		t.Errorf("iat = %v, want the build time in [%d, %d]", payloadMap["iat"], buildStart, buildEnd)
 	}
 
 	if _, exists := payloadMap["nbf"]; exists {

@@ -10,6 +10,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil/jwtutiltest"
 )
 
 // fixture152Keys returns fixed keys and a resolver that publishes them under
@@ -99,11 +100,10 @@ func TestTokensSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 	}
 }
 
-// ES256K signing is deterministic (RFC 6979), so signing the same contents
-// with the same key gives the token main produced: issuance writes the same
-// header, payload and signature after the move. A vc+jwt carries iat set to
-// the signing time, so only the VC-JWT 1.1 token is compared byte for byte.
-func TestIssuanceAfterJoseMove_SameBytesAsBefore(t *testing.T) {
+// Issuing the same contents after the move writes main's header and payload,
+// except iat, which states the build time (RFC 7519 §4.1.6). The signature
+// covers that iat, so it is checked by verifying rather than by its bytes.
+func TestIssuanceAfterJoseMove_SameButIat(t *testing.T) {
 	secp, _, resolver := fixture152Keys(t)
 	var want string
 	for _, fx := range fixture152Tokens {
@@ -114,10 +114,12 @@ func TestIssuanceAfterJoseMove_SameBytesAsBefore(t *testing.T) {
 	if want == "" {
 		t.Fatal("fixture jwt-es256k is missing")
 	}
+	buildStart := time.Now().Unix()
 	c, err := NewJWTCredential(fixture152Contents(), WithVerificationMethodKey("key-1"), WithResolver(resolver))
 	if err != nil {
 		t.Fatal(err)
 	}
+	buildEnd := time.Now().Unix()
 	if err := c.AddProofByProvider(secp, WithResolver(resolver)); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +127,8 @@ func TestIssuanceAfterJoseMove_SameBytesAsBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
-		t.Fatalf("issued token differs from main:\n got %v\nwant %s", got, want)
+	jwtutiltest.SameButIAT(t, got.(string), want, buildStart, buildEnd)
+	if _, err := ParseJWTCredential(got.(string), WithResolver(resolver), WithVerifyProof()); err != nil {
+		t.Fatalf("verify the issued token: %v", err)
 	}
 }

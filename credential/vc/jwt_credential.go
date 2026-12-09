@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
@@ -67,8 +68,11 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 	if !vcc.ValidUntil.IsZero() {
 		otherClaims["exp"] = vcc.ValidUntil.Unix()
 	}
+	// iat is when this JWT is built (RFC 7519 §4.1.6). validFrom, written as
+	// nbf, is when the document becomes valid and may lie in the past or the
+	// future, so it does not state when the JWT was issued.
+	jwtutil.SetIssuedAt(otherClaims, time.Now())
 	if !vcc.ValidFrom.IsZero() {
-		otherClaims["iat"] = vcc.ValidFrom.Unix()
 		otherClaims["nbf"] = vcc.ValidFrom.Unix()
 	}
 	if vcc.ID != "" {
