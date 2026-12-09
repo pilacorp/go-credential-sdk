@@ -325,14 +325,18 @@ func WithCheckExpiration() PresentationOpt {
 	}
 }
 
-// WithLeeway tolerates clock skew between holder and verifier: every time check
-// against the current time — validFrom/validUntil, issuanceDate/expirationDate
-// and the nbf/exp of the JWT or of a JwtProof2020 proof's JWT —
-// is widened by d on both sides. It turns no check on by itself. Zero, the
-// default, compares exactly; a negative d counts as zero. With
-// WithVCValidation the same leeway reaches the embedded credentials, unless a
-// vc.WithLeeway passed there says otherwise. A large d also keeps an expired
-// presentation usable for that long, so keep it to the skew you expect.
+// WithLeeway tolerates clock skew between holder and verifier. It widens by d,
+// on both sides, these checks against the current time: validFrom/validUntil
+// and issuanceDate/expirationDate, the nbf/exp of the JWT or of a JwtProof2020
+// proof's JWT, and the CWT nbf/exp of a vp+cose presentation. It turns no check
+// on by itself. Zero, the default, compares exactly; a negative d counts as
+// zero. With WithVCValidation the same leeway reaches the embedded credentials,
+// unless a vc.WithLeeway passed there says otherwise. Other time checks keep
+// their own rule, for example the iat, nbf and exp of an SD-JWT key binding JWT
+// (WithKBJWTClockSkew), the dates of a status list credential (a fixed
+// one-minute skew), and the expires and revoked times of the signing key in the
+// DID document (CID 1.0 §2.2). A large d also keeps an expired presentation
+// usable for that long, so keep it to the skew you expect.
 func WithLeeway(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.leeway = max(d, 0)

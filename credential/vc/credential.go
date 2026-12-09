@@ -380,14 +380,17 @@ func WithCheckExpiration() CredentialOpt {
 	}
 }
 
-// WithLeeway tolerates clock skew between issuer and verifier: every time check
-// against the current time — validFrom/validUntil, issuanceDate/expirationDate
-// and the JWT nbf/exp claims —
-// is widened by d on both sides. It turns no check on by itself. Zero, the
-// default, compares exactly; a negative d counts as zero. It does not touch the
-// revoked and expires times of the signing key in the DID document (CID 1.0
-// §2.2), which are compared with the current time as is. A large d also keeps an expired credential usable for
-// that long, so keep it to the skew you expect, usually seconds.
+// WithLeeway tolerates clock skew between issuer and verifier. It widens by d,
+// on both sides, these checks against the current time: validFrom/validUntil
+// and issuanceDate/expirationDate, the nbf/exp of the JWT or of a JwtProof2020
+// proof's JWT, and the CWT nbf/exp of a vc+cose credential. It turns no check
+// on by itself. Zero, the default, compares exactly; a negative d counts as
+// zero. Other time checks keep their own rule, for example the iat, nbf and exp
+// of an SD-JWT key binding JWT (WithKBJWTClockSkew), the dates of a status list
+// credential (a fixed one-minute skew), and the expires and revoked times of
+// the signing key in the DID document (CID 1.0 §2.2). A large d also keeps an
+// expired credential usable for that long, so keep it to the skew you expect,
+// usually seconds.
 func WithLeeway(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.leeway = max(d, 0)
