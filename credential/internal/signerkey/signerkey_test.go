@@ -365,6 +365,51 @@ func TestStrictPurposeCheckExpiredVM(t *testing.T) {
 	}
 }
 
+// RFC 7519 §2 lets iat carry a fraction of a second, and CID 1.0 §2.2 refuses
+// a proof made at or after the key's revoked time. In the second the key was
+// revoked, an iat after that instant is refused and one before it accepted.
+func TestStrictPurposeCheckFractionalIat(t *testing.T) {
+	did := "did:example:purpose"
+	revoked := time.Date(2023, 11, 14, 22, 13, 20, 500_000_000, time.UTC) // 1700000000.5
+	vm := verificationmethod.VerificationMethodEntry{
+		ID:               did + "#key-1",
+		Type:             "EcdsaSecp256k1VerificationKey2019",
+		Controller:       did,
+		Revoked:          &revoked,
+		RevocationReason: verificationmethod.ReasonSuperseded,
+	}
+	doc := &verificationmethod.DIDDocument{
+		ID:                 did,
+		VerificationMethod: []verificationmethod.VerificationMethodEntry{vm},
+		AssertionMethod:    []string{"#key-1"},
+	}
+	for _, tc := range []struct {
+		name    string
+		iat     float64
+		refused bool
+	}{
+		{"iat after revoked in the same second is refused", 1700000000.9, true},
+		{"iat before revoked in the same second is accepted", 1700000000.3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signedAt, err := issuedAt(claimsOf(t, map[string]interface{}{"iat": tc.iat}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = strictPurposeCheck(doc, &vm, AssertionMethod, signedAt)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("accepted proof was refused: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+				t.Fatalf("err = %v, want ErrKeyRevoked", err)
+			}
+		})
+	}
+}
+
 // countingResolver counts lookups, so a test can show a refusal came before
 // any DID was resolved.
 type countingResolver struct {

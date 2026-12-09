@@ -445,8 +445,9 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 	return iss + kid, nil
 }
 
-// issuedAt extracts iat (issued at) as UTC time when present, and returns
-// (nil, nil) when it is absent.
+// issuedAt extracts iat (issued at) as UTC time when present, with its fraction
+// of a second (RFC 7519 §2), since the revocation check compares it with an
+// instant; it returns (nil, nil) when iat is absent.
 //
 // There is deliberately no fallback to validFrom. iat is when the document was
 // signed; validFrom is when the document starts being true. The only caller is
@@ -455,11 +456,10 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 // Substituting one for the other answers a different question and answers it
 // silently.
 func issuedAt(registered map[string]interface{}) (*time.Time, error) {
-	sec, ok, err := jwtutil.NumericClaim(registered, "iat")
+	tm, ok, err := jwtutil.DateClaim(registered, "iat")
 	if err != nil || !ok {
 		return nil, err
 	}
-	tm := time.Unix(sec, 0).UTC()
 	return &tm, nil
 }
 

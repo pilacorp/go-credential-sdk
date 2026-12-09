@@ -52,11 +52,11 @@ func (vm *VerificationMethodEntry) requireNotRevokedAt(signedAt *time.Time, what
 	}
 	if signedAt == nil {
 		return fmt.Errorf("verification method %q was revoked at %s and the proof has no %s to show it was signed earlier: %w",
-			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), what, ErrKeyRevoked)
+			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339Nano), what, ErrKeyRevoked)
 	}
 	if !signedAt.Before(*vm.Revoked) {
 		return fmt.Errorf("verification method %q was revoked at %s; %s %s is not earlier: %w",
-			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), what, signedAt.UTC().Format(time.RFC3339), ErrKeyRevoked)
+			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339Nano), what, signedAt.UTC().Format(time.RFC3339Nano), ErrKeyRevoked)
 	}
 	return nil
 }
@@ -83,7 +83,7 @@ func (vm *VerificationMethodEntry) RequireUsableToVerify(signedAt *time.Time, wh
 func (vm *VerificationMethodEntry) signableAt(now time.Time) error {
 	if vm.Revoked != nil {
 		return fmt.Errorf("verification method %q was revoked at %s: %w",
-			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339), ErrKeyRevoked)
+			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339Nano), ErrKeyRevoked)
 	}
 	if IsHardRevocationReason(vm.RevocationReason) {
 		return fmt.Errorf("verification method %q revoked with hard reason %q: %w", errtext.Clip(vm.ID), errtext.Clip(vm.RevocationReason), ErrKeyRevoked)

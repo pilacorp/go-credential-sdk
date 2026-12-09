@@ -226,15 +226,24 @@ func CheckVC11Typ(header map[string]interface{}) error {
 // when it is absent. A present value NumericDate refuses, null included,
 // wraps jose.ErrMalformed.
 func NumericClaim(payload map[string]interface{}, name string) (int64, bool, error) {
-	raw, ok := payload[name]
-	if !ok {
-		return 0, false, nil
+	t, ok, err := DateClaim(payload, name)
+	if err != nil || !ok {
+		return 0, false, err
 	}
-	sec, err := NumericDate(raw)
+	return t.Unix(), true, nil
+}
+
+// DateClaim reads a NumericDate claim by jose/jwt's rule, with its fraction of
+// a second as the float64 it is read through holds it (about 0.25 µs at
+// present-day dates), for a claim compared with another instant rather than
+// with a whole second; ok is false when it is absent. It refuses what
+// NumericClaim refuses, with the same error.
+func DateClaim(payload map[string]interface{}, name string) (time.Time, bool, error) {
+	t, ok, err := jwt.DateClaim(payload, name)
 	if err != nil {
-		return 0, false, fmt.Errorf("invalid %s: %w", name, err)
+		return time.Time{}, false, fmt.Errorf("invalid %w", err)
 	}
-	return sec, true, nil
+	return t, ok, nil
 }
 
 // NumericDate reads one NumericDate value (RFC 7519 §2) by jose/jwt's rule,

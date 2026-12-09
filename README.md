@@ -278,8 +278,9 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   `vc.ParseCredential` and `vp.ParsePresentation` read a token with no `typ` as a VC 1.1
   JWT, so there it wraps `jose.ErrMalformed` for the missing `vc` or `vp` claim.
 
-On every JWT route, `exp` and `nbf` keep their fraction of a second when compared, a
-null `exp`, `nbf` or `iat` is refused, and zero and negative values are dates before or at
+On every JWT route, `exp` and `nbf` keep their fraction of a second when compared, and so
+does `iat` where it is compared with the time a key was revoked; a null `exp`, `nbf` or
+`iat` is refused, and zero and negative values are dates before or at
 1970-01-01T00:00:00Z (RFC 7519 §2). On VC 1.1 JWT, `vc+jwt` and `vp+jwt`, v1.15.0 dropped
 the fraction, read null as absent and refused zero and negative values as invalid;
 `digitalcredential/statuslist` already read them this way.
