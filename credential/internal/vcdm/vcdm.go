@@ -9,11 +9,12 @@
 package vcdm
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ContextV2 is the @context VC Data Model 2.0 §4.3 requires first on every
@@ -52,12 +53,13 @@ func HasType(v interface{}, want string) bool {
 // entry has to agree, so a type naming both is refused: returning the first
 // match would let the order of the array pick the kind, and with it whether
 // the signer is compared with issuer or with holder. A type naming neither
-// returns false, false. It reads the shapes HasType reads.
+// returns false, false. It reads the shapes HasType reads. The refusal wraps
+// jose.ErrMalformed: no document is both.
 func TypeKind(typ interface{}) (vc, vp bool, err error) {
 	vc = HasType(typ, "VerifiableCredential")
 	vp = HasType(typ, "VerifiablePresentation")
 	if vc && vp {
-		return false, false, errors.New("type names both a credential and a presentation; its kind is ambiguous")
+		return false, false, fmt.Errorf("type names both a credential and a presentation; its kind is ambiguous: %w", jose.ErrMalformed)
 	}
 	return vc, vp, nil
 }

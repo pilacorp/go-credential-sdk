@@ -743,3 +743,29 @@ func TestVerifyJwtProof_DidJwtVcPresentation(t *testing.T) {
 		})
 	}
 }
+
+// A body whose type names neither kind, or both, is not a credential or a
+// presentation this proof can be checked against: it wraps jose.ErrMalformed,
+// not ErrJwtProofBinding, since no JWT has been compared with it yet.
+func TestVerifyJwtProof_TypeOfNoOneKindIsMalformed(t *testing.T) {
+	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
+	if err != nil {
+		t.Fatalf("parse key: %v", err)
+	}
+	jwt := signJWT(t, testSecp256k1PrivHex, jwtHeader(), map[string]interface{}{
+		"nbf": 1700000000.0, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim(),
+	})
+	for name, typ := range map[string]interface{}{
+		"neither": []interface{}{"Thing"},
+		"both":    []interface{}{"VerifiableCredential", "VerifiablePresentation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20.000Z"})
+			body["type"] = typ
+			err := verifyToken(body, jwt, &priv.PublicKey)
+			if !errors.Is(err, jose.ErrMalformed) || errors.Is(err, ErrJwtProofBinding) {
+				t.Fatalf("err = %v, want one wrapping jose.ErrMalformed and not ErrJwtProofBinding", err)
+			}
+		})
+	}
+}

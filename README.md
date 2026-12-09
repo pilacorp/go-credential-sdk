@@ -167,12 +167,13 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
 - A presentation is checked against the holder's `authentication` keys, a credential
   against the issuer's `assertionMethod` keys; v1.15.0 used `assertionMethod` for both.
   The call says which it is, never the JWT: `vc` reads a credential and `vp` a
-  presentation, whatever the document's `type` names, as in v1.15.0. The JWT must carry
-  the matching claim: a JWT with a `vp` claim is refused on a credential, one with a `vc`
-  claim on a presentation, and one with both is refused. A direct `jsonmap.VerifyProof`
-  caller names the kind with `jsonmap.WithDocumentKind`. Without it, and always in
+  presentation. The JWT must carry the matching claim: a JWT with a `vp` claim is refused
+  on a credential, one with a `vc` claim on a presentation, and one with both is refused.
+  A document whose `type` names the other kind, or both, is refused, as on the `vc+jwt`,
+  `vp+jwt` and COSE routes; v1.15.0 did not look. A direct `jsonmap.VerifyProof` caller
+  names the kind with `jsonmap.WithDocumentKind`. Without it, and always in
   `crypto.VerifyJwtProof`, the document's `type` names it, and a `type` that names neither
-  or both is refused.
+  is refused too.
 - The header must have `alg` `ES256K` and, when present, `typ` `JWT`; `ES256K-R`, another
   `alg`, `cty` `JWT` and `crit` are refused. The signature must be the 64-byte R‖S: a
   65-byte signature with a recovery byte is refused. `Hash()` of such a document does not
@@ -315,7 +316,15 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
 - in a `JwtProof2020` header, an `alg` other than `ES256K` wraps `jose.ErrUnsupportedAlg`,
   a refused `typ` or `cty`, or a `typ` that is not a string, wraps
   `jws.ErrUnsupportedHeader`, and an `alg`, `cty` or `kid` that is not a string wraps
-  `jose.ErrMalformed`.
+  `jose.ErrMalformed`;
+- a signature that names no key, when the signer's DID document lists none for the
+  purpose it is checked under, wraps `verificationmethod.ErrMethodNotFound`; when the
+  document lists several and none verifies, the cause of each key's refusal is wrapped;
+- a `JwtProof2020` proof checked under another purpose than its document's kind has wraps
+  `jsonmap.ErrProofPurposeMismatch`;
+- a document whose `type` names both a credential and a presentation, or neither, where
+  its kind is read from `type`, wraps `jose.ErrMalformed`, and so does a `JwtProof2020`
+  document whose `type` names both, or the other kind than the caller reads it as.
 
 With schema validation, a `credentialSchema` entry whose `type` is a well-formed value
 other than `JsonSchema` or `JsonSchemaValidator2018` is skipped; v1.15.0 validated every

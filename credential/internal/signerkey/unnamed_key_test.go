@@ -106,6 +106,48 @@ func TestUnnamedKey_RememberedKeyNotListedIsNotTried(t *testing.T) {
 	}
 }
 
+// A signature naming no kid is refused with a cause the caller can test: a
+// DID listing no key under the purpose wraps verificationmethod.ErrMethodNotFound,
+// and when every listed key fails, each key's own failure stays reachable
+// through errors.Is.
+func TestUnnamedKey_RefusalCarriesItsCause(t *testing.T) {
+	const did = "did:example:unnamed"
+	k1, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := map[string]interface{}{"iss": did, "vc": map[string]interface{}{"issuer": did}}
+	signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod}
+	err1, err2 := errors.New("key 1 refused"), errors.New("key 2 refused")
+	check := func(pub *ecdsa.PublicKey, _ string) error {
+		if pub.Equal(&k1.PublicKey) {
+			return err1
+		}
+		return err2
+	}
+	vm1 := verificationmethod.NewSecp256k1VM(did, "k1", hex.EncodeToString(ethcrypto.CompressPubkey(&k1.PublicKey)))
+	vm2 := verificationmethod.NewSecp256k1VM(did, "k2", hex.EncodeToString(ethcrypto.CompressPubkey(&k2.PublicKey)))
+
+	noAssertion := &verificationmethod.DIDDocument{
+		ID:                 did,
+		VerificationMethod: []verificationmethod.VerificationMethodEntry{vm1},
+		Authentication:     []string{vm1.ID},
+	}
+	err = Verify(context.Background(), verificationmethod.NewStaticResolver(noAssertion), signed, check)
+	if !errors.Is(err, verificationmethod.ErrMethodNotFound) {
+		t.Fatalf("no assertionMethod key: err = %v, want verificationmethod.ErrMethodNotFound", err)
+	}
+
+	err = Verify(context.Background(), verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(did, vm1, vm2)), signed, check)
+	if !errors.Is(err, err1) || !errors.Is(err, err2) {
+		t.Fatalf("two keys, both refused: err = %v, want both causes reachable", err)
+	}
+}
+
 // A signer listing more than 16 keys is refused before any of them is tried,
 // so a document of thousands of keys costs no signature check.
 func TestUnnamedKey_TooManyKeysRefusedBeforeAnyCheck(t *testing.T) {

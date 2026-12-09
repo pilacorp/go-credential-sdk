@@ -9,6 +9,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
@@ -115,7 +116,7 @@ func jwtProofPurpose(header map[string]interface{}, body map[string]interface{})
 		return signerkey.Unstated, err
 	}
 	if purpose == signerkey.Unstated {
-		return signerkey.Unstated, fmt.Errorf("JWT has neither vc/vp claims nor vc+jwt/vp+jwt typ; cannot determine proofPurpose")
+		return signerkey.Unstated, fmt.Errorf("JWT has neither vc/vp claims nor vc+jwt/vp+jwt typ; cannot determine proofPurpose: %w", jose.ErrMalformed)
 	}
 	return purpose, nil
 }

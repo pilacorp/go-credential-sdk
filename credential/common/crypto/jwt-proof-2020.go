@@ -2,13 +2,13 @@ package crypto
 
 import (
 	"crypto/ecdsa"
-	"errors"
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ErrJwtProofBinding is returned when an unsigned member of a document with
@@ -18,7 +18,9 @@ import (
 // else nbf. vc and vp Verify check all three; VerifyJwtProof checks only
 // the body. A malformed JWT (jose.ErrMalformed, a claim of the wrong type
 // included), a header this SDK does not accept or a bad signature is another
-// error, as on the VC-JWT path. Use errors.Is to test.
+// error, as on the VC-JWT path, and so is a document whose type names neither
+// a credential nor a presentation, or both, or, on vc and vp Verify, the other
+// kind (jose.ErrMalformed). Use errors.Is to test.
 var ErrJwtProofBinding = jwtbind.ErrBinding
 
 // VerifyJwtProof checks the JwtProof2020 proof of req against pub, a key the
@@ -48,7 +50,7 @@ func VerifyJwtProof(req *map[string]interface{}, pub *ecdsa.PublicKey) (bool, er
 		return false, fmt.Errorf("document %w", err)
 	}
 	if !credential && !presentation {
-		return false, errors.New("a JwtProof2020 proof is checked against a credential or a presentation, and the document's type names neither")
+		return false, fmt.Errorf("a JwtProof2020 proof is checked against a credential or a presentation, and the document's type names neither: %w", jose.ErrMalformed)
 	}
 	tok, err := jwtproof.Parse(jwtToken)
 	if err != nil {

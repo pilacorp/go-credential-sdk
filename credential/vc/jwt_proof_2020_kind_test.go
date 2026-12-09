@@ -18,7 +18,7 @@ import (
 // carry the vc claim. A JWT that carries vp is bound to holder instead, which
 // would let anyone sign a credential naming another issuer. Neither the
 // expected purpose nor the document's type may turn the credential into a
-// presentation.
+// presentation, and a vc claim typed as a presentation is refused.
 func TestJwtProof2020_CredentialRefusesVpClaim(t *testing.T) {
 	const signer = "did:example:signer"
 	const victim = "did:example:victim"
@@ -57,15 +57,17 @@ func TestJwtProof2020_CredentialRefusesVpClaim(t *testing.T) {
 		t.Fatalf("a credential its issuer signed is refused, the test would prove nothing: %v", err)
 	}
 	for _, c := range []struct {
-		name, typ, purpose, want string
+		name, claim, typ, issuer, purpose, want string
 	}{
-		{"expected purpose authentication", "VerifiableCredential", "authentication", "proof on a credential is checked under assertionMethod"},
-		{"type names a presentation", "VerifiablePresentation", "", "has no vc claim"},
+		{"expected purpose authentication", "vp", "VerifiableCredential", victim, "authentication", "proof on a credential is checked under assertionMethod"},
+		{"vp claim, type names a credential", "vp", "VerifiableCredential", victim, "", "has no vc claim"},
+		{"vp claim, type names a presentation", "vp", "VerifiablePresentation", victim, "", "type names a presentation"},
+		{"vc claim, type names a presentation", "vc", "VerifiablePresentation", signer, "", "type names a presentation"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := vc.ParseCredential(credential(t, "vp", c.typ, victim), vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithExpectedProofPurpose(c.purpose))
+			_, err := vc.ParseCredential(credential(t, c.claim, c.typ, c.issuer), vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithExpectedProofPurpose(c.purpose))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err = %v, want the vp claim refused on a credential", err)
+				t.Fatalf("err = %v, want an error naming %q", err, c.want)
 			}
 		})
 	}

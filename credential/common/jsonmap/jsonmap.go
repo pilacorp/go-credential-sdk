@@ -25,6 +25,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // JSONMap represents a JSON object as a map.
@@ -717,25 +718,29 @@ func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, p
 // checked under: assertionMethod on a credential, authentication on a
 // presentation. The kind comes from the caller (WithDocumentKind), else from
 // the document's type, never from the JWT or the expected purpose: either would
-// let the signer choose whether it is compared with issuer or with holder. An
-// expected purpose must name the same relationship.
+// let the signer choose whether it is compared with issuer or with holder. A
+// type that names the other kind than the caller, or both, is refused, as on the
+// vc+jwt and COSE routes. An expected purpose must name the same relationship.
 func (m *JSONMap) jwtProofPurpose(cfg proofVerifyConfig) (signerkey.Purpose, error) {
 	purpose := cfg.kind.purpose()
 	if cfg.kind != 0 && purpose == signerkey.Unstated {
-		return signerkey.Unstated, fmt.Errorf("jsonmap.WithDocumentKind(%d) names no kind; pass jsonmap.Credential or jsonmap.Presentation", cfg.kind)
+		return signerkey.Unstated, fmt.Errorf("jsonmap.WithDocumentKind(%d) names no kind; pass jsonmap.Credential or jsonmap.Presentation: %w", cfg.kind, jose.ErrInvalidArgument)
 	}
-	if purpose == signerkey.Unstated {
-		var err error
-		if purpose, err = signerkey.FromType("document", *m); err != nil {
-			return signerkey.Unstated, err
-		}
-		if purpose == signerkey.Unstated {
-			return signerkey.Unstated, errors.New("a JwtProof2020 proof is checked against a credential or a presentation, and the document's type names neither; pass jsonmap.WithDocumentKind")
-		}
+	typed, err := signerkey.FromType("document", *m)
+	if err != nil {
+		return signerkey.Unstated, err
+	}
+	switch {
+	case purpose == signerkey.Unstated && typed == signerkey.Unstated:
+		return signerkey.Unstated, fmt.Errorf("a JwtProof2020 proof is checked against a credential or a presentation, and the document's type names neither; pass jsonmap.WithDocumentKind: %w", jose.ErrMalformed)
+	case purpose == signerkey.Unstated:
+		purpose = typed
+	case typed != signerkey.Unstated && typed != purpose:
+		return signerkey.Unstated, fmt.Errorf("the document is read as a %s but its type names a %s: %w", purpose.Kind(), typed.Kind(), jose.ErrMalformed)
 	}
 	if cfg.expectedPurpose != "" && cfg.expectedPurpose != purpose.String() {
-		return signerkey.Unstated, fmt.Errorf("a JwtProof2020 proof on a %s is checked under %s, not the expected proof purpose %q",
-			purpose.Kind(), purpose, errtext.Clip(cfg.expectedPurpose))
+		return signerkey.Unstated, fmt.Errorf("a JwtProof2020 proof on a %s is checked under %s, not the expected proof purpose %q: %w",
+			purpose.Kind(), purpose, errtext.Clip(cfg.expectedPurpose), ErrProofPurposeMismatch)
 	}
 	return purpose, nil
 }
@@ -1020,8 +1025,8 @@ func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
 // refused before any DID is resolved. A JwtProof2020 proof carries no
 // proofPurpose: it is checked under assertionMethod on a credential and
 // authentication on a presentation (WithDocumentKind), and any other expected
-// purpose is refused, also before any DID is resolved. The purpose never
-// chooses the kind.
+// purpose is refused with ErrProofPurposeMismatch, also before any DID is
+// resolved. The purpose never chooses the kind.
 func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		if purpose == "" {
@@ -1059,10 +1064,12 @@ func (k DocumentKind) purpose() signerkey.Purpose {
 
 // WithDocumentKind says whether the document is a credential or a
 // presentation. Only a JwtProof2020 proof reads it: a JWT that carries the
-// claim of the other kind is refused, and so is a value other than Credential
-// or Presentation. DocumentKind(0) is the same as not passing the option: the
-// kind is then read from the document's type, and a type that names neither,
-// or both, is refused. The vc and vp packages always pass it to VerifyProof.
+// claim of the other kind is refused (crypto.ErrJwtProofBinding), and so are a
+// document whose type names the other kind, or both (jose.ErrMalformed), and a
+// value other than Credential or Presentation (jose.ErrInvalidArgument).
+// DocumentKind(0) is the same as not passing the option: the kind is then read
+// from the document's type, and a type that names neither is refused too
+// (jose.ErrMalformed). The vc and vp packages always pass it to VerifyProof.
 func WithDocumentKind(kind DocumentKind) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		cfg.kind = kind
@@ -1079,6 +1086,11 @@ var ErrTooManyKeyTries = signerkey.ErrTooManyKeyTries
 // ErrTooManyProofs is returned, wrapped with the counts, when a document
 // carries more proofs than WithMaxProofs allows.
 var ErrTooManyProofs = errors.New("too many proofs")
+
+// ErrProofPurposeMismatch is returned, wrapped, when WithExpectedProofPurpose
+// names a purpose other than the one a JwtProof2020 proof is checked under on
+// this kind of document. Use errors.Is to test.
+var ErrProofPurposeMismatch = errors.New("proof purpose does not match the expected proof purpose")
 
 // WithMaxProofs refuses a document that carries more than n proofs, before any
 // proof is parsed or DID resolved. Each proof costs a signature check and a

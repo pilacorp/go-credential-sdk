@@ -17,7 +17,7 @@ import (
 // carry the vp claim. A JWT that carries vc is bound to issuer instead, which
 // would let anyone sign a presentation naming another holder. Neither the
 // expected purpose nor the document's type may turn the presentation into a
-// credential.
+// credential, and a vp claim typed as a credential is refused.
 func TestVP_JwtProof2020_RefusesVcClaim(t *testing.T) {
 	const signer = "did:example:signer"
 	const victim = "did:example:victim"
@@ -56,15 +56,17 @@ func TestVP_JwtProof2020_RefusesVcClaim(t *testing.T) {
 		t.Fatalf("a presentation its holder signed is refused, the test would prove nothing: %v", err)
 	}
 	for _, c := range []struct {
-		name, typ, purpose, want string
+		name, claim, typ, holder, purpose, want string
 	}{
-		{"expected purpose assertionMethod", "VerifiablePresentation", "assertionMethod", "proof on a presentation is checked under authentication"},
-		{"type names a credential", "VerifiableCredential", "", "has no vp claim"},
+		{"expected purpose assertionMethod", "vc", "VerifiablePresentation", victim, "assertionMethod", "proof on a presentation is checked under authentication"},
+		{"vc claim, type names a presentation", "vc", "VerifiablePresentation", victim, "", "has no vp claim"},
+		{"vc claim, type names a credential", "vc", "VerifiableCredential", victim, "", "type names a credential"},
+		{"vp claim, type names a credential", "vp", "VerifiableCredential", signer, "", "type names a credential"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := vp.ParseJSONPresentation(presentation(t, "vc", c.typ, victim), vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience), vp.WithExpectedProofPurpose(c.purpose))
+			_, err := vp.ParseJSONPresentation(presentation(t, c.claim, c.typ, c.holder), vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience), vp.WithExpectedProofPurpose(c.purpose))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err = %v, want the vc claim refused on a presentation", err)
+				t.Fatalf("err = %v, want an error naming %q", err, c.want)
 			}
 		})
 	}

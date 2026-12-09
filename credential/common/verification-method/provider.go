@@ -21,6 +21,12 @@ import (
 // transport failure using errors.Is.
 var ErrDIDNotFound = errors.New("verificationmethod: DID not found or deactivated")
 
+// ErrMethodNotFound is returned when a signature names no key and the
+// signer's DID document lists none under the verification relationship it is
+// checked under (assertionMethod for a credential, authentication for a
+// presentation). Use errors.Is to test.
+var ErrMethodNotFound = errors.New("verificationmethod: no verification method to check the signature with")
+
 // ErrDIDNotSupported is returned by a ResolverProvider when the DID resolver
 // refuses the DID or its method: HTTP 400 or 501, or an error of a type DID
 // Resolution §9.1 gives one of those statuses (INVALID_DID, INVALID_DID_URL,

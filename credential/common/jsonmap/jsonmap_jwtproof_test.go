@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didjwtvc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 const jwtIssuer = "did:example:jwtissuer"
@@ -484,12 +485,17 @@ func TestJwtProof2020_KindFromTheDocument(t *testing.T) {
 		typ     interface{}
 		opts    []ProofVerifyOpt
 		wantErr string
+		// A JWT signing the other kind is a binding failure, the class
+		// crypto.VerifyJwtProof gives for it too; a type of no one kind is
+		// malformed, as there; a purpose the kind does not have is a mismatch.
+		wantIs error
 	}{
-		{"type names a credential", []interface{}{"VerifiableCredential"}, nil, "has no vc claim"},
-		{"caller names a credential", []interface{}{"VerifiablePresentation"}, []ProofVerifyOpt{WithDocumentKind(Credential)}, "has no vc claim"},
-		{"expected purpose does not pick the kind", []interface{}{"VerifiableCredential"}, []ProofVerifyOpt{WithExpectedProofPurpose("authentication")}, "on a credential"},
-		{"type names neither", []interface{}{"Thing"}, nil, "WithDocumentKind"},
-		{"type names both", []interface{}{"VerifiablePresentation", "VerifiableCredential"}, nil, "ambiguous"},
+		{"type names a credential", []interface{}{"VerifiableCredential"}, nil, "has no vc claim", crypto.ErrJwtProofBinding},
+		{"caller names a credential", []interface{}{"VerifiableCredential"}, []ProofVerifyOpt{WithDocumentKind(Credential)}, "has no vc claim", crypto.ErrJwtProofBinding},
+		{"type names neither, caller names a credential", []interface{}{"Thing"}, []ProofVerifyOpt{WithDocumentKind(Credential)}, "has no vc claim", crypto.ErrJwtProofBinding},
+		{"expected purpose does not pick the kind", []interface{}{"VerifiableCredential"}, []ProofVerifyOpt{WithExpectedProofPurpose("authentication")}, "on a credential", ErrProofPurposeMismatch},
+		{"type names neither", []interface{}{"Thing"}, nil, "WithDocumentKind", jose.ErrMalformed},
+		{"type names both", []interface{}{"VerifiablePresentation", "VerifiableCredential"}, nil, "ambiguous", jose.ErrMalformed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			body := forged(c.typ)
@@ -497,10 +503,53 @@ func TestJwtProof2020_KindFromTheDocument(t *testing.T) {
 			if ok || err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Fatalf("ok = %v, err = %v, want an error naming %q", ok, err, c.wantErr)
 			}
-			// A JWT signing the other kind is a binding failure, the class
-			// crypto.VerifyJwtProof gives for it too.
-			if c.wantErr == "has no vc claim" && !errors.Is(err, crypto.ErrJwtProofBinding) {
-				t.Fatalf("err = %v, want one wrapping crypto.ErrJwtProofBinding", err)
+			if !errors.Is(err, c.wantIs) {
+				t.Fatalf("err = %v, want one wrapping %v", err, c.wantIs)
+			}
+		})
+	}
+}
+
+// The kind the caller names does not let a document through whose signed type
+// says it is the other kind (VCDM 1.1 §4.3), or both.
+func TestJwtProof2020_TypeOfTheOtherKindRefused(t *testing.T) {
+	key := jwtKey(t)
+	doc := &verificationmethod.DIDDocument{
+		ID:                 jwtIssuer,
+		VerificationMethod: []verificationmethod.VerificationMethodEntry{secp256k1VM(jwtIssuer, "key-1", key)},
+		Authentication:     []string{jwtIssuer + "#key-1"},
+		AssertionMethod:    []string{jwtIssuer + "#key-1"},
+	}
+	for _, c := range []struct {
+		name    string
+		kind    DocumentKind
+		typ     interface{}
+		wantErr string
+	}{
+		{"credential", Credential, []interface{}{"VerifiableCredential"}, ""},
+		{"credential typed as a presentation", Credential, []interface{}{"VerifiablePresentation"}, "type names a presentation"},
+		{"credential typed as a presentation, one string", Credential, "VerifiablePresentation", "type names a presentation"},
+		{"credential typed as both", Credential, []interface{}{"VerifiableCredential", "VerifiablePresentation"}, "ambiguous"},
+		{"presentation", Presentation, []interface{}{"VerifiablePresentation"}, ""},
+		{"presentation typed as a credential", Presentation, []interface{}{"VerifiableCredential"}, "type names a credential"},
+		{"presentation typed as both", Presentation, []interface{}{"VerifiableCredential", "VerifiablePresentation"}, "ambiguous"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			body, claim := jwtVCBody(jwtIssuer), "vc"
+			if c.kind == Presentation {
+				body, claim = jwtVPBody(jwtIssuer), "vp"
+			}
+			body["type"] = c.typ
+			jwt := signJwtProofJWT(t, key, es256kHeader(), map[string]interface{}{claim: body, "iss": jwtIssuer, "iat": float64(1704067200)})
+			ok, err := withJwtProof(body, jwt, "").VerifyProof(counted(doc), "", WithDocumentKind(c.kind))
+			if c.wantErr == "" {
+				if !ok || err != nil {
+					t.Fatalf("ok = %v, err = %v, want it verified", ok, err)
+				}
+				return
+			}
+			if ok || !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), c.wantErr) {
+				t.Fatalf("ok = %v, err = %v, want jose.ErrMalformed naming %q", ok, err, c.wantErr)
 			}
 		})
 	}
@@ -516,7 +565,7 @@ func TestJwtProof2020_UnknownDocumentKindRefused(t *testing.T) {
 	if ok, err := m.VerifyProof(counted(doc), "", WithDocumentKind(Credential)); !ok || err != nil {
 		t.Fatalf("Credential: ok = %v, err = %v", ok, err)
 	}
-	if ok, err := m.VerifyProof(counted(doc), "", WithDocumentKind(DocumentKind(3))); ok || err == nil || !strings.Contains(err.Error(), "names no kind") {
-		t.Fatalf("DocumentKind(3): ok = %v, err = %v, want it refused", ok, err)
+	if ok, err := m.VerifyProof(counted(doc), "", WithDocumentKind(DocumentKind(3))); ok || !errors.Is(err, jose.ErrInvalidArgument) || !strings.Contains(err.Error(), "names no kind") {
+		t.Fatalf("DocumentKind(3): ok = %v, err = %v, want it refused with jose.ErrInvalidArgument", ok, err)
 	}
 }

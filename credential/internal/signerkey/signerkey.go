@@ -202,7 +202,7 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 			s.Format, errtext.Clip(signer), len(ids), s.Purpose, maxUnnamedKeys, ErrTooManyKeyTries)
 	}
 	if len(ids) == 0 {
-		return nil, fmt.Errorf("%s names no kid and %q lists no key under %s", s.Format, errtext.Clip(signer), s.Purpose)
+		return nil, fmt.Errorf("%s names no kid and %q lists no key under %s: %w", s.Format, errtext.Clip(signer), s.Purpose, verificationmethod.ErrMethodNotFound)
 	}
 	budget := s.Budget
 	if budget == nil {
@@ -222,7 +222,7 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 			}
 		}
 	}
-	var lastErr error
+	causes := make([]error, 0, len(order))
 	for _, id := range order {
 		if budget.left == 0 {
 			return nil, fmt.Errorf("%s names no kid and the %d keys one verification may try for such signatures are used up: name the signing key in kid: %w",
@@ -234,15 +234,29 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 			memo.RememberKey(signer, s.Purpose.String(), id)
 			return vm, nil
 		}
-		lastErr = err
+		causes = append(causes, err)
 	}
 	// With one candidate its own failure is the reason; with several, which
-	// one the issuer meant is not known, so none is named.
+	// one the issuer meant is not known, so none is named in the text, and
+	// each key's failure stays reachable through errors.Is and errors.As.
 	if len(ids) == 1 {
-		return nil, fmt.Errorf("%s names no kid and the one %s key of %q is refused: %w", s.Format, s.Purpose, errtext.Clip(signer), lastErr)
+		return nil, fmt.Errorf("%s names no kid and the one %s key of %q is refused: %w", s.Format, s.Purpose, errtext.Clip(signer), causes[0])
 	}
-	return nil, fmt.Errorf("%s names no kid and no %s key of %q verifies its signature", s.Format, s.Purpose, errtext.Clip(signer))
+	return nil, &noKeyVerifiesError{
+		text:   fmt.Sprintf("%s names no kid and no %s key of %q verifies its signature", s.Format, s.Purpose, errtext.Clip(signer)),
+		causes: causes,
+	}
 }
+
+// noKeyVerifiesError refuses a signature that names no kid when every listed
+// key failed. Its text names none of them; Unwrap gives each key's failure.
+type noKeyVerifiesError struct {
+	text   string
+	causes []error
+}
+
+func (e *noKeyVerifiesError) Error() string   { return e.text }
+func (e *noKeyVerifiesError) Unwrap() []error { return e.causes }
 
 // JOSEAlg returns the JOSE algorithm for the key a verification method
 // holds, and false for a key neither format signs with: both carry a 64-byte
