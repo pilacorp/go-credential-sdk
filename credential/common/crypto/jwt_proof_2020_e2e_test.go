@@ -313,58 +313,7 @@ func TestVerifyProof_JwtIssDiffersFromBodyIssuer(t *testing.T) {
 	}
 }
 
-// --- Finding 2: proof.created is unsigned and is held to iat ---
-
-// The key is soft-revoked, so it is not what refuses the proof: a proof.created
-// the JWT does not sign is.
-func TestVerifyProof_SoftRevokedKey_ForgedCreatedRefused(t *testing.T) {
-	const did = "did:example:issuer"
-	priv, _ := ethcrypto.HexToECDSA(e2ePrivHex)
-	doc := verificationmethod.NewDIDDocument(did, verificationmethod.NewSecp256k1VM(
-		did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey))))
-
-	// Revoke the key (soft) on 2024-06-01.
-	revoked, _ := time.Parse(time.RFC3339, "2024-06-01T00:00:00Z")
-	doc.VerificationMethod[0].Revoked = &revoked
-	doc.VerificationMethod[0].RevocationReason = verificationmethod.ReasonSuperseded
-	resolver := verificationmethod.NewStaticResolver(doc)
-
-	body := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"},
-		"type":     []interface{}{"VerifiableCredential"},
-		"issuer":   did,
-		"credentialSubject": map[string]interface{}{
-			"id":   "did:example:subject",
-			"name": "Alice",
-		},
-		"issuanceDate": "2024-01-01T00:00:00Z",
-	}
-
-	// JWT iat is 2024-07-01, AFTER revocation.
-	jwtPayload := map[string]interface{}{
-		"vc":  body,
-		"iss": did,
-		"iat": float64(1719792000), // 2024-07-01T00:00:00Z
-	}
-	token := signJWTE2E(t, e2ePrivHex, e2eHeader(), jwtPayload)
-
-	m := jsonmap.JSONMap(body)
-	m["proof"] = map[string]interface{}{
-		"type":               "JwtProof2020",
-		"jwt":                token,
-		"verificationMethod": did + "#key-1",
-		// proof.created is BEFORE revocation — an attacker forges this.
-		"created": "2024-01-01T00:00:00Z",
-	}
-
-	ok, err := m.VerifyProof(resolver, "")
-	if ok {
-		t.Fatal("a proof.created that differs from iat was accepted")
-	}
-	if err == nil || !strings.Contains(err.Error(), "differs from JWT iat") {
-		t.Fatalf("err = %v, want one about created differing from iat", err)
-	}
-}
+// --- Finding 2: a revoked key is judged at the time of verifying ---
 
 // A key revoked for a reason other than compromise is judged at the time of
 // verifying (CID 1.0 §5.5.1) and still verifies.
@@ -416,53 +365,39 @@ func TestVerifyProof_SoftRevokedKey_Accepted(t *testing.T) {
 	}
 }
 
-// proof.created != iat → refused
-
-func TestVerifyProof_CreatedDiffersFromIat(t *testing.T) {
+// proof.created sits outside the JWT, no standard defines it for JwtProof2020,
+// and no check reads it: iat is the signing time. A created that differs from
+// iat, is not a date-time, or has no iat or nbf beside it is ignored.
+func TestVerifyProof_JwtProofCreatedIsNotRead(t *testing.T) {
 	const did = "did:example:issuer"
 	resolver := e2eResolverAndDoc(t, did, "key-1", e2ePrivHex)
-
-	body := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"},
-		"type":     []interface{}{"VerifiableCredential"},
-		"issuer":   did,
-		"credentialSubject": map[string]interface{}{
-			"id":   "did:example:subject",
-			"name": "Alice",
-		},
-		"issuanceDate": "2024-01-01T00:00:00Z",
-	}
-
-	jwtPayload := map[string]interface{}{
-		"vc":  body,
-		"iss": did,
-		"iat": float64(1704067200), // 2024-01-01T00:00:00Z
-	}
-	token := signJWTE2E(t, e2ePrivHex, e2eHeader(), jwtPayload)
-
-	m := jsonmap.JSONMap(body)
-	m["proof"] = map[string]interface{}{
-		"type":               "JwtProof2020",
-		"jwt":                token,
-		"verificationMethod": did + "#key-1",
-		"created":            "2024-06-01T00:00:00Z", // differs from iat
-	}
-
-	ok, err := m.VerifyProof(resolver, "")
-	if ok {
-		t.Fatal("a proof with created != iat was accepted")
-	}
-	if err == nil {
-		t.Fatal("expected an error for created != iat")
-	}
-	if !strings.Contains(err.Error(), "differs from JWT iat") {
-		t.Fatalf("err = %v, want one about created mismatch", err)
+	withIat := map[string]interface{}{"vc": e2eBody(did), "iss": did, "iat": float64(1704067200)} // 2024-01-01T00:00:00Z
+	noTime := map[string]interface{}{"vc": e2eBody(did), "iss": did}
+	for name, c := range map[string]struct {
+		claims  map[string]interface{}
+		created interface{}
+	}{
+		"differs from iat":  {withIat, "2024-06-01T00:00:00Z"},
+		"comma fraction":    {withIat, "2024-01-01T00:00:00,0Z"},
+		"not a date":        {withIat, "yesterday"},
+		"no iat and no nbf": {noTime, "2024-01-01T00:00:00Z"},
+		"a number":          {withIat, float64(1704067200)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := jsonmap.JSONMap(e2eBody(did))
+			m["proof"] = map[string]interface{}{
+				"type": "JwtProof2020", "jwt": signJWTE2E(t, e2ePrivHex, e2eHeader(), c.claims),
+				"verificationMethod": did + "#key-1", "created": c.created,
+			}
+			if ok, err := m.VerifyProof(resolver, ""); !ok || err != nil {
+				t.Fatalf("ok = %v, err = %v", ok, err)
+			}
+		})
 	}
 }
 
-// An iat that is not a NumericDate is refused as such. It does not hand
-// proof.created over to nbf, which would report a binding failure against a
-// time the issuer never stated as the issuance time.
+// An iat that is not a NumericDate makes the JWT malformed, whatever the
+// unsigned proof.created says.
 func TestVerifyProof_CreatedWithMalformedIat(t *testing.T) {
 	const did = "did:example:issuer"
 	resolver := e2eResolverAndDoc(t, did, "key-1", e2ePrivHex)
@@ -489,43 +424,6 @@ func TestVerifyProof_CreatedWithMalformedIat(t *testing.T) {
 	}
 	if errors.Is(err, pilacrpto.ErrJwtProofBinding) || !strings.Contains(err.Error(), "iat") {
 		t.Fatalf("err = %v, want one naming the malformed iat, not a binding failure", err)
-	}
-}
-
-// proof.created is read as every other proof's created (a dateTimeStamp):
-// T24:00:00 of the day before is the same instant as iat, and a comma before
-// the fraction is not a date-time.
-func TestVerifyProof_JwtProofCreatedReadAsDateTimeStamp(t *testing.T) {
-	const did = "did:example:issuer"
-	resolver := e2eResolverAndDoc(t, did, "key-1", e2ePrivHex)
-	for _, c := range []struct {
-		created string
-		accept  bool
-	}{
-		{"2023-12-31T24:00:00Z", true},
-		{"2024-01-01T00:00:00,0Z", false},
-	} {
-		body := map[string]interface{}{
-			"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
-			"type":              []interface{}{"VerifiableCredential"},
-			"issuer":            did,
-			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "name": "Alice"},
-			"issuanceDate":      "2024-01-01T00:00:00Z",
-		}
-		token := signJWTE2E(t, e2ePrivHex, e2eHeader(), map[string]interface{}{
-			"vc": body, "iss": did, "iat": float64(1704067200),
-		})
-		m := jsonmap.JSONMap(body)
-		m["proof"] = map[string]interface{}{
-			"type": "JwtProof2020", "jwt": token, "verificationMethod": did + "#key-1", "created": c.created,
-		}
-		ok, err := m.VerifyProof(resolver, "")
-		if c.accept && !ok {
-			t.Fatalf("created %s refused: %v", c.created, err)
-		}
-		if !c.accept && (ok || err == nil || !strings.Contains(err.Error(), "invalid proof.created")) {
-			t.Fatalf("created %s: ok = %v, err = %v, want an invalid proof.created error", c.created, ok, err)
-		}
 	}
 }
 

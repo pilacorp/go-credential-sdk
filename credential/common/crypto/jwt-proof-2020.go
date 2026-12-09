@@ -13,14 +13,14 @@ import (
 
 // ErrJwtProofBinding is returned when an unsigned member of a document with
 // a JwtProof2020 proof says something its signed JWT does not: a body member
-// the JWT does not cover or contradicts, a proof.verificationMethod naming
-// another key than the JWT's kid, or a proof.created other than the JWT's iat,
-// else nbf. vc and vp Verify check all three; VerifyJwtProof checks only
-// the body. A malformed JWT (jose.ErrMalformed, a claim of the wrong type
-// included), a header this SDK does not accept or a bad signature is another
-// error, as on the VC-JWT path, and so is a document whose type names neither
-// a credential nor a presentation, or both, or, on vc and vp Verify, the other
-// kind (jose.ErrMalformed). Use errors.Is to test.
+// the JWT does not cover or contradicts, or a proof.verificationMethod naming
+// another key than the JWT's kid. vc and vp Verify check both; VerifyJwtProof
+// checks only the body. proof.created is not read. A malformed JWT
+// (jose.ErrMalformed, a claim of the wrong type included), a header this SDK
+// does not accept or a bad signature is another error, as on the VC-JWT path,
+// and so is a document whose type names neither a credential nor a
+// presentation, or both, or, on vc and vp Verify, the other kind
+// (jose.ErrMalformed). Use errors.Is to test.
 var ErrJwtProofBinding = jwtbind.ErrBinding
 
 // VerifyJwtProof checks the JwtProof2020 proof of req against pub, a key the

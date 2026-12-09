@@ -181,8 +181,8 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
 - The body must say what the JWT signs, read either by the VC Data Model 1.1 §6.3.1
   mapping or as did-jwt-vc decodes it; a member that differs is refused with
   `crypto.ErrJwtProofBinding`. A credential body must have `issuer`, a presentation body
-  `holder`, whose id is `iss` when the JWT has one. `proof.created`, when present, must
-  equal `iat`, or `nbf` when there is no `iat`; an `iat` that is not a number is refused.
+  `holder`, whose id is `iss` when the JWT has one. An `iat` that is not a number is
+  refused.
   An object did-jwt-vc returns is refused when its top level hides or contradicts
   something the JWT signs under `vc` or `vp` or in a registered claim, for example:
   - a member did-jwt-vc leaves only under `vc` or `vp`: `id` with no `jti` claim,
@@ -194,6 +194,8 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
     of the two is a string, only the ids are compared.
 
   An object decoded with `removeOriginalFields: false` is refused too.
+- `proof.created` is not read on a `JwtProof2020` proof, in any form: no standard defines
+  it there, and did-jwt-vc does not write it.
 - For a presentation, `vp.WithExpectedChallenge` reads the JWT's `nonce` and
   `vp.WithExpectedDomain` its `aud`. v1.15.0 read `proof.challenge` and `proof.domain`,
   which the JWT does not sign.

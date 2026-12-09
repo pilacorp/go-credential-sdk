@@ -22,7 +22,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -458,17 +457,18 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	if err := proofPurposeDisagrees(proof, cfg.expectedPurpose); err != nil {
 		return false, err
 	}
+	// A JwtProof2020 proof names its signer in its signed JWT (iss, or the
+	// vc.issuer or vp.holder when there is no iss), not in verificationMethod,
+	// and is checked by the rules every JWT route shares. proof.created is not
+	// read: no standard defines it for JwtProof2020.
+	if proof.Type == JwtProof2020 {
+		return m.verifyJWTProof(resolver, proof, cfg, keys)
+	}
 	// A non-string created (number, object, array) lands in proof.Extra as the
 	// decoder's fallback, leaving proof.Created == "". Refuse it before
 	// resolving so the caller sees the right error.
 	if _, ok := proof.Extra["created"]; ok {
 		return false, fmt.Errorf("invalid proof.created: it must be a date-time string, such as 2026-01-01T00:00:00Z")
-	}
-	// A JwtProof2020 proof names its signer in its signed JWT (iss, or the
-	// vc.issuer or vp.holder when there is no iss), not in verificationMethod,
-	// and is checked by the rules every JWT route shares.
-	if proof.Type == JwtProof2020 {
-		return m.verifyJWTProof(resolver, proof, cfg, keys)
 	}
 	signerDID, err := m.didForProof(proof)
 	if err != nil {
@@ -680,7 +680,8 @@ func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Pro
 // iss), the key from the kid (or each key of the signer for the purpose when
 // the JWT names none, as did-jwt-vc writes it), through signerkey, the rules
 // every JWT route shares. Everything that needs no DID document runs first: the header, the
-// purpose, the body binding and the unsigned proof members.
+// purpose, the body binding and proof.verificationMethod. proof.created is not
+// read: no standard defines it for JwtProof2020.
 func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, cfg proofVerifyConfig, keys *signerkey.KeyBudget) (bool, error) {
 	// Extract the JWT from THIS proof, not from the document, so proof sets
 	// verify each proof against its own JWT.
@@ -698,9 +699,6 @@ func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, p
 	}
 	kid, err := jwtProofKid(tok, proof.VerificationMethod)
 	if err != nil {
-		return false, err
-	}
-	if err := checkJwtProofCreated(proof.Created, tok.Claims); err != nil {
 		return false, err
 	}
 
@@ -773,50 +771,6 @@ func jwtProofKid(tok jwtproof.Token, proofVM string) (string, error) {
 			errtext.Clip(kid), errtext.Clip(proofVM), crypto.ErrJwtProofBinding)
 	}
 	return kid, nil
-}
-
-// checkJwtProofCreated holds proof.created, which sits in the unsigned proof
-// object, to the time the JWT signs for it, to the second: iat, else nbf, which
-// VCDM 1.1 §6.3.1 maps issuanceDate to. A created with neither to match is
-// refused. The echoed value is clipped: created comes from the presenter.
-func checkJwtProofCreated(created string, claims map[string]interface{}) error {
-	if created == "" {
-		return nil
-	}
-	key, signedAt, ok, err := jwtCreatedTime(claims)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("proof.created %s has no iat or nbf in the JWT to match: %w",
-			errtext.Clip(created), crypto.ErrJwtProofBinding)
-	}
-	at, err := parseCreated(created)
-	if err != nil {
-		return err
-	}
-	if at.Unix() != signedAt.Unix() {
-		return fmt.Errorf("proof.created %s differs from JWT %s %s: %w",
-			errtext.Clip(created), key, signedAt.Format(time.RFC3339), crypto.ErrJwtProofBinding)
-	}
-	return nil
-}
-
-// jwtCreatedTime reads the claim proof.created is held to, and names it: iat,
-// else nbf when iat is absent. A present iat that is not a NumericDate is an
-// error, as signerkey reads it; skipping it would hold created to nbf, a time
-// the issuer did not state as the issuance time.
-func jwtCreatedTime(claims map[string]interface{}) (string, time.Time, bool, error) {
-	for _, key := range []string{"iat", "nbf"} {
-		sec, ok, err := jwtutil.NumericClaim(claims, key)
-		if err != nil {
-			return "", time.Time{}, false, err
-		}
-		if ok {
-			return key, time.Unix(sec, 0).UTC(), true, nil
-		}
-	}
-	return "", time.Time{}, false, nil
 }
 
 func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
