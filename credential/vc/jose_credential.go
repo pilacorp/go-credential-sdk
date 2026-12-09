@@ -136,8 +136,8 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// digests only carries _sd_alg and no disclosure, and is still an SD-JWT.
 	_, disclosable := vcMap["_sd_alg"]
 
-	// Without iat the verifier has no signing time to compare a soft revocation
-	// against, and would have to guess one from validFrom — a different fact.
+	// iat is the issuance time of the signature (VC-JOSE-COSE §3.1.3), a
+	// different fact from validFrom.
 	jwtutil.SetIssuedAt(vcMap, time.Now())
 
 	// RFC 9901 §4.1.2 / RFC 7800 §3.2: when the issuer supplies a holder key,

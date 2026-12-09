@@ -517,6 +517,8 @@ func TestCOSECredential_HardRevoked_Refused(t *testing.T) {
 	// Verify against a resolver where the key is hard-revoked (keyCompromise).
 	revokedVM := mustP256VM(t, did, "key-1", &p256Key.PublicKey)
 	revokedVM.RevocationReason = "keyCompromise"
+	revokedAt := time.Now().Add(-time.Hour)
+	revokedVM.Revoked = &revokedAt
 	revokedDoc := &vmpkg.DIDDocument{
 		ID:                 did,
 		VerificationMethod: []vmpkg.VerificationMethodEntry{revokedVM},
@@ -533,13 +535,13 @@ func TestCOSECredential_HardRevoked_Refused(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected verification to fail: key is hard-revoked")
 	}
-	if !strings.Contains(err.Error(), "revoked") {
-		t.Fatalf("expected revocation error, got: %v", err)
+	if !errors.Is(err, vmpkg.ErrKeyRevoked) {
+		t.Fatalf("expected verificationmethod.ErrKeyRevoked, got: %v", err)
 	}
 }
 
-func TestCOSECredential_SoftRevoked_BeforeIAT_Accepted(t *testing.T) {
-	// B1: soft-revoked after iat → accepted (credential was signed before revocation).
+// A key whose revoked time is still ahead is not revoked yet (CID 1.0 §2.2).
+func TestCOSECredential_RevokedLater_Accepted(t *testing.T) {
 	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("gen P-256: %v", err)
@@ -571,7 +573,7 @@ func TestCOSECredential_SoftRevoked_BeforeIAT_Accepted(t *testing.T) {
 	}
 	coseBytes := serialized.([]byte)
 
-	// Verify against a resolver with soft revocation AFTER iat (iat = now, revoked = now+1h).
+	// Verify against a resolver where the key is revoked an hour from now.
 	softVM := mustP256VM(t, did, "key-1", &p256Key.PublicKey)
 	future := time.Now().Add(time.Hour)
 	softVM.Revoked = &future
@@ -587,14 +589,14 @@ func TestCOSECredential_SoftRevoked_BeforeIAT_Accepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	// iat is now, revoked in the future → accepted
 	if err := parsed.Verify(vc.WithResolver(softResolver)); err != nil {
-		t.Fatalf("expected acceptance (soft-revoked after iat), got: %v", err)
+		t.Fatalf("expected acceptance (revoked later), got: %v", err)
 	}
 }
 
-func TestCOSECredential_SoftRevoked_AfterIAT_Refused(t *testing.T) {
-	// B1: soft-revoked before iat → refused.
+// A key revoked with no reason is refused from its revoked time on (CID 1.0
+// §2.2).
+func TestCOSECredential_RevokedNoReason_Refused(t *testing.T) {
 	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("gen P-256: %v", err)
@@ -626,7 +628,7 @@ func TestCOSECredential_SoftRevoked_AfterIAT_Refused(t *testing.T) {
 	}
 	coseBytes := serialized.([]byte)
 
-	// Verify against a resolver with soft revocation BEFORE iat (iat = now, revoked = now-1h).
+	// Verify against a resolver where the key was revoked an hour ago, no reason.
 	softVM := mustP256VM(t, did, "key-1", &p256Key.PublicKey)
 	past := time.Now().Add(-time.Hour)
 	softVM.Revoked = &past
@@ -644,10 +646,10 @@ func TestCOSECredential_SoftRevoked_AfterIAT_Refused(t *testing.T) {
 	}
 	err = parsed.Verify(vc.WithResolver(softResolver))
 	if err == nil {
-		t.Fatal("expected verification to fail: soft-revoked before iat")
+		t.Fatal("expected verification to fail: key revoked with no reason")
 	}
-	if !strings.Contains(err.Error(), "revoked") {
-		t.Fatalf("expected revocation error, got: %v", err)
+	if !errors.Is(err, vmpkg.ErrKeyRevoked) {
+		t.Fatalf("expected verificationmethod.ErrKeyRevoked, got: %v", err)
 	}
 }
 
@@ -1792,23 +1794,18 @@ func TestCOSECredential_HeaderNbfInFuture_Refused(t *testing.T) {
 	}
 }
 
-// Soft revocation compares the revocation time with iat of the protected CWT
-// Claims header. An iat in the payload or in the unprotected bucket is not
-// read (RFC 9597 §1: nothing beyond what the integrity protection covers).
-func TestCOSECredential_SoftRevocationReadsHeaderIat(t *testing.T) {
+// A revoked key is judged at the time of verifying (CID 1.0 §5.5.1), not by
+// iat: a key revoked for a reason other than compromise still verifies whatever
+// iat the CWT Claims header carries, and a key revoked with no reason is
+// refused even when iat, signed or in the unsigned bucket, says the message
+// came first.
+func TestCOSECredential_RevokedKeyJudgedAtNow(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	did := "did:example:cose-cwt-softrev"
+	did := "did:example:cose-cwt-revoked"
 	revokedAt := time.Now().Add(-time.Hour)
-	vm := mustP256VM(t, did, "key-1", &key.PublicKey)
-	vm.Revoked = &revokedAt
-	resolver := vmpkg.NewStaticResolver(&vmpkg.DIDDocument{
-		ID:                 did,
-		VerificationMethod: []vmpkg.VerificationMethodEntry{vm},
-		AssertionMethod:    []string{vm.ID},
-	})
 	earlier := revokedAt.Add(-time.Hour).Unix()
 
 	unprot := []byte{0xa1, 0x0f, 0xa1, 0x06, 0x1a, 0, 0, 0, 0} // {15: {6: earlier}}
@@ -1816,28 +1813,37 @@ func TestCOSECredential_SoftRevocationReadsHeaderIat(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
+		reason  string
 		raw     []byte
-		wantErr string
+		revoked bool
 	}{
-		{"header iat before revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(earlier)}, nil), ""},
-		{"header iat after revocation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}, nil), "is not earlier"},
-		{"iat in the payload only", coseWithClaims(t, did, key, nil, map[string]interface{}{"iat": earlier}), "proof has no iat"},
-		{"iat in the unprotected bucket only", withUnprotected(t, coseWithClaims(t, did, key, nil, nil), unprot), "proof has no iat"},
+		{"superseded, header iat after revocation", vmpkg.ReasonSuperseded, coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}, nil), false},
+		{"superseded, no iat", vmpkg.ReasonSuperseded, coseWithClaims(t, did, key, nil, nil), false},
+		{"no reason, header iat before revocation", "", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(earlier)}, nil), true},
+		{"no reason, iat before revocation in the unprotected bucket", "", withUnprotected(t, coseWithClaims(t, did, key, nil, nil), unprot), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			vm := mustP256VM(t, did, "key-1", &key.PublicKey)
+			vm.Revoked = &revokedAt
+			vm.RevocationReason = tc.reason
+			resolver := vmpkg.NewStaticResolver(&vmpkg.DIDDocument{
+				ID:                 did,
+				VerificationMethod: []vmpkg.VerificationMethodEntry{vm},
+				AssertionMethod:    []string{vm.ID},
+			})
 			parsed, err := vc.ParseCOSECredential(tc.raw)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
 			err = parsed.Verify(vc.WithResolver(resolver))
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("Verify: %v", err)
+			if tc.revoked {
+				if !errors.Is(err, vmpkg.ErrKeyRevoked) {
+					t.Fatalf("Verify error = %v, want verificationmethod.ErrKeyRevoked", err)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !errors.Is(err, vmpkg.ErrKeyRevoked) {
-				t.Fatalf("Verify error = %v, want %q wrapping verificationmethod.ErrKeyRevoked", err, tc.wantErr)
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
 			}
 		})
 	}

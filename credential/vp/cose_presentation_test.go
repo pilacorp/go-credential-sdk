@@ -504,6 +504,8 @@ func TestCOSEPresentation_HardRevoked_Refused(t *testing.T) {
 
 	revokedVM := mustP256VM(t, did, "key-1", &p256Key.PublicKey)
 	revokedVM.RevocationReason = "keyCompromise"
+	revokedAt := time.Now().Add(-time.Hour)
+	revokedVM.Revoked = &revokedAt
 	revokedDoc := &vmpkg.DIDDocument{
 		ID:                 did,
 		VerificationMethod: []vmpkg.VerificationMethodEntry{revokedVM},
@@ -520,8 +522,8 @@ func TestCOSEPresentation_HardRevoked_Refused(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected VP verification to fail: key is hard-revoked")
 	}
-	if !strings.Contains(err.Error(), "revoked") {
-		t.Fatalf("expected revocation error, got: %v", err)
+	if !errors.Is(err, vmpkg.ErrKeyRevoked) {
+		t.Fatalf("expected verificationmethod.ErrKeyRevoked, got: %v", err)
 	}
 }
 

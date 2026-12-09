@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -124,13 +123,15 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return err
 	}
 
-	// Strict-purpose check (always on): credentials use proofPurpose =
-	// assertionMethod, presentations use authentication.
-	signedAt, err := issuedAt(s.Registered)
-	if err != nil {
+	// iat is a NumericDate (RFC 7519 §2, §4.1.6); on the vc+jwt, vc+sd-jwt,
+	// VC 1.1 JWT, vp+jwt, vp+sd-jwt and VP 1.1 JWT routes this is the only
+	// reader that refuses one of another type. The key is not judged by it.
+	if _, _, err := jwtutil.NumericClaim(s.Registered, "iat"); err != nil {
 		return err
 	}
-	return strictPurposeCheck(doc, vm, s.Purpose, signedAt)
+	// Strict-purpose check (always on): credentials use proofPurpose =
+	// assertionMethod, presentations use authentication.
+	return strictPurposeCheck(doc, vm, s.Purpose)
 }
 
 // keyFor checks the signature with the key the document lists under kid for
@@ -459,30 +460,11 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 	return iss + kid, nil
 }
 
-// issuedAt extracts iat (issued at) as UTC time when present, with its fraction
-// of a second (RFC 7519 §2), since the revocation check compares it with an
-// instant; it returns (nil, nil) when iat is absent.
-//
-// There is deliberately no fallback to validFrom. iat is when the document was
-// signed; validFrom is when the document starts being true. The only caller is
-// the soft-revocation check, "was this signed before the key was revoked", and
-// a credential may state a validFrom long after it was signed, or long before.
-// Substituting one for the other answers a different question and answers it
-// silently.
-func issuedAt(registered map[string]interface{}) (*time.Time, error) {
-	tm, ok, err := jwtutil.DateClaim(registered, "iat")
-	if err != nil || !ok {
-		return nil, err
-	}
-	return &tm, nil
-}
-
 // strictPurposeCheck runs, after the signature verifies, the key checks
-// jsonmap.VerifyProof runs for embedded proofs: the key not revoked at
-// signedAt, the iat, and not expired (RequireUsableToVerify), and listed for
-// the purpose.
-func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose Purpose, signedAt *time.Time) error {
-	if err := vm.RequireUsableToVerify(signedAt, "iat"); err != nil {
+// jsonmap.VerifyProof runs for embedded proofs: the key usable at the current
+// time (RequireUsableToVerify) and listed for the purpose.
+func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose Purpose) error {
+	if err := vm.RequireUsableToVerify(); err != nil {
 		return err
 	}
 	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose.String())

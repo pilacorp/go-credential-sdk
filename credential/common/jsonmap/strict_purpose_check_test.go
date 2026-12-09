@@ -103,20 +103,20 @@ func TestStrictPurposeCheck(t *testing.T) {
 			created:         "2026-06-01T00:00:00Z",
 		},
 		{
-			name:            "signed after a soft revocation",
+			// CID 1.0 §5.5.1: the key is judged at the time of verifying, so
+			// proof.created, which the signer writes, does not matter.
+			name:            "created after a soft revocation",
 			assertionMethod: []string{"#key-1"},
 			revoked:         "2026-03-10T00:00:00Z",
 			reason:          verificationmethod.ReasonSuperseded,
 			proofPurpose:    "assertionMethod",
 			created:         "2026-06-01T00:00:00Z",
-			wantErr:         "is not earlier",
 		},
 		{
 			// The case that matters most for the people already holding
 			// credentials: retiring a key must not invalidate what it signed
-			// while it was live. A future "tighten this up" change that drops
-			// the comparison lands here.
-			name:            "signed before a soft revocation stays valid",
+			// while it was live.
+			name:            "created before a soft revocation",
 			assertionMethod: []string{"#key-1"},
 			revoked:         "2026-06-01T00:00:00Z",
 			reason:          verificationmethod.ReasonSuperseded,
@@ -124,15 +124,15 @@ func TestStrictPurposeCheck(t *testing.T) {
 			created:         "2026-03-10T00:00:00Z",
 		},
 		{
-			// The boundary is exclusive: the check is created.Before(revoked),
-			// so a proof stamped at the revocation instant is already too late.
-			name:            "signed at the exact revocation instant",
+			// CID 1.0 §2.2: a key revoked with no reason verifies no proof at
+			// or after its revoked time, and a back-dated created does not
+			// bring it back.
+			name:            "revoked with no reason, created before",
 			assertionMethod: []string{"#key-1"},
 			revoked:         "2026-06-01T00:00:00Z",
-			reason:          verificationmethod.ReasonSuperseded,
 			proofPurpose:    "assertionMethod",
-			created:         "2026-06-01T00:00:00Z",
-			wantErr:         "is not earlier",
+			created:         "2026-03-10T00:00:00Z",
+			wantErr:         "was revoked at 2026-06-01T00:00:00Z",
 		},
 		{
 			// A compromised key is assumed to have been in the wrong hands
@@ -143,15 +143,16 @@ func TestStrictPurposeCheck(t *testing.T) {
 			reason:          verificationmethod.ReasonKeyCompromise,
 			proofPurpose:    "assertionMethod",
 			created:         "2026-03-10T00:00:00Z",
-			wantErr:         "revoked with hard reason \"keyCompromise\"",
+			wantErr:         `was revoked at 2026-06-01T00:00:00Z as "keyCompromise"`,
 		},
 		{
-			name:            "a hard reason with no revoked timestamp still rejects",
+			// CID 1.0 §2.2: revoked holds the time of revocation; a reason
+			// with no time does not revoke the key.
+			name:            "keyCompromise with no revoked time",
 			assertionMethod: []string{"#key-1"},
 			reason:          verificationmethod.ReasonKeyCompromise,
 			proofPurpose:    "assertionMethod",
 			created:         "2026-03-10T00:00:00Z",
-			wantErr:         "revoked with hard reason \"keyCompromise\"",
 		},
 		{
 			name:            "an unparseable proof.created on a revoked key",
@@ -163,13 +164,13 @@ func TestStrictPurposeCheck(t *testing.T) {
 			wantErr:         "invalid proof.created timestamp",
 		},
 		{
-			// A revoked key needs created to show the proof came first.
-			name:            "a missing proof.created on a revoked key",
+			// The key is judged at the time of verifying, so a soft-revoked
+			// key needs no created.
+			name:            "a missing proof.created on a soft-revoked key",
 			assertionMethod: []string{"#key-1"},
 			revoked:         "2026-06-01T00:00:00Z",
 			reason:          verificationmethod.ReasonSuperseded,
 			proofPurpose:    "assertionMethod",
-			wantErr:         "proof has no proof.created",
 		},
 		{
 			// DI 1.0 §2.1: when created is present it is a dateTimeStamp,

@@ -385,9 +385,8 @@ func WithCheckExpiration() CredentialOpt {
 // and the JWT nbf/exp claims —
 // is widened by d on both sides. It turns no check on by itself. Zero, the
 // default, compares exactly; a negative d counts as zero. It does not touch the
-// revocation check, which compares iat with the time a key was revoked, nor
-// the expires time of the signing key in the DID document (CID 1.0 §2.2),
-// which is compared with the current time as is. A large d also keeps an expired credential usable for
+// revoked and expires times of the signing key in the DID document (CID 1.0
+// §2.2), which are compared with the current time as is. A large d also keeps an expired credential usable for
 // that long, so keep it to the skew you expect, usually seconds.
 func WithLeeway(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {

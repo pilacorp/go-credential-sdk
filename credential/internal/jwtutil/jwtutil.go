@@ -28,12 +28,14 @@ import (
 // where an HSM or an approval step signs later; a signature attached then does
 // not move iat, because moving it would change the bytes the signature covers.
 //
-// That is what the soft-revocation check compares against. Per vc-jose-cose
-// § Claims these time claims describe the signature, not the credential, and are
-// "different from the validFrom and validUntil properties" — so nothing here is
-// derived from the validity period. exp is left out because the SDK has no
-// signature expiry policy to state, and nbf because the spec calls its use NOT
-// RECOMMENDED.
+// A verifier does not judge the signing key by it: a key is judged at the time
+// of verifying (CID 1.0 §5.5.1). VC-JOSE-COSE §3.1.3 (non-normative) says iat
+// and exp describe the signature, not the credential, and are "different from
+// the validFrom and validUntil properties" — so nothing here is derived from
+// the validity period. exp is left out because the SDK has no signature expiry
+// policy to state, and nbf because §3.1.3 calls its use NOT RECOMMENDED. A
+// VC 1.1 JWT, which that document does not cover, takes its nbf and exp from
+// the validity period (VCDM 1.1 §6.3.1) and only its iat from here.
 func SetIssuedAt(payload map[string]interface{}, builtAt time.Time) {
 	payload["iat"] = builtAt.Unix()
 }

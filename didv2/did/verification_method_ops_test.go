@@ -391,26 +391,77 @@ func TestRevokeVerificationMethod_PublishesCIDContext(t *testing.T) {
 }
 
 // A key retired for a soft reason may leak later. Revoking it again as
-// keyCompromise is how its controller tells verifiers; the first revoked time
-// stays, since a keyCompromise key is refused whatever the signing time.
+// keyCompromise is how its controller tells verifiers. A revoked
+// time already past stays, whatever time that call gives (CID 1.0 §2.2).
 func TestRevokeVerificationMethod_SoftReasonCanBecomeKeyCompromise(t *testing.T) {
-	doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
 	first := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	for name, second := range map[string]time.Time{"later": first.AddDate(0, 5, 0), "earlier": first.AddDate(0, -1, 0)} {
+		t.Run(name, func(t *testing.T) {
+			doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+			if err := doc.RevokeVerificationMethod("#key-1", "superseded", first); err != nil {
+				t.Fatalf("first revoke: %v", err)
+			}
+			if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", second); err != nil {
+				t.Fatalf("revoke again as keyCompromise: %v", err)
+			}
 
-	if err := doc.RevokeVerificationMethod("#key-1", "superseded", first); err != nil {
-		t.Fatalf("first revoke: %v", err)
+			vm := doc.FindVerificationMethod("#key-1")
+			if vm.RevocationReason != "keyCompromise" {
+				t.Fatalf("reason = %q, want keyCompromise", vm.RevocationReason)
+			}
+			if vm.Revoked == nil || !vm.Revoked.Equal(first) {
+				t.Fatalf("revoked = %v, want the first revocation time %v", vm.Revoked, first)
+			}
+		})
 	}
-	if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", first.AddDate(0, 5, 0)); err != nil {
-		t.Fatalf("revoke again as keyCompromise: %v", err)
-	}
+}
 
-	vm := doc.FindVerificationMethod("#key-1")
-	if vm.RevocationReason != "keyCompromise" {
-		t.Fatalf("reason = %q, want keyCompromise", vm.RevocationReason)
+// A verifier refuses a keyCompromise key from its revoked time on, so a key
+// whose revocation was planned ahead and that then leaks must not keep the
+// planned time: it would verify until then.
+func TestRevokeVerificationMethod_KeyCompromiseBringsARevocationForward(t *testing.T) {
+	now := time.Now().UTC()
+	planned := now.Add(30 * 24 * time.Hour)
+	leaked := now.Add(-time.Hour)
+	for _, first := range []string{"superseded", "keyCompromise"} {
+		t.Run(first, func(t *testing.T) {
+			doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+			if err := doc.RevokeVerificationMethod("#key-1", first, planned); err != nil {
+				t.Fatalf("planned revoke: %v", err)
+			}
+			if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", leaked); err != nil {
+				t.Fatalf("revoke as keyCompromise: %v", err)
+			}
+			vm := doc.FindVerificationMethod("#key-1")
+			if vm.RevocationReason != "keyCompromise" || !vm.Revoked.Equal(leaked) {
+				t.Fatalf("revoked %v as %q, want %v as keyCompromise", vm.Revoked, vm.RevocationReason, leaked)
+			}
+		})
 	}
-	if vm.Revoked == nil || !vm.Revoked.Equal(first) {
-		t.Fatalf("revoked = %v, want the first revocation time %v", vm.Revoked, first)
-	}
+	t.Run("never put off", func(t *testing.T) {
+		doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+		if err := doc.RevokeVerificationMethod("#key-1", "superseded", planned); err != nil {
+			t.Fatalf("planned revoke: %v", err)
+		}
+		if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", planned.Add(time.Hour)); err != nil {
+			t.Fatalf("revoke as keyCompromise: %v", err)
+		}
+		if vm := doc.FindVerificationMethod("#key-1"); !vm.Revoked.Equal(planned) {
+			t.Fatalf("revoked = %v, want the planned time %v", vm.Revoked, planned)
+		}
+	})
+	t.Run("the zero time is now", func(t *testing.T) {
+		doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+		if err := doc.RevokeVerificationMethod("#key-1", "superseded", planned); err != nil {
+			t.Fatalf("planned revoke: %v", err)
+		}
+		if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{}); err != nil {
+			t.Fatalf("revoke as keyCompromise: %v", err)
+		}
+		if vm := doc.FindVerificationMethod("#key-1"); vm.Revoked.After(time.Now()) {
+			t.Fatalf("revoked = %v, still ahead: the leaked key verifies until then", vm.Revoked)
+		}
+	})
 }
 
 func TestRevokeVerificationMethod_SecondRevokeOtherwiseRefused(t *testing.T) {

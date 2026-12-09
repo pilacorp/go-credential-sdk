@@ -80,8 +80,8 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 
 	maps.Copy(payloadData, challengeDomainClaims(options))
 
-	// Without iat the verifier has no signing time to compare a soft revocation
-	// against, and would have to guess one from validFrom — a different fact.
+	// iat is the issuance time of the signature (VC-JOSE-COSE §3.1.3), a
+	// different fact from validFrom.
 	jwtutil.SetIssuedAt(payloadData, time.Now())
 
 	// Selective disclosure (vp+sd-jwt): the named fields become digests and
@@ -182,9 +182,9 @@ const TypeVPSDJWT = "vp+sd-jwt"
 
 // vpSecuredClaims are the presentation properties NewJOSEPresentation
 // refuses to make selectively disclosable: the ones vc-jose-cose §3.2.2 and
-// RFC 9901 §9.7 name, and the ones this SDK's checks read, holder,
-// verifiableCredential, nonce (the challenge), the validity window and iat
-// (the signing time a key revocation is compared against); §9.7 lets the
+// RFC 9901 §9.7 name; the ones this SDK's checks read, holder,
+// verifiableCredential, nonce (the challenge) and the validity window; and
+// iat, the issuance time of the signature (VC-JOSE-COSE §3.1.3). §9.7 lets the
 // list hold claims beyond its own. Both sources ask this of the signer,
 // which for a vp+sd-jwt is the holder.
 var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.SecurityCriticalClaims, []string{
@@ -202,10 +202,9 @@ var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.Security
 // signed one. A withheld one is absent: a missing nonce fails an expected
 // challenge and a missing aud an expected domain, and the claims a check
 // passes without (exp, nbf, aud, the validity pairs) are refused while a root
-// digest is undisclosed (requireClaimsNotWithheld). iat is the exception:
-// the revocation check reads it from the signed payload, so a disclosed iat
-// counts as missing there, which can only refuse a presentation, never
-// admit one.
+// digest is undisclosed (requireClaimsNotWithheld). A signed iat is only
+// checked to be a NumericDate and compared with no time: the key is judged at
+// the time of verifying.
 var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
 
 // TypeJOSE is what GetType reports for a presentation secured with

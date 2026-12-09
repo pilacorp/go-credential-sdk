@@ -284,25 +284,48 @@ func TestJwtProof2020_NoKidNoKeyVerifies(t *testing.T) {
 	}
 }
 
-// A key revoked for a reason other than compromise still verifies what it
-// signed before the revocation, and iat is that time. With no iat the time is
-// unknown, so the proof is refused; nbf is not read in its place.
-func TestJwtProof2020_SoftRevokedKeyNeedsIat(t *testing.T) {
+// A key revoked for a reason other than compromise is judged at the time of
+// verifying (CID 1.0 §5.5.1): it still verifies, whatever iat the JWT carries
+// or without one. A key revoked with no reason is refused even when iat says
+// the JWT was signed before.
+func TestJwtProof2020_RevokedKeyJudgedAtNow(t *testing.T) {
 	priv := jwtKey(t)
-	vm := secp256k1VM(jwtIssuer, "key-1", priv)
 	revoked := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
-	vm.Revoked = &revoked
-	vm.RevocationReason = verificationmethod.ReasonSuperseded
-	doc := verificationmethod.NewDIDDocument(jwtIssuer, vm)
-	vc := jwtVCBody(jwtIssuer)
 	before := float64(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).Unix())
-	withIat := signJwtProofJWT(t, priv, es256kHeader(), map[string]interface{}{"vc": vc, "iss": jwtIssuer, "iat": before})
-	if ok, err := withJwtProof(vc, withIat, "").VerifyProof(counted(doc), ""); !ok || err != nil {
-		t.Fatalf("iat before revocation: ok = %v, err = %v", ok, err)
-	}
-	withNbf := signJwtProofJWT(t, priv, es256kHeader(), map[string]interface{}{"vc": vc, "iss": jwtIssuer, "nbf": before})
-	if ok, err := withJwtProof(vc, withNbf, "").VerifyProof(counted(doc), ""); ok || err == nil || !strings.Contains(err.Error(), "iat") {
-		t.Fatalf("nbf only: ok = %v, err = %v, want one naming iat", ok, err)
+	after := float64(time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC).Unix())
+	vc := jwtVCBody(jwtIssuer)
+	for _, tc := range []struct {
+		name    string
+		reason  string
+		claims  map[string]interface{}
+		revoked bool
+	}{
+		{"superseded, iat before", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": before}, false},
+		{"superseded, iat after", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": after}, false},
+		{"superseded, nbf only", verificationmethod.ReasonSuperseded, map[string]interface{}{"nbf": before}, false},
+		{"no reason, iat before", "", map[string]interface{}{"iat": before}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := secp256k1VM(jwtIssuer, "key-1", priv)
+			vm.Revoked = &revoked
+			vm.RevocationReason = tc.reason
+			doc := verificationmethod.NewDIDDocument(jwtIssuer, vm)
+			claims := map[string]interface{}{"vc": vc, "iss": jwtIssuer}
+			for k, v := range tc.claims {
+				claims[k] = v
+			}
+			jwt := signJwtProofJWT(t, priv, es256kHeader(), claims)
+			ok, err := withJwtProof(vc, jwt, "").VerifyProof(counted(doc), "")
+			if tc.revoked {
+				if ok || !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+					t.Fatalf("ok = %v, err = %v, want ErrKeyRevoked", ok, err)
+				}
+				return
+			}
+			if !ok || err != nil {
+				t.Fatalf("ok = %v, err = %v", ok, err)
+			}
+		})
 	}
 }
 

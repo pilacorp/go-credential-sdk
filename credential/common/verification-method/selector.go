@@ -258,7 +258,8 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //
 //   - kid empty (legacy tokens) → fall back to SelectLatestActiveVMForPurpose,
 //     which applies the signing rule: it skips a key that verifying could still
-//     accept (one revoked after the signing time). When no listed key may
+//     accept (one revoked for a reason other than keyCompromise, or with a
+//     revoked time still ahead). When no listed key may
 //     sign, its error wraps the reason the latest listed key was refused:
 //     ErrKeyRevoked when that key has a revoked time or the keyCompromise
 //     reason, even one a verifier could still accept. A verifier should pass

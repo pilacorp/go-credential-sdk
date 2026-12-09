@@ -313,9 +313,11 @@ func TestVerifyProof_JwtIssDiffersFromBodyIssuer(t *testing.T) {
 	}
 }
 
-// --- Finding 2: soft-revoked key with signed time ---
+// --- Finding 2: proof.created is unsigned and is held to iat ---
 
-func TestVerifyProof_SoftRevokedKey_IatAfterRevocationRefused(t *testing.T) {
+// The key is soft-revoked, so it is not what refuses the proof: a proof.created
+// the JWT does not sign is.
+func TestVerifyProof_SoftRevokedKey_ForgedCreatedRefused(t *testing.T) {
 	const did = "did:example:issuer"
 	priv, _ := ethcrypto.HexToECDSA(e2ePrivHex)
 	doc := verificationmethod.NewDIDDocument(did, verificationmethod.NewSecp256k1VM(
@@ -357,20 +359,16 @@ func TestVerifyProof_SoftRevokedKey_IatAfterRevocationRefused(t *testing.T) {
 
 	ok, err := m.VerifyProof(resolver, "")
 	if ok {
-		t.Fatal("a proof with iat after revocation was accepted despite proof.created being before")
+		t.Fatal("a proof.created that differs from iat was accepted")
 	}
-	if err == nil {
-		t.Fatal("expected an error for iat-after-revocation")
-	}
-	// The error should come from the proof.created != iat check or the
-	// purpose check using the signed iat.
-	if !strings.Contains(err.Error(), "differs from JWT iat") &&
-		!strings.Contains(err.Error(), "is not earlier") {
-		t.Fatalf("err = %v, want one about created mismatch or revocation", err)
+	if err == nil || !strings.Contains(err.Error(), "differs from JWT iat") {
+		t.Fatalf("err = %v, want one about created differing from iat", err)
 	}
 }
 
-func TestVerifyProof_SoftRevokedKey_CreatedAbsentUsesIat(t *testing.T) {
+// A key revoked for a reason other than compromise is judged at the time of
+// verifying (CID 1.0 §5.5.1) and still verifies.
+func TestVerifyProof_SoftRevokedKey_Accepted(t *testing.T) {
 	const did = "did:example:issuer"
 	priv, _ := ethcrypto.HexToECDSA(e2ePrivHex)
 	doc := verificationmethod.NewDIDDocument(did, verificationmethod.NewSecp256k1VM(
@@ -406,7 +404,7 @@ func TestVerifyProof_SoftRevokedKey_CreatedAbsentUsesIat(t *testing.T) {
 		"type":               "JwtProof2020",
 		"jwt":                token,
 		"verificationMethod": did + "#key-1",
-		// No created field — the signed iat (before revocation) is used.
+		// No created field.
 	}
 
 	ok, err := m.VerifyProof(resolver, "")
@@ -414,7 +412,7 @@ func TestVerifyProof_SoftRevokedKey_CreatedAbsentUsesIat(t *testing.T) {
 		t.Fatalf("VerifyProof error: %v", err)
 	}
 	if !ok {
-		t.Fatal("a proof with iat before revocation and no created was refused")
+		t.Fatal("a proof by a soft-revoked key was refused")
 	}
 }
 

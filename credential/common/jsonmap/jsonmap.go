@@ -357,13 +357,15 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	return nil
 }
 
-// VerifyProof verifies the JSONMap's proof(s). It also runs the strict-purpose
-// check: rejects proofs whose VM is expired now, has a hard revocation reason,
-// was revoked at or before the time the proof states it was signed
-// (proof.created; the JWT's iat for a JwtProof2020 proof) or states no such
-// time, or is missing from the relationship array for the proof's purpose
-// (proof.proofPurpose; for a JwtProof2020 proof, assertionMethod on a
-// credential and authentication on a presentation, see WithDocumentKind).
+// VerifyProof verifies the JSONMap's proof(s). Once a signature holds, it
+// judges the key at the time of verifying, as
+// verificationmethod.VerificationMethodEntry.RequireUsableToVerify does: it
+// rejects a proof whose VM is expired, or revoked at or before now for
+// keyCompromise or for no reason; a time the proof states (proof.created, a
+// JWT's iat) is not used. It also rejects a proof whose VM is missing from
+// the relationship array for the proof's purpose (proof.proofPurpose; for a
+// JwtProof2020 proof, assertionMethod on a credential and authentication on a
+// presentation, see WithDocumentKind).
 //
 // When targetVM is empty, every proof in the set must verify (W3C proof set,
 // AND semantics). When targetVM is a verification method URL, only the proof
@@ -1162,20 +1164,18 @@ func parseCreated(s string) (time.Time, error) {
 }
 
 // strictPurposeCheck runs the key checks after the signature verifies: a
-// present proof.created a dateTimeStamp (DI 1.0 §2.1), the key not revoked at
-// that time and not expired (RequireUsableToVerify), and the key listed for
-// proofPurpose.
+// non-empty proof.created a dateTimeStamp (DI 1.0 §2.1; the decoder drops null
+// and "" from the proof, and they are not refused), the key usable at the
+// current time (RequireUsableToVerify), and the key listed for proofPurpose.
+// The key is not judged by proof.created, which the signer writes.
 func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose, proofCreated string) error {
-	var signedAt *time.Time
 	if proofCreated != "" {
 		// parseCreated's error already names the field and the value.
-		created, err := parseCreated(proofCreated)
-		if err != nil {
+		if _, err := parseCreated(proofCreated); err != nil {
 			return err
 		}
-		signedAt = &created
 	}
-	if err := vm.RequireUsableToVerify(signedAt, "proof.created"); err != nil {
+	if err := vm.RequireUsableToVerify(); err != nil {
 		return err
 	}
 

@@ -87,13 +87,15 @@ type VerificationMethod struct {
 	// Mutually exclusive with PublicKeyHex and PublicKeyJwk.
 	PublicKeyMultibase string `json:"publicKeyMultibase,omitempty"`
 	// Revoked, when present, marks the moment this verification method was
-	// retired. Verifiers reject signatures whose proof.created is on or
-	// after this timestamp. Empty for active keys.
+	// retired (CID 1.0 §2.2). The verifiers of go-credential-sdk judge the key
+	// at the time of verifying: with no reason or keyCompromise it verifies
+	// nothing from this time on, whatever time the proof states. Empty for
+	// active keys.
 	Revoked *time.Time `json:"revoked,omitempty"`
 	// RevocationReason carries the reason code (RFC 5280 §5.3.1) for the
-	// revocation. keyCompromise is the hard reason: it invalidates every
-	// signature ever produced by the key. RevokeVerificationMethod can raise a
-	// soft reason to it later.
+	// revocation. keyCompromise is the hard reason. Another reason keeps the
+	// key verifying until it expires; it never signs again either way.
+	// RevokeVerificationMethod can raise a soft reason to it later.
 	RevocationReason string `json:"revocationReason,omitempty"`
 }
 

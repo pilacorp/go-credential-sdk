@@ -19,7 +19,8 @@ import (
 var ErrAlreadyRevoked = errors.New("verification method is already revoked")
 
 // reasonKeyCompromise is the revocation reason of a key that leaked or may
-// have (RFC 5280 §5.3.1). Verifiers refuse every signature such a key made.
+// have (RFC 5280 §5.3.1). The verifiers of go-credential-sdk refuse every
+// signature by such a key from its revoked time on, not before it.
 const reasonKeyCompromise = "keyCompromise"
 
 // VerificationPurpose is a DID relationship purpose supported by Pila.
@@ -177,14 +178,18 @@ func (doc *DIDDocument) RotateVerificationMethod(oldKid string, newVM Verificati
 }
 
 // RevokeVerificationMethod marks a VM as revoked. The VM stays in the
-// relationship arrays on purpose: verifiers compare proof.created against the
-// revoked timestamp, so removing the reference would also invalidate
-// signatures made while the key was still active.
+// relationship arrays on purpose: the verifiers of go-credential-sdk keep
+// accepting a key revoked for a reason other than keyCompromise until it
+// expires, and they only find a key the relationship lists. Removing the
+// reference would make every proof by that key fail at once.
 //
-// A VM already revoked can be revoked again only as keyCompromise, and only
-// when its reason is another one: the reason becomes keyCompromise and the
-// first revoked time stays, so revokedAt is not used. Any other second revoke
-// wraps ErrAlreadyRevoked and leaves the VM as it is.
+// A zero revokedAt is the current time. A VM already revoked can be revoked
+// again only as keyCompromise, in two cases. With another reason, the reason
+// becomes keyCompromise. With a revoked time still ahead and later than
+// revokedAt, the time becomes revokedAt: verifiers accept the key until then,
+// and it has leaked. A revoked time already past stays (CID 1.0 §2.2: once
+// set, it is not expected to be updated). Any other second revoke wraps
+// ErrAlreadyRevoked and leaves the VM as it is.
 func (doc *DIDDocument) RevokeVerificationMethod(kid string, reason string, revokedAt time.Time) error {
 	if doc == nil {
 		return fmt.Errorf("document is nil")
@@ -204,11 +209,14 @@ func (doc *DIDDocument) RevokeVerificationMethod(kid string, reason string, revo
 		return fmt.Errorf("verification method not found: %s", kid)
 	}
 	if vm.Revoked != nil {
-		// A key retired for a soft reason may leak later. Raising it to
-		// keyCompromise is the only change allowed: it keeps the first revoked
-		// time, which a keyCompromise key does not need to be refused.
-		if reason == reasonKeyCompromise && vm.RevocationReason != reasonKeyCompromise {
+		// A retired key may leak later. Stating that is the only change
+		// allowed; it brings a revocation still ahead forward to the leak.
+		bringForward := vm.Revoked.After(time.Now()) && revokedAt.Before(*vm.Revoked)
+		if reason == reasonKeyCompromise && (bringForward || vm.RevocationReason != reasonKeyCompromise) {
 			vm.RevocationReason = reason
+			if bringForward {
+				vm.Revoked = &revokedAt
+			}
 			doc.ensureContext(cidContext)
 
 			return nil

@@ -377,9 +377,9 @@ func TestParseCredential_EnvelopeRequiresEnvelopedType(t *testing.T) {
 	}
 }
 
-// iat must be when the token was signed. The soft-revocation check asks "was
-// this signed before the key was revoked", and a credential may state a
-// validFrom years away from its signing moment in either direction.
+// iat must be when the token was signed (VC-JOSE-COSE §3.3.3: the issuance
+// time of the signature), and a credential may state a validFrom years away
+// from its signing moment in either direction.
 func TestJOSECredential_EmitsIatAsSigningTime(t *testing.T) {
 	const did = "did:example:jose-time"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

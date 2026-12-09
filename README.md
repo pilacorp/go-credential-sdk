@@ -194,10 +194,6 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
     of the two is a string, only the ids are compared.
 
   An object decoded with `removeOriginalFields: false` is refused too.
-- A key revoked for a reason other than key compromise is judged by `iat`, no longer by
-  the unsigned `proof.created`. A JWT with no `iat` is refused on such a key; did-jwt-vc
-  (5.0.2) writes no `iat` by default, so its JWTs are refused on a key revoked for a
-  reason other than key compromise.
 - For a presentation, `vp.WithExpectedChallenge` reads the JWT's `nonce` and
   `vp.WithExpectedDomain` its `aud`. v1.15.0 read `proof.challenge` and `proof.domain`,
   which the JWT does not sign.
@@ -279,9 +275,8 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   `vc.ParseCredential` and `vp.ParsePresentation` read a token with no `typ` as a VC 1.1
   JWT, so there it wraps `jose.ErrMalformed` for the missing `vc` or `vp` claim.
 
-On every JWT route, `exp` and `nbf` keep their fraction of a second when compared, and so
-does `iat` where it is compared with the time a key was revoked; a null `exp`, `nbf` or
-`iat` is refused, and zero and negative values are dates before or at
+On every JWT route, `exp` and `nbf` keep their fraction of a second when compared; a null
+`exp`, `nbf` or `iat` is refused, and zero and negative values are dates before or at
 1970-01-01T00:00:00Z (RFC 7519 §2). On VC 1.1 JWT, `vc+jwt` and `vp+jwt`, v1.15.0 dropped
 the fraction, read null as absent and refused zero and negative values as invalid;
 `digitalcredential/statuslist` already read them this way.
@@ -289,6 +284,37 @@ the fraction, read null as absent and refused zero and negative values as invali
 A verification method's `expires` (W3C CID 1.0 §2.2) is now read. A proof is refused once
 the key is at or past its `expires`, and such a key is never used to sign; the latest-active
 selectors skip it. v1.15.0 ignored the property.
+
+A revoked verification method (W3C CID 1.0 §2.2) is judged at the time of verifying, on
+every `vc`, `vp` and `jsonmap` route, as `digitalcredential/didresolver.DefaultAcceptKey`
+judges it: a key revoked with no reason or as `keyCompromise` verifies nothing from its
+`revoked` time on, and a key revoked for another reason verifies until its `expires`. The
+reason is compared as written, so `cACompromise`, `aACompromise`, `unspecified` and
+`KeyCompromise` are other reasons. CID 1.0 §2.2 says a method MUST NOT be used from its
+`revoked` time on, whatever the reason; keeping the key is the SDK's choice, for planned
+key replacement. A `revocationReason` with no `revoked` time does not revoke the key.
+
+The time a proof states it was signed (`proof.created`, `iat`) is not read for this: the
+signer writes it, and CID 1.0 §5.5.1 leaves only the present moment when that time cannot
+be trusted. v1.15.0 refused a key with a `revoked` time, for any reason, when the proof
+stated a time at or after it or stated none, and refused a `keyCompromise` key always.
+After upgrading:
+
+- a key revoked for a reason other than `keyCompromise` verifies until it expires, whatever
+  time the proof states, and also when it states none (did-jwt-vc 5.0.2 writes no `iat` by
+  default);
+- a key revoked with no reason is refused from its `revoked` time on, even when the proof
+  states an earlier time, and verifies before it, even when the proof states a later time
+  or none;
+- a `keyCompromise` key with no `revoked` time, or with one still ahead, verifies.
+
+On verifying, the v1.15.0 texts `revoked with hard reason`, `; proof.created ... is not
+earlier`, `; iat ... is not earlier` and `(missing iat for time-based revocation check)` are
+gone, and so is `invalid proof.created timestamp ''` for a proof with no `proof.created`. A
+refusal reads `was revoked at <time>`, with ` as "<reason>"` when the document gives one, and
+wraps `ErrKeyRevoked`.
+
+A key with a `revoked` time, past or future, or the `keyCompromise` reason never signs.
 
 These refusals can be told apart with `errors.Is`, so match on the error, not its text:
 
@@ -304,10 +330,7 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   and `SelectLatestActiveVMForKey` skip it too. When no listed key may sign, the error of
   these two selectors still starts with `no active`, now followed by the reason the latest
   listed key was refused, wrapping `ErrKeyRevoked` when that key was revoked or marked
-  `keyCompromise`; v1.15.0 gave no reason and no sentinel. A revoked key with no signing
-  time to compare now reads `the proof has no iat` (or `proof.created`) instead of `missing
-  iat for time-based revocation check` on a JWT and `invalid proof.created timestamp ''` on
-  an embedded proof.
+  `keyCompromise`; v1.15.0 gave no reason and no sentinel.
   `digitalcredential` does not use this error: a key its DID resolver drops is reported as
   `ISSUER_KEY_NOT_FOUND`;
 - a presentation whose challenge or domain is not the expected one wraps
@@ -1504,7 +1527,8 @@ What these routes enforce:
   `iss` must match `issuer` (or `issuer.id`; `holder` on a presentation), `aud` is held
   to the rule in [Audience (`aud`) is checked on every JWT and CWT](#audience-aud-is-checked-on-every-jwt-and-cwt),
   `exp` and `nbf` bound the signature and are checked by `Verify` with the same leeway,
-  and `iat` is the signing time a soft-revoked key is judged by (vc-jose-cose §3.3.3). Members of
+  and `iat` is the issuance time of the signature (vc-jose-cose §3.3.3), whose type is
+  checked; a key is not judged by it. Members of
   those names in the payload are document data and are not read, except a presentation's
   `aud`, which `WithDomain` writes there and which is held to the same rule (see the
   `vp+cose` bullet under Audience). A CWT Claims header in
