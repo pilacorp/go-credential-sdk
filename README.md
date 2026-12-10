@@ -284,12 +284,17 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   is not given the id of `iss`; v1.15.0 read nothing from the JWT but its signature. A
   `vc+jwt`, `vc+sd-jwt`, COSE or JSON credential (`JwtProof2020` included) whose `issuer`
   is null, an empty string, an empty array or an empty object is still refused first as a
-  missing member, with no sentinel.
+  missing member.
 - Malformed input now wraps `jose.ErrMalformed`: a non-empty `JwtProof2020` `jwt`, VC 1.1 JWT or
   `vc+jwt`/`vp+jwt` token that is not three dot-separated parts,
   a VC 1.1 JWT whose `vc` or `vp` claim is absent or not an object, non-empty input
   `vc.ParseCredential` or `vp.ParsePresentation` reads as none of the formats it accepts,
-  and every CWT Claims header error on COSE.
+  a credential whose `@context`, `type`, `issuer` or `credentialSubject` is missing or
+  empty (in a VC 1.1 JWT a missing `@context` or `credentialSubject` is not looked at), a
+  `verifiableCredential` that is null or an empty array, a credential in a `vp+jwt`,
+  `vp+sd-jwt` or `vp+cose` that is not enveloped, a `vc` or `vp` claim in a `vc-jose-cose`
+  token, a `vc-jose-cose` document whose first `@context` is not the v2 one, and every CWT
+  Claims header error on COSE.
 - A `vc+jwt` or `vp+jwt` token whose `typ` is absent, not a string or another type wraps
   `jws.ErrUnsupportedHeader`, as the VC 1.1 JWT `typ` rule does. The text shows the value
   as JSON, or `got no typ` when `typ` is absent, where v1.15.0 wrote `got ""`.
@@ -371,11 +376,17 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   a refused `typ` or `cty`, or a `typ` that is not a string, wraps
   `jws.ErrUnsupportedHeader`, and an `alg`, `cty` or `kid` that is not a string wraps
   `jose.ErrMalformed`;
-- a signature that names no key, when the signer's DID document lists none for the
-  purpose it is checked under, wraps `verificationmethod.ErrMethodNotFound`; when the
-  document lists several and none verifies, the cause of each key's refusal is wrapped;
-- a `JwtProof2020` proof checked under another purpose than its document's kind has wraps
+- a key the DID document does not list, or does not list for the purpose it signs or is
+  checked under, wraps `verificationmethod.ErrMethodNotFound`, and so does a signature that
+  names no key when the document lists none for that purpose; when the document lists
+  several and none verifies, the cause of each key's refusal is wrapped;
+- a proof under another purpose than `WithExpectedProofPurpose` names wraps
   `jsonmap.ErrProofPurposeMismatch`;
+- an `iss` that is not the document's `issuer` or `holder`, a token that names neither, and
+  a member whose name differs only by case from `verifiableCredential`, from an envelope's
+  `id`, or from the `issuer` or `holder` the signer is read from wrap `jose.ErrMalformed`;
+  on a `JwtProof2020` proof a JWT that differs from the body wraps
+  `crypto.ErrJwtProofBinding`;
 - a document whose `type` names both a credential and a presentation, or neither, where
   its kind is read from `type`, wraps `jose.ErrMalformed`, and so does a `JwtProof2020`
   document whose `type` names both, or the other kind than the caller reads it as.

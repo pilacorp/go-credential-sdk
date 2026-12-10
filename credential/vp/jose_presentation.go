@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // JOSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations using JOSE (vc-jose-cose).
@@ -234,8 +235,8 @@ func isJOSEPresentationTyp(typ string) bool {
 // counterpart.
 func requireV2Presentation(m PresentationData, presentationType string) error {
 	if !vcdm.StartsWithV2(m["@context"]) {
-		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
-			presentationType, vcdm.ContextV2, vcdm.FirstContext(m["@context"]))
+		return fmt.Errorf("%s payload must name %q first in @context, got %.64q: %w",
+			presentationType, vcdm.ContextV2, vcdm.FirstContext(m["@context"]), jose.ErrMalformed)
 	}
 	return vcdm.RequirePresentationType(m["type"])
 }
@@ -272,8 +273,8 @@ func requireEnvelopedCredentials(m PresentationData, presentationType string) er
 		entry, ok := item.(map[string]interface{})
 		if !ok || !vcdm.HasType(entry["type"], vc.TypeEnvelopedVC) {
 			return fmt.Errorf(
-				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
-				i, vc.TypeEnvelopedVC, presentationType)
+				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare: %w",
+				i, vc.TypeEnvelopedVC, presentationType, jose.ErrMalformed)
 		}
 		if _, _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)

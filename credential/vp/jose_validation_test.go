@@ -3,6 +3,7 @@ package vp_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // signJOSEVP signs payload as a vp+jwt by hand, so a test can present a payload
@@ -98,6 +100,9 @@ func TestJOSEPresentation_RefusesANonVCDM2Payload(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
+			}
+			if !errors.Is(err, jose.ErrMalformed) {
+				t.Fatalf("err = %v, want jose.ErrMalformed", err)
 			}
 		})
 	}

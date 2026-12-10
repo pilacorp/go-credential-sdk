@@ -18,6 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 func coseVPContents(holderDID string) vp.PresentationContents {
@@ -1949,7 +1950,7 @@ func TestCOSEPresentation_BareCredentialRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		const want = "credential at index 0 must be an EnvelopedVerifiableCredential; a vp+cose carries credentials enveloped, not bare"
-		if _, err := vp.ParseCOSEPresentation(msg); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := vp.ParseCOSEPresentation(msg); !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", name, err, want)
 		}
 	}

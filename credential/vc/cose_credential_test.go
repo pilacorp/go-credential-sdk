@@ -16,6 +16,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 func coseContents(issuerDID string) vc.CredentialContents {
@@ -1614,7 +1615,7 @@ func TestCOSECredential_VCVPClaimRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "the payload carries a '" + claim + "' claim, which a vc-jose-cose token must not use"
-		if _, err := vc.ParseCOSECredential(msg); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := vc.ParseCOSECredential(msg); !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s claim: err = %v, want %q", claim, err, want)
 		}
 	}

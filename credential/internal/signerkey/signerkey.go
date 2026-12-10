@@ -21,6 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Purpose is the verification relationship a signature is checked under: a
@@ -315,7 +316,8 @@ func RequireBound(pub *ecdsa.PublicKey) error {
 // written by whoever signs while the parsers route on the payload's own
 // vc/vp claim or type, so letting it win would let a key granted only
 // authentication sign a document every consumer then reads as a credential.
-// A declaration contradicting the payload is refused rather than ignored;
+// A declaration contradicting the payload is refused with jose.ErrMalformed
+// rather than ignored;
 // when only one of the two speaks, that one answers, and Unstated means
 // neither does. declaredBy names the declaration in the error. carried is
 // what the route's reader found in the payload: FromBody on the JWT route,
@@ -323,8 +325,8 @@ func RequireBound(pub *ecdsa.PublicKey) error {
 func Settle(declared Purpose, declaredBy string, carried Purpose) (Purpose, error) {
 	switch {
 	case carried != Unstated && declared != Unstated && carried != declared:
-		return Unstated, fmt.Errorf("%s implies proofPurpose %q but its payload is a %s",
-			declaredBy, declared, carried.Kind())
+		return Unstated, fmt.Errorf("%s implies proofPurpose %q but its payload is a %s: %w",
+			declaredBy, declared, carried.Kind(), jose.ErrMalformed)
 	case carried != Unstated:
 		return carried, nil
 	}
@@ -431,13 +433,13 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	}
 	switch {
 	case iss != "" && claimed != "" && iss != claimed:
-		return "", fmt.Errorf("%s iss %q does not match %s %q", format, errtext.Clip(iss), field, errtext.Clip(claimed))
+		return "", fmt.Errorf("%s iss %q does not match %s %q: %w", format, errtext.Clip(iss), field, errtext.Clip(claimed), jose.ErrMalformed)
 	case iss != "":
 		return iss, nil
 	case claimed != "":
 		return claimed, nil
 	}
-	return "", fmt.Errorf("%s names no signer: both iss and %s are absent", format, field)
+	return "", fmt.Errorf("%s names no signer: both iss and %s are absent: %w", format, field, jose.ErrMalformed)
 }
 
 // ResolveKid resolves a relative kid ("#fragment") against iss, a DID with no

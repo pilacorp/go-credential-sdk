@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // extractFieldFromMap returns the value at a dot-notation path in a
@@ -206,7 +207,7 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 // VCDM 2.0 §4.13); VCDM 1.1 §1.4 has a conforming processor produce an error
 // for such a document. Every parse route and verifyCredentials call it, so the
 // rule does not depend on an option. A holder with nothing to present leaves
-// the property out.
+// the property out. Both refusals wrap jose.ErrMalformed.
 func checkCredentialMember(m PresentationData) error {
 	if err := vcdm.RefuseCaseVariant("presentation", m, "verifiableCredential"); err != nil {
 		return err
@@ -216,8 +217,8 @@ func checkCredentialMember(m PresentationData) error {
 		return nil
 	}
 	if arr, ok := v.([]interface{}); v == nil || ok && len(arr) == 0 {
-		return fmt.Errorf("verifiableCredential is present but null or empty: " +
-			"send at least one credential or leave the property out")
+		return fmt.Errorf("verifiableCredential is present but null or empty: "+
+			"send at least one credential or leave the property out: %w", jose.ErrMalformed)
 	}
 	return nil
 }

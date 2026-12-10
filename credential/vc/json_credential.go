@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 type JSONCredential struct {
@@ -77,7 +78,7 @@ var requiredCredentialProperties = []string{"@context", "type", "issuer", "crede
 func requireCredentialProperties(m CredentialData) error {
 	for _, p := range requiredCredentialProperties {
 		if isEmptyValue(m[p]) {
-			return fmt.Errorf("credential is missing %s", p)
+			return fmt.Errorf("credential is missing %s: %w", p, jose.ErrMalformed)
 		}
 	}
 	return vcdm.RequireCredentialType(m["type"])
@@ -106,7 +107,7 @@ func requireJOSECredential(m CredentialData) error {
 // accepted rather than turned into a second way to fail.
 func requireV2Context(v interface{}) error {
 	if !vcdm.StartsWithV2(v) {
-		return fmt.Errorf("credential must name %q first in @context, got %.64q", credentialsV2Context, vcdm.FirstContext(v))
+		return fmt.Errorf("credential must name %q first in @context, got %.64q: %w", credentialsV2Context, vcdm.FirstContext(v), jose.ErrMalformed)
 	}
 	return nil
 }

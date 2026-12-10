@@ -979,11 +979,10 @@ func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
 
 // WithExpectedProofPurpose is the expectedProofPurpose of Data Integrity 1.0
 // §4.4. When set, a Data Integrity proof whose proofPurpose differs is
-// refused before any DID is resolved. A JwtProof2020 proof carries no
+// refused with ErrProofPurposeMismatch before any DID is resolved. A JwtProof2020 proof carries no
 // proofPurpose: it is checked under assertionMethod on a credential and
 // authentication on a presentation (WithDocumentKind), and any other expected
-// purpose is refused with ErrProofPurposeMismatch, also before any DID is
-// resolved. The purpose never chooses the kind.
+// purpose is refused the same way, also before any DID is resolved. The purpose never chooses the kind.
 func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		if purpose == "" {
@@ -1045,8 +1044,9 @@ var ErrTooManyKeyTries = signerkey.ErrTooManyKeyTries
 var ErrTooManyProofs = errors.New("too many proofs")
 
 // ErrProofPurposeMismatch is returned, wrapped, when WithExpectedProofPurpose
-// names a purpose other than the one a JwtProof2020 proof is checked under on
-// this kind of document. Use errors.Is to test.
+// names a purpose other than the proofPurpose of a Data Integrity proof, or
+// than the one a JwtProof2020 proof is checked under on this kind of document.
+// Use errors.Is to test.
 var ErrProofPurposeMismatch = errors.New("proof purpose does not match the expected proof purpose")
 
 // WithMaxProofs refuses a document that carries more than n proofs, before any
@@ -1111,8 +1111,8 @@ func proofPurposeDisagrees(proof *dto.Proof, expected string) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"proof.proofPurpose %q does not match the proof purpose %q this verifier expects",
-		errtext.Clip(proof.ProofPurpose), expected)
+		"proof.proofPurpose %q does not match the proof purpose %q this verifier expects: %w",
+		errtext.Clip(proof.ProofPurpose), errtext.Clip(expected), ErrProofPurposeMismatch)
 }
 
 // strictPurposeCheck runs the key checks after the signature verifies: the key

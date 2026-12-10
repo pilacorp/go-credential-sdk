@@ -10,6 +10,7 @@ import (
 	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	jwtpkg "github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
@@ -29,18 +30,13 @@ import (
 const confAud = "https://verifier.example"
 
 // confResult is what a class must give on a route: ok, or an error matching
-// every sentinel in is. pending marks a refusal that has no sentinel yet; the
-// test then asserts only that the input is refused.
+// every sentinel in is.
 type confResult struct {
-	ok      bool
-	is      []error
-	pending bool
+	ok bool
+	is []error
 }
 
-var (
-	confOK      = confResult{ok: true}
-	confPending = confResult{pending: true}
-)
+var confOK = confResult{ok: true}
 
 func confErr(is ...error) confResult { return confResult{is: is} }
 
@@ -104,9 +100,9 @@ func confClasses() []confClass {
 		{name: "nbf string", mut: set("nbf", "x"), jsonOnly: true, vcWant: malformed, vpWant: malformed},
 		{name: "iat string", mut: set("iat", "x"), jsonOnly: true, vcWant: malformed, vpWant: malformed},
 		{name: "iss number", mut: set("iss", 7.0), jsonOnly: true, vcWant: malformed, vpWant: malformed},
-		// VC-JOSE-COSE §4.1.2: iss must name the issuer or holder. Refused on
-		// every route; the sentinel comes with the follow-up PR.
-		{name: "iss other DID", mut: set("iss", "did:example:someone-else"), vcWant: confPending, vpWant: confPending},
+		// VC-JOSE-COSE §4.1.2: iss must match the issuer. The SDK holds a
+		// presentation's iss to its holder the same way.
+		{name: "iss other DID", mut: set("iss", "did:example:someone-else"), vcWant: malformed, vpWant: malformed},
 		{name: "parse only, WithCheckExpiration, exp past", mut: set("exp", now-3600), parseOnly: true},
 	}
 }
@@ -119,7 +115,10 @@ type confRoute struct {
 	cose bool
 	// docDates: the route's exp and nbf are the document's dates (VC 1.1).
 	docDates bool
-	check    func(t *testing.T, claims map[string]interface{}, c confClass) error
+	// bodyBound: the JWT is a proof on a body (JwtProof2020), so a claim that
+	// differs from the body is a binding failure.
+	bodyBound bool
+	check     func(t *testing.T, claims map[string]interface{}, c confClass) error
 }
 
 func TestClaimRulesAcrossRoutes(t *testing.T) {
@@ -133,6 +132,9 @@ func TestClaimRulesAcrossRoutes(t *testing.T) {
 				want := c.vcWant
 				if r.vp {
 					want = c.vpWant
+				}
+				if c.name == "iss other DID" && r.bodyBound {
+					want = confErr(crypto.ErrJwtProofBinding)
 				}
 				if c.parseOnly {
 					want = confOK
@@ -149,10 +151,6 @@ func TestClaimRulesAcrossRoutes(t *testing.T) {
 				case want.ok:
 					if err != nil {
 						t.Fatalf("want accepted, got %v", err)
-					}
-				case want.pending:
-					if err == nil {
-						t.Fatal("want refused, got accepted")
 					}
 				default:
 					if err == nil {
@@ -384,7 +382,7 @@ func confRoutes(t *testing.T) []confRoute {
 			}
 			return cred.Verify(confVCOpts(resolver, c)...)
 		}},
-		{name: "R5 JwtProof2020 credential", docDates: true, check: func(t *testing.T, claims map[string]interface{}, c confClass) error {
+		{name: "R5 JwtProof2020 credential", docDates: true, bodyBound: true, check: func(t *testing.T, claims map[string]interface{}, c confClass) error {
 			claims = withIss(claims, k1Issuer.did)
 			claims["vc"] = map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
@@ -452,7 +450,7 @@ func confRoutes(t *testing.T) []confRoute {
 			}
 			return p.Verify(confVPOpts(resolver, c)...)
 		}},
-		{name: "R6 JwtProof2020 presentation", vp: true, docDates: true, check: func(t *testing.T, claims map[string]interface{}, c confClass) error {
+		{name: "R6 JwtProof2020 presentation", vp: true, docDates: true, bodyBound: true, check: func(t *testing.T, claims map[string]interface{}, c confClass) error {
 			claims = withIss(claims, k1Holder.did)
 			claims["vp"] = v11VP(k1Holder.did)
 			doc := v11VP(k1Holder.did)

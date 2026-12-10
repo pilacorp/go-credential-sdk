@@ -29,11 +29,12 @@ const ContextV1 = "https://www.w3.org/2018/credentials/v1"
 // name only by case. Members are looked up here by their exact name, while
 // encoding/json matches a struct field in any case, so a consumer would read
 // as name a value no check looked at. EqualFold folds as encoding/json does,
-// including the ſ in "iſſuer". what names the document in the error.
+// including the ſ in "iſſuer". what names the document in the error,
+// which wraps jose.ErrMalformed.
 func RefuseCaseVariant(what string, doc map[string]interface{}, name string) error {
 	for k := range doc {
 		if k != name && strings.EqualFold(k, name) {
-			return fmt.Errorf("%s carries %q, which differs from %s only by case", what, k, name)
+			return fmt.Errorf("%s carries %q, which differs from %s only by case: %w", what, k, name, jose.ErrMalformed)
 		}
 	}
 	return nil

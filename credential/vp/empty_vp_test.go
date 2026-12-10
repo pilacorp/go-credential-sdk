@@ -2,10 +2,12 @@ package vp_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // TC-B05: a VP with an empty verifiableCredential array must pass with
@@ -122,7 +124,7 @@ func TestEmptyVP_EmptyArrayRejectedAtParse(t *testing.T) {
 				base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"`+did+`","vp":{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"],"verifiableCredential":`+value+`}}`)) +
 				".c2ln"),
 		} {
-			if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), "null or empty") {
+			if _, err := vp.ParsePresentation(raw); !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), "null or empty") {
 				t.Errorf("%s, verifiableCredential %s: err = %v, want it refused", name, value, err)
 			}
 		}

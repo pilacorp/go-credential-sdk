@@ -52,6 +52,34 @@ func TestParseCredential_TypeNamesACredential(t *testing.T) {
 	}
 }
 
+// A credential without one of the properties VCDM 2.0 §4 requires, or with an
+// empty one, is malformed like one whose type names no credential.
+func TestParseCredential_MissingPropertyIsMalformed(t *testing.T) {
+	s := newAudSigner(t, "did:example:missing-property")
+	doc := vc11Payload(s.did)["vc"].(map[string]interface{})
+	doc["@context"] = []interface{}{"https://www.w3.org/2018/credentials/v1"}
+	if _, err := vc.ParseJOSECredential(s.jws(t, "vc+jwt", doc)); !errors.Is(err, jose.ErrMalformed) {
+		t.Errorf("vc+jwt under the v1 context: err = %v, want jose.ErrMalformed", err)
+	}
+	for _, name := range []string{"@context", "type", "issuer", "credentialSubject"} {
+		for _, value := range []interface{}{nil, "", []interface{}{}} {
+			doc := vc11Payload(s.did)["vc"].(map[string]interface{})
+			doc["@context"] = []interface{}{"https://www.w3.org/ns/credentials/v2"}
+			doc[name] = value
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vc.ParseJSONCredential(raw); !errors.Is(err, jose.ErrMalformed) {
+				t.Errorf("JSON-LD, %s = %#v: err = %v, want jose.ErrMalformed", name, value, err)
+			}
+			if _, err := vc.ParseJOSECredential(s.jws(t, "vc+jwt", doc)); !errors.Is(err, jose.ErrMalformed) {
+				t.Errorf("vc+jwt, %s = %#v: err = %v, want jose.ErrMalformed", name, value, err)
+			}
+		}
+	}
+}
+
 func TestNewCredential_TypeNamesACredential(t *testing.T) {
 	contents := vc.CredentialContents{
 		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},

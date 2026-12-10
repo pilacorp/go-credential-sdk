@@ -192,7 +192,7 @@ func (p Profile) Reconstruct(signed map[string]interface{}, disclosures, keep []
 func RefuseVCVPClaims(claims map[string]interface{}) error {
 	for _, name := range []string{"vc", "vp"} {
 		if _, ok := claims[name]; ok {
-			return fmt.Errorf("invalid vc-jose-cose: the payload carries a '%s' claim, which a vc-jose-cose token must not use", name)
+			return fmt.Errorf("invalid vc-jose-cose: the payload carries a '%s' claim, which a vc-jose-cose token must not use: %w", name, jose.ErrMalformed)
 		}
 	}
 	return nil
