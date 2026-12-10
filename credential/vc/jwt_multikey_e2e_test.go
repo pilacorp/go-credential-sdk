@@ -107,7 +107,7 @@ func TestJWT_MultiKey_IssueVerify(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(tc.did, tc.vm))
 
-			cred, err := vc.NewJWTCredential(jwtMultikeyContents(tc.did),
+			cred, err := vc.NewJWTCredential(vc11(jwtMultikeyContents(tc.did)),
 				vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("new jwt credential: %v", err)
@@ -160,7 +160,7 @@ func TestJWT_AlgMustMatchVM(t *testing.T) {
 	p256Resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did,
 		mustP256VM(t, did, "key-1", &p256Priv.PublicKey)))
 
-	cred, err := vc.NewJWTCredential(jwtMultikeyContents(did),
+	cred, err := vc.NewJWTCredential(vc11(jwtMultikeyContents(did)),
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(p256Resolver))
 	if err != nil {
 		t.Fatalf("new jwt credential: %v", err)
@@ -189,7 +189,7 @@ func TestJWT_RSAVerificationMethodRejected(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did,
 		vmpkg.NewRSAVM(did, "key-1", &rsaKey.PublicKey)))
 
-	_, err := vc.NewJWTCredential(jwtMultikeyContents(did),
+	_, err := vc.NewJWTCredential(vc11(jwtMultikeyContents(did)),
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 	if err == nil || !strings.Contains(err.Error(), "not supported for JWT") {
 		t.Fatalf("new jwt credential err = %v, want an unsupported-key error", err)
@@ -261,7 +261,7 @@ func TestJWT_SignerMustHoldTheHeaderKey(t *testing.T) {
 			if tc.pin != "" {
 				opts = append(opts, vc.WithVerificationMethodKey(tc.pin))
 			}
-			cred, err := vc.NewJWTCredential(jwtMultikeyContents(did), opts...)
+			cred, err := vc.NewJWTCredential(vc11(jwtMultikeyContents(did)), opts...)
 			if err != nil {
 				t.Fatalf("new jwt credential: %v", err)
 			}
@@ -309,7 +309,7 @@ func TestJWT_MismatchErrorHintWorks(t *testing.T) {
 	const did = "did:example:jwt-hint"
 	resolver, secpSigner, _ := dualCurveDID(t, did)
 
-	cred, err := vc.NewJWTCredential(jwtMultikeyContents(did), vc.WithResolver(resolver))
+	cred, err := vc.NewJWTCredential(vc11(jwtMultikeyContents(did)), vc.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("new jwt credential: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestJWT_MismatchErrorHintWorks(t *testing.T) {
 		t.Fatalf("sign err = %v, want the mismatch error with its hint", err)
 	}
 
-	cred, err = vc.NewJWTCredential(jwtMultikeyContents(did), vc.WithResolver(resolver),
+	cred, err = vc.NewJWTCredential(vc11(jwtMultikeyContents(did)), vc.WithResolver(resolver),
 		vc.WithVerificationMethodKey("key-1"))
 	if err != nil {
 		t.Fatalf("new jwt credential with the hinted option: %v", err)
@@ -337,7 +337,7 @@ func TestJWT_ParsedTokenRefusesSign(t *testing.T) {
 	const did = "did:example:jwt-dual"
 	resolver, secpSigner, p256Signer := dualCurveDID(t, did)
 
-	built, err := vc.NewJWTCredential(jwtMultikeyContents(did), vc.WithResolver(resolver))
+	built, err := vc.NewJWTCredential(vc11(jwtMultikeyContents(did)), vc.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("new jwt credential: %v", err)
 	}

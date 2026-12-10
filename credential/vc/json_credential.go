@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,11 +17,10 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
-	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 type JSONCredential struct {
@@ -33,6 +33,11 @@ var _ Credential = (*JSONCredential)(nil)
 // start with the v2 context (§4.3). To sign a VC 1.1 document, give
 // ParseJSONCredential the JSON with its issuanceDate, which CredentialContents
 // does not hold.
+//
+// A term no context defines is refused when the credential is signed, not here,
+// unless the @context names undefined-terms/v2 elsewhere than last: such a
+// credential is expanded here, which fetches any context the SDK does not
+// bundle.
 func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCredential, error) {
 	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
 		return nil, err
@@ -42,6 +47,9 @@ func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCred
 		return nil, fmt.Errorf("failed to serialize credential contents: %w", err)
 	}
 	if err := requireV2Context(m["@context"]); err != nil {
+		return nil, err
+	}
+	if err := requireConformingToBuild(m); err != nil {
 		return nil, err
 	}
 
@@ -86,7 +94,7 @@ var requiredCredentialProperties = []string{"@context", "type", "issuer", "crede
 func requireCredentialProperties(m CredentialData) error {
 	for _, p := range requiredCredentialProperties {
 		if isEmptyValue(m[p]) {
-			return fmt.Errorf("credential is missing %s: %w", p, jose.ErrMalformed)
+			return fmt.Errorf("credential is missing %s: %w", p, ErrNonConformingDocument)
 		}
 	}
 	return vcdm.RequireCredentialType(m["type"])
@@ -116,73 +124,28 @@ func requireJOSECredential(m CredentialData) error {
 // accepted rather than turned into a second way to fail.
 func requireV2Context(v interface{}) error {
 	if !vcdm.StartsWithV2(v) {
-		return fmt.Errorf("credential must name %q first in @context, got %.64q: %w", credentialsV2Context, vcdm.FirstContext(v), jose.ErrMalformed)
+		return fmt.Errorf("credential must name %q first in @context (VC Data Model 2.0 §4.3), got %.64q: %w", credentialsV2Context, vcdm.FirstContext(v), ErrNonConformingDocument)
 	}
 	return nil
 }
 
-// requireSignableDocument holds a JSON-LD document about to be signed to the
-// data model its @context names. VCDM 2.0 §4.3: the v2 URL comes first.
-// VCDM 1.1: the v1 URL comes first (§4.1) and issuanceDate is there (§4.6).
-// Under both, a date member that is there is a date-time string.
-//
-// proof is the one being attached, nil when the SDK signs. The nbf of a
-// JwtProof2020 JWT stands for a missing issuanceDate (VCDM 1.1 §6.3.1); it
-// excuses nothing else.
-//
-// Only signing asks: Verify still accepts credentials signed before this check.
-func requireSignableDocument(m CredentialData, proof *dto.Proof) error {
-	if err := requireNamedDataModel(m["@context"]); err != nil {
-		return err
-	}
-	if _, ok := m[vcdm.IssuanceDate]; !ok && vcdm.FirstContext(m["@context"]) == vcdm.ContextV1 {
-		if proof == nil || proof.Type != jsonmap.JwtProof2020 {
-			return fmt.Errorf("a credential under %q must have an issuanceDate: %w", vcdm.ContextV1, jose.ErrMalformed)
-		}
-		if err := requireNbf(*proof); err != nil {
-			return fmt.Errorf("the credential has no issuanceDate, so the JwtProof2020 JWT must state nbf: %w", err)
-		}
-	}
-	for _, pair := range vcdm.ValidityPairs {
-		for _, name := range pair {
-			v, ok := m[name]
-			if !ok {
-				continue
-			}
-			s, _ := v.(string)
-			if _, err := vcdm.ParseDateTime(s); err != nil {
-				return fmt.Errorf("%s must be a date-time string such as 2026-01-01T00:00:00Z: %w", name, jose.ErrMalformed)
-			}
-		}
-	}
-	return nil
+// requireConformingToSign is requireConformingJSONLD for a document about to
+// be signed, or to have a proof attached: the caller's own, so no verifier
+// limit applies. Every route that calls it checks the compacted form itself,
+// after its options.
+func requireConformingToSign(m CredentialData) error {
+	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, processor.JSONLDLimits{})
 }
 
-// requireNbf reports a JwtProof2020 proof whose JWT does not state nbf. The
-// signature is not checked here.
-func requireNbf(proof dto.Proof) error {
-	claims, err := jwtproof.Claims(proof)
+// requireConformingToBuild holds a credential being built to the rules read by
+// member name. What needs JSON-LD processing (the terms, the compacted form)
+// waits for requireConformingToSign, so a build fetches no context.
+func requireConformingToBuild(m CredentialData) error {
+	doc, err := wireForm(m)
 	if err != nil {
 		return err
 	}
-	_, ok, err := jwtutil.DateClaim(claims, "nbf")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("nbf is missing: %w", jose.ErrMalformed)
-	}
-	return nil
-}
-
-// requireNamedDataModel reports an @context that starts with neither the VC
-// Data Model 2.0 URL nor the 1.1 one.
-func requireNamedDataModel(v interface{}) error {
-	if vcdm.StartsWithV2(v) || vcdm.FirstContext(v) == vcdm.ContextV1 {
-		return nil
-	}
-	return fmt.Errorf("credential must name %q or %q first in @context, got %.64q: %w",
-		credentialsV2Context, vcdm.ContextV1, vcdm.FirstContext(v), jose.ErrMalformed)
+	return vcdm.CheckCredential(doc, vcdm.Options{Sign: true})
 }
 
 // hasType reports whether a type property names want. Shared with the vp package
@@ -239,11 +202,12 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 		return err
 	}
 
+	// Before the options, which may go to the network for a schema.
+	if err := requireConformingToSign(e.credentialData); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
+	}
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
 		return err
-	}
-	if err := requireSignableDocument(e.credentialData, nil); err != nil {
-		return fmt.Errorf("cannot sign: %w", err)
 	}
 	// Verify refuses a credential whose JSON is not in compacted form, so the
 	// SDK does not sign one.
@@ -298,6 +262,10 @@ func (e *JSONCredential) resolveSigningVMEntry(opts ...CredentialOpt) (*verifica
 // GetSigningInput returns the SHA-256 digest of the canonicalized document
 // body. For an ecdsa-rdfc-2019 proof, pass it to CreateProofSigning to obtain
 // the digest the external signer signs.
+//
+// It does not hold the credential to its data model; AddCustomProof does, after
+// the external signer has signed. A credential NewJSONCredential built conforms
+// already, less its compacted form; one that was parsed may not.
 func (e *JSONCredential) GetSigningInput() ([]byte, error) {
 	return (*jsonmap.JSONMap)(&e.credentialData).DocumentDigest()
 }
@@ -326,8 +294,9 @@ func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([
 // that key, so a proof signed over the wrong digest or by the wrong key fails
 // here rather than at whoever receives the credential. A proof at or past its
 // expires is refused with jwt.ErrExpired, as Verify refuses it. It costs one DID
-// resolution; without the option nothing is checked, as before. Only
-// ecdsa-rdfc-2019 can be checked this way — see
+// resolution; without the option the proof is not checked, as before. The
+// credential is held to its data model either way (ErrNonConformingDocument).
+// Only ecdsa-rdfc-2019 can be checked this way — see
 // jsonmap.JSONMap.VerifyDetachedProof.
 //
 // A failed check leaves the credential exactly as it was.
@@ -343,6 +312,9 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if proof.Type == jsonmap.DataIntegrityProof && proof.Cryptosuite == jsonmap.ECDSARDFC2019 &&
 		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
+	}
+	if err := requireConformingToSign(e.credentialData); err != nil {
+		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 	m := (*jsonmap.JSONMap)(&e.credentialData)
 
@@ -360,9 +332,6 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
 		return err
-	}
-	if err := requireSignableDocument(e.credentialData, proof); err != nil {
-		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 	if err := e.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
@@ -504,15 +473,18 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// document says (see vcCompactedForm). The raw data is not mutated.
 		//
 		// Only a proof over the canonical form lets the JSON-LD meaning differ
-		// from what the keys say. A document secured only by JwtProof2020 is
-		// not checked: the JWT binds its body key by key. That departs from
-		// VC Data Model 2.0 §7.1 step 2, which names no securing mechanism.
-		signsCanonical, err := (*jsonmap.JSONMap)(&e.credentialData).SignsCanonicalForm()
+		// from what the keys say. A JwtProof2020 binds its body key by key, so
+		// under it the form is a matter of the data model alone: the
+		// conformance check below holds a 2.0 document to it.
+		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, options.jsonldLimits)
 		if err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
-		if signsCanonical {
-			if err := e.verifyCompactedForm(options.jsonldLimits); err != nil {
+		// VC Data Model 2.0 §7.1: once the proof holds, the document must be
+		// a conforming one.
+		if options.verifiesConformance() {
+			covered := jsonldform.Covered{Terms: jsonmap.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
+			if err := requireConformingJSONLD(e.credentialData, vcdm.Options{}, covered, options.jsonldLimits); err != nil {
 				return fmt.Errorf("credential verification failed: %w", err)
 			}
 		}
@@ -562,10 +534,15 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 
 // vcCompactedForm lists the properties SDK checks and readers take from a
 // credential by name: validity dates (VC Data Model 2.0 and 1.1), the issuer,
-// and the nodes revocation, schema validation and rendering read.
+// the nodes revocation, schema validation and rendering read, and the other
+// members the data model holds to a rule. compactform.Check holds every member
+// of a credential under a proof over the RDF; the lists also say what
+// CheckSigned compares where the signature covers the JSON.
 var vcCompactedForm = compactform.Rules{
 	Single:         []string{"issuer", "validFrom", "validUntil", "issuanceDate", "expirationDate"},
 	Nodes:          []string{"issuer", "credentialSubject", "credentialStatus", "credentialSchema", "renderMethod"},
+	Read:           []string{"credentialStatus", "credentialSchema", "renderMethod"},
+	Members:        []string{"relatedResource", "refreshService", "termsOfUse", "evidence", "confidenceMethod"},
 	NamedVCDMTerms: true,
 }
 
@@ -573,6 +550,31 @@ var vcCompactedForm = compactform.Rules{
 // JSON of a JSON-LD document does not say what its signed meaning says for a
 // property the SDK reads by name. It is processor.ErrNotCompactedForm.
 var ErrNotCompactedForm = processor.ErrNotCompactedForm
+
+// ErrUnknownContext is returned when Verify refuses a credential whose proof
+// is over its RDF and whose @context names a context neither bundled nor
+// approved with WithKnownContexts (VC Data Integrity 1.0 §4.6). It is
+// processor.ErrUnknownContext.
+var ErrUnknownContext = processor.ErrUnknownContext
+
+// verifyReceivedForm reports whether the credential's proof is over its RDF
+// and, if so, holds it to its context and its compacted form as received
+// (compactform.CheckReceived).
+func (e *JSONCredential) verifyReceivedForm(approved []interface{}, limits processor.JSONLDLimits) (signsCanonical bool, err error) {
+	m := (*jsonmap.JSONMap)(&e.credentialData)
+	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
+		return signsCanonical, err
+	}
+	body, err := m.ToMap()
+	if err != nil {
+		return true, fmt.Errorf("compact form check: serialize body: %w", err)
+	}
+	err = compactform.CheckReceived(body, vcCompactedForm, approved, limits)
+	if errors.Is(err, ErrUnknownContext) {
+		err = fmt.Errorf("%w; if you trust what it defines, pass the @context as signed to vc.WithKnownContexts, through vp.WithVCValidation for a credential in a presentation", err)
+	}
+	return true, err
+}
 
 // verifyCompactedForm refuses a credential whose JSON, for a property in
 // vcCompactedForm, does not say what its signed meaning says. The raw data is

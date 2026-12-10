@@ -59,12 +59,6 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 
 	payloadData := CredentialData(vcMap)
 
-	// nbf MUST represent issuanceDate (VCDM 1.1 §6.3.1), which §4.6 requires,
-	// and ValidFrom is what nbf is written from.
-	if vcc.ValidFrom.IsZero() && vcdm.FirstContext(payloadData["@context"]) == vcdm.ContextV1 {
-		return nil, fmt.Errorf("NewJWTCredential: contents under %q need ValidFrom, written as nbf, the issuanceDate of the JWT: %w", vcdm.ContextV1, jose.ErrMalformed)
-	}
-
 	otherClaims := map[string]interface{}{}
 	if vcc.Issuer != "" {
 		otherClaims["iss"] = vcc.Issuer
@@ -84,6 +78,10 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 	}
 	if vcc.ID != "" {
 		otherClaims["jti"] = vcc.ID
+	}
+
+	if err := requireConformingJWT11(payloadData, otherClaims, true); err != nil {
+		return nil, fmt.Errorf("NewJWTCredential (ID is written as jti, Issuer as iss, the first subject's ID as sub, ValidFrom as nbf, ValidUntil as exp): %w", err)
 	}
 
 	payload := map[string]interface{}{"vc": payloadData}
@@ -438,6 +436,11 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("credential verification failed: %w", err)
+	}
+	if options.verifiesConformance() {
+		if err := requireConformingJWT11(j.payloadData, j.jwtClaims, false); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
 	}
 
 	// Revocation check runs after the proof is verified: an unsigned or

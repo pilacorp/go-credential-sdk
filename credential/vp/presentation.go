@@ -98,10 +98,11 @@ var ErrDomainMismatch = errors.New("presentation domain does not match the expec
 //   - an entry that is not a JSON object, such as a token string, at build,
 //     signing and verification: VCDM 2.0 §4.13 allows only objects in
 //     verifiableCredential, and a Data Integrity proof cannot cover anything
-//     else. Verification does not hold a presentation secured only by
-//     JwtProof2020 to it, as that proof keeps its VCDM 1.1 reading;
+//     else. Verifying a presentation secured only by JwtProof2020 refuses it
+//     under the 2.0 context alone, with ErrNonConformingDocument beside this
+//     error, and not with WithLegacyDocuments;
 //   - a VC 1.1 JWT (*vc.JWTCredential) at build, however it was obtained:
-//     present it with NewJWTPresentation, or issue it as vc+jwt
+//     present it with NewJWTPresentation under the VC 1.1 context, or issue it as vc+jwt
 //     (NewJOSECredential) to carry it as an EnvelopedVerifiableCredential;
 //   - an EnvelopedVerifiableCredential under a presentation @context that does
 //     not start with the v2 context, at build, parse, signing and
@@ -135,8 +136,12 @@ type presentationOptions struct {
 	isValidateVC bool
 	// vcOpts is forwarded to every embedded credential's Verify when
 	// isValidateVC is set; the presentation resolver is prepended.
-	vcOpts                  []vc.CredentialOpt
-	isVerifyProof           bool
+	vcOpts        []vc.CredentialOpt
+	isVerifyProof bool
+	// legacyDocuments is WithLegacyDocuments.
+	legacyDocuments bool
+	// knownContexts are the @context values WithKnownContexts approves.
+	knownContexts           []interface{}
 	isCheckExpiration       bool
 	leeway                  time.Duration
 	didBaseURL              string
@@ -306,6 +311,38 @@ func WithVerifyProof() PresentationOpt {
 	}
 }
 
+// WithLegacyDocuments makes Verify accept the presentations and credentials
+// SDK releases before the conformance check signed: a document that breaks a
+// MUST of its data model (VC Data Model 2.0 §4 to §6, VC Data Model 1.1 §4 to
+// §6), such as a VC 1.1 JWT under the 2.0 context or an id that is no URL.
+// Without it Verify refuses such a document with ErrNonConformingDocument, as
+// VC Data Model 2.0 §1.3 and 1.1 §1.4 require. The signature, the dates and every other
+// check run either way.
+//
+// It covers the presentation and every credential Verify verifies inside it,
+// as vc.WithLegacyDocuments does for one credential. It applies to Verify and
+// the Parse functions. A build or a sign refuses it: the SDK signs conforming
+// documents only; a holder that checks old credentials while it signs passes
+// WithVCValidation(vc.WithLegacyDocuments()).
+func WithLegacyDocuments() PresentationOpt {
+	return func(p *presentationOptions) {
+		p.legacyDocuments = true
+	}
+}
+
+// WithKnownContexts approves @context values beyond the contexts the SDK
+// bundles, for Verify of a presentation whose proof is over its RDF, as
+// vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6).
+// It applies to the presentation only: pass vc.WithKnownContexts through
+// WithVCValidation for the credentials it carries. Pass the @context as
+// signed, after the proof suite added its own context. Build, sign and attach
+// calls refuse it: §4.6 is a verifier's step.
+func WithKnownContexts(contexts ...interface{}) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.knownContexts = append(p.knownContexts, contexts...)
+	}
+}
+
 // WithCheckExpiration refuses a presentation outside the validity period it
 // states, at the current time widened by WithLeeway: validFrom/validUntil and
 // issuanceDate/expirationDate, each when present (VCDM 1.1 §4.10 defines no
@@ -469,7 +506,8 @@ func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt 
 }
 
 // WithJSONLDLimits bounds the JSON-LD work verifying the presentation can
-// cause, as vc.WithJSONLDLimits does for a credential, and is passed on to each
+// cause, that of the proof and that of the conformance check, as
+// vc.WithJSONLDLimits does for a credential, and is passed on to each
 // embedded credential when WithVCValidation is set. A document over a limit is
 // refused with processor.ErrTooManyValues or
 // processor.ErrTooManyScopedContextUses.

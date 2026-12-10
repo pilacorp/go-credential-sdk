@@ -484,7 +484,7 @@ func TestSDJWT_FormatIsReadFromTheMediaTypeNotFromSDAlg(t *testing.T) {
 	disclosure := rawDisclosure(t, "c2FsdDAxc2FsdDAxc2FsdDAx", "bloodType", "O-")
 	payload := func(withSDAlg bool) map[string]interface{} {
 		m := map[string]interface{}{
-			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":      []interface{}{"VerifiableCredential"},
 			"issuer":    did,
 			"validFrom": "2026-01-01T00:00:00Z",
@@ -720,7 +720,7 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 
 	payload := func(extra map[string]interface{}) map[string]interface{} {
 		m := map[string]interface{}{
-			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"id":        "urn:uuid:sd-confine",
 			"type":      []interface{}{"VerifiableCredential"},
 			"issuer":    issuerDID,
@@ -832,6 +832,7 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 			{"_sd inside a property", map[string]interface{}{"termsOfUse": map[string]interface{}{
 				"type": "TrustFrameworkPolicy", "_sd": []interface{}{digestOf(withheld)}}}, false},
 			{"an array element placeholder", map[string]interface{}{"evidence": []interface{}{
+				map[string]interface{}{"type": "DocumentVerification"},
 				map[string]interface{}{"...": digestOf(withheld)}}}, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -926,7 +927,7 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 		bloodType := rawDisclosure(t, "c2FsZEJCc2FsZEJCc2FsZEJC", "bloodType", "O-")
 		token := signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
 			map[string]interface{}{
-				"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":      []interface{}{"VerifiableCredential"},
 				"issuer":    issuerDID,
 				"validFrom": "2026-01-01T00:00:00Z",
@@ -1007,7 +1008,7 @@ func TestSDJWT_PrebuiltDisclosuresAreValidatedNotRefused(t *testing.T) {
 	builders := []builder{
 		{
 			name: "vc+sd-jwt",
-			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (vc.Credential, error) {
 				return vc.NewJOSECredential(c, o...)
 			},
@@ -1194,7 +1195,7 @@ func TestSDJWT_PresentIsGatedOnDisclosableNotOnDisclosureCount(t *testing.T) {
 	}{
 		{
 			name: "vc+sd-jwt",
-			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (vc.Credential, error) {
 				return vc.NewJOSECredential(c, o...)
 			},
@@ -1329,7 +1330,7 @@ func TestSDJWT_NestedDisclosureKeepsItsWithheldElement(t *testing.T) {
 	}{
 		{
 			name: "vc+sd-jwt",
-			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (vc.Credential, error) {
 				return vc.NewJOSECredential(c, o...)
 			},

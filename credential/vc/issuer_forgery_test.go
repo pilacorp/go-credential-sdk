@@ -108,7 +108,7 @@ func TestJOSECredential_SecuredClaimsMustNotBeSelectivelyDisclosed(t *testing.T)
 			// A vc+sd-jwt: the credential is the payload itself, and an _sd at
 			// its root is what would hide one of its properties.
 			inner := map[string]interface{}{
-				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":              []interface{}{"VerifiableCredential"},
 				"issuer":            victimDID,
 				"validFrom":         "2019-01-01T00:00:00Z",
@@ -218,7 +218,7 @@ func TestVC_IssuerForgeryThroughProofPurposeRouting(t *testing.T) {
 				t.Fatalf("marshal header: %v", err)
 			}
 			body, err := json.Marshal(map[string]interface{}{
-				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":              tc.types,
 				"iss":               attackerDID,
 				"issuer":            victimDID,
@@ -311,7 +311,7 @@ func TestVC_IssuerForgeryThroughTheSignerBinding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := map[string]interface{}{
-				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":              []interface{}{"VerifiableCredential"},
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject", "role": "admin"},
 			}
@@ -409,7 +409,7 @@ func TestVC_IssuerShapesThatNameNoDID(t *testing.T) {
 				typ:  "vc+jwt",
 				payload: func(iss interface{}) map[string]interface{} {
 					return map[string]interface{}{
-						"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+						"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 						"type":              []interface{}{"VerifiableCredential"},
 						"iss":               attackerDID,
 						"issuer":            iss,

@@ -156,7 +156,7 @@ func TestJWTPresentation_ChecksExpAndNbf(t *testing.T) {
 				"holder": did,
 				"aud":    testVerifierAudience,
 				"vp": map[string]interface{}{
-					"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+					"@context": []interface{}{contextV1},
 					"type":     []interface{}{"VerifiablePresentation"},
 					"holder":   did,
 				},

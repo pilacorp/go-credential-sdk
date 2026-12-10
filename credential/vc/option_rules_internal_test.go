@@ -30,6 +30,8 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithConfirmationKey":       getOptions(WithConfirmationKey(&holder.PublicKey)),
 		"WithReplaceProof":          getOptions(WithReplaceProof()),
 		"WithExpectedAudience":      getOptions(WithExpectedAudience("did:example:verifier")),
+		"WithLegacyDocuments":       getOptions(WithLegacyDocuments()),
+		"WithKnownContexts":         getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
 	}
 	const (
 		verifying = "a verifier's check or limit; building and signing never read it, and it was accepted there before the option table"

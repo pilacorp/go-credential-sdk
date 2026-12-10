@@ -181,6 +181,7 @@ type groupIndexes struct {
 	matching           map[int]string
 	nonMatching        map[int]string
 	deskolemizedNQuads []string
+	selected           []string // the statements the pointers select, HMAC-relabeled
 }
 
 type groupedCanon struct {
@@ -222,7 +223,7 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		for _, nq := range selNQuads {
 			selSet[nq] = true
 		}
-		gi := &groupIndexes{matching: map[int]string{}, nonMatching: map[int]string{}, deskolemizedNQuads: deskolemized}
+		gi := &groupIndexes{matching: map[int]string{}, nonMatching: map[int]string{}, deskolemizedNQuads: deskolemized, selected: selNQuads}
 		for idx, nq := range hmacNQuads {
 			if selSet[nq] {
 				gi.matching[idx] = nq
@@ -233,6 +234,24 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		result.groups[name] = gi
 	}
 	return result, nil
+}
+
+// onlyStatements refuses a group that selects a statement the document does not
+// make. Pointing at a part of a value does so: "/name/@value" of a name with a
+// @language selects the plain string. A proof derived from that selection does
+// not verify, so whoever makes a proof asks; a verifier does not, since a base
+// proof may already store such a pointer and still hold.
+func (g *groupedCanon) onlyStatements(group string) error {
+	stated := make(map[string]bool, len(g.hmacNQuads))
+	for _, nq := range g.hmacNQuads {
+		stated[nq] = true
+	}
+	for _, nq := range g.groups[group].selected {
+		if !stated[nq] {
+			return fmt.Errorf("ecdsasd: the pointers select part of a value, which says something else than the whole; point at the whole value (statement %.200q)", nq)
+		}
+	}
+	return nil
 }
 
 func randomHex(n int) (string, error) {

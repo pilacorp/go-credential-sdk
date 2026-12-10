@@ -33,37 +33,72 @@ var ErrNotCompactedForm = errors.New("document is not in compacted form")
 // (JSONLDLimits).
 func CompactedForms(body map[string]interface{}, limits ...JSONLDLimits) (own, known map[string]interface{}, err error) {
 	defer finishJSONLD(&err, "compact document form")
-	l, err := limitsFor(body, limits)
+	f, err := expandForm(body, limits)
 	if err != nil {
-		return nil, nil, fmt.Errorf("compact document form: %w", err)
+		return nil, nil, err
 	}
-	if body, err = standardizeForCanonicalization(body); err != nil {
-		return nil, nil, fmt.Errorf("compact document form: %w", err)
-	}
-	ctx, ok := body["@context"]
-	if !ok || ctx == nil {
-		return nil, nil, fmt.Errorf("%w: no @context", ErrNotCompactedForm)
-	}
-	knownCtx := knownContext(ctx)
-	if len(knownCtx) == 0 {
-		return nil, nil, fmt.Errorf("%w: @context names no context this SDK knows", ErrNotCompactedForm)
-	}
-	expanded, err := expandPermissive(body, l)
-	if err != nil {
-		return nil, nil, fmt.Errorf("compact document form: %w", err)
-	}
-	if known, err = compactFrom(expanded, knownCtx, l); err != nil {
+	if known, err = compactFrom(f.expanded, f.known, f.limits); err != nil {
 		return nil, nil, err
 	}
 	// A @context of bundled contexts only is its own known context: the two
 	// compactions would be the same.
-	if len(knownCtx) == len(contextEntries(ctx)) {
+	if len(f.known) == len(contextEntries(f.own)) {
 		return known, known, nil
 	}
-	if own, err = compactFrom(expanded, ctx, l); err != nil {
+	if own, err = compactFrom(f.expanded, f.own, f.limits); err != nil {
 		return nil, nil, err
 	}
 	return own, known, nil
+}
+
+// KnownForm is CompactedForms for a caller that compares with the known form
+// alone: it saves the compaction against the document's own @context.
+func KnownForm(body map[string]interface{}, limits ...JSONLDLimits) (known map[string]interface{}, err error) {
+	defer finishJSONLD(&err, "compact document form")
+	f, err := expandForm(body, limits)
+	if err != nil {
+		return nil, err
+	}
+	return compactFrom(f.expanded, f.known, f.limits)
+}
+
+// form is an expanded document with the contexts to compact it against.
+type form struct {
+	expanded []interface{}
+	own      interface{}   // the document's @context
+	known    []interface{} // its entries this SDK bundles
+	limits   JSONLDLimits
+}
+
+func expandForm(body map[string]interface{}, limits []JSONLDLimits) (form, error) {
+	l, err := limitsFor(body, limits)
+	if err != nil {
+		return form{}, fmt.Errorf("compact document form: %w", err)
+	}
+	if body, err = standardizeForCanonicalization(body); err != nil {
+		return form{}, fmt.Errorf("compact document form: %w", err)
+	}
+	ctx, ok := body["@context"]
+	if !ok || ctx == nil {
+		return form{}, fmt.Errorf("%w: no @context", ErrNotCompactedForm)
+	}
+	known := knownContext(ctx)
+	if len(known) == 0 {
+		return form{}, fmt.Errorf("%w: @context names no context this SDK knows", ErrNotCompactedForm)
+	}
+	expanded, err := expandPermissive(body, l)
+	if err != nil {
+		return form{}, fmt.Errorf("compact document form: %w", err)
+	}
+	// RDF conversion drops a node with a relative id, and a relative type, so
+	// a proof made without safe mode (legacy hex) signs neither, while both
+	// compacted forms would show them.
+	for _, check := range []func(interface{}) error{rejectRelativeIDs, checkExpandedTypes} {
+		if err := check(expanded); err != nil {
+			return form{}, fmt.Errorf("%w: %s", ErrNotCompactedForm, err.Error())
+		}
+	}
+	return form{expanded: expanded, own: ctx, known: known, limits: l}, nil
 }
 
 func compactFrom(expanded []interface{}, ctx interface{}, limits JSONLDLimits) (map[string]interface{}, error) {
@@ -93,10 +128,8 @@ func contextEntries(ctx interface{}) []interface{} {
 func knownContext(ctx interface{}) []interface{} {
 	var out []interface{}
 	for _, e := range contextEntries(ctx) {
-		if url, ok := e.(string); ok {
-			if _, bundled := wellKnownContexts[url]; bundled {
-				out = append(out, url)
-			}
+		if isBundled(e) {
+			out = append(out, e)
 		}
 	}
 	return out

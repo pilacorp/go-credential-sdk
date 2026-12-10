@@ -136,9 +136,10 @@ vc+sd-jwt or vc+cose credential as an `EnvelopedVerifiableCredential` (VCDM 2.0 
 earlier releases put a vc+jwt or vc+sd-jwt in as a bare token string, which that section
 forbids. The new `vp.ErrCredentialNotCarried` refuses a credential that
 cannot go in a JSON presentation: an entry that is not a JSON object, such as a token
-string, when the presentation is built or signed, and when it is verified unless every
-proof on it is `JwtProof2020`; a VC 1.1 JWT at build (present it with `NewJWTPresentation`,
-or issue it as vc+jwt with `NewJOSECredential`);
+string, when the presentation is built or signed, and when it is verified unless it is under
+the VC 1.1 context and every proof on it is `JwtProof2020`; a VC 1.1 JWT at build (present it
+with `NewJWTPresentation` under the VC 1.1 context, or issue it as vc+jwt with
+`NewJOSECredential`);
 and an enveloped credential in a presentation whose `@context` does not start with the v2
 context (VCDM 2.0 §4.3), at build, parse, signing and verification.
 
@@ -296,7 +297,8 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   a VC 1.1 JWT whose `vc` or `vp` claim is absent or not an object, non-empty input
   `vc.ParseCredential` or `vp.ParsePresentation` reads as none of the formats it accepts,
   a credential whose `@context`, `type`, `issuer` or `credentialSubject` is missing or
-  empty (in a VC 1.1 JWT a missing `@context` or `credentialSubject` is not looked at), a
+  empty (in a VC 1.1 JWT a missing `@context` or `credentialSubject` is refused by
+  `Verify`, not by the parse), a
   `verifiableCredential` that is null or an empty array, a credential in a `vp+jwt`,
   `vp+sd-jwt` or `vp+cose` that is not enveloped, a `vc` or `vp` claim in a `vc-jose-cose`
   token, a `vc-jose-cose` document whose first `@context` is not the v2 one, and every CWT
@@ -359,10 +361,10 @@ has its DID resolved; a
 `JwtProof2020` proof's are not read.
 
 **Breaking change.** A JSON-LD credential or presentation is held to its compacted form
-(VC Data Model 2.0 §6.1.2) when it is signed and when it is verified: `credentialSubject`,
-`credentialStatus`, `credentialSchema`, `renderMethod`, `issuer` and `holder` must be
-written as JSON-LD compaction writes them, or the SDK returns `vc.ErrNotCompactedForm` or
-`vp.ErrNotCompactedForm`. v1.15.1 signed and verified a credential with any of these in its
+(VC Data Model 2.0 §6.1, "Restrictions on JSON-LD") when it is signed and when it is verified: every member, at any
+depth, must be written as JSON-LD compaction writes it under the document's own `@context`,
+or the SDK returns `vc.ErrNotCompactedForm` or `vp.ErrNotCompactedForm`. The credentials a
+presentation carries are judged on their own. v1.15.1 signed and verified a credential with any of these in its
 `credentialSubject`. It is now refused, so re-issue a stored one:
 
 - `@type` or `@id` where the context names the keyword `type` or `id`, as the published
@@ -371,28 +373,297 @@ written as JSON-LD compaction writes them, or the SDK returns `vc.ErrNotCompacte
 
 The case of a language tag does not matter: `vi-VN` and `vi-vn` both pass.
 
+**Security fix.** A Data Integrity or legacy hex proof signs statements, not the place in the
+JSON where they stand. A holder could move `validUntil` or `credentialStatus` out of a
+credential into a second object with the credential's `id`, and `Verify` then reported an
+expired or revoked credential as good. These are now refused with `ErrNotCompactedForm`,
+when signed and when verified, and no option lifts it:
+
+- `@included` or `@reverse` anywhere in the document, also under a name of your own. VC Data
+  Model has no use for either, so this is the SDK's own rule;
+- an object below the root with the document's own `id` that states a member the SDK reads at
+  the root, such as `validUntil`. A plain reference to that `id` passes;
+- two entries of `credentialStatus`, `credentialSchema` or `renderMethod` with one `id`;
+- any member, at any depth, under `@nest`, mapped to `@none`, below a `@context` inside a
+  node (any such `@context`, even one that renames nothing), or under a name other than the
+  one the bundled contexts give it, `id` included. A holder could add a claim nobody signed,
+  or swap two signed ones, in `termsOfUse`, `evidence` or a claim under a bundled term or a
+  bundled `@vocab`. A `name` or `description` in several languages is a list of language
+  value objects, each with its `@language`, under that one name (VC Data Model 2.0 §11.1); one written under a term of
+  the issuer's own per language is refused, since a holder could do the same to take a
+  signed name away from its reader;
+- in a document whose proof was made without JSON-LD safe mode (the legacy hex `proofValue`),
+  a node with a relative `id`, a relative type, or a term no context defines: that proof did
+  not sign them, so `WithLegacyDocuments` does not lift this either;
+- `holder`, `verifiableCredential`, `termsOfUse`, `refreshService`, `renderMethod`,
+  `confidenceMethod` or a validity date of a presentation under its VC Data Model IRI, or
+  under another name for that IRI. An expired presentation could be read as one without a
+  date. `validUntil` mapped to the IRI of `expirationDate` still passes, since the SDK reads
+  both as the end date;
+- a `credentialSubject`, or another node the SDK reads, written as a `@list`, `@set` or
+  `@graph`.
+
+A date that an approved `@context` of a presentation gives any other IRI can still be hidden
+under another name, and so can one under `undefined-terms/v2`. Use a challenge and a domain to
+keep a presentation from being used again.
+
+A holder can still move a claim between two objects the issuer itself wrote for one `id`, for
+instance from `credentialSubject` to `issuer` when they are the same party.
+
+**Breaking change, security fix.** A Data Integrity or legacy hex proof is over the RDF, not
+over `@context`, so a holder could rewrite a context the issuer defined and change what its
+terms mean, for instance swap two claims with their IRIs, and the proof still held. `Verify`
+of such a credential or presentation now runs the context validation of VC Data Integrity 1.0
+§4.6 (required by §2.4.1), without recompaction: a `@context` that names anything but the
+contexts the SDK bundles, an inline context or another URL, is refused with
+`vc.ErrUnknownContext` or `vp.ErrUnknownContext`, unless it equals, as JSON, a value the
+verifier passes to `vc.WithKnownContexts` or `vp.WithKnownContexts`. Pass the `@context` as
+signed, after the proof suite added its own context, and only one whose definitions you trust.
+`vp.WithKnownContexts` covers the presentation only; pass `vc.WithKnownContexts` through
+`vp.WithVCValidation` for the credentials it carries. `WithLegacyDocuments` does not lift this.
+With `WithCheckRevocation`, the values passed to `vc.WithKnownContexts` are approved for the
+status lists the credential names; a list otherwise names bundled contexts only. A JOSE, COSE,
+SD-JWT or `JwtProof2020` proof signs `@context`, so this does not apply to it. Build, sign and
+attach calls do not run it, and refuse `WithKnownContexts`: §4.6 is the verifier's step.
+
+What this leaves to the verifier:
+
+- Bundled contexts pass in any combination, as they would through a loader that serves only
+  approved contexts (§2.4.1). A holder can drop any context but the base one and write the
+  claims it defined under their full IRIs, and the proof still holds. Only a term the base
+  context (`credentials/v1` or `credentials/v2`, which must come first) defines is safe to
+  read by name. A term from any other context, an approved one, `examples/v2` or
+  `undefined-terms/v2` (through `@vocab`) included, is read by its IRI or after JSON-LD
+  expansion. Under `WithLegacyDocuments` the data model check that keeps the base first is
+  skipped, so a holder can swap `credentials/v2` for `credentials/v1` and hide the terms only
+  v2 defines, such as `name` and `description`: check `@context[0]` before reading them.
+- A URL in an approved value is loaded like any context, so whoever serves it can change what
+  it defines (§4.6 checks each context file against a known value or hash). The SDK takes no
+  loader per call: the one hook is `processor.SetDocumentLoaderHTTPClient`, process-wide,
+  whose client can serve pinned bytes for that URL. Fetched contexts are cached, at most 64,
+  and an entry can be evicted and fetched again, so the cache pins nothing. A client set
+  there drops the SDK's refusal of non-public addresses, so it must filter them itself.
+- A `@context` below the root is refused by the compacted form check, but one inside `proof`
+  is not: the proof suite replaces it with the document's.
+
 **Breaking change.** `NewJSONCredential` and `NewECDSASDCredential` refuse contents whose
 `@context` does not start with `https://www.w3.org/ns/credentials/v2` (VC Data Model 2.0
 §4.3), as `NewJOSECredential` does. With the VC 1.1 context they built a credential without
 the `issuanceDate` that VC Data Model 1.1 §4.6 requires, which other verifiers refuse. To
 sign a VC 1.1 document, pass its JSON, `issuanceDate` included, to `ParseJSONCredential`, or
-to `ParseECDSASDCredential` for `ecdsa-sd-2023`. Reading and verifying stored credentials
-does not change.
+to `ParseECDSASDCredential` for `ecdsa-sd-2023`.
 
-**Breaking change.** A JSON-LD credential is signed only when it meets the data model its
-`@context` names. `AddProof`, `AddProofByProvider` and `AddCustomProof` refuse, wrapping
-`jose.ErrMalformed`, a document:
+**Breaking change.** A credential or a presentation is built, signed and verified only
+when it conforms to the data model its `@context` names. VC Data Model 2.0 §1.3 has a
+conforming verifier "produce errors when non-conforming documents are detected"; VC Data
+Model 1.1 §1.4 has a conforming processor do the same. A document that breaks a MUST of its
+data model is refused with an error that wraps `vc.ErrNonConformingDocument` (the same value
+as `vp.ErrNonConformingDocument`), which wraps `jose.ErrMalformed`; the text names the member
+and the section. This holds on every format: Data Integrity, `ecdsa-sd-2023`, VC 1.1 JWT,
+`vc+jwt`, `vc+sd-jwt`, `vc+cose` and their presentations.
 
-- whose `@context` starts with neither the VC 2.0 nor the VC 1.1 URL (VC Data Model 2.0
-  §4.3, 1.1 §4.1);
-- under the VC 1.1 context that has no `issuanceDate` (1.1 §4.6), unless `AddCustomProof`
-  attaches a `JwtProof2020` whose JWT states `nbf`, which stands for it (1.1 §6.3.1);
-- whose `validFrom`, `validUntil`, `issuanceDate` or `expirationDate` is there and is not a
-  date-time string.
+Two refusals above keep their own error and do not wrap `ErrNonConformingDocument` on a JSON
+document: a form that is not compacted (`ErrNotCompactedForm` alone), when the document is
+signed and when its Data Integrity or legacy hex proof is verified; and a credential a
+presentation cannot carry (`vp.ErrCredentialNotCarried`), when the presentation is built,
+signed or so verified. `WithLegacyDocuments` does not lift them. When the document holds only
+a `JwtProof2020`, `Verify` wraps `ErrNonConformingDocument` in both, and the option lifts
+them. On a token format a form that is not compacted wraps both errors, at build and at
+`Verify`.
 
-For the same reason `NewJWTCredential` refuses contents under the VC 1.1 context without
-`ValidFrom`, which it writes as `nbf`. `Verify` does not ask for any of this, so stored
-credentials keep verifying.
+What is checked, by member name:
+
+- `@context` starts with the VC 2.0 or the VC 1.1 URL, and each further entry is a URL or
+  an object (2.0 §4.3, 1.1 §4.1);
+- `id`, `issuer` (or its `id`), `holder` under 2.0, `credentialSubject.id` and the `id` of
+  `credentialStatus`, `credentialSchema` and the other typed members are URLs (2.0 §4.4,
+  1.1 §4.2). A string the URL Standard only repairs, such as one with a space or a
+  backslash, is not one, and neither is one with a username or a password in it;
+- `type` is a non-empty string or strings, and names `VerifiableCredential` or
+  `VerifiablePresentation` (2.0 §4.5, 1.1 §4.3);
+- `credentialSubject` is there, and no subject is empty (2.0 §4.8, 1.1 §4.4);
+- under 2.0, `validFrom` and `validUntil` are `dateTimeStamp` values and `validFrom` is not
+  after `validUntil` (§4.9). A value with no time zone is refused when it is signed and read
+  as UTC when it is verified;
+- under 1.1, `issuanceDate` is there and is a `dateTime` (§4.6), and so is `expirationDate`
+  when present (§4.8);
+- `credentialStatus`, `credentialSchema`, `evidence`, `termsOfUse` and `refreshService`
+  state a `type`; `credentialSchema` states an `id`, and under 1.1 so do `credentialStatus`
+  and `refreshService`. Under 2.0 `renderMethod` and `confidenceMethod` state a `type` on a
+  credential, on each of its subjects and on a presentation (§5.10);
+- under 2.0, the `name` and `description` of the credential and of its issuer are strings
+  or language value objects (§4.6 and §11.1), and each `relatedResource` has a unique URL
+  `id` and a `digestSRI` or `digestMultibase` that holds a digest or a list of digests
+  (§5.3);
+- under 2.0, each `verifiableCredential` is an object (§4.13).
+
+A date-time string whose year is outside 0000 to 9999 is refused as one the SDK does not
+read, with an error that wraps `vc.ErrUnsupportedYear` (the same value as
+`vp.ErrUnsupportedYear`) and not `ErrNonConformingDocument`, since XML Schema allows such a
+year. Of the rules of this check, it is returned only when no other refuses the document. In
+a VC 1.1 JWT such a date is not compared with its claim.
+
+A VC 1.1 JWT is judged as the credential or presentation it decodes to (1.1 §6.3.1, "JWT
+Decoding"): `jti` is its `id`, `iss` its `issuer` or `holder`, `sub` the `id` of its first
+subject, and for a credential `nbf` its `issuanceDate` and `exp` its `expirationDate` (1.1
+§4.10 gives a presentation no date). A claim fills a member the `vc` or `vp` claim leaves out
+or holds as `null`, except that a `null` `issuer` or `holder` is refused. When both are there they must say the same, or the token is refused: an
+`exp` that differs from `expirationDate` is refused even when both lie ahead. That refusal is
+the SDK's own rule. §6.3.1 has the claim represent the member and does not say what a
+verifier does when they differ; the SDK does not choose between two values the same issuer
+signed. The `jti`, `sub` or `iss` of a credential that is not a URL is refused, and so is the
+`jti` of a presentation; 1.1 §4.10 puts no such rule on a holder. An
+`iss` that differs from `issuer` or `holder` is refused earlier, when the signer is looked
+up, by an error that wraps `jose.ErrMalformed` alone. `WithLegacyDocuments` does not change
+that: the token would be signed by one party and name another.
+
+A JSON credential under the 1.1 context states its own `issuanceDate`. The `nbf` in the JWT
+of a `JwtProof2020` proof does not stand for it, at signing or at `Verify`.
+
+The payload of a `vc+jwt`, `vc+sd-jwt`, `vc+cose`, `vp+jwt`, `vp+sd-jwt` or `vp+cose` must
+also be well-formed compacted JSON-LD: VC-JOSE-COSE §5.4 requires it of the verified
+document, and
+VC Data Model 2.0 §5.2 has a document whose contexts do not define every term name
+`undefined-terms/v2` last. The SDK expands the payload in safe mode, which refuses a term
+or a type no context defines, a protected term redefined and a relative identifier. Then it
+compares the payload with its compacted form on the members the SDK reads by name:
+`validUntil` written as its full IRI, under another name or under `@nest` is refused, with an
+error that also wraps `ErrNotCompactedForm`. So is any other member of the data model at the
+root, such as `relatedResource`, and any member a context the SDK bundles names in
+`credentialStatus`, `credentialSchema` or `renderMethod`. That is the SDK's own rule: inside
+those three, a term of your own for an IRI such a context names is refused, though it is
+JSON-LD too. At the root `name_vi` for `https://schema.org/name`, the IRI of `name`, passes.
+The signature covers the JSON, so all this is less than a Data Integrity proof asks: how the
+signer writes a claim of their own is not judged. `vp` `Verify` verifies and counts only the
+credentials under `verifiableCredential`; one in a claim of the holder's own is not looked at.
+The claims of the token are left out of that expansion, since they are not terms of the
+document: `iss`, `sub`, `aud`, `exp`, `nbf`, `iat` and `jti` (RFC 7519), `cnf` (RFC 7800)
+and `nonce` (OpenID Connect Core) on the JWT and SD-JWT formats; `nonce` and `aud`, where
+the SDK writes the challenge and the domain, on `vp+cose`; none on `vc+cose`, whose claims
+are in the CWT Claims header. No section states this; it is the SDK's reading of
+VC-JOSE-COSE §3.1.3.
+
+Another claim at the root of a JWT or SD-JWT payload that no context defines, such as `azp`,
+`client_id`, `status` or one named by a URI (RFC 7519 §4.2), is ignored at `Verify`: "All
+claims that are not understood MUST be ignored" (§5.4). So a misspelt member at the root of a
+received token is ignored too, `ValidUntil` for `validUntil` included: read the payload by
+exact name, which Go's `encoding/json` does not do for a struct field. `Issuer`, `Holder` and
+`VerifiableCredential` are still refused, by an error that wraps `jose.ErrMalformed` alone:
+a verifier that took one for the real member would trust the wrong party. A member named by a
+full IRI of the VC vocabulary is no claim: it is judged as the member it stands for, under
+another name, and refused. On a presentation that holds for the members the SDK reads there,
+the validity dates included, and another such IRI passes. An undefined term deeper in the document, in `credentialSubject` for
+one, and an undefined type are refused. When the SDK builds a token it refuses an undefined
+root member as well.
+
+Where `@context` names `undefined-terms/v2`, a context does define every name, so such a claim
+is a term of the document and is not ignored: `"act": {"sub": "x"}` is then refused, since
+the 2.0 context gives `sub` an IRI as its value and `x` is none.
+
+Two kinds of error come out of the expansion, and only the first wraps
+`ErrNonConformingDocument`:
+
+- the document is at fault (an undefined term or type, a protected term redefined, a
+  relative identifier, a form that is not compacted);
+- the document could not be judged: a context could not be loaded
+  (`processor.ErrContextLoad`, `ErrContextAddress`, `ErrContextScheme`,
+  `ErrContextRequests`), the address answered with something that holds no `@context`, or a
+  limit passed with `WithJSONLDLimits` was reached. The error is the processor's alone, and
+  the same call may succeed later.
+
+The expansion loads the contexts the payload names. One the SDK does not bundle is fetched
+over the network: at `Verify`, after the signature and what bounds it (`exp`, `nbf`, `aud`,
+the key binding JWT) have been checked; and when a token is built, from the contents the
+caller passed. `processor.SetDocumentLoaderHTTPClient` sets the client, and a verifier of
+tokens from issuers it does not know bounds the work with `vc.WithJSONLDLimits` or
+`vp.WithJSONLDLimits`: the SDK sets no limit by default. A token needed no JSON-LD
+processing before, and its signer can now make it costly: 42 KB that define a scoped context
+of 900 terms and use it 1,000 times took 1.8 seconds of one core, and 78 KB with 4,000 uses
+took 7.
+
+A `DataIntegrityProof`, `JsonWebSignature2020` or `EcdsaSecp256k1Signature2019` proof is
+itself created and verified over the expanded document, so an undefined term is refused
+there at `Verify`, by the proof step's error, which does not wrap `ErrNonConformingDocument`
+and which `WithLegacyDocuments` does not lift.
+
+`NewJSONCredential`, `NewECDSASDCredential` and `NewJSONPresentation` process no JSON-LD and
+fetch no context: they do not look for an undefined term or a form that is not compacted.
+The calls that sign or attach a proof, `AddCustomProof` included, refuse both: an undefined
+term in a 2.0 document with `ErrNonConformingDocument`, and a form that is not compacted with
+`ErrNotCompactedForm`.
+
+At `Verify` the conformance check expands a 2.0 document itself in two cases, leaving every
+`proof` out, and refuses an undefined term with `ErrNonConformingDocument`:
+
+- it names `undefined-terms/v2` elsewhere than last;
+- its proofs do not refuse such a term: a `JwtProof2020`, which signs a JWT, and the legacy
+  hex `proofValue` of SDK v1.10.0 and earlier.
+
+In the second case it also compares the document with its compacted form where no earlier
+step did. For the legacy hex `proofValue` that comparison runs first, so an undefined term is
+refused with `ErrNotCompactedForm`, also under `WithLegacyDocuments`. Expanding a presentation expands what it carries: an undefined term in a credential
+it carries is refused with it, a VC 1.1 one included. The contexts a document names are
+fetched for this unless the SDK bundles them.
+
+VC Data Model 1.1 has no such rule, so a 1.1 document is not expanded for it.
+
+Who has to change:
+
+- **Issuers of VC 1.1 JWTs under the 2.0 context.** `NewJWTCredential` and
+  `NewJWTPresentation` refuse contents whose `@context` starts with
+  `https://www.w3.org/ns/credentials/v2`: a 2.0 document is not carried in a `vc` or `vp`
+  claim (VC-JOSE-COSE §1.1.2.1). v1.15.0 built these tokens. Change the code in the same
+  commit as the SDK version, one of two ways: name the VC 1.1 context, which keeps the token
+  format, or move to `NewJOSECredential` and `NewJOSEPresentation`, which issue `vc+jwt` and
+  `vp+jwt` and need verifiers that read them.
+- **Every issuer.** An `id` is a URL: write `urn:uuid:<uuid>`, not a bare UUID.
+- **Issuers of `vc+jwt`, `vc+sd-jwt` and `vc+cose`.** A custom claim or type needs a
+  context that defines it, also inside `credentialSubject`: add your own context, or
+  `https://www.w3.org/ns/credentials/undefined-terms/v2` as the last entry (2.0 §5.2).
+  `PresentationContents.ValidFrom` and `ValidUntil` are written as `validFrom` and
+  `validUntil`, which the 2.0 context defines for a credential only: a `vp+jwt` or
+  `vp+cose` that sets them needs a context that defines them.
+- **Verifiers that still receive such documents.** `Verify` refuses them by default.
+  Pass `vc.WithLegacyDocuments()`, or `vp.WithLegacyDocuments()` for a presentation and
+  the credentials it carries, until the issuer has moved. The option skips this check and no
+  other: the proof, the dates, the status and the audience are checked as without it, by the
+  rules of this release. So it does not bring back what another change above refuses, such as
+  a JSON presentation under the 2.0 context an earlier release signed over a carried
+  credential: re-sign it. SDK releases from v1.2.1 to v1.15.1 built a VC 1.1
+  JWT or presentation under the 2.0 context when asked to. Tokens built that way by eleven
+  of them (v1.2.1, v1.4.1, v1.5.1, v1.5.8, v1.6.0, v1.7.0, v1.9.1, v1.12.0, v1.13.1,
+  v1.14.0, v1.15.1) verify with the option and are refused without it. What else the same
+  releases could build, when its ids are URLs:
+  - a JSON-LD credential under the 2.0 context verifies without the option, unless it has the
+    hex `proofValue` of v1.10.0 and earlier and a term its contexts do not define;
+  - a JSON-LD credential under the 1.1 context needs it, since their builders wrote no
+    `issuanceDate`;
+  - a VC 1.1 JWT under the 1.1 context verifies without it when it was built with a
+    `ValidFrom`, which states the `issuanceDate`, and its `credentialStatus`, if any, has an
+    `id`;
+  - a `vc+jwt` and a `vc+sd-jwt` verify without it when the contexts define every term of the
+    subject and every type; those releases did not check that.
+- **Verifiers of tokens from issuers they do not know.** Pass `WithJSONLDLimits` with a
+  `MaxScopedContextUses`. A credential with ten evidence entries, three status entries and a
+  schema needs 6; a limit of 200 stopped the second token above in 0.2 seconds.
+- **Order of the upgrade.** Upgrade the verifiers with the option first, then move the
+  issuers. Keep the option until the last token issued the old way has expired; a verifier
+  that drops it earlier refuses tokens that are still valid.
+- **Holders.** A holder who presents a VC 1.1 JWT with `NewJWTPresentation` names the VC 1.1
+  context in the presentation. `Derive` refuses to leave out a member the data model requires,
+  such as `credentialSubject` or the `issuanceDate` of a 1.1 credential: reveal it. `Present`
+  does not judge what it produces; a presentation that withholds such a member is refused when
+  it is parsed or verified.
+
+A parse that verifies nothing (`ParseCredential`, `ParsePresentation` without
+`WithVerifyProof`) checks less, and a document it refuses for a member below wraps
+`ErrNonConformingDocument`. A JSON credential and a `vc+jwt`, `vc+sd-jwt` or `vc+cose` must
+hold `@context`, `type`, `issuer` and `credentialSubject`. A VC 1.1 JWT must name
+`VerifiableCredential` or `VerifiablePresentation` in the `type` of its `vc` or `vp` claim,
+and a presentation of any format must name `VerifiablePresentation`. Every format of
+VC-JOSE-COSE must also name the 2.0 context first. Every other rule waits for `Verify`.
+A status list credential fetched for a revocation check is verified by the status
+check's own rules and is not held to this check.
 
 **Security fix.** The members of a `DataIntegrityProof`, `JsonWebSignature2020` or
 `EcdsaSecp256k1Signature2019` proof must now say what the proof signs, or the proof is
@@ -591,10 +862,11 @@ such as `credentialsubject` sorts after `credentialSubject` and wins.
 ## Render methods
 
 Experimental: this API follows the W3C VC Render Method Working Draft
-WD-20261013 and changes when the draft does. `Verify` alone does not bind a
-term that no context bundled with the SDK defines: a holder can rewrite the
-`@context` of a signed credential so that such a term is not read, and the
-proof still verifies. Run the context validation below before relying on one.
+WD-20261013 and changes when the draft does. Under a Data Integrity proof,
+`Verify` refuses a `@context` that is not bundled or approved with
+`vc.WithKnownContexts`, but a holder can still drop the context that defined a
+render-method term and write it under its full IRI (see the context
+validation notes above): read such a term by its IRI.
 
 Render methods are signed JSON-LD VC metadata. The SDK does not add a JSON-LD
 context automatically; provide a context that defines the render-method terms.
@@ -602,10 +874,12 @@ Create methods with the common `vc.RenderMethod` model and attach them before
 signing. With ecdsa-sd-2023, pass `/renderMethod` as a mandatory pointer, or the
 holder can drop or trim methods and the derived proof still verifies.
 
-Consumers call `Verify` first, then run the context validation of VC Data
-Integrity 1.0 §4.6: `@context` deeply equals a known value, no subtree of the
-credential contains `@context`, and every context URL resolves to a known file
-or hash. Then read the methods with `vc.ParseRenderMethods`.
+`Verify` runs the context validation of VC Data Integrity 1.0 §4.6 for a Data
+Integrity proof: `@context` names bundled contexts only or equals a value passed
+to `vc.WithKnownContexts`, and no node outside the proof contains `@context`.
+A URL in an approved value is fetched as any context is: pin its content
+yourself if it must not change. Then read the methods with
+`vc.ParseRenderMethods`.
 `RenderSummary` resolves JSON Pointers,
 `WrapHTMLTemplate` returns a `SrcDoc` that the host must load in an iframe with
 `sandbox="allow-scripts"`, never `allow-same-origin`, on a page whose CSP
@@ -681,7 +955,9 @@ To create a Verifiable Credential, you need:
 
 1. Initialize the VC package with a DID resolver endpoint
 2. Define credential contents using `vc.CredentialContents`
-3. Create the credential using `vc.NewJSONCredential()` or `vc.NewJWTCredential()`
+3. Create the credential using `vc.NewJSONCredential()`, or `vc.NewJOSECredential()` for a
+   compact `vc+jwt`. `vc.NewJWTCredential()` issues VC 1.1 JWTs: its contents name the VC
+   1.1 context
 4. Add a cryptographic proof using `AddProofByProvider()` with a signer provider
 5. Serialize and verify the credential
 
@@ -1027,6 +1303,27 @@ err := credential.AddCustomProof(proof, vc.WithVerifyProof(), vc.WithResolver(re
 Import: `verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"`. `proofValue` must be the multibase `z…` string, not the raw signature: a raw or hex value is refused by the prefix check before the signature is ever looked at.
 
 Costs one DID resolution and one canonicalization, and only when you pass the option — without it the proof is attached unchecked, as before. Only `ecdsa-rdfc-2019` can be checked this way (the suite the external signing flow produces); with the option set, another suite is refused rather than checked against bytes nobody signed — attach it without the option and call `Verify()`. The signing calls that make their own signature (`AddProof`, `AddProofByProvider`) already check it against the verification method, so the option changes nothing there.
+
+#### **vc.WithLegacyDocuments()** / **vp.WithLegacyDocuments()**
+
+`Verify` refuses a document that does not conform to its data model, with
+`vc.ErrNonConformingDocument` (see [Behaviour changes](#behaviour-changes-since-v1150)).
+This option skips the conformance check; every other check of this release runs. It is for a verifier whose issuers have not yet moved, for
+example to credentials issued as a VC 1.1 JWT under the 2.0 context.
+
+```go
+// A credential an earlier release issued
+cred, err := vc.ParseCredential(data, vc.WithVerifyProof(), vc.WithLegacyDocuments())
+
+// A presentation, and the credentials it carries
+err = pres.Verify(vp.WithExpectedDomain(verifierID), vp.WithLegacyDocuments())
+
+// Only the carried credentials
+err = pres.Verify(vp.WithExpectedDomain(verifierID), vp.WithVCValidation(vc.WithLegacyDocuments()))
+```
+
+It is a verifier's option: a build or a signing call refuses it, since the SDK issues
+conforming documents only.
 
 #### **vc.WithExpectedAudience(audience)**
 
@@ -1465,6 +1762,11 @@ What this path enforces that the 1.1 path does not:
 - The payload must really be a **VC 2.0** credential — `@context` naming
   `https://www.w3.org/ns/credentials/v2` first, and a `type` that names a credential.
   A signature proves who wrote the bytes, not that the bytes are a credential.
+- The payload must be well-formed compacted JSON-LD (vc-jose-cose §5.4): a term or a type
+  that no context defines is refused at build and at `Verify`, except that `Verify` ignores
+  an unknown claim at the root of a JWT or SD-JWT payload (see
+  [Behaviour changes](#behaviour-changes-since-v1150) for what it still refuses). Define your
+  terms in a context of your own, or end `@context` with `https://www.w3.org/ns/credentials/undefined-terms/v2`.
 - The `typ` header must match the format: a `vc+jwt` followed by disclosures is
   refused, and so is a `vc+sd-jwt` that does not end in `~`.
 - `vc` and `vp` claims are forbidden in the payload (vc-jose-cose §1.1.2.1).
@@ -1867,21 +2169,21 @@ func main() {
 	fmt.Println("Parsed VC type:", verifyVC.GetType())
 	fmt.Println("Proof verified successfully")
 
-	// The same contents as a JWT credential
-	jwtCredential, err := vc.NewJWTCredential(vcc,
+	// The same contents as a compact token (vc+jwt)
+	jwtCredential, err := vc.NewJOSECredential(vcc,
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 	if err != nil {
-		log.Fatalf("Failed to create JWT credential: %v", err)
+		log.Fatalf("Failed to create vc+jwt credential: %v", err)
 	}
 	err = jwtCredential.AddProofByProvider(issuerSigner, vc.WithResolver(resolver))
 	if err != nil {
-		log.Fatalf("Failed to add proof to JWT credential: %v", err)
+		log.Fatalf("Failed to add proof to vc+jwt credential: %v", err)
 	}
 	jwtSerialized, err := jwtCredential.Serialize()
 	if err != nil {
-		log.Fatalf("Failed to serialize JWT credential: %v", err)
+		log.Fatalf("Failed to serialize vc+jwt credential: %v", err)
 	}
-	fmt.Printf("JWT Credential:\n%s\n", jwtSerialized)
+	fmt.Printf("vc+jwt Credential:\n%s\n", jwtSerialized)
 }
 ```
 
@@ -1923,7 +2225,9 @@ To create a Verifiable Presentation, you need:
 1. Initialize the VP package with a DID resolver endpoint
 2. Create or obtain Verifiable Credentials to include
 3. Define presentation contents using `vp.PresentationContents`
-4. Create the presentation using `vp.NewJSONPresentation()` or `vp.NewJWTPresentation()`.
+4. Create the presentation using `vp.NewJSONPresentation()`, or `vp.NewJOSEPresentation()`
+   for a compact `vp+jwt`. `vp.NewJWTPresentation()` issues VC 1.1 JWT presentations: its
+   contents name the VC 1.1 context.
    `vp.NewJSONPresentation()` carries a signed vc+jwt or vc+sd-jwt (`vc.JOSECredential`)
    or vc+cose (`vc.COSECredential`) as a VCDM 2.0 §4.13 `EnvelopedVerifiableCredential`,
    a `data:application/vc+jwt,…`, `data:application/vc+sd-jwt,…` or
@@ -2190,21 +2494,38 @@ func main() {
 	fmt.Printf("Parsed Presentation Contents:\n%s\n", contents)
 	fmt.Println("Proof verified successfully in the presentation")
 
-	// The same contents as a JWT presentation
-	jwtPresentation, err := vp.NewJWTPresentation(vpc,
+	// A compact token instead (vp+jwt). It carries its credentials enveloped,
+	// so the credential is issued as vc+jwt.
+	jwtCredential, err := vc.NewJOSECredential(vc.CredentialContents{
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:   []string{"VerifiableCredential"},
+		Issuer:  holderDID,
+		Subject: []vc.Subject{{ID: holderDID}},
+	}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to create vc+jwt credential: %v", err)
+	}
+	err = jwtCredential.AddProofByProvider(holderSigner, vc.WithResolver(resolver))
+	if err != nil {
+		log.Fatalf("Failed to sign vc+jwt credential: %v", err)
+	}
+	vpc.VerifiableCredentials = []vc.Credential{jwtCredential}
+	jwtPresentation, err := vp.NewJOSEPresentation(vpc,
 		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 	if err != nil {
-		log.Fatalf("Failed to create JWT presentation: %v", err)
+		log.Fatalf("Failed to create vp+jwt presentation: %v", err)
 	}
-	err = jwtPresentation.AddProofByProvider(holderSigner, vp.WithResolver(resolver))
+	// The challenge and the domain come from the verifier's request.
+	err = jwtPresentation.AddProofByProvider(holderSigner, vp.WithResolver(resolver),
+		vp.WithChallenge("n-0S6_WzA2Mj"), vp.WithDomain("https://verifier.example"))
 	if err != nil {
-		log.Fatalf("Failed to add proof to JWT presentation: %v", err)
+		log.Fatalf("Failed to add proof to vp+jwt presentation: %v", err)
 	}
 	jwtSerialized, err := jwtPresentation.Serialize()
 	if err != nil {
-		log.Fatalf("Failed to serialize JWT presentation: %v", err)
+		log.Fatalf("Failed to serialize vp+jwt presentation: %v", err)
 	}
-	fmt.Printf("JWT Presentation:\n%s\n", jwtSerialized)
+	fmt.Printf("vp+jwt Presentation:\n%s\n", jwtSerialized)
 }
 ```
 
@@ -2456,7 +2777,7 @@ still keeps roots in storage.
 ### Verifiable Credentials (VC)
 
 - **Unified Interface**: Single `Credential` interface for both JSON and JWT formats
-- **Constructor Pattern**: Use `vc.NewJSONCredential()` or `vc.NewJWTCredential()` to create credentials
+- **Constructor Pattern**: Use `vc.NewJSONCredential()`, `vc.NewJOSECredential()` (`vc+jwt`) or `vc.NewJWTCredential()` (VC 1.1 JWT) to create credentials
 - **Simplified API**: `AddProofByProvider()`, `Serialize()`, `Verify()` methods work consistently across formats (ecdsa-sd-2023 also takes mandatory pointers)
 - **Flexible Parsing**: `vc.ParseCredential()` automatically detects and parses JSON, JWT, and SD-JWT (selective disclosure) formats
 - **Options Pattern**: Use `vc.WithSchemaValidation()`, `vc.WithVerifyProof()` for configuration
@@ -2470,7 +2791,7 @@ still keeps roots in storage.
 ### Verifiable Presentations (VP)
 
 - **Unified Interface**: Single `Presentation` interface for both JSON and JWT formats
-- **Constructor Pattern**: Use `vp.NewJSONPresentation()` or `vp.NewJWTPresentation()` to create presentations
+- **Constructor Pattern**: Use `vp.NewJSONPresentation()`, `vp.NewJOSEPresentation()` (`vp+jwt`) or `vp.NewJWTPresentation()` (VC 1.1 JWT) to create presentations
 - **Simplified API**: `AddProofByProvider()`, `Serialize()`, `Verify()` methods work consistently across formats
 - **Flexible Parsing**: `vp.ParsePresentation()` automatically detects and parses both JSON and JWT formats
 - **Options Pattern**: Use `vp.WithVCValidation()`, `vp.WithVerifyProof()` for configuration
@@ -2495,7 +2816,7 @@ still keeps roots in storage.
 ```go
 // Create credentials
 jsonCred, err := vc.NewJSONCredential(contents)
-jwtCred, err := vc.NewJWTCredential(contents)
+jwtCred, err := vc.NewJWTCredential(contentsV1) // VC 1.1 JWT: contents under the VC 1.1 context
 sdJwtCred, err := vc.NewJOSECredential(contentsV2, vc.WithSDSelectivePaths([]string{"credentialSubject.email"})) // vc+sd-jwt
 
 // Parse credentials (works for JSON, JWT, or SD-JWT)
@@ -2514,7 +2835,7 @@ err = cred.Verify()
 ```go
 // Create presentations
 jsonPres, err := vp.NewJSONPresentation(contents)
-jwtPres, err := vp.NewJWTPresentation(contents)
+jwtPres, err := vp.NewJWTPresentation(contentsV1) // VC 1.1 JWT: contents under the VC 1.1 context
 
 // Parse presentations
 pres, err := vp.ParsePresentation(data)

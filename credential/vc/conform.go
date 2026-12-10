@@ -1,0 +1,126 @@
+package vc
+
+import (
+	"fmt"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+)
+
+// ErrNonConformingDocument is wrapped by the error a build, a sign, a parse
+// or a Verify returns for a credential that breaks a MUST of its data model:
+// VC Data Model 2.0 §1.3 and §7.1, VC Data Model 1.1 §1.4. It wraps
+// jose.ErrMalformed. The text names the member and the section.
+//
+// A form that is not compacted JSON-LD is ErrNotCompactedForm alone when a JSON
+// credential is signed or its Data Integrity or legacy hex proof is verified.
+var ErrNonConformingDocument = vcdm.ErrNonConformingDocument
+
+// ErrUnsupportedYear is wrapped by the error for a credential whose date has a
+// year outside 0000 to 9999, which this SDK does not read. The value is a
+// valid XML Schema date-time (XML Schema 1.1 Part 2 §5.4), so the error does
+// not wrap ErrNonConformingDocument.
+var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
+
+// verifiesConformance reports whether this call is a Verify that holds the
+// credential to its data model: every Verify unless the caller passed
+// WithLegacyDocuments. A bare Parse holds it only to the members every
+// credential carries (requireCredentialProperties): it reads a document, it
+// does not vouch for it. A build always holds it to the whole data model.
+// Signing does for a JSON credential (requireConformingToSign), the one
+// route that signs a parsed document; a token signs the bytes its build
+// checked.
+//
+// On every route the check is the last step of "the proof holds": after the
+// signature and after what bounds it (the proof's expiry, the JWT's exp, nbf
+// and aud, the key binding JWT). VC Data Model 2.0 §7.1 allows that order,
+// and it keeps the securing mechanism's errors first and a document nobody
+// signed away from JSON-LD processing, which may fetch a context.
+func (o *credentialOptions) verifiesConformance() bool {
+	return o.isVerifyProof && !o.legacyDocuments
+}
+
+// requireConformingJSONLD holds a JSON credential to its data model, less what
+// its proof and the checks run with it have covered.
+//
+// A VC Data Model 1.1 credential states its own issuanceDate (§4.6), also when
+// its proof is a JwtProof2020 whose JWT has nbf: that proof binds the body
+// only when the body shows the date (internal/jwtbind).
+func requireConformingJSONLD(m CredentialData, o vcdm.Options, covered jsonldform.Covered, limits processor.JSONLDLimits) error {
+	doc, err := wireForm(m)
+	if err != nil {
+		return err
+	}
+	return jsonldform.After(vcdm.CheckCredential(doc, o), func() error {
+		return jsonldform.CheckJSON(doc, vcCompactedForm, covered, limits)
+	})
+}
+
+// wireForm returns m as it reads on the wire. A built credential holds Go
+// values (a []Subject, a time.Time, whatever the caller put in CustomFields);
+// the rules read JSON.
+func wireForm(m CredentialData) (map[string]interface{}, error) {
+	return (*jsonmap.JSONMap)(&m).ToMap()
+}
+
+// requireConformingJWT11 holds the credential of a VC Data Model 1.1 JWT to
+// that data model, by member name only: VCDM 1.1 §5.3.1 asks a JSON processor
+// for the expected @context values, not for JSON-LD processing. The document
+// it judges is the one the JWT decodes to (jwtbind.Decode), so a jti, an iss
+// or a sub that is no URI is refused as the id, the issuer or the subject id
+// it stands for.
+//
+// A credential under the 2.0 context is refused: 2.0 is secured by
+// VC-JOSE-COSE, whose §1.1.2.1 forbids the vc claim this format is built on.
+func requireConformingJWT11(m CredentialData, claims map[string]interface{}, sign bool) error {
+	if vcdm.StartsWithV2(m["@context"]) {
+		return fmt.Errorf("the credential names %q, and a VC Data Model 2.0 credential is not carried in a vc claim (VC-JOSE-COSE §1.1.2.1); the SDK issues it as vc+jwt with NewJOSECredential: %w",
+			vcdm.ContextV2, ErrNonConformingDocument)
+	}
+	container, err := wireForm(m)
+	if err != nil {
+		return err
+	}
+	doc, err := jwtbind.Decode(container, claims, false)
+	if err != nil {
+		return err
+	}
+	if err := vcdm.CheckCredential(doc, vcdm.Options{Sign: sign}); err != nil {
+		return fmt.Errorf("credential decoded from the JWT (VC Data Model 1.1 §6.3.1): %w", err)
+	}
+	return nil
+}
+
+// requireConformingJOSE holds the payload of a vc+jwt or vc+sd-jwt to VC Data
+// Model 2.0: by member name, then as compacted JSON-LD without the claims of
+// the token. A root claim no context defines is refused in a document being
+// signed and ignored in a received one (jsonldform.CheckToken).
+// The builders and the parsers have already held it to the 2.0 context
+// (requireJOSECredential).
+func requireConformingJOSE(m CredentialData, sign bool, limits processor.JSONLDLimits) error {
+	return requireConformingPayload(m, sign, func(payload map[string]interface{}) error {
+		return jsonldform.CheckPayload(jwtutil.WithoutRegisteredClaims(payload), vcCompactedForm, sign, limits)
+	})
+}
+
+// requireConformingCOSE is requireConformingJOSE for a vc+cose, whose payload
+// is the credential alone: its claims are in the CWT Claims header.
+func requireConformingCOSE(m CredentialData, sign bool, limits processor.JSONLDLimits) error {
+	return requireConformingPayload(m, sign, func(payload map[string]interface{}) error {
+		return jsonldform.Check(payload, vcCompactedForm, limits)
+	})
+}
+
+// requireConformingPayload judges an enveloped payload by member name, then with
+// asJSONLD.
+func requireConformingPayload(m CredentialData, sign bool, asJSONLD func(payload map[string]interface{}) error) error {
+	payload, err := wireForm(m)
+	if err != nil {
+		return err
+	}
+	return jsonldform.After(vcdm.CheckCredential(payload, vcdm.Options{Sign: sign}), func() error { return asJSONLD(payload) })
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 const (
@@ -64,6 +65,7 @@ type Client struct {
 	// acceptedListIssuers maps a credential issuer to the list issuers trusted
 	// for its credentials besides itself.
 	acceptedListIssuers map[string]map[string]bool
+	knownContexts       []interface{}
 }
 
 type Option func(*Client)
@@ -105,6 +107,15 @@ func SetDefaultHTTPClient(c *http.Client) {
 // legacy lists (no multibase prefix, least significant bit first).
 func WithLegacyStatusList() Option {
 	return func(c *Client) { c.acceptLegacyList = true }
+}
+
+// WithKnownContexts approves @context values beyond the contexts the SDK
+// bundles for a status list whose proof is over its RDF, as
+// vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6);
+// vc Verify passes its own approved values here. Without it a list must
+// name bundled contexts only. Repeated calls add values.
+func WithKnownContexts(contexts ...interface{}) Option {
+	return func(c *Client) { c.knownContexts = append(c.knownContexts, contexts...) }
 }
 
 // WithMaxProofs makes VerifyStatusList refuse a status list credential that
@@ -400,7 +411,7 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err := c.verifyListProofs(vcMap); err != nil {
 		return nil, err
 	}
-	if err := checkListForm(vcMap); err != nil {
+	if err := c.checkListForm(vcMap); err != nil {
 		return nil, withKind(ErrStatusVerification, err)
 	}
 
@@ -460,11 +471,11 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	// which stamps validFrom when it serves the list, and this verifier: with
 	// no leeway a verifier a second behind refused a fresh list.
 	if err := vcdm.CheckValidity("status list credential", vcMap, statusListClockSkew); err != nil {
-		return sl, withKind(ErrStatusVerification, err)
+		return sl, withKind(ErrStatusVerification, listDateError(err))
 	}
 	// A Data Integrity proof's expires, with the same drift.
 	if err := diproof.CheckExpires(proofs, statusListClockSkew); err != nil {
-		return sl, withKind(ErrStatusVerification, err)
+		return sl, withKind(ErrStatusVerification, listDateError(err))
 	}
 	// A JwtProof2020 JWT's exp and nbf, with the same drift, and its aud,
 	// which must list this reader when present (RFC 7519 §4.1.3,
@@ -479,6 +490,17 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	return sl, nil
 }
 
+// listDateError returns the error of a check that read a date of the list or
+// of its proof. vcdm.ErrUnsupportedYear speaks of the credential the caller
+// handed in, as the type error does in readStatusList, so a year of the list
+// keeps only its text; any other error is returned as it is.
+func listDateError(err error) error {
+	if errors.Is(err, vcdm.ErrUnsupportedYear) {
+		return errors.New(err.Error())
+	}
+	return err
+}
+
 // verifyListProofs verifies every proof of the list (§3.2 step 4); a failure
 // is a STATUS_VERIFICATION_ERROR.
 func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap) error {
@@ -486,7 +508,7 @@ func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap) error {
 	// 1.0 §4.4 refuses a proof that names another purpose.
 	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(c.maxProofs))
 	if err != nil {
-		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", err))
+		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", listDateError(err)))
 	}
 	if !ok {
 		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof is invalid"))
@@ -507,8 +529,15 @@ var listForm = compactform.Rules{
 // serves the list writes its @context, so they could keep the signed
 // encodedList under another name and put one of their own in its place
 // (VC Data Integrity 1.0 §2.4.1, §4.6). vc and vp Verify hold a document to the
-// same rule.
-func checkListForm(vcMap jsonmap.JSONMap) error {
+// same rule. A list names bundled contexts or a @context approved with
+// WithKnownContexts.
+//
+// Its errors keep ErrUnknownContext and ErrNotCompactedForm: they name a fault
+// of the document that failed, and the remedy for a list is the one for a
+// credential. The vcdm sentinels, which speak of the credential the caller
+// handed in, are not passed on (readStatusList, listDateError). The kinds in
+// errors.go say which document failed.
+func (c *Client) checkListForm(vcMap jsonmap.JSONMap) error {
 	canonical, err := vcMap.SignsCanonicalForm()
 	if err != nil || !canonical {
 		return err
@@ -517,8 +546,11 @@ func checkListForm(vcMap jsonmap.JSONMap) error {
 	if err != nil {
 		return fmt.Errorf("status list credential: %w", err)
 	}
-	delete(body, "proof")
-	if err := compactform.Check(body, listForm, processor.JSONLDLimits{}); err != nil {
+	err = compactform.CheckReceived(body, listForm, c.knownContexts, processor.JSONLDLimits{})
+	if errors.Is(err, processor.ErrUnknownContext) {
+		return fmt.Errorf("status list credential: %w; if you trust what it defines, pass the list's @context as signed to vc.WithKnownContexts (credentialstatus.WithKnownContexts when calling credentialstatus directly)", err)
+	}
+	if err != nil {
 		return fmt.Errorf("status list credential: %w", err)
 	}
 	return nil
@@ -558,11 +590,13 @@ func readStatusList(m jsonmap.JSONMap, entryPurpose string) (statusListView, err
 
 	// A status list is a credential, so its type names one (VC Data Model 1.1
 	// §4.3, 2.0 §4.5), and BitstringStatusListCredential beside it (§2.1).
-	if err := vcdm.RequireCredentialType(m["type"]); err != nil {
-		return sl, fmt.Errorf("status list: %w", err)
+	// Not vcdm.RequireCredentialType: its sentinel speaks of the credential the
+	// caller handed in, and this document came from the status host.
+	if isCredential, _, err := vcdm.TypeKind(m["type"]); err != nil || !isCredential {
+		return sl, fmt.Errorf("status list credential type must include VerifiableCredential and not VerifiablePresentation, got %s: %w", errtext.Value(m["type"]), jose.ErrMalformed)
 	}
 	if !vcdm.HasType(m["type"], "BitstringStatusListCredential") {
-		return sl, fmt.Errorf("status list credential type must include BitstringStatusListCredential")
+		return sl, fmt.Errorf("status list credential type must include BitstringStatusListCredential, got %s: %w", errtext.Value(m["type"]), jose.ErrMalformed)
 	}
 
 	sl.issuerDID, _ = jsonmap.DIDFromField(m["issuer"])

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	ld "github.com/pilacorp/json-gold/ld"
 )
@@ -413,7 +414,7 @@ func splitNQuadsKeepNL(s string) []string {
 // SafeMode refuses them too; this check runs first so the error names the type.
 func checkExpandedTypes(expanded interface{}) error {
 	if dropped := relativeKeywordValues(expanded, "@type", nil); len(dropped) > 0 {
-		return fmt.Errorf("json-ld: type %q is not defined by @context and would be dropped, leaving it unsigned", dropped[0])
+		return &notWellFormedError{fmt.Sprintf("json-ld: type %q is not defined by @context and would be dropped, leaving it unsigned", errtext.Clip(dropped[0]))}
 	}
 	return nil
 }
@@ -426,7 +427,7 @@ func checkExpandedTypes(expanded interface{}) error {
 // the id.
 func rejectRelativeIDs(expanded interface{}) error {
 	if dropped := relativeKeywordValues(expanded, "@id", nil); len(dropped) > 0 {
-		return fmt.Errorf("json-ld: id %q is not an absolute IRI and would be dropped, leaving the node unsigned", dropped[0])
+		return &notWellFormedError{fmt.Sprintf("json-ld: id %q is not an absolute IRI and would be dropped, leaving the node unsigned", errtext.Clip(dropped[0]))}
 	}
 	return nil
 }

@@ -19,7 +19,7 @@ func TestVPSDJWT_MissingFinalTildeRefused(t *testing.T) {
 	token := buildVPSDJWTToken(t,
 		map[string]interface{}{"typ": "vp+sd-jwt", "alg": "ES256", "kid": "did:example:holder#key-1"},
 		map[string]interface{}{
-			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":     []interface{}{"VerifiablePresentation"},
 			"holder":   "did:example:holder",
 			"_sd_alg":  "sha-256",
@@ -60,7 +60,7 @@ func TestVPSDJWT_DisclosedExpChecked(t *testing.T) {
 	signed := func(exp int64) (withDisc, withheld string) {
 		disc := encodeDisclosure(t, []interface{}{"salt-exp", "exp", exp})
 		payload := map[string]interface{}{
-			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":     []interface{}{"VerifiablePresentation"},
 			"holder":   did,
 			"aud":      testVerifierAudience,
@@ -99,7 +99,7 @@ func TestVPSDJWT_DisclosedExpChecked(t *testing.T) {
 	nbfDisc := encodeDisclosure(t, []interface{}{"salt-nbf", "nbf", time.Now().Add(-time.Hour).Unix()})
 	decoy := digestSHA256(t, encodeDisclosure(t, []interface{}{"salt-decoy", "decoy", "x"}))
 	withDecoy := signVPSDJWT(t, prov, did+"#key-1", map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"holder":   did,
 		"aud":      testVerifierAudience,
@@ -121,7 +121,7 @@ func TestVPSDJWT_DisclosedAudChecked(t *testing.T) {
 	signed := func(aud string) (withDisc, withheld string) {
 		disc := encodeDisclosure(t, []interface{}{"salt-aud", "aud", aud})
 		payload := map[string]interface{}{
-			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":     []interface{}{"VerifiablePresentation"},
 			"holder":   did,
 			"exp":      time.Now().Add(time.Hour).Unix(),
@@ -162,7 +162,7 @@ func TestVPSDJWT_DisclosedNonceChecked(t *testing.T) {
 	resolver, prov := vpRulesHolder(t, did)
 	disc := encodeDisclosure(t, []interface{}{"salt-nonce", "nonce", "challenge-1"})
 	payload := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"holder":   did,
 		"aud":      testVerifierAudience,
@@ -194,7 +194,7 @@ func TestVPSDJWT_SignedReadClaimsRefusedAsDisclosures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			disc := encodeDisclosure(t, []interface{}{"salt-" + name, name, value})
 			payload := map[string]interface{}{
-				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":     []interface{}{"VerifiablePresentation"},
 				"holder":   "did:example:holder",
 				"_sd_alg":  "sha-256",
@@ -218,7 +218,7 @@ func TestVPSDJWT_SDOptionsRefusedAtSigning(t *testing.T) {
 	const did = "did:example:vp-sd-signing"
 	resolver, prov := vpRulesHolder(t, did)
 	pres, err := vp.NewJOSEPresentation(vp.PresentationContents{
-		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:        []string{"VerifiablePresentation"},
 		Holder:       did,
 		CustomFields: map[string]interface{}{"note": map[string]interface{}{"text": "hello"}},
@@ -260,7 +260,7 @@ func TestVPSDJWT_SDHashAlgorithmWithoutPathsRefused(t *testing.T) {
 	resolver, _ := vpRulesHolder(t, did)
 	for _, alg := range []string{"sha-512", "md5"} {
 		_, err := vp.NewJOSEPresentation(vp.PresentationContents{
-			Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Context: []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			Types:   []string{"VerifiablePresentation"},
 			Holder:  did,
 		},
@@ -280,7 +280,7 @@ func TestVPSDJWT_IATNotDisclosableAtBuild(t *testing.T) {
 	const did = "did:example:vp-sd-iat"
 	resolver, _ := vpRulesHolder(t, did)
 	_, err := vp.NewJOSEPresentation(vp.PresentationContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:   []string{"VerifiablePresentation"},
 		Holder:  did,
 	},

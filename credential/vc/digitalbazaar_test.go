@@ -42,7 +42,15 @@ func TestVerify_DigitalBazaarVectors(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 	for name, cred := range file.Credentials {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParseCredential(cred, WithResolver(resolver), WithVerifyProof()); err != nil {
+			// Each vector names a context of its own: a verifier approves it
+			// (VC Data Integrity 1.0 §4.6) before it reads the credential.
+			var doc struct {
+				Context interface{} `json:"@context"`
+			}
+			if err := json.Unmarshal(cred, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseCredential(cred, WithResolver(resolver), WithVerifyProof(), WithKnownContexts(doc.Context)); err != nil {
 				t.Fatal(err)
 			}
 		})

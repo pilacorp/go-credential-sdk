@@ -42,10 +42,10 @@ func TestVerifyAndCheckStatus_RefusesAListWhoseNamesAreNotWhatIsSigned(t *testin
 	}}
 
 	priv, resolver := testKeyPair(t)
-	check := func(t *testing.T, list map[string]interface{}) error {
+	check := func(t *testing.T, list map[string]interface{}, opts ...Option) error {
 		t.Helper()
 		server := serveStatusList(t, list)
-		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver))
+		client := NewClient(append([]Option{WithHTTPClient(testHTTPClient()), WithResolver(resolver)}, opts...)...)
 		return client.VerifyAndCheckStatus(server.URL, 5, "revocation", testIssuerDID)
 	}
 	signed := func(t *testing.T, revoked ...int) map[string]interface{} {
@@ -59,23 +59,39 @@ func TestVerifyAndCheckStatus_RefusesAListWhoseNamesAreNotWhatIsSigned(t *testin
 	require.NoError(t, check(t, signed(t)), "the list as signed")
 	require.ErrorContains(t, check(t, signed(t, 5)), "credential status is set")
 
-	for name, rewrite := range map[string]func(list map[string]interface{}){
-		"encodedList is an alias of @index": func(list map[string]interface{}) {
+	for name, tc := range map[string]struct {
+		rewrite func(list map[string]interface{})
+		want    error
+	}{
+		// A list may name only contexts the SDK bundles, so a context that
+		// renames encodedList is refused before any name is read.
+		"encodedList is an alias of @index": {func(list map[string]interface{}) {
 			list["@context"] = contexts
 			subject := list["credentialSubject"].(map[string]interface{})
 			subject["signed"], subject["encodedList"] = subject["encodedList"], buildW3CEncodedList(t, nil)
-		},
-		"validUntil under @nest": func(list map[string]interface{}) {
+		}, processor.ErrUnknownContext},
+		"validUntil under @nest": {func(list map[string]interface{}) {
 			list["@nest"] = map[string]interface{}{"validUntil": list["validUntil"]}
 			delete(list, "validUntil")
-		},
+		}, processor.ErrNotCompactedForm},
 	} {
 		t.Run(name, func(t *testing.T) {
 			list := signed(t)
-			rewrite(list)
+			tc.rewrite(list)
 			err := check(t, list)
-			assert.ErrorIs(t, err, processor.ErrNotCompactedForm)
+			assert.ErrorIs(t, err, tc.want)
 			assert.ErrorIs(t, err, ErrStatusVerification)
 		})
 	}
+	// A verifier that approves the rewritten context gets past the context
+	// validation, and the compacted form check still refuses the alias.
+	t.Run("encodedList alias under an approved context", func(t *testing.T) {
+		list := signed(t)
+		list["@context"] = contexts
+		subject := list["credentialSubject"].(map[string]interface{})
+		subject["signed"], subject["encodedList"] = subject["encodedList"], buildW3CEncodedList(t, nil)
+		err := check(t, list, WithKnownContexts(contexts))
+		assert.ErrorIs(t, err, processor.ErrNotCompactedForm)
+		assert.NotErrorIs(t, err, processor.ErrUnknownContext)
+	})
 }

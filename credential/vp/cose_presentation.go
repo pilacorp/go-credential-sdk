@@ -12,6 +12,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
@@ -62,6 +63,9 @@ const (
 // in the CWT registry is a byte string (key 10, RFC 9711 §4.1, 8 to 64 bytes)
 // and WithChallenge is a text string; aud stays beside it so a verifier reads
 // challenge and domain from one place on both envelopes.
+//
+// The presentation is expanded as JSON-LD, so a context the SDK does not bundle
+// is fetched over the network during this call.
 func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*COSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -86,6 +90,10 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
+	}
+
+	if err := requireConformingCOSE(payloadData, true, processor.JSONLDLimits{}); err != nil {
+		return nil, err
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))
@@ -313,6 +321,12 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 		if err := checkCOSEAudience(p.env.Registered(), doc, options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		// VC-JOSE-COSE §5.4, after the signature, as on vp+jwt.
+		if options.verifiesConformance() {
+			if err := requireConformingCOSE(doc, false, options.jsonldLimits); err != nil {
+				return fmt.Errorf("presentation verification failed: %w", err)
+			}
 		}
 	}
 

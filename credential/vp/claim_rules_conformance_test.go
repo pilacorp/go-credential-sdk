@@ -256,10 +256,18 @@ func newConfK1(t *testing.T, did string) confK1 {
 // match its JWT (VCDM 1.1 §6.3.1: issuanceDate from nbf, expirationDate from
 // exp), so the binding check does not refuse first and hide the claim rule.
 func confMirrorDates(claims, doc map[string]interface{}) {
+	issued, stated := doc["issuanceDate"]
 	delete(doc, "issuanceDate")
 	for member, claim := range map[string]string{"issuanceDate": "nbf", "expirationDate": "exp"} {
 		if n, ok := claims[claim].(int64); ok {
 			doc[member] = time.Unix(n, 0).UTC().Format(time.RFC3339)
+		}
+	}
+	// A credential owes an issuanceDate (VCDM 1.1 §4.6): without nbf, the
+	// JWT's vc claim states the document's own.
+	if _, fromNbf := doc["issuanceDate"]; !fromNbf && stated {
+		if body, ok := claims["vc"].(map[string]interface{}); ok {
+			body["issuanceDate"], doc["issuanceDate"] = issued, issued
 		}
 	}
 }

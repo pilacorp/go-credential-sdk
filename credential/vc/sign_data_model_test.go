@@ -124,14 +124,21 @@ func TestSign_HoldsTheDocumentToItsDataModel(t *testing.T) {
 				t.Fatalf("parse: %v", err)
 			}
 			err = cred.AddProofByProvider(provider, []string{"/issuer"}, vc.WithResolver(resolver))
-			check(t, err, func() (vc.Credential, error) { return cred.Derive([]string{"/credentialSubject"}) })
+			// What the holder reveals is held to the data model too, so a 1.1
+			// derivation reveals issuanceDate.
+			reveal := []string{"/credentialSubject"}
+			if _, ok := tc.members["issuanceDate"]; ok && tc.wantErr == "" {
+				reveal = append(reveal, "/issuanceDate")
+			}
+			check(t, err, func() (vc.Credential, error) { return cred.Derive(reveal) })
 		})
 	}
 }
 
-// Reading is not signing: a VC 1.1 credential issued before the check, with no
-// issuanceDate, still verifies.
-func TestVerify_KeepsAStoredCredentialWithoutIssuanceDate(t *testing.T) {
+// A VC 1.1 credential issued before the check, with no issuanceDate, is
+// refused by Verify (VCDM 1.1 §4.6) and still verifies under
+// WithLegacyDocuments.
+func TestVerify_StoredCredentialWithoutIssuanceDateNeedsLegacyDocuments(t *testing.T) {
 	did, priv, resolver := customProofDIDs(t)
 	provider, err := signer.NewP256Provider(priv)
 	if err != nil {
@@ -153,67 +160,40 @@ func TestVerify_KeepsAStoredCredentialWithoutIssuanceDate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
-		t.Fatalf("verify: %v", err)
+	err = cred.Verify(vc.WithResolver(resolver))
+	if !errors.Is(err, vc.ErrNonConformingDocument) || !strings.Contains(err.Error(), "issuanceDate") {
+		t.Fatalf("verify = %v, want a refusal that names issuanceDate", err)
+	}
+	if err := cred.Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments()); err != nil {
+		t.Fatalf("verify with WithLegacyDocuments: %v", err)
 	}
 }
 
-// VCDM 1.1 §6.3.1: nbf MUST represent issuanceDate. A JwtProof2020 proof whose
-// JWT states nbf excuses the missing issuanceDate, and nothing else.
-func TestAddCustomProof_JwtProof2020ExcusesOnlyTheMissingDate(t *testing.T) {
-	const nbf = `{"nbf":1767225600}` // 2026-01-01T00:00:00Z
-	v1 := []string{vcContextV1}
-	cases := []struct {
-		name     string
-		contexts []string
-		members  map[string]interface{}
-		claims   string
-		wantErr  string // empty: attached
-	}{
-		{"nbf", v1, nil, nbf, ""},
-		{"issuanceDate in the document, no nbf", v1, map[string]interface{}{"issuanceDate": "2026-01-01T00:00:00Z"}, `{}`, ""},
-		{"VC 2.0, no nbf", []string{vcContextV2}, nil, `{}`, ""},
-		{"no nbf", v1, nil, `{}`, "nbf"},
-		{"iat only", v1, nil, `{"iat":1767225600}`, "nbf"},
-		{"nbf of the wrong type", v1, nil, `{"nbf":"2026-01-01"}`, "nbf"},
-		{"nbf null", v1, nil, `{"nbf":null}`, "nbf"},
-		{"context not first", []string{dataIntegrityContext, vcContextV1}, nil, nbf, "@context"},
-		{"malformed issuanceDate", v1, map[string]interface{}{"issuanceDate": "yesterday"}, nbf, "issuanceDate"},
-		{"malformed expirationDate", v1, map[string]interface{}{"expirationDate": "tomorrow"}, nbf, "expirationDate"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cred, err := vc.ParseJSONCredential(dataModelDoc(t, "did:example:issuer", tc.contexts, tc.members))
-			if err != nil {
-				t.Fatalf("parse: %v", err)
-			}
-			enc := base64.RawURLEncoding.EncodeToString
-			token := enc([]byte(`{"alg":"ES256K","typ":"JWT"}`)) + "." + enc([]byte(tc.claims)) + "." + enc(make([]byte, 64))
-			err = cred.AddCustomProof(&dto.Proof{Type: "JwtProof2020", Extra: map[string]interface{}{"jwt": token}})
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("attach: %v", err)
-				}
-				return
-			}
-			if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("attached, or refused for another reason: %v", err)
-			}
-			if proofOnDocument(t, cred) != nil {
-				t.Fatal("refused, but a proof was attached")
-			}
-		})
-	}
-
-	t.Run("no JWT", func(t *testing.T) {
-		cred, err := vc.ParseJSONCredential(dataModelDoc(t, "did:example:issuer", v1, nil))
+// VCDM 1.1 §4.6 has the credential state its issuanceDate. The nbf of a
+// JwtProof2020 proof does not stand for it: Verify binds the body to the JWT
+// only when the body shows the date nbf signs, so the SDK would attach a proof
+// it then refuses.
+func TestAddCustomProof_JwtProof2020DoesNotStateIssuanceDate(t *testing.T) {
+	enc := base64.RawURLEncoding.EncodeToString
+	token := enc([]byte(`{"alg":"ES256K","typ":"JWT"}`)) + "." + enc([]byte(`{"nbf":1767225600}`)) + "." + enc(make([]byte, 64))
+	proof := &dto.Proof{Type: "JwtProof2020", Extra: map[string]interface{}{"jwt": token}}
+	attach := func(members map[string]interface{}) (*vc.JSONCredential, error) {
+		cred, err := vc.ParseJSONCredential(dataModelDoc(t, "did:example:issuer", []string{vcContextV1}, members))
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		if err := cred.AddCustomProof(&dto.Proof{Type: "JwtProof2020"}); !errors.Is(err, jose.ErrMalformed) {
-			t.Fatalf("attached, or refused for another reason: %v", err)
-		}
-	})
+		return cred, cred.AddCustomProof(proof)
+	}
+	if _, err := attach(map[string]interface{}{"issuanceDate": "2026-01-01T00:00:00Z"}); err != nil {
+		t.Fatalf("with issuanceDate: %v", err)
+	}
+	cred, err := attach(nil)
+	if !errors.Is(err, vc.ErrNonConformingDocument) || !strings.Contains(err.Error(), "issuanceDate") {
+		t.Fatalf("without issuanceDate: err = %v, want ErrNonConformingDocument naming issuanceDate", err)
+	}
+	if proofOnDocument(t, cred) != nil {
+		t.Fatal("refused, but a proof was attached")
+	}
 }
 
 // On a VC 1.1 JWT, nbf MUST represent issuanceDate (VCDM 1.1 §6.3.1), and the
@@ -224,11 +204,12 @@ func TestNewJWTCredential_VC11NeedsValidFrom(t *testing.T) {
 		name      string
 		context   string
 		validFrom time.Time
-		refused   bool
+		wantErr   string // empty: built
 	}{
-		{"VC 1.1 without ValidFrom", vcContextV1, time.Time{}, true},
-		{"VC 1.1 with ValidFrom", vcContextV1, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), false},
-		{"VC 2.0 without ValidFrom", vcContextV2, time.Time{}, false},
+		{"VC 1.1 without ValidFrom", vcContextV1, time.Time{}, "issuanceDate is missing"},
+		{"VC 1.1 with ValidFrom", vcContextV1, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), ""},
+		// VC-JOSE-COSE §1.1.2.1: a 2.0 credential is not carried in a vc claim.
+		{"VC 2.0", vcContextV2, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), "NewJOSECredential"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,8 +220,8 @@ func TestNewJWTCredential_VC11NeedsValidFrom(t *testing.T) {
 				ValidFrom: tc.validFrom,
 				Subject:   []vc.Subject{{ID: "did:example:subject"}},
 			}, vc.WithResolver(resolver))
-			if tc.refused {
-				if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), "ValidFrom") {
+			if tc.wantErr != "" {
+				if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("built, or refused for another reason: %v", err)
 				}
 				return

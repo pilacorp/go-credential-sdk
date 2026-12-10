@@ -44,7 +44,7 @@ func vpHolderFixture(t *testing.T, did string) (vmpkg.ResolverProvider, signer.S
 
 func vpContentsWith(did string, custom map[string]interface{}) vp.PresentationContents {
 	return vp.PresentationContents{
-		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:           "urn:uuid:vp-opt-rules",
 		Types:        []string{"VerifiablePresentation"},
 		Holder:       did,
@@ -70,7 +70,7 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		return p
 	}
 	jwt11 := func() *vp.JWTPresentation {
-		p, err := vp.NewJWTPresentation(vpContentsWith(did, custom), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		p, err := vp.NewJWTPresentation(vp11(vpContentsWith(did, custom)), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		if err != nil {
 			t.Fatalf("NewJWTPresentation: %v", err)
 		}
@@ -108,7 +108,7 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		return err
 	}
 	newJWT := func(c vp.PresentationContents, o ...vp.PresentationOpt) error {
-		_, err := vp.NewJWTPresentation(c, o...)
+		_, err := vp.NewJWTPresentation(vp11(c), o...)
 		return err
 	}
 	newJOSE := func(c vp.PresentationContents, o ...vp.PresentationOpt) error {
@@ -241,7 +241,7 @@ func TestPresentationChallengeSignsTheBuiltPayload(t *testing.T) {
 			return vp.NewJOSEPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 		"VCDM 1.1 JWT": func(c vp.PresentationContents) (signable, error) {
-			return vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			return vp.NewJWTPresentation(vp11(c), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 	} {
 		terms := map[string]interface{}{"version": "v1"}

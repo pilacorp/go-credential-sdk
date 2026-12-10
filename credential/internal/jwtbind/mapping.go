@@ -34,25 +34,31 @@ import (
 // are there but not required: §6.3.1 decoding moves no exp of a presentation.
 // iss is shown: §6.3.1 decoding says it "MUST be used to set" the issuer of
 // a credential and the holder of a presentation.
+//
+// decoded marks a member Decode sets from its claim: the ones VCDM 1.1
+// defines and §6.3.1 decoding names for that document.
 type movedMember struct {
-	member, claim string
-	shown         bool
+	member, claim  string
+	shown, decoded bool
 }
 
 // credentialMoves and presentationMoves are the one table of those moves, read
-// by the mapping check and by checkRegisteredClaims.
+// by the mapping check, by checkRegisteredClaims and by Decode.
 var (
 	credentialMoves = []movedMember{
-		{"issuer", "iss", true}, {"id", "jti", true}, {"credentialSubject.id", "sub", false},
-		{vcdm.IssuanceDate, "nbf", true}, {vcdm.ValidFrom, "nbf", true},
-		{vcdm.ExpirationDate, "exp", true}, {vcdm.ValidUntil, "exp", true},
+		{"issuer", "iss", true, true}, {"id", "jti", true, true}, {subjectID, "sub", false, true},
+		{vcdm.IssuanceDate, "nbf", true, true}, {vcdm.ValidFrom, "nbf", true, false},
+		{vcdm.ExpirationDate, "exp", true, true}, {vcdm.ValidUntil, "exp", true, false},
 	}
 	presentationMoves = []movedMember{
-		{"holder", "iss", true}, {"id", "jti", true},
-		{vcdm.IssuanceDate, "nbf", true}, {vcdm.ValidFrom, "nbf", true},
-		{vcdm.ExpirationDate, "exp", false}, {vcdm.ValidUntil, "exp", false},
+		{"holder", "iss", true, true}, {"id", "jti", true, true},
+		{vcdm.IssuanceDate, "nbf", true, false}, {vcdm.ValidFrom, "nbf", true, false},
+		{vcdm.ExpirationDate, "exp", false, false}, {vcdm.ValidUntil, "exp", false, false},
 	}
 )
+
+// subjectID names the id of the subject sub stands for, as memberAt reads it.
+const subjectID = "credentialSubject.id"
 
 func movesFor(isVP bool) []movedMember {
 	if isVP {

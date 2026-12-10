@@ -41,7 +41,7 @@ func TestWithLeeway_Credential(t *testing.T) {
 	}{
 		"vc jwt": {
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (signable, error) {
-				return vc.NewJWTCredential(c, o...)
+				return vc.NewJWTCredential(vc11(c), o...)
 			},
 			parse: func(s string, o ...vc.CredentialOpt) (vc.Credential, error) { return vc.ParseJWTCredential(s, o...) },
 		},

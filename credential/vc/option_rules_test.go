@@ -43,7 +43,7 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		return c
 	}
 	jwt11 := func() *vc.JWTCredential {
-		c, err := vc.NewJWTCredential(kbContents(issuerDID), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+		c, err := vc.NewJWTCredential(vc11(kbContents(issuerDID)), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 		if err != nil {
 			t.Fatalf("NewJWTCredential: %v", err)
 		}
@@ -87,7 +87,7 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		return err
 	}
 	newJWT := func(c vc.CredentialContents, o ...vc.CredentialOpt) error {
-		_, err := vc.NewJWTCredential(c, o...)
+		_, err := vc.NewJWTCredential(vc11(c), o...)
 		return err
 	}
 	newJOSE := func(c vc.CredentialContents, o ...vc.CredentialOpt) error {

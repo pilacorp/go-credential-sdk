@@ -62,6 +62,9 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 	if vpc.ID != "" {
 		otherClaims["jti"] = vpc.ID
 	}
+	if err := requireConformingJWT11(payloadData, otherClaims, true); err != nil {
+		return nil, fmt.Errorf("NewJWTPresentation: %w", err)
+	}
 
 	// Build payload with vp claim and other claims
 	payload := map[string]interface{}{
@@ -355,6 +358,13 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 		if err := checkChallengeAndDomain(j.jwtClaims, options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+		// The proof holds, so the document is held to its data model
+		// (verifiesConformance).
+		if options.verifiesConformance() {
+			if err := requireConformingJWT11(PresentationData(j.payloadData), j.jwtClaims, false); err != nil {
+				return fmt.Errorf("failed to verify presentation: %w", err)
+			}
 		}
 	}
 

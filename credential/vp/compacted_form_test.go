@@ -57,7 +57,7 @@ func signTestPresentation(t *testing.T) ([]byte, []vp.PresentationOpt) {
 	credContents := vc.CredentialContents{
 		Context: []interface{}{
 			"https://www.w3.org/ns/credentials/v2",
-			map[string]interface{}{"@vocab": "https://example.org/vocab#"},
+			"https://www.w3.org/ns/credentials/examples/v2",
 		},
 		ID:     "urn:uuid:179-vc",
 		Types:  []string{"VerifiableCredential"},
@@ -84,7 +84,7 @@ func signTestPresentation(t *testing.T) ([]byte, []vp.PresentationOpt) {
 	vpContents := vp.PresentationContents{
 		Context: []interface{}{
 			"https://www.w3.org/ns/credentials/v2",
-			map[string]interface{}{"@vocab": "https://example.org/vocab#"},
+			"https://www.w3.org/ns/credentials/examples/v2",
 		},
 		ID:     "urn:uuid:179-vp",
 		Types:  []string{"VerifiablePresentation"},

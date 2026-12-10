@@ -33,6 +33,14 @@ func serveSignedStatusList(t *testing.T, set ...int) (url string, resolver verif
 // serveStatusList is serveSignedStatusList with a proof set of the given size.
 func serveStatusList(t *testing.T, proofs int, set ...int) (url string, resolver verificationmethod.ResolverProvider, hits *atomic.Int32) {
 	t.Helper()
+	url, resolver, hits, _ = serveListUnder(t, []interface{}{"https://www.w3.org/ns/credentials/v2"}, proofs, set...)
+	return url, resolver, hits
+}
+
+// serveListUnder is serveStatusList for a list under the given @context; it
+// also returns the @context as signed.
+func serveListUnder(t *testing.T, context []interface{}, proofs int, set ...int) (url string, resolver verificationmethod.ResolverProvider, hits *atomic.Int32, signedContext interface{}) {
+	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	vm, err := verificationmethod.NewP256VM(entriesIssuer, "key-1", &priv.PublicKey)
@@ -48,7 +56,7 @@ func serveStatusList(t *testing.T, proofs int, set ...int) (url string, resolver
 
 	now := time.Now().UTC()
 	list := jsonmap.JSONMap{
-		"@context":   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":   context,
 		"type":       []interface{}{"VerifiableCredential", "BitstringStatusListCredential"},
 		"issuer":     entriesIssuer,
 		"validFrom":  now.Add(-time.Hour).Format(time.RFC3339),
@@ -73,7 +81,19 @@ func serveStatusList(t *testing.T, proofs int, set ...int) (url string, resolver
 	t.Cleanup(server.Close)
 	credentialstatus.SetDefaultHTTPClient(&http.Client{Timeout: 10 * time.Second})
 	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
-	return server.URL, resolver, hits
+	return server.URL, resolver, hits, list["@context"]
+}
+
+// The contexts a verifier approves for credentials are approved for the
+// status lists they name: a list under the issuer's own context is refused
+// without them (VC Data Integrity 1.0 §4.6) and read with them.
+func TestCheckRevocation_ListContextApprovedWithTheCredential(t *testing.T) {
+	url, resolver, _, signed := serveListUnder(t, []interface{}{"https://www.w3.org/ns/credentials/v2",
+		map[string]interface{}{"listNote": "https://issuer.example/listNote"}}, 1, 9)
+	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "9")}
+	assert.ErrorIs(t, checkRevocation(data, &credentialOptions{resolver: resolver}), ErrUnknownContext)
+	err := checkRevocation(data, getOptions(WithResolver(resolver), WithKnownContexts(signed)))
+	assert.ErrorContains(t, err, "credential status is set")
 }
 
 func revocationEntry(url, index string) map[string]interface{} {

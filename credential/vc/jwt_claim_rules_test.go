@@ -122,12 +122,14 @@ func TestVerify_IssMustBeANonEmptyString(t *testing.T) {
 				"vc": map[string]interface{}{
 					"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 					"type":              []interface{}{"VerifiableCredential"},
+					"issuanceDate":      "2026-01-01T00:00:00Z",
 					"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				},
 			})
 			raw, _ := json.Marshal(map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"issuer":            expiryTestDID,
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				"proof":             map[string]interface{}{"type": "JwtProof2020", "jwt": token, "verificationMethod": expiryTestDID + "#key-1"},
@@ -165,6 +167,7 @@ func TestVerify_JwtProof2020OnlyTheVerifiedProofIsHeldToAud(t *testing.T) {
 			"vc": map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 			},
 		})
@@ -184,6 +187,7 @@ func TestVerify_JwtProof2020OnlyTheVerifiedProofIsHeldToAud(t *testing.T) {
 			raw, _ := json.Marshal(map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"issuer":            expiryTestDID,
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				"proof":             []interface{}{rest, chosen},
@@ -266,6 +270,7 @@ func TestVerify_JwtProof2020DateClaimOfTheWrongTypeIsMalformed(t *testing.T) {
 			body := map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 			}
 			token, resolver := signExpiryJWT(t, map[string]interface{}{"iss": expiryTestDID, "vc": body, tc.claim: tc.value})

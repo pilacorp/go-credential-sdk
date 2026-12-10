@@ -824,7 +824,7 @@ func TestCheckRevocation_RevokedJWTCredential(t *testing.T) {
 
 	revokedJWT := "eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6bmRhOnRlc3RuZXQ6MHgyMjIxMzdmYjAwOTkxMTViZDBiMDQ0NmM0ZDY2YzgxY2NmNDFlMGJiI2tleS0xIiwidHlwIjoiSldUIn0.eyJleHAiOjE3ODc5OTQxMTEsImlhdCI6MTc1NjQ1ODExMSwiaXNzIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsImp0aSI6ImRpZDpuZGE6dGVzdG5ldDpjOGFjZjdmNC05ZDQzLTRhYjctYWRhOC03NjZmYmU3NTA2ZDMiLCJuYmYiOjE3NTY0NTgxMTEsInN1YiI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiLCJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvZXhhbXBsZXMvdjIiXSwiY3JlZGVudGlhbFNjaGVtYSI6eyJpZCI6Imh0dHBzOi8vYXV0aC1kZXYucGlsYS52bi9hcGkvdjEvc2NoZW1hcy83MWExNGNlMS1jOGZhLTRkZjQtOTYwYi1lMThiYjYyODJjZWUiLCJ0eXBlIjoiSnNvblNjaGVtYSJ9LCJjcmVkZW50aWFsU3RhdHVzIjp7ImlkIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYi9jcmVkZW50aWFscy9zdGF0dXMvMCMxNSIsInN0YXR1c0xpc3RDcmVkZW50aWFsIjoiaHR0cHM6Ly9hdXRoLWRldi5waWxhLnZuL2FwaS92MS9pc3N1ZXJzL2RpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIvY3JlZGVudGlhbHMvc3RhdHVzLzAiLCJzdGF0dXNMaXN0SW5kZXgiOiIxNSIsInN0YXR1c1B1cnBvc2UiOiJyZXZvY2F0aW9uIiwidHlwZSI6IkJpdHN0cmluZ1N0YXR1c0xpc3RFbnRyeSJ9LCJjcmVkZW50aWFsU3ViamVjdCI6eyJhZ2UiOjEwLCJkZXBhcnRtZW50IjoiRW5naW5lZXJpbmciLCJpZCI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJuYW1lIjoiVGVzdCBDcmVhdGUiLCJzYWxhcnkiOjUwMDAwfSwiaWQiOiJkaWQ6bmRhOnRlc3RuZXQ6YzhhY2Y3ZjQtOWQ0My00YWI3LWFkYTgtNzY2ZmJlNzUwNmQzIiwiaXNzdWVyIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsInR5cGUiOiJWZXJpZmlhYmxlQ3JlZGVudGlhbCIsInZhbGlkRnJvbSI6IjIwMjUtMDgtMjlUMDk6MDE6NTFaIiwidmFsaWRVbnRpbCI6IjIwMjYtMDgtMjlUMDk6MDE6NTFaIn19.P5ulGrKwY9KlxwqSN3Bs6aTQSGqS4z--brmJp3XtcTomXe8mse7gD3MHZF8C74V9zvgXV6RIM0vFzqdxzVUfnQ"
 
-	_, err := ParseCredential([]byte(revokedJWT), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
+	_, err := ParseCredential([]byte(revokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "credential status is set for purpose")
 }
@@ -846,11 +846,11 @@ func TestCheckRevocation_NotRevokedJWTCredential(t *testing.T) {
 	// The dev server still serves the legacy list format. Without
 	// WithLegacyStatusList it is refused, because Bitstring Status List v1.0
 	// requires the multibase form; with it, it is read.
-	_, err := ParseCredential([]byte(notRevokedJWT), WithCheckRevocation(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
+	_, err := ParseCredential([]byte(notRevokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "WithLegacyStatusList")
 
-	_, err = ParseCredential([]byte(notRevokedJWT), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
+	_, err = ParseCredential([]byte(notRevokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
 	assert.NoError(t, err)
 }
 
@@ -906,7 +906,7 @@ func TestCreateCredentialJWT(t *testing.T) {
 	}
 
 	// Create credential from contents
-	credential, err := NewJWTCredential(credentialContents)
+	credential, err := NewJWTCredential(vc11(credentialContents))
 	require.NoError(t, err, "Failed to create credential from contents")
 
 	// Add proof to the credential
@@ -1028,7 +1028,7 @@ func TestCredentialSignatureFlows(t *testing.T) {
 
 	t.Run("JWT Credential - AddProof Flow", func(t *testing.T) {
 		// Create JWT credential
-		credential, err := NewJWTCredential(credentialContents)
+		credential, err := NewJWTCredential(vc11(credentialContents))
 		require.NoError(t, err, "Failed to create JWT credential")
 
 		// Add proof using AddProofByProvider method
@@ -1085,7 +1085,7 @@ func TestCredentialAddProofNilSigner(t *testing.T) {
 	})
 
 	t.Run("JWT", func(t *testing.T) {
-		cred, err := NewJWTCredential(credentialContents)
+		cred, err := NewJWTCredential(vc11(credentialContents))
 		require.NoError(t, err)
 
 		err = cred.AddProofByProvider(nil)
@@ -1118,7 +1118,7 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 		verificationmethod.NewSecp256k1VM(issuerDID, "key-1", hex.EncodeToString(ethcrypto.FromECDSAPub(&issuerKey.PublicKey))))))
 
 	t.Run("JWT GetSigningInput + AddCustomProof", func(t *testing.T) {
-		cred, err := NewJWTCredential(contents, legacyResolver)
+		cred, err := NewJWTCredential(vc11(contents), legacyResolver)
 		require.NoError(t, err)
 
 		signingInput, err := cred.GetSigningInput()
@@ -1140,9 +1140,9 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 	})
 
 	t.Run("JWT AddCustomProof equals AddProofByProvider", func(t *testing.T) {
-		cred1, err := NewJWTCredential(contents, legacyResolver)
+		cred1, err := NewJWTCredential(vc11(contents), legacyResolver)
 		require.NoError(t, err)
-		cred2, err := NewJWTCredential(contents, legacyResolver)
+		cred2, err := NewJWTCredential(vc11(contents), legacyResolver)
 		require.NoError(t, err)
 
 		defaultSigner, err := signer.NewDefaultProvider(issuerPriv)
@@ -1164,7 +1164,7 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 	})
 
 	t.Run("JWT AddCustomProof(nil) errors", func(t *testing.T) {
-		cred, err := NewJWTCredential(contents, legacyResolver)
+		cred, err := NewJWTCredential(vc11(contents), legacyResolver)
 		require.NoError(t, err)
 		assert.Error(t, cred.AddCustomProof(nil))
 	})
@@ -1358,7 +1358,7 @@ func p256TestIssuer(t *testing.T, did string) (signer.SignerProvider, []Credenti
 func TestCreateJWTCredentialWithValidateSchema(t *testing.T) {
 	credentialContents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
 
-	jwtCredential, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	jwtCredential, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err != nil {
 		t.Fatalf("Failed to create JWT credential: %v", err)
 	}
@@ -1390,7 +1390,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidFieldValue(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for invalid field value, but got no error")
 	}
@@ -1422,7 +1422,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailEmptySubject(t *testing.T) {
 		},
 	}
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for empty subject, but got no error")
 	}
@@ -1437,7 +1437,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidDepartment(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for invalid department field, but got no error")
 	}
@@ -1453,7 +1453,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidSalaryType(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for invalid salary type, but got no error")
 	}
@@ -1469,7 +1469,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailNegativeSalary(t *testing.T) {
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for negative salary, but got no error")
 	}
@@ -1507,7 +1507,7 @@ func TestSerializeJSONCredential(t *testing.T) {
 // back. Moved here from the VC 1.1 path, which no longer carries SD (#100).
 func TestNewJOSECredential_WithSDSelectivePaths_ArrayElement(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:array",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1609,7 +1609,7 @@ func TestNewJOSECredential_WithSDSelectivePaths_ArrayElement(t *testing.T) {
 // Moved here from the VC 1.1 path, which no longer carries SD (#100).
 func TestNewJOSECredential_WithSDSelectivePaths_RecursiveObject(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:recursive",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1717,7 +1717,7 @@ func TestNewJOSECredential_WithSDSelectivePaths_RecursiveObject(t *testing.T) {
 // the VC 1.1 path, which no longer carries SD (#100).
 func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:holder-test",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1835,7 +1835,7 @@ func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 // 1.1 path, which no longer carries SD (#100).
 func TestJOSECredential_WithSDDecoyDigests_Array(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:decoy-test-array",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1917,7 +1917,7 @@ func TestJWTCredential_VerifyNamesAMissingSignature(t *testing.T) {
 	const did = "did:example:unsigned"
 	_, opts := p256TestIssuer(t, did)
 	cred, err := NewJWTCredential(CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/2018/credentials/v1"},
 		ID:        "urn:uuid:unsigned",
 		Issuer:    did,
 		Types:     []string{"VerifiableCredential"},
@@ -1996,7 +1996,7 @@ func TestExtractField(t *testing.T) {
 		ValidUntil: time.Now().Add(24 * time.Hour),
 	}
 
-	jwtCred, err := NewJWTCredential(vcc, WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
+	jwtCred, err := NewJWTCredential(vc11(vcc), WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
 	require.NoError(t, err)
 
 	// Test extracting from JWT credential
@@ -2299,7 +2299,7 @@ func TestJWTCredentialHash_StableAcrossSerializeParseRoundTrip(t *testing.T) {
 
 func TestJWTCredentialHash_RequiresSignature(t *testing.T) {
 	contents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
-	cred, err := NewJWTCredential(contents, WithVerificationMethodKey("key-1"))
+	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"))
 	require.NoError(t, err)
 
 	// Unsigned: must error.
@@ -2342,7 +2342,7 @@ func newSignedJSONCredential(t *testing.T) Credential {
 func newSignedJWTCredential(t *testing.T) Credential {
 	t.Helper()
 	contents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
-	cred, err := NewJWTCredential(contents, WithVerificationMethodKey("key-1"))
+	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"))
 	if err != nil {
 		t.Fatalf("NewJWTCredential failed: %v", err)
 	}
@@ -2434,8 +2434,9 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 	t.Run("survives a JWT build and parse round trip", func(t *testing.T) {
 		vcc := baseContents()
 		vcc.TermsOfUse = []TermsOfUse{{Type: "PresentationRequiredPolicy"}}
+		vcc.ValidFrom = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-		cred, err := NewJWTCredential(vcc, WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
+		cred, err := NewJWTCredential(vc11(vcc), WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
 		require.NoError(t, err)
 
 		contents, err := cred.GetContents()

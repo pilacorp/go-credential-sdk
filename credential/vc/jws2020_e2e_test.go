@@ -41,7 +41,7 @@ func jwsCredentialJSON() []byte {
 	return []byte(fmt.Sprintf(`{
       "@context": [
         "https://www.w3.org/ns/credentials/v2",
-        {"@vocab": "https://example.org/vocab#"}
+        "https://www.w3.org/ns/credentials/examples/v2"
       ],
       "id": "urn:uuid:jws-e2e-001",
       "type": ["VerifiableCredential", "IdentityCredential"],

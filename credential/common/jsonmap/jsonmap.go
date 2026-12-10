@@ -384,7 +384,9 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // A Data Integrity proof's expires and a JwtProof2020 JWT's exp, nbf and aud
 // are not checked here, since they depend on the verifier's leeway and
 // identity and on the document kind: vc Verify, vp Verify and the status list
-// check them. A direct caller checks them itself.
+// check them. A direct caller checks them itself. A proof over the RDF does
+// not cover @context either: a direct caller runs the context validation of
+// VC Data Integrity 1.0 §4.6 (processor.ValidateContext), as they do.
 func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targetVM string, opts ...ProofVerifyOpt) (bool, error) {
 	if m == nil {
 		return false, fmt.Errorf("JSONMap is nil")
@@ -889,6 +891,27 @@ func (m *JSONMap) SignsCanonicalForm() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// RefusesUndefinedTerms reports whether making or checking one of proofs
+// refuses a document with a term its contexts do not define. The suites that
+// canonicalize in safe mode do. A JwtProof2020 signs a JWT, and the hex
+// proofValue of SDK v1.10.0 and earlier signs a canonical form that drops such
+// a term without an error. A suite this list does not name reports false, so
+// the caller expands the document once more and leaves no term unchecked.
+func RefusesUndefinedTerms(proofs ...dto.Proof) bool {
+	for i := range proofs {
+		switch proofs[i].Type {
+		case EcdsaSecp256k1Signature2019, JsonWebSignature2020:
+			return true
+		case DataIntegrityProof:
+			if proofs[i].Cryptosuite == ECDSASD2023 ||
+				proofs[i].Cryptosuite == ECDSARDFC2019 && strings.HasPrefix(proofs[i].ProofValue, MultibaseBase58BTCPrefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rawProofList normalizes the proof field into a slice of raw proof entries,

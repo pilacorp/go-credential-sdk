@@ -21,7 +21,7 @@ import (
 
 func coseContents(issuerDID string) vc.CredentialContents {
 	return vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:cose-test-001",
 		Types:     []string{"VerifiableCredential", "AlumniCredential"},
 		Issuer:    issuerDID,

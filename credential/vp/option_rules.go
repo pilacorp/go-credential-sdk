@@ -121,6 +121,18 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Formats: []optrules.Format{optrules.JSONLD},
 			Why:     "proofs are appended to the proof set, not replaced; build a new presentation without the proof to re-sign",
 		},
+		{
+			Options: []string{"WithLegacyDocuments"},
+			Set:     (*presentationOptions).acceptsLegacyDocuments,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it lets Verify accept documents older releases signed, and the SDK signs conforming documents only; pass it to Verify or a Parse function, or vc.WithLegacyDocuments through WithVCValidation for the credentials a signing call checks",
+		},
+		{
+			Options: []string{"WithKnownContexts"},
+			Set:     (*presentationOptions).approvesContexts,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it approves contexts for Verify, and a build or a sign validates none (VC Data Integrity 1.0 §4.6 is the verifier's step); pass it to Verify or a Parse function, or vc.WithKnownContexts through WithVCValidation for the credentials a signing call checks",
+		},
 	},
 }
 
@@ -143,6 +155,10 @@ func (o *presentationOptions) hasKBOptions() bool { return o.kb.Set() }
 func (o *presentationOptions) hasKBBoundsOnly() bool { return o.kb.BoundsOnly() }
 
 func (o *presentationOptions) replacesProof() bool { return o.replaceProof }
+
+func (o *presentationOptions) acceptsLegacyDocuments() bool { return o.legacyDocuments }
+
+func (o *presentationOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
 // checkOptions parses opts and refuses one that does not apply at this entry
 // and format. Every public entry calls it first, before any DID is resolved

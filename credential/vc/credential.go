@@ -158,12 +158,15 @@ type CredentialOpt func(*credentialOptions)
 
 // credentialOptions holds configuration for credential processing.
 type credentialOptions struct {
-	isValidateSchema        bool
-	isVerifyProof           bool
-	isCheckExpiration       bool
-	leeway                  time.Duration
-	isCheckRevocation       bool
-	acceptLegacyStatusList  bool
+	isValidateSchema       bool
+	isVerifyProof          bool
+	isCheckExpiration      bool
+	leeway                 time.Duration
+	isCheckRevocation      bool
+	acceptLegacyStatusList bool
+	legacyDocuments        bool
+	// knownContexts are the @context values WithKnownContexts approves.
+	knownContexts           []interface{}
 	didBaseURL              string
 	verificationMethodKey   string
 	sdDisclosures           []string
@@ -423,6 +426,45 @@ func WithLegacyStatusList() CredentialOpt {
 	}
 }
 
+// WithLegacyDocuments makes Verify accept the credentials SDK releases before
+// the conformance check signed: a document that breaks a MUST of its data
+// model (VC Data Model 2.0 §4 to §6, VC Data Model 1.1 §4 to §6), such as a
+// VC 1.1 JWT under the 2.0 context, an id that is no URL, or a
+// credentialSchema without a type. Without it Verify refuses such a document
+// with ErrNonConformingDocument, as VC Data Model 2.0 §1.3 and 1.1 §1.4 require. The
+// signature, the dates, the status and every other check run either way.
+//
+// It applies to Verify and the Parse functions. A build or a sign refuses it:
+// the SDK signs conforming documents only. Pass it while the issuers you
+// accept still hold credentials issued before they moved.
+func WithLegacyDocuments() CredentialOpt {
+	return func(c *credentialOptions) {
+		c.legacyDocuments = true
+	}
+}
+
+// WithKnownContexts approves @context values beyond the contexts the SDK
+// bundles, for Verify of a credential whose proof is over its RDF (Data
+// Integrity, the legacy hex proofValue). Such a proof does not cover
+// @context, so Verify runs the context validation of VC Data Integrity 1.0
+// §4.6: a credential whose @context names anything but bundled contexts must
+// name exactly one of these values, compared as JSON, or Verify refuses it
+// with ErrUnknownContext. Pass a value only if you trust what it defines; a
+// URL in it is fetched like any other context. Repeated calls add values.
+// Pass the @context as signed: a proof suite may add its own context when it
+// signs, so read it from the signed credential, not from the contents built.
+// With WithCheckRevocation the values are approved for the status lists the
+// credential names too. Build, sign and attach calls refuse it: §4.6 is a
+// verifier's step.
+// A proof over the JSON (JOSE, COSE, SD-JWT, JwtProof2020) covers @context,
+// so this does not gate such a credential itself; its status lists still use
+// these values.
+func WithKnownContexts(contexts ...interface{}) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.knownContexts = append(c.knownContexts, contexts...)
+	}
+}
+
 // WithMaxStatusLists makes WithCheckRevocation refuse a credential whose
 // credentialStatus names more than n status lists, before any list is
 // fetched; the error wraps ErrTooManyStatusLists. Lists are counted by URL:
@@ -656,9 +698,12 @@ func WithConfirmationKey(pub crypto.PublicKey) CredentialOpt {
 // WithJSONLDLimits bounds the JSON-LD work verifying a document can cause
 // (processor.JSONLDLimits). MaxValues is checked on the JSON before any
 // JSON-LD processing; MaxScopedContextUses is enforced by json-gold in the
-// proof's canonicalization and the compacted-form check. A document over a
-// limit is refused with processor.ErrTooManyValues or
-// processor.ErrTooManyScopedContextUses.
+// proof's canonicalization, the compacted-form check, the expansion that
+// checks the document conforms to VC Data Model 2.0 and, on a vc+jwt, the pass
+// over its contexts that tells its claims from its terms. Each step counts
+// from zero. A document over a limit
+// is refused with processor.ErrTooManyValues or
+// processor.ErrTooManyScopedContextUses, never as non-conforming.
 //
 // No limit is set by default. Applies to Verify and to Parse with
 // WithVerifyProof; signing calls ignore it.

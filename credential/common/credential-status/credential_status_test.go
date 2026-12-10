@@ -25,6 +25,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 	"github.com/stretchr/testify/assert"
@@ -1158,6 +1159,28 @@ func TestVerifyAndCheckStatus_MissingBitstringStatusListCredentialType(t *testin
 	assert.Contains(t, err.Error(), "BitstringStatusListCredential")
 }
 
+// The list comes from the status host, so what is wrong with it is no verdict
+// on the credential whose status is asked for: vcdm.ErrNonConformingDocument,
+// which vc exports, speaks of that credential.
+func TestVerifyAndCheckStatus_AListOfAnotherTypeIsNotTheCredentialsFault(t *testing.T) {
+	_, resolver := testKeyPair(t)
+	for _, typ := range []interface{}{
+		"BitstringStatusListCredential", []interface{}{}, nil,
+		[]interface{}{"VerifiableCredential", "VerifiablePresentation", "BitstringStatusListCredential"},
+	} {
+		server := serveStatusList(t, map[string]interface{}{
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"}, "type": typ, "issuer": testIssuerDID,
+			"credentialSubject": map[string]interface{}{"type": "BitstringStatusList", "statusPurpose": "revocation", "encodedList": "u"},
+		})
+		err := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver)).
+			VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+		assert.ErrorIs(t, err, ErrMalformedValue, "type %v", typ)
+		assert.NotErrorIs(t, err, vcdm.ErrNonConformingDocument, "type %v", typ)
+		assert.ErrorIs(t, err, jose.ErrMalformed, "type %v", typ)
+		assert.ErrorContains(t, err, "status list credential type", "type %v", typ)
+	}
+}
+
 func TestReadStatusList_WrongSubjectType(t *testing.T) {
 	// readStatusList must refuse a credentialSubject.type that is not
 	// "BitstringStatusList" (§2.2).
@@ -1194,6 +1217,53 @@ func TestReadStatusList_MissingCredentialType(t *testing.T) {
 	_, err := readStatusList(m, "revocation")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "BitstringStatusListCredential")
+	assert.ErrorIs(t, err, jose.ErrMalformed)
+}
+
+// vc.ErrUnsupportedYear is documented as speaking of the credential the caller
+// verifies. A list with such a date comes from the status host, so its refusal
+// does not carry that error.
+func TestVerifyAndCheckStatus_AYearOfTheListIsNotTheCredentials(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	vc := jsonmap.JSONMap{
+		"@context":   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":       []interface{}{"VerifiableCredential", "BitstringStatusListCredential"},
+		"id":         testIssuerDID + "/status/0",
+		"issuer":     testIssuerDID,
+		"validUntil": "10000-01-01T00:00:00Z",
+		"credentialSubject": map[string]interface{}{
+			"type": "BitstringStatusList", "statusPurpose": "revocation", "encodedList": buildW3CEncodedList(t, nil),
+		},
+	}
+	sp, err := signer.NewP256Provider(priv)
+	require.NoError(t, err)
+	require.NoError(t, vc.AddECDSAProof(sp, testVMID, "assertionMethod"))
+	server := serveStatusList(t, map[string]interface{}(vc))
+
+	err = NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver)).
+		VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+	require.ErrorIs(t, err, ErrStatusVerification)
+	assert.Contains(t, err.Error(), "validUntil")
+	assert.NotErrorIs(t, err, vcdm.ErrUnsupportedYear)
+}
+
+// The same holds for the dates of the list's proof.
+func TestVerifyAndCheckStatus_AYearOfTheListsProofIsNotTheCredentials(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	for _, name := range []string{"created", "expires"} {
+		t.Run(name, func(t *testing.T) {
+			list := signStatusListCredential(t, priv, testIssuerDID, "revocation", buildW3CEncodedList(t, nil))
+			list["proof"].(map[string]interface{})[name] = "10000-01-01T00:00:00Z"
+			server := serveStatusList(t, list)
+
+			err := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver)).
+				VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+			require.ErrorIs(t, err, ErrStatusVerification)
+			assert.Contains(t, err.Error(), name)
+			assert.Contains(t, err.Error(), "want a year from 0000 to 9999")
+			assert.NotErrorIs(t, err, vcdm.ErrUnsupportedYear)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

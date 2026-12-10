@@ -3,7 +3,10 @@ package vc
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,9 +59,13 @@ func fixture152Contents() CredentialContents {
 }
 
 // fixture152Tokens were signed on main 6e9fde1, before VC and VP moved onto
-// module jose (#152), with the keys of fixture152Keys. Each still parses and
-// verifies, serializes to the same bytes, and keeps its Hash(), the anchor key
-// in authen-service.
+// module jose (#152), with the keys of fixture152Keys. Each still parses,
+// verifies under WithLegacyDocuments, serializes to the same bytes, and keeps
+// its Hash(), the anchor key in authen-service.
+//
+// None conforms: jwt-es256k carries a VC 2.0 credential in a vc claim
+// (VC-JOSE-COSE §1.1.2.1), and the other three use terms no context defines
+// (§5.4). A Verify without the option refuses each.
 var fixture152Tokens = []struct{ name, token, hash string }{
 	{"jwt-es256k",
 		"eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6ZXhhbXBsZTpmaXh0dXJlLTE1MiNrZXktMSIsInR5cCI6IkpXVCJ9.eyJpYXQiOjE3NjcyMjU2MDAsImlzcyI6ImRpZDpleGFtcGxlOmZpeHR1cmUtMTUyIiwianRpIjoidXJuOnV1aWQ6Zml4dHVyZS0xNTIiLCJuYmYiOjE3NjcyMjU2MDAsInN1YiI6ImRpZDpleGFtcGxlOnN1YmplY3QiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiXSwiY3JlZGVudGlhbFN1YmplY3QiOnsiZGVncmVlIjoiQlNjIiwiaWQiOiJkaWQ6ZXhhbXBsZTpzdWJqZWN0IiwibmFtZSI6Ik5ndXllbiBWYW4gQSJ9LCJpZCI6InVybjp1dWlkOmZpeHR1cmUtMTUyIiwiaXNzdWVyIjoiZGlkOmV4YW1wbGU6Zml4dHVyZS0xNTIiLCJ0eXBlIjoiVmVyaWZpYWJsZUNyZWRlbnRpYWwiLCJ2YWxpZEZyb20iOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiJ9fQ.W5fUp-HFSki7fch-iKVjl7z9v2oLR3Z86865cIs4xS0T1CwMa6UBvVavYsbazzVnOC6PUUF4v8nySZ-R-iZL0g",
@@ -78,7 +85,10 @@ func TestTokensSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 	_, _, resolver := fixture152Keys(t)
 	for _, fx := range fixture152Tokens {
 		t.Run(fx.name, func(t *testing.T) {
-			cred, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof())
+			if _, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof()); !errors.Is(err, ErrNonConformingDocument) {
+				t.Fatalf("verify without WithLegacyDocuments: err = %v, want %v", err, ErrNonConformingDocument)
+			}
+			cred, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof(), WithLegacyDocuments())
 			if err != nil {
 				t.Fatalf("parse and verify: %v", err)
 			}
@@ -101,8 +111,11 @@ func TestTokensSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 }
 
 // Issuing the same contents after the move writes main's header and payload,
-// except iat, which states the build time (RFC 7519 §4.1.6). The signature
-// covers that iat, so it is checked by verifying rather than by its bytes.
+// except iat, which states the build time (RFC 7519 §4.1.6), and @context:
+// main put a VC 2.0 credential in the vc claim, which the builder now refuses
+// (VC-JOSE-COSE §1.1.2.1), so the contents are issued under the 1.1 context.
+// The signature covers that iat, so it is checked by verifying rather than by
+// its bytes.
 func TestIssuanceAfterJoseMove_SameButIat(t *testing.T) {
 	secp, _, resolver := fixture152Keys(t)
 	var want string
@@ -114,8 +127,22 @@ func TestIssuanceAfterJoseMove_SameButIat(t *testing.T) {
 	if want == "" {
 		t.Fatal("fixture jwt-es256k is missing")
 	}
+	if _, err := NewJWTCredential(fixture152Contents(), WithVerificationMethodKey("key-1"), WithResolver(resolver)); !errors.Is(err, ErrNonConformingDocument) {
+		t.Fatalf("building main's contents as they were: err = %v, want %v", err, ErrNonConformingDocument)
+	}
+	parts := strings.Split(want, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const v2, v1 = `"https://www.w3.org/ns/credentials/v2"`, `"https://www.w3.org/2018/credentials/v1"`
+	if strings.Count(string(payload), v2) != 1 {
+		t.Fatalf("fixture payload names the 2.0 context %d times, want once: %s", strings.Count(string(payload), v2), payload)
+	}
+	want = parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(string(payload), v2, v1, 1)))
+
 	buildStart := time.Now().Unix()
-	c, err := NewJWTCredential(fixture152Contents(), WithVerificationMethodKey("key-1"), WithResolver(resolver))
+	c, err := NewJWTCredential(vc11(fixture152Contents()), WithVerificationMethodKey("key-1"), WithResolver(resolver))
 	if err != nil {
 		t.Fatal(err)
 	}

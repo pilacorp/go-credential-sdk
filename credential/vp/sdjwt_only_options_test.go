@@ -30,7 +30,7 @@ func sdOnlyHolderKey(t *testing.T) (vmpkg.ResolverProvider, signer.SignerProvide
 
 func sdOnlyContents(custom map[string]interface{}) vp.PresentationContents {
 	return vp.PresentationContents{
-		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:        []string{"VerifiablePresentation"},
 		Holder:       sdOnlyHolder,
 		CustomFields: custom,
@@ -42,7 +42,7 @@ func sdOnlyContents(custom map[string]interface{}) vp.PresentationContents {
 func TestWithKBJWT_RefusedOnNonSDPresentations(t *testing.T) {
 	resolver, prov := sdOnlyHolderKey(t)
 
-	jp, err := vp.NewJWTPresentation(sdOnlyContents(nil), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	jp, err := vp.NewJWTPresentation(vp11(sdOnlyContents(nil)), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("NewJWTPresentation: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestSDOptions_RefusedOnNonSDPresentations(t *testing.T) {
 		"WithSDHashAlgorithm":  vp.WithSDHashAlgorithm("sha-384"),
 	} {
 		// Refused before the DID is resolved: the empty resolver would fail first.
-		if _, err := vp.NewJWTPresentation(sdOnlyContents(custom), opt,
+		if _, err := vp.NewJWTPresentation(vp11(sdOnlyContents(custom)), opt,
 			vp.WithVerificationMethodKey("key-1"), vp.WithResolver(vmpkg.NewStaticResolver())); err == nil ||
 			!errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when building") {
 			t.Errorf("NewJWTPresentation with %s: want refusal before resolution, got %v", name, err)

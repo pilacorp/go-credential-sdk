@@ -111,7 +111,9 @@ func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
 
 // VCDM 1.1 issuanceDate and expirationDate are enforced whatever @context
 // says: a credential that lists the 1.1 context second, or not at all, does
-// not move its dates out of view.
+// not move its dates out of view. Listing both contexts redefines protected
+// terms, so that document conforms to neither data model and only a verifier
+// that accepts legacy documents reaches its dates.
 func TestJwtProof2020_ExpirationDateWithMixedContexts(t *testing.T) {
 	for _, ctx := range [][]interface{}{
 		{"https://www.w3.org/2018/credentials/v1"},
@@ -121,6 +123,7 @@ func TestJwtProof2020_ExpirationDateWithMixedContexts(t *testing.T) {
 			"@context":          ctx,
 			"type":              []interface{}{"VerifiableCredential"},
 			"credentialSubject": map[string]interface{}{"name": "Alice"},
+			"issuanceDate":      "2019-01-01T00:00:00Z",
 			"expirationDate":    "2020-01-01T00:00:00Z",
 		}
 		jwt, resolver := signExpiryJWT(t, map[string]interface{}{"iss": expiryTestDID, "vc": vcClaim})
@@ -134,10 +137,13 @@ func TestJwtProof2020_ExpirationDateWithMixedContexts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: parse: %v", ctx, err)
 		}
-		if err := c.Verify(vc.WithResolver(resolver)); err != nil {
+		if err := c.Verify(vc.WithResolver(resolver)); (len(ctx) == 2) != errors.Is(err, vc.ErrNonConformingDocument) || (len(ctx) == 1 && err != nil) {
+			t.Fatalf("%v: without WithLegacyDocuments: %v", ctx, err)
+		}
+		if err := c.Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments()); err != nil {
 			t.Fatalf("%v: proof refused, the test would prove nothing: %v", ctx, err)
 		}
-		err = c.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration())
+		err = c.Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments(), vc.WithCheckExpiration())
 		if err == nil || !strings.Contains(err.Error(), "credential is expired") {
 			t.Fatalf("%v: err = %v, want the credential expired", ctx, err)
 		}

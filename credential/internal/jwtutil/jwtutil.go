@@ -527,3 +527,37 @@ func numbers(v interface{}, exact, inPlace bool) (interface{}, error) {
 	}
 	return v, nil
 }
+
+// registeredClaims are the claims a VC-JOSE-COSE JWT payload carries beside
+// the document: those of RFC 7519 §4.1, cnf (RFC 7800 §3.1) and nonce (OpenID
+// Connect Core 1.0 §2). Another claim (azp, scope, status, ...) is a member of
+// the document when a context defines it; jsonldform.CheckToken ignores it
+// otherwise.
+var registeredClaims = []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "cnf", "nonce"}
+
+// WithoutRegisteredClaims returns the document of a vc+jwt, vc+sd-jwt, vp+jwt
+// or vp+sd-jwt payload: a shallow copy without the registered JWT claims.
+// They are claims of the token, read as their registry defines them
+// (VC-JOSE-COSE §3.1.3, a non-normative section). Reading them as JSON-LD
+// terms instead would refuse valid tokens: the 2.0 context defines iss, sub
+// and aud as identifiers, which RFC 7519 does not require them to be, and it
+// does not define jti or nonce. Leaving them out of JSON-LD processing is
+// this SDK's reading; no section states it.
+//
+// It is not for a vc+cose or vp+cose: their claims are in the CWT Claims
+// header, so a sub or a jti in the payload is a member of the document.
+func WithoutRegisteredClaims(payload map[string]interface{}) map[string]interface{} {
+	return WithoutMembers(payload, registeredClaims...)
+}
+
+// WithoutMembers returns a shallow copy of m without the named members.
+func WithoutMembers(m map[string]interface{}, names ...string) map[string]interface{} {
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	for _, name := range names {
+		delete(out, name)
+	}
+	return out
+}

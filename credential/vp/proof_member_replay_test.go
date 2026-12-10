@@ -144,7 +144,8 @@ func TestJSONPresentation_RefusesAReplayUnderANameThatDiffersOnlyByCase(t *testi
 }
 
 // Control: the aliased context alone changes nothing the proof signs, so the
-// tests above fail on the names and not on the signature.
+// tests above fail on the names and not on the signature. A verifier that
+// approves the rewritten context (VC Data Integrity 1.0 §4.6) accepts it.
 func TestJSONPresentation_TheRewrittenContextKeepsTheSignedRDF(t *testing.T) {
 	captured, resolver := capturedPresentation(t, time.Now().Add(time.Hour))
 	doc := captured()
@@ -156,7 +157,7 @@ func TestJSONPresentation_TheRewrittenContextKeepsTheSignedRDF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := vp.ParsePresentation(raw, vp.WithVerifyProof(), vp.WithResolver(resolver),
+	if _, err := vp.ParsePresentation(raw, vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithKnownContexts(context),
 		vp.WithExpectedChallenge("A"), vp.WithExpectedDomain("a.example")); err != nil {
 		t.Fatalf("the same members under a context that keeps their meaning: %v", err)
 	}

@@ -17,7 +17,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
-	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // extractFieldFromMap returns the value at a dot-notation path in a
@@ -96,7 +95,8 @@ func envelopeCredentials(creds []vc.Credential, presentationType string) ([]inte
 		}
 		if !ok {
 			return nil, fmt.Errorf("credential at index %d is %T: a %s presentation carries only "+
-				"*vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)", i, cred, presentationType)
+				"*vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose); a VC 1.1 JWT "+
+				"(*vc.JWTCredential) goes in NewJWTPresentation under the VC 1.1 context", i, cred, presentationType)
 		}
 		enveloped[i] = envelope
 	}
@@ -173,6 +173,9 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
 	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
+	if options.legacyDocuments {
+		vcOpts = append(vcOpts, vc.WithLegacyDocuments())
+	}
 	// The verifier of the presentation is the verifier of what it carries: the
 	// one a verifier names, or, for a holder checking what it carries while it
 	// builds, the one it signs the presentation for.
@@ -207,7 +210,8 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 // VCDM 2.0 §4.13); VCDM 1.1 §1.4 has a conforming processor produce an error
 // for such a document. Every parse route and verifyCredentials call it, so the
 // rule does not depend on an option. A holder with nothing to present leaves
-// the property out. Both refusals wrap jose.ErrMalformed.
+// the property out. Both refusals wrap jose.ErrMalformed, the second by way of
+// ErrNonConformingDocument.
 func checkCredentialMember(m PresentationData) error {
 	if err := vcdm.RefuseCaseVariant("presentation", m, "verifiableCredential"); err != nil {
 		return err
@@ -218,7 +222,7 @@ func checkCredentialMember(m PresentationData) error {
 	}
 	if arr, ok := v.([]interface{}); v == nil || ok && len(arr) == 0 {
 		return fmt.Errorf("verifiableCredential is present but null or empty: "+
-			"send at least one credential or leave the property out: %w", jose.ErrMalformed)
+			"send at least one credential or leave the property out: %w", vcdm.ErrNonConformingDocument)
 	}
 	return nil
 }
@@ -358,7 +362,7 @@ func carryForJSON(creds []vc.Credential) ([]interface{}, error) {
 	for i, cred := range creds {
 		if _, isJWT := cred.(*vc.JWTCredential); isJWT {
 			return nil, fmt.Errorf("%w: credential at index %d is a VC 1.1 JWT (*vc.JWTCredential), which a JSON "+
-				"presentation cannot carry: present it with NewJWTPresentation, or issue it as vc+jwt "+
+				"presentation cannot carry: present it with NewJWTPresentation under the VC 1.1 context, or issue it as vc+jwt "+
 				"(NewJOSECredential) to carry it here as an EnvelopedVerifiableCredential", ErrCredentialNotCarried, i)
 		}
 		envelope, enveloped, err := envelopeCredential(i, cred)
@@ -564,7 +568,7 @@ func parseVerifiableCredentials(vp PresentationData, contents *PresentationConte
 
 	for i, vcItem := range vcs {
 		if vcItem == nil {
-			return fmt.Errorf("credential at index %d is nil", i)
+			return fmt.Errorf("credential at index %d is null: %w", i, vcdm.ErrNonConformingDocument)
 		}
 
 		var credential vc.Credential

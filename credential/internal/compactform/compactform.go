@@ -1,40 +1,58 @@
 // Package compactform checks that the JSON of a verified JSON-LD credential or
-// presentation says, for the properties the SDK itself reads by name, what its
-// signed meaning says. It enforces VC Data Model 2.0 §7.1 step 2 (a verifier
-// refuses a document that is not compacted JSON-LD) for those properties,
-// using the recompaction of VC Data Integrity 1.0 §4.6
-// against the bundled contexts the document names.
+// presentation says what its signed meaning says, to a reader that takes each
+// member by name. It enforces VC Data Model 2.0 §7.1 step 2 (a verifier
+// refuses a document that is not compacted JSON-LD), using the recompaction
+// of VC Data Integrity 1.0 §4.6 against the bundled contexts the document
+// names.
 //
 // A proof over the canonical RDF accepts any JSON with the same RDF, so a
-// holder can rename a property with an alias, write it as a full IRI or move it
-// under @nest, and a reader that looks the property up by name would miss it,
-// or read another signed value under its name. The check compacts the document
-// against the known context (the bundled contexts it names) and against its own
-// @context, and compares:
+// holder can rename a member with an alias or a context inside the document,
+// write it as a full IRI, move it under @nest or map an added one to @none,
+// and a reader that looks the member up by name would miss it, read another
+// signed value under its name, or read a value nobody signed. The check
+// compacts the document against the known context (the bundled contexts it
+// names) and against its own @context, and, for the whole document but the
+// credentials a presentation carries (Rules.Counts, each checked on its own):
 //
-//   - a single-value property (issuer id, validFrom, validUntil, issuanceDate,
-//     expirationDate) must equal its value in the known form, so one the known
-//     contexts do not define must be absent;
-//   - type and every node the SDK reads (credentialSubject, credentialStatus,
-//     credentialSchema, renderMethod, issuer, holder) must be written in the
-//     own form, the case of a language tag aside, and have as many values as
-//     the known form, and every member the known form names by a term must
-//     hold, under that name, the known value, at any depth.
+//   - every member must be written as the own form writes it, the case of a
+//     language tag aside;
+//   - every member the known form names by a term must hold, under that name,
+//     the known value, at any depth. A name in several languages is written
+//     as VC Data Model 2.0 §11.1 writes it: language value objects, each with
+//     its @language, under the one term, not a term of the issuer's own per
+//     language;
+//   - a single-value property (Rules.Single, Rules.OwnSingle) must not be an
+//     array, and the nodes and counts the SDK reads (Rules.Nodes,
+//     Rules.Counts) must be under their names, not under their VC Data Model
+//     IRI.
 //
-// Anywhere in the document, the known form must hold no @index and, for a
-// credential, must name every VC Data Model term it holds: either failure means the SDK would read an unsigned
-// member or miss a signed one.
+// Anywhere in the document, the known form must hold no @index, @included or
+// @reverse and, for a credential, must name every VC Data Model term it holds:
+// any of these means a reader would read an unsigned member or miss a signed
+// one. Before either form is made, the document must hold no node with a
+// relative id or type, which RDF conversion drops: a proof made without safe
+// mode would not sign it (processor.CompactedForms).
+//
+// RDF has no tree: what is said of a node can be written in any node object
+// with its id, at the same proof. So no node object below the root may hold,
+// under the root's id, a member the SDK reads at the root (see restated).
 //
 // A member a bundled context does not define comes out of the known form as a
-// full or compact IRI and is checked only for being written in compacted form
-// (with undefined-terms/v2 last, only a member written as a full or compact IRI,
-// or mapped outside its vocabulary by a context that is not bundled, does):
-// the own form comes from the holder's context and binds nothing. Validating
-// such contexts (VC Data Integrity 1.0 §2.4.1) is the application's duty.
+// full or compact IRI and is checked only against the own form (with
+// undefined-terms/v2 last, only a member written as a full or compact IRI, or
+// mapped outside its vocabulary by a context that is not bundled, does): the
+// own form comes from the document's context and binds nothing more. Verify
+// validates that context first (VC Data Integrity 1.0 §4.6,
+// processor.ValidateContext): it is bundled or the verifier approved it.
 //
-// The check compares names and values, not the tree: statements about one node
-// that the issuer wrote in two node objects with the same id can be moved
-// between them, since the RDF is the same.
+// What remains: a claim of a node the issuer names in two places, such as an
+// issuer that is its own subject, can be moved from one to the other, and the
+// values of one subject can be split over two objects with its id. Refusing
+// either would refuse documents issuers write.
+//
+// All this is for a proof over the RDF. CheckSigned is for a signature over the
+// JSON itself, which leaves a holder nothing to rewrite: it holds the signer
+// to the members in Rules only.
 package compactform
 
 import (
@@ -52,12 +70,22 @@ type Rules struct {
 	Single []string // single values compared with the known form
 	// OwnSingle are single values compared with the known form where a bundled
 	// context defines them and with the own form otherwise: the validity dates
-	// of a presentation, an SDK extension no bundled context defines. The own
-	// form binds nothing, so an alias can hide them; a presentation's freshness
-	// rests on its challenge and domain.
-	OwnSingle []string
-	Nodes     []string // nodes compared as described in the package comment
-	Counts    []string // compared by number of values only (embedded credentials)
+	// of a presentation, an SDK extension no bundled context defines. Each
+	// entry lists names the SDK reads alike, such as validUntil and
+	// expirationDate: a value under the VC Data Model IRI of one must be there
+	// under one of them. The own form binds nothing, so an alias can hide a
+	// date with any other IRI (undefined-terms/v2 gives it one); a
+	// presentation's freshness rests on its challenge and domain.
+	OwnSingle [][]string
+	Nodes     []string // nodes that must be objects or ids under their names
+	// Read are the Nodes whose members the SDK reads, beyond the id. Check
+	// compares the whole document; CheckSigned only these.
+	Read   []string
+	Counts []string // compared by number of values only (embedded credentials)
+	// Members are the other root members the data model defines. One the known
+	// form holds must be there by that name, with as many values (CheckSigned;
+	// Check compares every member).
+	Members []string
 	// NamedVCDMTerms refuses a VC Data Model term the known form can only
 	// write as a full IRI. A credential needs it: the issuer signed it and the
 	// holder must not relabel its context. A presentation is signed by its
@@ -75,11 +103,6 @@ func Check(body map[string]interface{}, rules Rules, limits processor.JSONLDLimi
 	if err != nil {
 		return err
 	}
-	fail := func(path string) error {
-		// Keys come from the document: quoted, so a control character in one
-		// cannot forge a log line.
-		return fmt.Errorf("%w: %q", processor.ErrNotCompactedForm, errtext.Clip(path))
-	}
 
 	// Compaction drops null array elements, except inside a JSON literal; a
 	// reader still sees one where it shifts the signed values. (Compaction
@@ -87,52 +110,187 @@ func Check(body map[string]interface{}, rules Rules, limits processor.JSONLDLimi
 	// literal it changes, such as [1], [[1], [2]], [] or [null], is refused:
 	// closed, not open.)
 	if path, found := nullElement(body, own, ""); found {
-		return fail(path)
+		return notCompacted(path)
 	}
 	for _, k := range rules.Single {
 		if !sameValue(single(body[k]), single(known[k]), true) {
-			return fail(k)
+			return notCompacted(k)
 		}
 	}
-	for _, k := range rules.OwnSingle {
+	for _, k := range slices.Concat(rules.OwnSingle...) {
 		want, defined := known[k]
 		if !defined {
 			want = own[k]
 		}
 		if !sameValue(single(body[k]), single(want), true) {
-			return fail(k)
+			return notCompacted(k)
 		}
 	}
-	if !sameValue(body["type"], own["type"], false) || !sameTypes(body["type"], known["type"]) {
-		return fail("type")
+	if !sameTypes(body["type"], known["type"]) {
+		return notCompacted("type")
+	}
+	if k, ok := sameByName(body, known, rules); !ok {
+		return notCompacted(k)
+	}
+	// Every member, not only those the SDK reads: an application reads the
+	// others by name too. Embedded credentials are left to their own checks.
+	if k, ok := ownForm(withoutCounts(body, rules), withoutCounts(own, rules)); !ok {
+		return notCompacted(k)
+	}
+	top := withoutCounts(known, rules)
+	if path, ok := boundMembers(body, top, ""); !ok {
+		return notCompacted(path)
+	}
+	if path, ok := unnamed(top, "", true, rules.NamedVCDMTerms); !ok {
+		return notCompacted(path)
+	}
+	if path, ok := restated(top, rules); ok {
+		return notCompacted(path)
+	}
+	return nil
+}
+
+// notCompacted is the refusal for the property at path. Keys come from the
+// document: quoted, so a control character in one cannot forge a log line.
+func notCompacted(path string) error {
+	return fmt.Errorf("%w: %q", processor.ErrNotCompactedForm, errtext.Clip(path))
+}
+
+// sameByName returns the first property of rules the known form holds and the
+// body does not hold by that name with as many values. Check and CheckSigned
+// share it, so what one refuses here the other does too.
+func sameByName(body, known map[string]interface{}, rules Rules) (string, bool) {
+	for _, names := range rules.OwnSingle {
+		for _, k := range names {
+			iri := underIRI(known, k)
+			if !noValue(iri) && !slices.ContainsFunc(names, func(n string) bool { return sameValue(single(body[n]), valueOf(iri), true) }) {
+				return k, false
+			}
+		}
 	}
 	for _, k := range rules.Nodes {
-		if !sameOwnForm(body[k], own[k]) || len(values(body[k])) != len(values(known[k])) {
-			return fail(k)
-		}
-		if path, ok := bound(body[k], known[k], k); !ok {
-			return fail(path)
+		if !sameNodes(body[k], known[k]) {
+			return k, false
 		}
 	}
 	for _, k := range rules.Counts {
 		if len(values(body[k])) != len(values(known[k])) {
-			return fail(k)
+			return k, false
 		}
 	}
-	// Embedded credentials are graphs the presentation's context compacts; each
-	// is checked against its own contexts when it is verified.
-	top := make(map[string]interface{}, len(known))
-	for k, v := range known {
+	// A value the term does not fit (a string for holder, a credential that is
+	// no graph) leaves the property under its IRI.
+	for _, k := range slices.Concat(rules.Nodes, rules.Counts) {
+		if !noValue(underIRI(known, k)) {
+			return k, false
+		}
+	}
+	// A member the known form lacks is not compared: a context that is not
+	// bundled gives it a meaning of its own.
+	for _, k := range rules.Members {
+		n := len(values(known[k])) + len(values(underIRI(known, k)))
+		if n > 0 && len(values(body[k])) != n {
+			return k, false
+		}
+	}
+	return "", true
+}
+
+// restated returns the path of a node object that says of the document, or of a
+// node in rules.Read, what the SDK looks for elsewhere: one below the root that
+// has the root's id and holds a member in rules, or a second value of a Read
+// property with the id of the first.
+//
+// The RDF is the same wherever a statement stands, so a holder could move
+// validUntil from the root to a reference the issuer made to the document, or
+// swap the positions of two status entries that share an id. An id may be a
+// blank node label the holder added.
+func restated(known map[string]interface{}, rules Rules) (string, bool) {
+	for _, k := range rules.Read {
+		seen := map[string]bool{}
+		for i, v := range values(known[k]) {
+			id, isString := single(v).(string)
+			if !isString {
+				continue // no id: nothing else can name the node
+			}
+			if seen[id] {
+				return fmt.Sprintf("%s[%d]", k, i), true
+			}
+			seen[id] = true
+		}
+	}
+	root, isString := known["id"].(string)
+	if !isString {
+		return "", false
+	}
+	read := map[string]bool{}
+	for _, k := range slices.Concat(rules.Single, slices.Concat(rules.OwnSingle...), rules.Nodes, rules.Counts, rules.Members) {
+		read[k] = true
+	}
+	for _, k := range sortedKeys(known) {
+		if path, ok := restatesRoot(known[k], k, root, read); ok {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+// restatesRoot walks v, a value below the root, for restated.
+func restatesRoot(v interface{}, path, root string, read map[string]bool) (string, bool) {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		if isJSONLiteral(t) {
+			return "", false // data, not nodes
+		}
+		for _, k := range sortedKeys(t) {
+			if t["id"] == root && (read[k] || namesVCDMTerm(k)) && !noValue(t[k]) {
+				return path + "." + k, true
+			}
+			if p, ok := restatesRoot(t[k], path+"."+k, root, read); ok {
+				return p, true
+			}
+		}
+	case []interface{}:
+		for i, e := range t {
+			if p, ok := restatesRoot(e, fmt.Sprintf("%s[%d]", path, i), root, read); ok {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
+// ownForm returns the first member of body that is not as its own context
+// compacts it: under @nest, mapped to @none, renamed by a context of its own
+// at any depth, or written in any other form JSON-LD reads alike.
+func ownForm(body, own map[string]interface{}) (string, bool) {
+	keys := make(map[string]interface{}, len(body)+len(own))
+	for k := range body {
+		keys[k] = nil
+	}
+	for k := range own {
+		keys[k] = nil
+	}
+	for _, k := range sortedKeys(keys) {
+		if !sameOwnForm(body[k], own[k]) {
+			return k, false
+		}
+	}
+	return "", true
+}
+
+// withoutCounts returns a form of the document without rules.Counts:
+// embedded credentials are graphs the presentation's context compacts, and
+// each is checked against its own contexts when it is verified.
+func withoutCounts(form map[string]interface{}, rules Rules) map[string]interface{} {
+	top := make(map[string]interface{}, len(form))
+	for k, v := range form {
 		top[k] = v
 	}
 	for _, k := range rules.Counts {
-		delete(top, k)
-		delete(top, countsIRI(k))
+		delete(top, k) // under its IRI, sameByName has refused it
 	}
-	if path, ok := unnamed(top, "", rules.NamedVCDMTerms); !ok {
-		return fail(path)
-	}
-	return nil
+	return top
 }
 
 // vcdmVocabularies are the vocabularies of the VC Data Model terms the SDK
@@ -148,15 +306,27 @@ var vcdmVocabularies = []string{
 	"https://www.w3.org/ns/credentials/status#",
 }
 
+// rdfKeywords are the keywords with which a holder changes the JSON and not the
+// RDF, so that the proof holds. No bundled context aliases or uses them.
+//
+//   - @index yields no triple: the raw member that compacts to it is an unsigned
+//     value under a name of the holder's choosing.
+//   - @included yields none for being there: it restates any node, so a member
+//     can be taken from where it is read and put in it.
+//   - @reverse does that to the node a statement starts from, when it repeats
+//     the statement on the node it leads to.
+var rdfKeywords = []string{"@index", "@included", "@reverse"}
+
 // unnamed walks the known form and returns the path of a member the SDK cannot
-// read by name: an @index, or, when vcdm is set, a VCDM term as a full IRI
-// (key or type). An
-// @index yields no triple, so nothing signs it, and no bundled context aliases
-// or uses it; a raw member that compacts to it is an unsigned value under a
-// name of the holder's choosing.
-func unnamed(v interface{}, path string, vcdm bool) (string, bool) {
+// read by name: when rdf is set, a keyword of rdfKeywords, and when vcdm is set,
+// a VCDM term as a full IRI (key or type). It does not look into a JSON literal,
+// whose keys are data.
+func unnamed(v interface{}, path string, rdf, vcdm bool) (string, bool) {
 	switch t := v.(type) {
 	case map[string]interface{}:
+		if isJSONLiteral(t) {
+			return path, true
+		}
 		for _, key := range sortedKeys(t) {
 			e := t[key]
 			if noValue(e) {
@@ -166,23 +336,23 @@ func unnamed(v interface{}, path string, vcdm bool) (string, bool) {
 			if path != "" {
 				sub = path + "." + key
 			}
-			if key == "@index" || (vcdm && isVCDMIRI(key)) {
+			if (rdf && slices.Contains(rdfKeywords, key)) || (vcdm && namesVCDMTerm(key)) {
 				return sub, false
 			}
 			if vcdm && key == "type" {
 				for _, ty := range values(e) {
-					if s, ok := ty.(string); ok && isVCDMIRI(s) {
+					if s, ok := ty.(string); ok && namesVCDMTerm(s) {
 						return sub, false
 					}
 				}
 			}
-			if p, ok := unnamed(e, sub, vcdm); !ok {
+			if p, ok := unnamed(e, sub, rdf, vcdm); !ok {
 				return p, false
 			}
 		}
 	case []interface{}:
 		for i, e := range t {
-			if p, ok := unnamed(e, fmt.Sprintf("%s[%d]", path, i), vcdm); !ok {
+			if p, ok := unnamed(e, fmt.Sprintf("%s[%d]", path, i), rdf, vcdm); !ok {
 				return p, false
 			}
 		}
@@ -190,16 +360,32 @@ func unnamed(v interface{}, path string, vcdm bool) (string, bool) {
 	return path, true
 }
 
-// countsIRI is the full IRI a Counts key compacts to when no term matches its
-// value (an empty verifiableCredential).
-func countsIRI(k string) string { return vcdmVocabularies[0] + k }
+// vcdmNames are the names the known form gives a term of the first vocabulary
+// its contexts do not define where it stands, or whose value the term does not
+// fit: its IRI, and that IRI under the prefix cred, which the v1 context
+// defines for a presentation.
+func vcdmNames(k string) [2]string { return [2]string{vcdmVocabularies[0] + k, "cred:" + k} }
 
-func isVCDMIRI(s string) bool {
-	// The v1 context defines the prefix cred for the first vocabulary, so such
-	// an IRI can also come out as a compact IRI.
-	if strings.HasPrefix(s, "cred:") {
-		return true
+// underIRI returns what the known form holds for k under one of vcdmNames.
+func underIRI(known map[string]interface{}, k string) interface{} {
+	for _, name := range vcdmNames(k) {
+		if v := known[name]; !noValue(v) {
+			return v
+		}
 	}
+	return nil
+}
+
+// namesVCDMTerm is IsVCDMIRI for a name in the known form. The v1 context
+// defines the prefix cred for the first vocabulary, so such an IRI can also
+// come out as a compact IRI there.
+func namesVCDMTerm(s string) bool {
+	return strings.HasPrefix(s, "cred:") || IsVCDMIRI(s)
+}
+
+// IsVCDMIRI reports whether s is the full IRI of a term in a vocabulary of the
+// VC Data Model.
+func IsVCDMIRI(s string) bool {
 	for _, ns := range vcdmVocabularies {
 		if strings.HasPrefix(s, ns) {
 			return true
@@ -265,23 +451,7 @@ func bound(raw, known interface{}, path string) (string, bool) {
 			}
 			return path, false
 		}
-		for _, key := range sortedKeys(k) {
-			kv := k[key]
-			if isIRI(key) || strings.HasPrefix(key, "@") {
-				continue
-			}
-			sub := path + "." + key
-			if key == "type" {
-				if !sameTypes(r[key], kv) {
-					return sub, false
-				}
-				continue
-			}
-			if p, ok := bound(r[key], kv, sub); !ok {
-				return p, false
-			}
-		}
-		return path, true
+		return boundMembers(r, k, path)
 	case []interface{}:
 		r := values(raw)
 		if len(r) != len(k) {
@@ -298,6 +468,31 @@ func bound(raw, known interface{}, path string) (string, bool) {
 	default:
 		return path, sameValue(valueOf(raw), known, false)
 	}
+}
+
+// boundMembers is bound for the members of a node object the known form names
+// by a term. path is the node's path, empty for the root.
+func boundMembers(raw, known map[string]interface{}, path string) (string, bool) {
+	for _, key := range sortedKeys(known) {
+		kv := known[key]
+		if isIRI(key) || strings.HasPrefix(key, "@") {
+			continue // the holder's own terms bind nothing
+		}
+		sub := key
+		if path != "" {
+			sub = path + "." + key
+		}
+		if key == "type" {
+			if !sameTypes(raw[key], kv) {
+				return sub, false
+			}
+			continue
+		}
+		if p, ok := bound(raw[key], kv, sub); !ok {
+			return p, false
+		}
+	}
+	return path, true
 }
 
 // boundContainer compares a raw map that the own context reads as a language

@@ -24,7 +24,7 @@ func TestPresentation_VerifyUnsignedSaysItIsUnsigned(t *testing.T) {
 				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 		"VP-JWT 1.1": func() (vp.Presentation, error) {
-			return vp.NewJWTPresentation(joseVPContents(did),
+			return vp.NewJWTPresentation(vp11(joseVPContents(did)),
 				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 	} {

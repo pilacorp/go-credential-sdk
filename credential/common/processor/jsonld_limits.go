@@ -39,7 +39,12 @@ type JSONLDLimits struct {
 	// property-scoped term and once per node of a type-scoped type, so the
 	// work is about this count times the size of the context. json-gold
 	// counts as it goes and stops at the limit. One verification runs a few
-	// operations: the proof's canonicalization and the compacted-form check.
+	// operations, and each may reach the limit: the proof's canonicalization,
+	// the expansion of the conformance check and the compacted-form check. A
+	// token (vc+jwt, vc+sd-jwt, vc+cose and their presentations) has no
+	// canonicalization and runs the other two, and the JWT and SD-JWT ones
+	// first process the @context once more, with the scoped contexts of the
+	// document's types, to tell their claims from members of the document.
 	MaxScopedContextUses int
 }
 

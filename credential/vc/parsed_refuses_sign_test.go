@@ -53,7 +53,7 @@ func TestParsedCredentialRefusesSigning(t *testing.T) {
 	const wantErr = "no verification method is bound"
 
 	// Build and sign a JWT credential, then serialize it.
-	jwtBuilt, err := vc.NewJWTCredential(contents, vc.WithResolver(resolver))
+	jwtBuilt, err := vc.NewJWTCredential(vc11(contents), vc.WithResolver(resolver))
 	if err != nil {
 		t.Fatal(err)
 	}

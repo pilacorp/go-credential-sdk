@@ -11,6 +11,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
@@ -57,6 +58,9 @@ const (
 // credential keeps those bytes and a decode of them, not the maps the caller
 // passed. The signing time goes in the CWT Claims header as iat when
 // AddProofByProvider signs.
+//
+// The credential is expanded as JSON-LD, so a context the SDK does not bundle
+// is fetched over the network during this call.
 func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECredential, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -75,6 +79,9 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 
 	vcMap := normalizeCredentialData(m)
 	if err := requireJOSECredential(CredentialData(vcMap)); err != nil {
+		return nil, err
+	}
+	if err := requireConformingCOSE(CredentialData(vcMap), true, processor.JSONLDLimits{}); err != nil {
 		return nil, err
 	}
 
@@ -282,6 +289,13 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("credential verification failed: %w", err)
+	}
+	// VC-JOSE-COSE §5.4, after the signature as on vc+jwt: expansion may
+	// fetch a context.
+	if options.verifiesConformance() {
+		if err := requireConformingCOSE(doc, false, options.jsonldLimits); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
 	}
 
 	// Revocation check runs after the proof is verified, as on the JOSE path:

@@ -94,7 +94,7 @@ func TestEveryBuilderSignsOnlyWhatItParses(t *testing.T) {
 		"vc+sd-jwt sha-384 decoys": jose(vc.WithSDSelectivePaths([]string{"credentialSubject.name"}),
 			vc.WithSDHashAlgorithm("sha-384"), vc.WithSDDecoyDigests([]vc.Decoy{{Path: "credentialSubject", Count: 2}})),
 		"VC-JWT 1.1": func(c vc.CredentialContents) (vc.Credential, error) {
-			cred, err := vc.NewJWTCredential(c, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			cred, err := vc.NewJWTCredential(vc11(c), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if err != nil {
 				return nil, err
 			}
@@ -147,7 +147,7 @@ func TestNewJWTCredential_SignsLargeIntegersExactly(t *testing.T) {
 	}
 	c := joseContents(did)
 	c.Subject[0].CustomFields["n"] = int64(1)<<53 + 1
-	cred, err := vc.NewJWTCredential(c, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	cred, err := vc.NewJWTCredential(vc11(c), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 	if err != nil {
 		t.Fatal(err)
 	}
