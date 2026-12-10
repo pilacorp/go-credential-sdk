@@ -112,10 +112,14 @@ func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits) ([]byte, 
 
 // HasMultibaseProof reports whether the first proof carries a multibase
 // proofValue (base58btc "z" or base64url "u"), i.e. a Data Integrity proof
-// rather than a legacy hex one.
+// rather than a legacy hex one. A suite that signs in jws has no proofValue,
+// and an @context can leave one beside it unsigned, so there it says nothing.
 func (m *JSONMap) HasMultibaseProof() bool {
 	proof, ok := m.getFirstProof().(map[string]interface{})
 	if !ok {
+		return false
+	}
+	if proofType, _ := proof["type"].(string); signatureField(proofType) != "proofValue" {
 		return false
 	}
 	pv, _ := proof["proofValue"].(string)

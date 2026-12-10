@@ -1613,6 +1613,15 @@ func TestJSONMap_HasMultibaseProof(t *testing.T) {
 			t.Errorf("proofValue %q: HasMultibaseProof = %v, want %v", pv, got, want)
 		}
 	}
+	// These sign in jws, and an @context can leave a proofValue beside it
+	// unsigned.
+	for _, suite := range []string{JsonWebSignature2020, EcdsaSecp256k1Signature2019} {
+		m := testCredential()
+		m["proof"] = map[string]interface{}{"type": suite, "jws": "a..b", "proofValue": "zzz"}
+		if m.HasMultibaseProof() {
+			t.Errorf("%s: an unsigned proofValue picks the form the credential is hashed in", suite)
+		}
+	}
 	if (&JSONMap{}).HasMultibaseProof() {
 		t.Error("no proof: HasMultibaseProof must be false")
 	}
