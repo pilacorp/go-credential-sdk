@@ -358,6 +358,19 @@ with a time zone, `null` and `""` included, is refused before any of the documen
 has its DID resolved; a
 `JwtProof2020` proof's are not read.
 
+**Breaking change.** A JSON-LD credential or presentation is held to its compacted form
+(VC Data Model 2.0 §6.1.2) when it is signed and when it is verified: `credentialSubject`,
+`credentialStatus`, `credentialSchema`, `renderMethod`, `issuer` and `holder` must be
+written as JSON-LD compaction writes them, or the SDK returns `vc.ErrNotCompactedForm` or
+`vp.ErrNotCompactedForm`. v1.15.1 signed and verified a credential with any of these in its
+`credentialSubject`. It is now refused, so re-issue a stored one:
+
+- `@type` or `@id` where the context names the keyword `type` or `id`, as the published
+  `credentials` contexts do, in a value object such as `{"@value": "5", "@type": "..."}` too;
+- `@nest`, a `null` in an array, and a value object with nothing but `@value`.
+
+The case of a language tag does not matter: `vi-VN` and `vi-vn` both pass.
+
 **Security fix.** The members of a `DataIntegrityProof`, `JsonWebSignature2020` or
 `EcdsaSecp256k1Signature2019` proof must now say what the proof signs, or the proof is
 refused, when signed and when verified: `type`, `cryptosuite`, `created`, `expires`,

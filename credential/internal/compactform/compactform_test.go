@@ -24,3 +24,33 @@ func TestCheck_VCDMTermAsCompactIRI(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotCompactedForm", err)
 	}
 }
+
+// Only a language tag may differ from the own form by case. The holder's
+// context gives two spellings one IRI, so the value comes out under the other.
+func TestCheck_OnlyTagsIgnoreCase(t *testing.T) {
+	for name, c := range map[string]struct{ terms, subject map[string]interface{} }{
+		"claim name": {
+			map[string]interface{}{
+				"Title": map[string]interface{}{"@id": "https://example.org/title", "@language": "en"},
+				"title": "https://example.org/title"},
+			map[string]interface{}{"Title": map[string]interface{}{"@value": "x", "@language": "fr"}}},
+		"claim value": {
+			map[string]interface{}{
+				"role":  map[string]interface{}{"@id": "https://example.org/role", "@type": "@vocab"},
+				"ADMIN": map[string]interface{}{"@id": "https://example.org/admin", "@type": "http://www.w3.org/2001/XMLSchema#date"},
+				"admin": "https://example.org/admin"},
+			map[string]interface{}{"role": "ADMIN"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := Check(map[string]interface{}{
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", c.terms},
+				"type":              []interface{}{"VerifiableCredential"},
+				"issuer":            "did:example:issuer",
+				"credentialSubject": c.subject,
+			}, Rules{Single: []string{"issuer"}, Nodes: []string{"credentialSubject"}}, processor.JSONLDLimits{})
+			if !errors.Is(err, processor.ErrNotCompactedForm) {
+				t.Fatalf("err = %v, want ErrNotCompactedForm", err)
+			}
+		})
+	}
+}

@@ -805,6 +805,34 @@ func TestVerify_TypedAndContainerClaims(t *testing.T) {
 	}
 }
 
+// A language tag keeps its meaning whatever its case (RFC 5646 §2.1.1), and
+// expansion writes it in lower case: vi-VN is compacted form as much as vi-vn.
+func TestVerify_LanguageTagCase(t *testing.T) {
+	const issuer = `"issuer": "did:example:issuer-179v", `
+	for name, c := range map[string]struct{ context, members string }{
+		"value object": {`{}`, issuer + `"credentialSubject": {"title": {"@value": "Kỹ sư", "@language": "vi-VN"}}`},
+		"array in a nested node": {`{}`, issuer + `"credentialSubject": {"degree": {"title": [
+			{"@value": "Kỹ sư", "@language": "vi-VN"}, {"@value": "Engineer", "@language": "en-US"}]}}`},
+		"language map": {`{"title": {"@container": "@language"}}`, issuer + `"credentialSubject": {
+			"title": {"vi-VN": "Kỹ sư", "en": ["Engineer", "Eng."], "@none": "x"}}`},
+		"alias of @language": {`{"lang": "@language"}`, issuer + `"credentialSubject": {"title": {"@value": "Kỹ sư", "lang": "vi-VN"}}`},
+		"issuer name": {`{}`, `"issuer": {"id": "did:example:issuer-179v", "name": {"@value": "Đại học", "@language": "vi-VN"}},
+			"credentialSubject": {"id": "did:example:holder"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, opts := signCredentialJSON(t, `{
+				"@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2", `+c.context+`],
+				"type": ["VerifiableCredential"], `+c.members+`}`)
+			if !strings.Contains(string(raw), `"vi-VN"`) {
+				t.Fatalf("the signed credential does not hold the tag as written: %s", raw)
+			}
+			if _, err := ParseJSONCredential(raw, append(opts, WithVerifyProof())...); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
 // A JSON literal is signed as its exact JSON; swapping it with a string that
 // a looser comparison would equate keeps the RDF.
 func TestVerify_JSONLiteralSwap(t *testing.T) {

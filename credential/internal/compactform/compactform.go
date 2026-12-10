@@ -17,9 +17,9 @@
 //     contexts do not define must be absent;
 //   - type and every node the SDK reads (credentialSubject, credentialStatus,
 //     credentialSchema, renderMethod, issuer, holder) must be written in the
-//     own form and have as many values as the known form, and every member the
-//     known form names by a term must hold, under that name, the known value,
-//     at any depth.
+//     own form, the case of a language tag aside, and have as many values as
+//     the known form, and every member the known form names by a term must
+//     hold, under that name, the known value, at any depth.
 //
 // Anywhere in the document, the known form must hold no @index and, for a
 // credential, must name every VC Data Model term it holds: either failure means the SDK would read an unsigned
@@ -107,7 +107,7 @@ func Check(body map[string]interface{}, rules Rules, limits processor.JSONLDLimi
 		return fail("type")
 	}
 	for _, k := range rules.Nodes {
-		if !sameValue(body[k], own[k], false) || len(values(body[k])) != len(values(known[k])) {
+		if !sameOwnForm(body[k], own[k]) || len(values(body[k])) != len(values(known[k])) {
 			return fail(k)
 		}
 		if path, ok := bound(body[k], known[k], k); !ok {
@@ -578,6 +578,63 @@ func sameValue(raw, compacted interface{}, single bool) bool {
 		}
 	}
 	return reflect.DeepEqual(normalize(raw), normalize(compacted))
+}
+
+// sameOwnForm is sameValue for a raw value and its own form, less the case of
+// its language tags: json-gold writes a tag in lower case, as JSON-LD 1.1 API
+// §5.1.2 allows, and the case carries no meaning (RFC 5646 §2.1.1).
+func sameOwnForm(raw, own interface{}) bool {
+	r, o := normalize(raw), normalize(own)
+	return reflect.DeepEqual(withOwnTags(r, o), o)
+}
+
+// withOwnTags returns raw with each language tag written as own writes it. Both
+// are normalized. A tag is a key of a language map, whose values are strings,
+// or the member of a value object that own holds in lower case: @language or an
+// alias of it, the only member expansion lowers. A value object that aliases
+// @value too is not recognized, so an upper-case tag in it is refused.
+func withOwnTags(raw, own interface{}) interface{} {
+	switch r := raw.(type) {
+	case map[string]interface{}:
+		o, ok := own.(map[string]interface{})
+		if !ok {
+			return raw
+		}
+		_, isValue := o["@value"]
+		out := make(map[string]interface{}, len(r))
+		for k, v := range r {
+			if _, named := o[k]; !named && isText(v) && isText(o[strings.ToLower(k)]) {
+				k = strings.ToLower(k)
+			}
+			if s, isString := v.(string); isString && isValue && o[k] == strings.ToLower(s) {
+				v = o[k]
+			}
+			out[k] = withOwnTags(v, o[k])
+		}
+		return out
+	case []interface{}:
+		o, ok := own.([]interface{})
+		if !ok || len(o) != len(r) {
+			return raw
+		}
+		out := make([]interface{}, len(r))
+		for i, v := range r {
+			out[i] = withOwnTags(v, o[i])
+		}
+		return out
+	}
+	return raw
+}
+
+// isText reports whether v is a string or a list of strings, as the values of
+// a language map are.
+func isText(v interface{}) bool {
+	for _, e := range values(v) {
+		if _, ok := e.(string); !ok {
+			return false
+		}
+	}
+	return v != nil
 }
 
 // values returns v as a list: an array as it is, nil as none, any other value
