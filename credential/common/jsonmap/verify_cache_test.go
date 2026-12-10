@@ -347,6 +347,34 @@ func TestVerifyProof_TargetVM_ChecksOnlyThatProof(t *testing.T) {
 	}
 }
 
+// A targetVM no proof uses is an error, and a targeted proof that chains to
+// another is refused as it is when every proof is checked.
+func TestVerifyProof_TargetVM_Refusals(t *testing.T) {
+	t.Parallel()
+	const vmID = "did:example:issuer#key-1"
+	sp, pub := testKeyPair(t)
+	m := testCredential()
+	attachSignedECDSAProof(t, &m, sp, &dto.Proof{
+		Type:               DataIntegrityProof,
+		Created:            "2024-01-01T00:00:00Z",
+		VerificationMethod: vmID,
+		ProofPurpose:       "assertionMethod",
+		Cryptosuite:        ECDSARDFC2019,
+		Id:                 "urn:uuid:proof-1",
+		PreviousProof:      dto.StringOrStrings{"urn:uuid:proof-0"},
+	})
+
+	for targetVM, want := range map[string]string{
+		vmID:                       "previousProof",
+		"did:example:issuer#key-2": "no proof found",
+	} {
+		ok, err := m.VerifyProof(issuerResolver(t, pub), targetVM)
+		if ok || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("targetVM %s: ok=%v err=%v, want an error naming %q", targetVM, ok, err, want)
+		}
+	}
+}
+
 // countingResolver wraps a resolver to count ResolveDocument calls.
 type countingResolver struct {
 	inner verificationmethod.ResolverProvider
