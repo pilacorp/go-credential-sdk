@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
@@ -267,8 +268,9 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 // Pass WithVerifyProof to have the proof checked before it is attached: the DID
 // in proof.verificationMethod is resolved and the signature checked against
 // that key, so a proof signed over the wrong digest or by the wrong key fails
-// here rather than at the verifier. It costs one DID resolution; without the
-// option nothing is checked, as before. Only ecdsa-rdfc-2019 can be checked
+// here rather than at the verifier. A proof at or past its expires is refused
+// with jwt.ErrExpired, as Verify refuses it. It costs one DID resolution;
+// without the option nothing is checked, as before. Only ecdsa-rdfc-2019 can be checked
 // this way — see jsonmap.JSONMap.VerifyDetachedProof.
 //
 // The check covers proof.challenge and proof.domain too, since both are part of
@@ -298,6 +300,9 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	// not check out leaves nothing behind.
 	if options.isVerifyProof {
 		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose())); err != nil {
+			return err
+		}
+		if err := diproof.CheckExpires([]dto.Proof{*proof}, options.leeway); err != nil {
 			return err
 		}
 	}
@@ -420,10 +425,14 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			}
 		}
 
-		// The JWT of a JwtProof2020 proof binds the presentation by its exp
-		// and nbf once the signature holds; its nonce and aud are read by
+		// A Data Integrity proof binds the presentation until its expires, and
+		// the JWT of a JwtProof2020 proof by its exp and nbf, once the
+		// signature holds; the JWT's nonce and aud are read by
 		// checkChallengeAndDomain.
 		proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+		if err == nil {
+			err = diproof.CheckExpires(proofs, options.leeway)
+		}
 		if err == nil {
 			err = jwtproof.CheckTimes(proofs, options.leeway)
 		}

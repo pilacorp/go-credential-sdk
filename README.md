@@ -318,12 +318,22 @@ wraps `ErrKeyRevoked`.
 
 A key with a `revoked` time, past or future, or the `keyCompromise` reason never signs.
 
+**Breaking change.** A Data Integrity proof's `expires` (VC Data Integrity 1.0 §2.1) is now
+read: `vc` and `vp` `Verify` refuse a proof at or past it with `jwt.ErrExpired`, widened by
+`WithLeeway`, and so do `AddCustomProof` with `WithVerifyProof` and the status list check,
+with its one-minute skew. v1.15.0 verified such a proof. The SDK writes no `expires`, so this concerns proofs other software signed.
+`jsonmap.VerifyProof` called directly does not check it, as it does not check a
+`JwtProof2020` JWT's `exp`. A `created` or `expires` that is present but is not a date-time
+with a time zone, `null` and `""` included, is refused before any of the document's proofs
+has its DID resolved; a
+`JwtProof2020` proof's are not read.
+
 These refusals can be told apart with `errors.Is`, so match on the error, not its text:
 
 - an expired or not-yet-valid token wraps `jwt.ErrExpired` or `jwt.ErrNotYetValid` from
   `jose/jwt`, on every JWT and COSE route; the text now contains `jwt: expired at <exp>`
   or `jwt: not yet valid: valid from <nbf>`, with the time as Go prints a `time.Time`
-  (not RFC 3339);
+  (not RFC 3339). So does a Data Integrity proof at or past its `expires`;
 - a revoked key wraps `verificationmethod.ErrKeyRevoked` on every `vc`, `vp`, `jsonmap`
   and `jwt` route that verifies, and when the key picked or pinned to sign with is revoked
   or carries the `keyCompromise` reason; v1.15.0 signed with a `keyCompromise` key that had
@@ -906,7 +916,7 @@ credential, err := vc.ParseCredential(data, vc.WithVerifyProof())
 credential, err := vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithVerifyProof())
 ```
 
-On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it: the DID in `proof.verificationMethod` is resolved and the signature checked against that key, so a proof signed over the wrong digest or by the wrong key fails where it is added rather than at whoever receives the credential.
+On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it: the DID in `proof.verificationMethod` is resolved and the signature checked against that key, so a proof signed over the wrong digest or by the wrong key fails where it is added rather than at whoever receives the credential. A proof at or past its `expires` is refused there too.
 
 ```go
 // External signing: sign, then attach with the proof checked
@@ -1925,7 +1935,7 @@ presentation, err := vp.ParsePresentation(data, vp.WithVerifyProof())
 presentation, err := vp.ParsePresentation(data, vp.WithVCValidation(), vp.WithVerifyProof())
 ```
 
-On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it — same rule as `vc.WithVerifyProof()`. Here the check covers `proof.challenge` and `proof.domain` as well, since both are part of the proof configuration the signature commits to: a proof whose challenge or domain was edited after signing is refused where it is attached. This is not replay protection: an old proof with its original nonce still verifies, and the verifier rejects it with `vp.WithExpectedChallenge` / `vp.WithExpectedDomain`.
+On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it — same rule as `vc.WithVerifyProof()`. Here the check covers `proof.challenge` and `proof.domain` as well, since both are part of the proof configuration the signature commits to: a proof whose challenge or domain was edited after signing is refused where it is attached, and so is one at or past its `expires`. This is not replay protection: an old proof with its original nonce still verifies, and the verifier rejects it with `vp.WithExpectedChallenge` / `vp.WithExpectedDomain`.
 
 ```go
 err := presentation.AddCustomProof(proof, vp.WithVerifyProof(), vp.WithResolver(resolver))

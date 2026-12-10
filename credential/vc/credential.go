@@ -373,7 +373,8 @@ func WithVerifyProof() CredentialOpt {
 // is the document's expirationDate (VCDM 1.1 §6.3.1); on vc+jwt, vc+sd-jwt
 // and vc+cose they bound the signature, not the document (VC-JOSE-COSE
 // §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
-// Verify reads them.
+// Verify reads them. A Data Integrity proof's expires bounds the proof too and
+// is read by Verify alone.
 func WithCheckExpiration() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckExpiration = true
@@ -383,8 +384,8 @@ func WithCheckExpiration() CredentialOpt {
 // WithLeeway tolerates clock skew between issuer and verifier. It widens by d,
 // on both sides, these checks against the current time: validFrom/validUntil
 // and issuanceDate/expirationDate, the nbf/exp of the JWT or of a JwtProof2020
-// proof's JWT, and the CWT nbf/exp of a vc+cose credential. It turns no check
-// on by itself. Zero, the default, compares exactly; a negative d counts as
+// proof's JWT, the CWT nbf/exp of a vc+cose credential, and the expires of a
+// Data Integrity proof. It turns no check on by itself. Zero, the default, compares exactly; a negative d counts as
 // zero. Other time checks keep their own rule, for example the iat, nbf and exp
 // of an SD-JWT key binding JWT (WithKBJWTClockSkew), the dates of a status list
 // credential (a fixed one-minute skew), and the expires and revoked times of

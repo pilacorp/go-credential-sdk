@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
@@ -256,7 +257,8 @@ func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([
 // Pass WithVerifyProof to have the proof checked before it is attached: the DID
 // in proof.verificationMethod is resolved and the signature checked against
 // that key, so a proof signed over the wrong digest or by the wrong key fails
-// here rather than at whoever receives the credential. It costs one DID
+// here rather than at whoever receives the credential. A proof at or past its
+// expires is refused with jwt.ErrExpired, as Verify refuses it. It costs one DID
 // resolution; without the option nothing is checked, as before. Only
 // ecdsa-rdfc-2019 can be checked this way — see
 // jsonmap.JSONMap.VerifyDetachedProof.
@@ -282,6 +284,9 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	// not check out leaves nothing behind.
 	if options.isVerifyProof {
 		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose())); err != nil {
+			return err
+		}
+		if err := diproof.CheckExpires([]dto.Proof{*proof}, options.leeway); err != nil {
 			return err
 		}
 	}
@@ -412,8 +417,12 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// The JWT of a JwtProof2020 proof is checked as the JWT routes check
 		// theirs once the signature holds: exp, nbf and aud bound the
 		// signature, so they belong here and not to WithCheckExpiration, which
-		// reads the document's dates.
+		// reads the document's dates. A Data Integrity proof's expires is the
+		// same kind of bound.
 		proofs, err := (*jsonmap.JSONMap)(&e.credentialData).VerifiedProofs(options.proofVerificationMethod)
+		if err == nil {
+			err = diproof.CheckExpires(proofs, options.leeway)
+		}
 		if err == nil {
 			err = jwtproof.CheckClaims(proofs, options.leeway, options.expectedAudience)
 		}

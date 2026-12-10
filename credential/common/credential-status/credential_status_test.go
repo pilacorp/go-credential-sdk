@@ -19,6 +19,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
@@ -470,6 +471,39 @@ func TestVerifyAndCheckStatus_ExpiredCredential_Refused(t *testing.T) {
 	err = client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "expired")
+}
+
+// A list whose Data Integrity proof is past its expires (VC Data Integrity 1.0
+// §2.1) is refused while its validUntil is still ahead.
+func TestVerifyAndCheckStatus_ExpiredProof_Refused(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	sp, err := signer.NewP256Provider(priv)
+	require.NoError(t, err)
+	check := func(expires time.Time) error {
+		list := jsonmap.JSONMap(signStatusListCredential(t, priv, testIssuerDID, "revocation", buildLegacyEncodedList(t, 128, nil)))
+		delete(list, "proof")
+		proof := &dto.Proof{
+			Type: "DataIntegrityProof", Cryptosuite: "ecdsa-rdfc-2019", ProofPurpose: "assertionMethod",
+			VerificationMethod: testVMID, Expires: expires.UTC().Format(time.RFC3339),
+		}
+		docHash, err := list.DocumentDigest()
+		require.NoError(t, err)
+		hashData, err := list.ProofHashData(docHash, proof)
+		require.NoError(t, err)
+		digest := sha256.Sum256(hashData)
+		sig, err := sp.Sign(digest[:])
+		require.NoError(t, err)
+		proof.ProofValue = verificationmethod.EncodeMultibaseKey(sig[:64])
+		require.NoError(t, list.AddCustomProof(proof))
+		server := serveStatusList(t, list)
+		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+		return client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+	}
+	require.NoError(t, check(time.Now().Add(time.Hour)))
+	require.NoError(t, check(time.Now().Add(-statusListClockSkew/2)), "expired within the clock skew")
+	err = check(time.Now().Add(-time.Hour))
+	assert.ErrorIs(t, err, josejwt.ErrExpired)
+	assert.ErrorIs(t, err, ErrStatusVerification)
 }
 
 // jwtProofStatusList returns a VCDM 1.1 status list secured by a

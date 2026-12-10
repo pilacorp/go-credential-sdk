@@ -166,8 +166,6 @@ func TestJSONMap_AddECDSAProof_RoundTripsThroughSpecConformantBranch(t *testing.
 }
 
 // Proof options are now inside the signature, so editing one invalidates it.
-// proof.created matters most: strictPurposeCheck compares it to the key's
-// revocation timestamp.
 func TestJSONMap_VerifyECDSA_RejectsTamperedProofOptions(t *testing.T) {
 	sp, pub := testKeyPair(t)
 

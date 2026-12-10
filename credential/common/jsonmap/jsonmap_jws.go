@@ -207,7 +207,7 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 		}
 	}
 
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil

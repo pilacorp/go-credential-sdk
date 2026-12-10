@@ -18,12 +18,12 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -317,6 +317,9 @@ func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 // attached proof — so checking them here would compare against bytes nobody
 // signed. Those are refused rather than checked wrongly.
 //
+// Like VerifyProof, it does not check proof.expires; vc and vp AddCustomProof
+// do, with the caller's leeway.
+//
 // The document is not modified, whatever the outcome.
 func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, opts ...ProofVerifyOpt) error {
 	if m == nil {
@@ -328,7 +331,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	if resolver == nil {
 		return fmt.Errorf("jsonmap: document resolver is required")
 	}
-	if err := rejectPreviousProof(proof.ToMap()); err != nil {
+	if err := checkRawProof(proof.Type, proof.ToMap()); err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 
@@ -374,10 +377,10 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // resolver is required; callers must construct it (e.g. via
 // verificationmethod.NewHTTPResolver(baseURL)) before invoking VerifyProof.
 //
-// A JwtProof2020 JWT's exp, nbf and aud are not checked here, since what aud
-// must name depends on the document kind and the verifier: vc Verify and the
-// status list check them through jwtproof.CheckClaims, vp Verify per proof of
-// VerifiedProofs.
+// A Data Integrity proof's expires and a JwtProof2020 JWT's exp, nbf and aud
+// are not checked here, since they depend on the verifier's leeway and
+// identity and on the document kind: vc Verify, vp Verify and the status list
+// check them. A direct caller checks them itself.
 func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targetVM string, opts ...ProofVerifyOpt) (bool, error) {
 	if m == nil {
 		return false, fmt.Errorf("JSONMap is nil")
@@ -406,7 +409,7 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		if !found {
 			return false, fmt.Errorf("no proof found for verification method %q", targetVM)
 		}
-		if err := rejectPreviousProof(raw[i]); err != nil {
+		if err := checkRawProof(proofs[i].Type, raw[i]); err != nil {
 			return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 		}
 		ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, signerkey.NewKeyBudget())
@@ -426,6 +429,13 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 // cache for canonicalization and resolving each DID once. Tests call this
 // directly with their own cache so they can inspect cache.misses in parallel.
 func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, proofs []dto.Proof, cfg proofVerifyConfig, raw []interface{}, cache *digestCache) (bool, error) {
+	// Every proof's own members before any DID is resolved, so a malformed last
+	// proof costs no request for the ones before it.
+	for i := range proofs {
+		if err := checkRawProof(proofs[i].Type, raw[i]); err != nil {
+			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
+		}
+	}
 	// One answer per DID for the proof set (didmemo; the presentation's Table
 	// when the set is verified inside one), and one budget of unnamed-key
 	// tries: JwtProof2020 proofs without kid signed by different keys of one
@@ -433,9 +443,6 @@ func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, p
 	resolver = didmemo.New(resolver)
 	keys := signerkey.NewKeyBudget()
 	for i := range proofs {
-		if err := rejectPreviousProof(raw[i]); err != nil {
-			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
-		}
 		ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, keys)
 		if err != nil {
 			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
@@ -463,12 +470,6 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	// read: no standard defines it for JwtProof2020.
 	if proof.Type == JwtProof2020 {
 		return m.verifyJWTProof(resolver, proof, cfg, keys)
-	}
-	// A non-string created (number, object, array) lands in proof.Extra as the
-	// decoder's fallback, leaving proof.Created == "". Refuse it before
-	// resolving so the caller sees the right error.
-	if _, ok := proof.Extra["created"]; ok {
-		return false, fmt.Errorf("invalid proof.created: it must be a date-time string, such as 2026-01-01T00:00:00Z")
 	}
 	signerDID, err := m.didForProof(proof)
 	if err != nil {
@@ -789,7 +790,7 @@ func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, 
 	if err != nil || !ok {
 		return ok, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1075,6 +1076,16 @@ func WithJSONLDLimits(limits processor.JSONLDLimits) ProofVerifyOpt {
 	}
 }
 
+// checkRawProof applies the rules that read the proof as received, before any
+// DID is resolved: the decoder drops or renames the members they are about.
+func checkRawProof(proofType string, raw interface{}) error {
+	if err := rejectPreviousProof(raw); err != nil {
+		return err
+	}
+	m, _ := raw.(map[string]interface{})
+	return diproof.CheckDates(proofType, m)
+}
+
 // rejectPreviousProof refuses a proof chain. Data Integrity 1.0 §4.5 needs
 // the referenced proofs inside the signed input, which this SDK does not
 // build. It reads the raw proof: the decoder drops "previousProof": null and
@@ -1104,31 +1115,11 @@ func proofPurposeDisagrees(proof *dto.Proof, expected string) error {
 		errtext.Clip(proof.ProofPurpose), expected)
 }
 
-// parseCreated reads proof.created, a dateTimeStamp.
-func parseCreated(s string) (time.Time, error) {
-	t, err := vcdm.ParseDateTimeStamp(s)
-	if err != nil {
-		shown := s
-		if len(shown) > 64 {
-			shown = shown[:64] + "..."
-		}
-		return time.Time{}, fmt.Errorf("invalid proof.created timestamp %q: %w", shown, err)
-	}
-	return t, nil
-}
-
-// strictPurposeCheck runs the key checks after the signature verifies: a
-// non-empty proof.created a dateTimeStamp (DI 1.0 §2.1; the decoder drops null
-// and "" from the proof, and they are not refused), the key usable at the
-// current time (RequireUsableToVerify), and the key listed for proofPurpose.
-// The key is not judged by proof.created, which the signer writes.
-func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose, proofCreated string) error {
-	if proofCreated != "" {
-		// parseCreated's error already names the field and the value.
-		if _, err := parseCreated(proofCreated); err != nil {
-			return err
-		}
-	}
+// strictPurposeCheck runs the key checks after the signature verifies: the key
+// usable at the current time (RequireUsableToVerify), and the key listed for
+// proofPurpose. The key is not judged by proof.created, which the signer
+// writes.
+func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose string) error {
 	if err := vm.RequireUsableToVerify(); err != nil {
 		return err
 	}

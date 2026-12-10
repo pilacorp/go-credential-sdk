@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
@@ -454,6 +455,10 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	// which stamps validFrom when it serves the list, and this verifier: with
 	// no leeway a verifier a second behind refused a fresh list.
 	if err := vcdm.CheckValidity("status list credential", vcMap, statusListClockSkew); err != nil {
+		return sl, withKind(ErrStatusVerification, err)
+	}
+	// A Data Integrity proof's expires, with the same drift.
+	if err := diproof.CheckExpires(proofs, statusListClockSkew); err != nil {
 		return sl, withKind(ErrStatusVerification, err)
 	}
 	// A JwtProof2020 JWT's exp and nbf, with the same drift, and its aud,
