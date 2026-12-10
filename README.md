@@ -555,10 +555,10 @@ such as `credentialsubject` sorts after `credentialSubject` and wins.
 ## Render methods
 
 Experimental: this API follows the W3C VC Render Method Working Draft
-WD-20261013 and changes when the draft does. Do not rely on render methods
-from a tagged release until [#179](https://github.com/pilacorp/go-credential-sdk/issues/179) is fixed: a holder can rewrite the JSON-LD of
-a signed credential so that `digestMultibase` or `renderProperty` is not read,
-and the proof still verifies.
+WD-20261013 and changes when the draft does. `Verify` alone does not bind a
+term that no context bundled with the SDK defines: a holder can rewrite the
+`@context` of a signed credential so that such a term is not read, and the
+proof still verifies. Run the context validation below before relying on one.
 
 Render methods are signed JSON-LD VC metadata. The SDK does not add a JSON-LD
 context automatically; provide a context that defines the render-method terms.
