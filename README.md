@@ -361,6 +361,11 @@ Data Model 1.1 §4.10, 2.0 §4.13). A holder with nothing to present leaves the 
 out. did-jwt-vc's decoder returns `verifiableCredential: []` for a presentation without
 credentials, so the object it decodes does not verify.
 
+A presentation with a member whose name differs from `verifiableCredential` only by case,
+such as `VerifiableCredential`, is refused when parsed, and so is an enveloped credential with
+`Id` in place of, or beside, `id`. Credentials there were never verified, yet Go's `encoding/json`
+reads them into a struct field tagged `verifiableCredential`.
+
 A VC 1.1 JWT credential or presentation the SDK builds now states its build time as `iat`
 (RFC 7519 §4.1.6), as `vc+jwt` and `vp+jwt` do, with or without `validFrom`; `nbf` still
 carries `validFrom` (for a credential, VC Data Model 1.1 §6.3.1 maps `issuanceDate` to

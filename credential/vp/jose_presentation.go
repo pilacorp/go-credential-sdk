@@ -159,7 +159,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	if err := requireV2Presentation(vpMap, TypeVPJWT); err != nil {
 		return nil, err
 	}
-	if err := refuseEmptyCredentialList(vpMap); err != nil {
+	if err := checkCredentialMember(vpMap); err != nil {
 		return nil, err
 	}
 	if err := requireEnvelopedCredentials(vpMap, TypeVPJWT); err != nil {

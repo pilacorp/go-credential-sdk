@@ -168,7 +168,7 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	if !ok {
 		return nil, fmt.Errorf("vp claim is not a valid JSON object: %w", jose.ErrMalformed)
 	}
-	if err := refuseEmptyCredentialList(PresentationData(vpMap)); err != nil {
+	if err := checkCredentialMember(PresentationData(vpMap)); err != nil {
 		return nil, err
 	}
 	if err := openEnvelopedEntries(PresentationData(vpMap)); err != nil {

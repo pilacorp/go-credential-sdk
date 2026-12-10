@@ -24,6 +24,20 @@ const ContextV2 = "https://www.w3.org/ns/credentials/v2"
 // ContextV1 is the VC 1.1 base context. Recognised, never written.
 const ContextV1 = "https://www.w3.org/2018/credentials/v1"
 
+// RefuseCaseVariant refuses a document with a member whose name differs from
+// name only by case. Members are looked up here by their exact name, while
+// encoding/json matches a struct field in any case, so a consumer would read
+// as name a value no check looked at. EqualFold folds as encoding/json does,
+// including the ſ in "iſſuer". what names the document in the error.
+func RefuseCaseVariant(what string, doc map[string]interface{}, name string) error {
+	for k := range doc {
+		if k != name && strings.EqualFold(k, name) {
+			return fmt.Errorf("%s carries %q, which differs from %s only by case", what, k, name)
+		}
+	}
+	return nil
+}
+
 // HasType reports whether a type property names want. The data model defines the
 // property as an array, but a single type is commonly written as a bare string,
 // so both shapes are read.

@@ -403,12 +403,9 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	// encoding/json matches a struct field case-insensitively, so "Holder" is
 	// absent here and still lands in a Holder string `json:"holder"` downstream.
 	// An attacker could sign with its own key, put its own DID in iss, and name
-	// the victim under a key this function never looks at. EqualFold folds the
-	// same way encoding/json does, including the ſ in "iſſuer".
-	for k := range doc {
-		if k != field && strings.EqualFold(k, field) {
-			return "", fmt.Errorf("%s carries %q, which differs from %s only by case", format, k, field)
-		}
+	// the victim under a key this function never looks at.
+	if err := vcdm.RefuseCaseVariant(format, doc, field); err != nil {
+		return "", err
 	}
 
 	// Two different questions, and conflating them opened a third door to the

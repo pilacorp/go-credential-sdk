@@ -158,7 +158,7 @@ func envelopeCredential(i int, cred vc.Credential) (envelope map[string]interfac
 // §4.13 requires "one or more verifiable credential … objects" when the
 // property exists.
 func verifyCredentials(jsonPresentation PresentationData, options *presentationOptions) error {
-	if err := refuseEmptyCredentialList(jsonPresentation); err != nil {
+	if err := checkCredentialMember(jsonPresentation); err != nil {
 		return err
 	}
 
@@ -198,14 +198,19 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	return nil
 }
 
-// refuseEmptyCredentialList refuses a verifiableCredential that is present
-// but null or an empty array. Both data models let the property be absent and,
+// checkCredentialMember refuses a member whose name differs from
+// verifiableCredential only by case, which WithVCValidation would never
+// verify and a consumer's struct would still read, and a verifiableCredential
+// that is present but null or an empty array. Both data models let the property be absent and,
 // when present, say its value MUST be one or more credentials (VCDM 1.1 §4.10,
 // VCDM 2.0 §4.13); VCDM 1.1 §1.4 has a conforming processor produce an error
 // for such a document. Every parse route and verifyCredentials call it, so the
 // rule does not depend on an option. A holder with nothing to present leaves
 // the property out.
-func refuseEmptyCredentialList(m PresentationData) error {
+func checkCredentialMember(m PresentationData) error {
+	if err := vcdm.RefuseCaseVariant("presentation", m, "verifiableCredential"); err != nil {
+		return err
+	}
 	v, present := m["verifiableCredential"]
 	if !present {
 		return nil
