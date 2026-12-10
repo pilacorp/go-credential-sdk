@@ -107,7 +107,8 @@ case that names no path applies to both.
 - a type its contexts do not define, on the legacy hex path
   (see [Terms of Use](#terms-of-use));
 - for an `ecdsa-sd-2023` credential, a string with a backslash before `n`, `r` or `t`, such
-  as `C:\new`: its base proof from an earlier release no longer verifies, so re-issue it;
+  as `C:\new`, or with text like `<urn:bnid:b0>`: its base proof from an earlier release no
+  longer verifies, so re-issue it;
 - a value of an `@json` term that is an array, a string or null: earlier releases signed an
   error text in its place, so the signature did not cover the value. It is now signed in
   its JCS form, so re-issue it. On the multibase path a fractional number under an `@json`

@@ -30,9 +30,15 @@ func TestDerivedProof_ValueWithEscapedText(t *testing.T) {
 		t.Fatalf("issuer pub: %v", err)
 	}
 
-	for _, value := range []string{`C:\new`, `C:\rest`, `C:\temp`, `say \"hi\"`, `a\\b`} {
+	for _, value := range []string{
+		`C:\new`, `C:\rest`, `C:\temp`, `say \"hi\"`, `a\\b`,
+		// Text that N-Quads write around a literal, or in place of one.
+		`a"@en b`, `a"^^<urn:x:y>`, `_:c14n0 b _:c14n1 c _:c14n2 d`, `a <urn:bnid:c14n0> b`,
+	} {
 		t.Run(value, func(t *testing.T) {
 			cred := w3cCred(t)
+			// A default language writes the literal as "..."@en.
+			cred["@context"] = append(cred["@context"].([]interface{}), map[string]interface{}{"@language": "en"})
 			cred["description"] = value
 			config := w3cProofConfig(exp, cred["@context"])
 

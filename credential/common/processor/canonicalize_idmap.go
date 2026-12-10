@@ -90,10 +90,10 @@ func CanonicalizeNQuads(doc map[string]interface{}, limits ...JSONLDLimits) (nqu
 }
 
 // CanonicalizeNQuadsWithIdMap canonicalizes an N-Quads dataset (the form used
-// by the selective-disclosure label-replacement step).
-func CanonicalizeNQuadsWithIdMap(nquads []string) (canonical []string, idMap map[string]string, err error) {
+// by the selective-disclosure label-replacement step), as ToRDFNQuads writes it.
+func CanonicalizeNQuadsWithIdMap(lines []string) (canonical []string, idMap map[string]string, err error) {
 	defer finishJSONLD(&err, "canonicalize")
-	dataset, err := ld.ParseNQuads(strings.Join(nquads, ""))
+	dataset, err := nquads.Parse(strings.Join(lines, ""))
 	if err != nil {
 		return nil, nil, fmt.Errorf("canonicalize: parse nquads: %w", err)
 	}

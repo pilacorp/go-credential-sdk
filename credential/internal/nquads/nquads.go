@@ -1,6 +1,6 @@
-// Package nquads holds the step shared by processor.Canonicalize and the
-// jsonmap proof-set cache: turning canonical N-Quads into the bytes a Data
-// Integrity proof hashes. One copy keeps the two paths failing alike.
+// Package nquads holds the N-Quads a Data Integrity proof hashes: turning them
+// into bytes, one copy for processor.Canonicalize and the jsonmap proof-set
+// cache so that the two fail alike, and reading them back.
 package nquads
 
 import (
