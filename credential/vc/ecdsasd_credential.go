@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -59,6 +60,10 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 	}
 	if err := e.base.executeOptions(signingOptions(opts)...); err != nil {
 		return err
+	}
+	// The derived credential would be refused for it at Verify.
+	if err := e.base.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
 	}
 	vm, vmURL, err := e.base.resolveSigningVMEntry(opts...)
 	if err != nil {

@@ -634,19 +634,28 @@ func TestSign_RefusesFullIRIKey(t *testing.T) {
 	prov, _ := signer.NewP256Provider(priv)
 	vm, _ := vmpkg.NewP256VM(did, "key-1", &priv.PublicKey)
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
-	cred, err := ParseJSONCredential([]byte(`{
+	doc := []byte(`{
 		"@context": ["https://www.w3.org/ns/credentials/v2"],
 		"type": ["VerifiableCredential"],
 		"issuer": "` + did + `",
 		"https://www.w3.org/2018/credentials#validUntil": {"@value": "2030-01-01T00:00:00Z", "@type": "http://www.w3.org/2001/XMLSchema#dateTime"},
 		"credentialSubject": {"id": "did:example:holder"}
-	}`))
+	}`)
+	cred, err := ParseJSONCredential(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = cred.AddProofByProvider(prov, WithVerificationMethodKey("key-1"), WithResolver(resolver))
 	if !errors.Is(err, processor.ErrNotCompactedForm) {
 		t.Fatalf("sign err = %v, want ErrNotCompactedForm", err)
+	}
+	sd, err := ParseECDSASDCredential(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sd.AddProofByProvider(prov, []string{"/issuer"}, WithVerificationMethodKey("key-1"), WithResolver(resolver))
+	if !errors.Is(err, processor.ErrNotCompactedForm) {
+		t.Fatalf("ecdsa-sd-2023 sign err = %v, want ErrNotCompactedForm", err)
 	}
 }
 
