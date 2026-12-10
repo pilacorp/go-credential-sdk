@@ -28,6 +28,10 @@ type JSONCredential struct {
 
 var _ Credential = (*JSONCredential)(nil)
 
+// NewJSONCredential builds a VC Data Model 2.0 credential, so its @context must
+// start with the v2 context (§4.3). To sign a VC 1.1 document, give
+// ParseJSONCredential the JSON with its issuanceDate, which CredentialContents
+// does not hold.
 func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCredential, error) {
 	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
 		return nil, err
@@ -35,6 +39,9 @@ func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCred
 	m, err := serializeCredentialContents(&vcc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize credential contents: %w", err)
+	}
+	if err := requireV2Context(m["@context"]); err != nil {
+		return nil, err
 	}
 
 	e := &JSONCredential{
@@ -74,7 +81,7 @@ var requiredCredentialProperties = []string{"@context", "type", "issuer", "crede
 // requireCredentialProperties holds a credential of either data model version
 // to what both require: those properties present, and a type naming a
 // credential. The v2 @context URL is not among them: it would reject the
-// VC 1.1 documents this SDK still signs.
+// VC 1.1 documents this SDK still signs when parsed.
 func requireCredentialProperties(m CredentialData) error {
 	for _, p := range requiredCredentialProperties {
 		if isEmptyValue(m[p]) {
@@ -86,7 +93,8 @@ func requireCredentialProperties(m CredentialData) error {
 
 // credentialsV2Context is the @context VC Data Model 2.0 §4.3 requires first on
 // every credential. vc-jose-cose is defined against 2.0 only, so the JOSE paths
-// hold documents to it; the VC 1.1 paths do not, and keep their own context.
+// hold documents to it, and so does NewJSONCredential; the VC 1.1 paths do not,
+// and keep their own context.
 const credentialsV2Context = vcdm.ContextV2
 
 // requireJOSECredential checks a payload really is the VC 2.0 credential its

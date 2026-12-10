@@ -49,8 +49,8 @@ func externalProofFor(t *testing.T, cred *vc.JSONCredential, priv *ecdsa.Private
 }
 
 // customProofCredential builds the document these tests attach a proof to. The
-// data-integrity context is declared up front: the external flow never adds
-// one, so the proof configuration would not canonicalize without it.
+// v2 context defines the Data Integrity terms: the external flow adds no
+// context, so the proof configuration would not canonicalize without them.
 func customProofCredential(t *testing.T, issuerDID string) *vc.JSONCredential {
 	t.Helper()
 	validFrom, err := time.Parse(time.RFC3339, "2026-01-01T00:00:00Z")
@@ -59,8 +59,7 @@ func customProofCredential(t *testing.T, issuerDID string) *vc.JSONCredential {
 	}
 	cred, err := vc.NewJSONCredential(vc.CredentialContents{
 		Context: []interface{}{
-			"https://www.w3.org/2018/credentials/v1",
-			"https://w3id.org/security/data-integrity/v2",
+			"https://www.w3.org/ns/credentials/v2",
 		},
 		ID:        "urn:uuid:addcustomproof-verify",
 		Types:     []string{"VerifiableCredential"},
@@ -163,8 +162,7 @@ func TestAddCustomProof_VerifyProof_RefusesAProofOverAnotherDocument(t *testing.
 	validFrom, _ := time.Parse(time.RFC3339, "2026-01-01T00:00:00Z")
 	target, err := vc.NewJSONCredential(vc.CredentialContents{
 		Context: []interface{}{
-			"https://www.w3.org/2018/credentials/v1",
-			"https://w3id.org/security/data-integrity/v2",
+			"https://www.w3.org/ns/credentials/v2",
 		},
 		ID:        "urn:uuid:addcustomproof-verify",
 		Types:     []string{"VerifiableCredential"},

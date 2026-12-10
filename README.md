@@ -371,6 +371,14 @@ written as JSON-LD compaction writes them, or the SDK returns `vc.ErrNotCompacte
 
 The case of a language tag does not matter: `vi-VN` and `vi-vn` both pass.
 
+**Breaking change.** `NewJSONCredential` and `NewECDSASDCredential` refuse contents whose
+`@context` does not start with `https://www.w3.org/ns/credentials/v2` (VC Data Model 2.0
+§4.3), as `NewJOSECredential` does. With the VC 1.1 context they built a credential without
+the `issuanceDate` that VC Data Model 1.1 §4.6 requires, which other verifiers refuse. To
+sign a VC 1.1 document, pass its JSON, `issuanceDate` included, to `ParseJSONCredential`, or
+to `ParseECDSASDCredential` for `ecdsa-sd-2023`. Reading and verifying stored credentials
+does not change.
+
 **Security fix.** The members of a `DataIntegrityProof`, `JsonWebSignature2020` or
 `EcdsaSecp256k1Signature2019` proof must now say what the proof signs, or the proof is
 refused, when signed and when verified: `type`, `cryptosuite`, `created`, `expires`,

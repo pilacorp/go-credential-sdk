@@ -197,14 +197,14 @@ func TestCreateCredentialWithContents(t *testing.T) {
 		{
 			name: "Valid JSON contents",
 			input: CredentialContents{
-				Context: []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				ID:      "urn:uuid:1234",
 				Issuer:  "did:example:issuer",
 				Types:   []string{"VerifiableCredential"},
 				Subject: []Subject{{ID: "did:example:subject"}},
 			},
 			expected: CredentialData{
-				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				"id":                "urn:uuid:1234",
 				"issuer":            "did:example:issuer",
 				"type":              "VerifiableCredential",
@@ -221,7 +221,7 @@ func TestCreateCredentialWithContents(t *testing.T) {
 		{
 			name: "Missing type",
 			input: CredentialContents{
-				Context: []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				Issuer:  "did:example:issuer",
 				Subject: []Subject{{ID: "did:example:subject"}},
 			},
@@ -231,12 +231,36 @@ func TestCreateCredentialWithContents(t *testing.T) {
 		{
 			name: "Missing credentialSubject",
 			input: CredentialContents{
-				Context: []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				Issuer:  "did:example:issuer",
 				Types:   []string{"VerifiableCredential"},
 			},
 			expectError: true,
 			errorMsg:    "credential is missing credentialSubject",
+		},
+		{
+			// The builder writes no issuanceDate, which VC 1.1 requires.
+			name: "VC 1.1 context",
+			input: CredentialContents{
+				Context:   []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Issuer:    "did:example:issuer",
+				Types:     []string{"VerifiableCredential"},
+				ValidFrom: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+				Subject:   []Subject{{ID: "did:example:subject"}},
+			},
+			expectError: true,
+			errorMsg:    "credential must name \"https://www.w3.org/ns/credentials/v2\" first in @context",
+		},
+		{
+			name: "VC 2.0 context not first",
+			input: CredentialContents{
+				Context: []interface{}{"https://www.w3.org/ns/credentials/examples/v2", "https://www.w3.org/ns/credentials/v2"},
+				Issuer:  "did:example:issuer",
+				Types:   []string{"VerifiableCredential"},
+				Subject: []Subject{{ID: "did:example:subject"}},
+			},
+			expectError: true,
+			errorMsg:    "credential must name \"https://www.w3.org/ns/credentials/v2\" first in @context",
 		},
 	}
 
@@ -248,6 +272,8 @@ func TestCreateCredentialWithContents(t *testing.T) {
 				assert.Error(t, err)
 				assert.Contains(t, err.Error(), tt.errorMsg)
 				assert.Nil(t, result, "Result should be nil when error is expected")
+				_, err = NewECDSASDCredential(tt.input)
+				assert.ErrorContains(t, err, tt.errorMsg)
 				return
 			}
 
