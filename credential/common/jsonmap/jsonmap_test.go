@@ -1573,7 +1573,7 @@ func TestJSONMap_VerifyECDSA_RejectsUndefinedProofTerm(t *testing.T) {
 }
 
 // The P-256-only rule applies to spec-conformant ("z") proofs. Legacy hex
-// proofs issued by SDK <= v1.7.0 are secp256k1 and also carry cryptosuite
+// proofs issued by SDK <= v1.10.0 are secp256k1 and also carry cryptosuite
 // ecdsa-rdfc-2019, so the check must not reach them.
 func TestJSONMap_VerifyECDSA_P256OnlyAppliesToMultibaseProofs(t *testing.T) {
 	sp, _ := testKeyPair(t)

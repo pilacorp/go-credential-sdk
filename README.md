@@ -91,7 +91,7 @@ The list names two paths. The multibase path is the signature of an `ecdsa-rdfc-
 `ecdsa-sd-2023`, `EcdsaSecp256k1Signature2019` or `JsonWebSignature2020` proof, and the
 `Hash()` of a credential whose first proof has a multibase `proofValue`; on a proof that signs
 in `jws`, a `proofValue` is not the signature and no longer counts. The legacy hex path
-is the signature of a hex proof from SDK v1.7.0 or earlier, and the `Hash()`
+is the signature of a hex proof from SDK v1.10.0 or earlier, and the `Hash()`
 of a credential whose first proof is any other, `EcdsaSecp256k1Signature2019` and
 `JsonWebSignature2020` included. A
 case that names no path applies to both.

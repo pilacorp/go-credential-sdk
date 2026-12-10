@@ -75,7 +75,7 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 	return data, nil
 }
 
-// LegacyHexCanonicalize returns the digest hex proofs from SDK <= v1.7.0 signed:
+// LegacyHexCanonicalize returns the digest hex proofs from SDK <= v1.10.0 signed:
 // SHA-256 of the canonicalized body with the proof removed. It does not cover
 // any proof option (challenge, domain, created, ...), so it must only be used
 // to verify those proofs, never to issue new ones — ecdsaHashData is the Data
@@ -549,7 +549,7 @@ func didFromVMURL(vm string) string {
 
 // verifyECDSA verifies an ECDSA-signed JSONMap. A "z" prefix selects the
 // spec-conformant path, anything else the legacy hex path (secp256k1 proofs
-// issued by SDK <= v1.7.0, which also carry cryptosuite ecdsa-rdfc-2019).
+// issued by SDK <= v1.10.0, which also carry cryptosuite ecdsa-rdfc-2019).
 func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache) (bool, error) {
 	if strings.HasPrefix(proof.ProofValue, MultibaseBase58BTCPrefix) {
 		// Only the P-256 profile of ecdsa-rdfc-2019 is implemented; reject
@@ -563,7 +563,7 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *dig
 		return m.verifyECDSASpecConformant(pub, proof, cache)
 	}
 
-	// Legacy hex proofs (SDK <= v1.7.0) sign the body only, so challenge and
+	// Legacy hex proofs (SDK <= v1.10.0) sign the body only, so challenge and
 	// domain are not covered by the signature; verifiers must prevent replay
 	// themselves. TODO(after the 14-day grace period): reject hex proofs that
 	// carry challenge or domain.
