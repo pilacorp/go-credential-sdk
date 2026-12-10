@@ -61,6 +61,9 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 	if err := e.base.executeOptions(signingOptions(opts)...); err != nil {
 		return err
 	}
+	if err := requireSignableDocument(e.base.credentialData, nil); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
+	}
 	// The derived credential would be refused for it at Verify.
 	if err := e.base.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)

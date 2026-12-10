@@ -379,6 +379,21 @@ sign a VC 1.1 document, pass its JSON, `issuanceDate` included, to `ParseJSONCre
 to `ParseECDSASDCredential` for `ecdsa-sd-2023`. Reading and verifying stored credentials
 does not change.
 
+**Breaking change.** A JSON-LD credential is signed only when it meets the data model its
+`@context` names. `AddProof`, `AddProofByProvider` and `AddCustomProof` refuse, wrapping
+`jose.ErrMalformed`, a document:
+
+- whose `@context` starts with neither the VC 2.0 nor the VC 1.1 URL (VC Data Model 2.0
+  §4.3, 1.1 §4.1);
+- under the VC 1.1 context that has no `issuanceDate` (1.1 §4.6), unless `AddCustomProof`
+  attaches a `JwtProof2020` whose JWT states `nbf`, which stands for it (1.1 §6.3.1);
+- whose `validFrom`, `validUntil`, `issuanceDate` or `expirationDate` is there and is not a
+  date-time string.
+
+For the same reason `NewJWTCredential` refuses contents under the VC 1.1 context without
+`ValidFrom`, which it writes as `nbf`. `Verify` does not ask for any of this, so stored
+credentials keep verifying.
+
 **Security fix.** The members of a `DataIntegrityProof`, `JsonWebSignature2020` or
 `EcdsaSecp256k1Signature2019` proof must now say what the proof signs, or the proof is
 refused, when signed and when verified: `type`, `cryptosuite`, `created`, `expires`,

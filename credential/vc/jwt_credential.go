@@ -59,6 +59,12 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 
 	payloadData := CredentialData(vcMap)
 
+	// nbf MUST represent issuanceDate (VCDM 1.1 §6.3.1), which §4.6 requires,
+	// and ValidFrom is what nbf is written from.
+	if vcc.ValidFrom.IsZero() && vcdm.FirstContext(payloadData["@context"]) == vcdm.ContextV1 {
+		return nil, fmt.Errorf("NewJWTCredential: contents under %q need ValidFrom, written as nbf, the issuanceDate of the JWT: %w", vcdm.ContextV1, jose.ErrMalformed)
+	}
+
 	otherClaims := map[string]interface{}{}
 	if vcc.Issuer != "" {
 		otherClaims["iss"] = vcc.Issuer

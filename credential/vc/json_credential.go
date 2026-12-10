@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -120,6 +121,70 @@ func requireV2Context(v interface{}) error {
 	return nil
 }
 
+// requireSignableDocument holds a JSON-LD document about to be signed to the
+// data model its @context names. VCDM 2.0 §4.3: the v2 URL comes first.
+// VCDM 1.1: the v1 URL comes first (§4.1) and issuanceDate is there (§4.6).
+// Under both, a date member that is there is a date-time string.
+//
+// proof is the one being attached, nil when the SDK signs. The nbf of a
+// JwtProof2020 JWT stands for a missing issuanceDate (VCDM 1.1 §6.3.1); it
+// excuses nothing else.
+//
+// Only signing asks: Verify still accepts credentials signed before this check.
+func requireSignableDocument(m CredentialData, proof *dto.Proof) error {
+	if err := requireNamedDataModel(m["@context"]); err != nil {
+		return err
+	}
+	if _, ok := m[vcdm.IssuanceDate]; !ok && vcdm.FirstContext(m["@context"]) == vcdm.ContextV1 {
+		if proof == nil || proof.Type != jsonmap.JwtProof2020 {
+			return fmt.Errorf("a credential under %q must have an issuanceDate: %w", vcdm.ContextV1, jose.ErrMalformed)
+		}
+		if err := requireNbf(*proof); err != nil {
+			return fmt.Errorf("the credential has no issuanceDate, so the JwtProof2020 JWT must state nbf: %w", err)
+		}
+	}
+	for _, pair := range vcdm.ValidityPairs {
+		for _, name := range pair {
+			v, ok := m[name]
+			if !ok {
+				continue
+			}
+			s, _ := v.(string)
+			if _, err := vcdm.ParseDateTime(s); err != nil {
+				return fmt.Errorf("%s must be a date-time string such as 2026-01-01T00:00:00Z: %w", name, jose.ErrMalformed)
+			}
+		}
+	}
+	return nil
+}
+
+// requireNbf reports a JwtProof2020 proof whose JWT does not state nbf. The
+// signature is not checked here.
+func requireNbf(proof dto.Proof) error {
+	claims, err := jwtproof.Claims(proof)
+	if err != nil {
+		return err
+	}
+	_, ok, err := jwtutil.DateClaim(claims, "nbf")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("nbf is missing: %w", jose.ErrMalformed)
+	}
+	return nil
+}
+
+// requireNamedDataModel reports an @context that starts with neither the VC
+// Data Model 2.0 URL nor the 1.1 one.
+func requireNamedDataModel(v interface{}) error {
+	if vcdm.StartsWithV2(v) || vcdm.FirstContext(v) == vcdm.ContextV1 {
+		return nil
+	}
+	return fmt.Errorf("credential must name %q or %q first in @context, got %.64q: %w",
+		credentialsV2Context, vcdm.ContextV1, vcdm.FirstContext(v), jose.ErrMalformed)
+}
+
 // hasType reports whether a type property names want. Shared with the vp package
 // through internal/vcdm, because both decide the same thing about the same data
 // model and two copies of that rule would drift.
@@ -176,6 +241,9 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
 		return err
+	}
+	if err := requireSignableDocument(e.credentialData, nil); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
 	}
 	// Verify refuses a credential whose JSON is not in compacted form, so the
 	// SDK does not sign one.
@@ -292,6 +360,9 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
 		return err
+	}
+	if err := requireSignableDocument(e.credentialData, proof); err != nil {
+		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 	if err := e.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
