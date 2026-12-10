@@ -212,10 +212,6 @@ var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
 // consumers branch on the value.
 const TypeJOSE = "JOSE"
 
-// typeVerifiablePresentation is the type every presentation names, whatever else
-// it adds alongside.
-const typeVerifiablePresentation = "VerifiablePresentation"
-
 // isJOSEPresentationTyp reports whether typ names a presentation secured the
 // way vc-jose-cose defines: the routers ask the same Profile that Open checks.
 //
@@ -241,11 +237,7 @@ func requireV2Presentation(m PresentationData, presentationType string) error {
 		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
 			presentationType, vcdm.ContextV2, vcdm.FirstContext(m["@context"]))
 	}
-	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
-		return fmt.Errorf("%s payload must have type %s", presentationType, typeVerifiablePresentation)
-	}
-
-	return nil
+	return vcdm.RequirePresentationType(m["type"])
 }
 
 // requireEnvelopedCredentials holds the credentials inside a vp+jwt or a

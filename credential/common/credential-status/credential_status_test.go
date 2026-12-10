@@ -25,6 +25,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1404,4 +1405,22 @@ func TestCheckBitStatus_PurposeMismatch_TextBounded(t *testing.T) {
 	_, err := CheckBitStatus(0, StatusListCredentialSubject{StatusPurpose: long, EncodedList: "u"}, "revocation")
 	assert.Error(t, err)
 	assert.Less(t, len(err.Error()), 1024)
+}
+
+// A status list is a credential (Bitstring Status List 1.0 §2.1), so its type
+// names one, as on every other credential the SDK reads.
+func TestVerifyAndCheckStatus_ListThatIsNoCredential_Refused(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	for _, types := range [][]interface{}{
+		{"BitstringStatusListCredential"},
+		{"VerifiablePresentation", "VerifiableCredential", "BitstringStatusListCredential"},
+	} {
+		list := signStatusListCredential(t, priv, testIssuerDID, "revocation", buildLegacyEncodedList(t, 128, nil))
+		list["type"] = types
+		server := serveStatusList(t, list)
+		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+		err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+		require.ErrorIs(t, err, ErrMalformedValue)
+		require.ErrorIs(t, err, jose.ErrMalformed)
+	}
 }

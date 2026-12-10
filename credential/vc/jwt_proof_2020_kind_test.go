@@ -61,8 +61,8 @@ func TestJwtProof2020_CredentialRefusesVpClaim(t *testing.T) {
 	}{
 		{"expected purpose authentication", "vp", "VerifiableCredential", victim, "authentication", "proof on a credential is checked under assertionMethod"},
 		{"vp claim, type names a credential", "vp", "VerifiableCredential", victim, "", "has no vc claim"},
-		{"vp claim, type names a presentation", "vp", "VerifiablePresentation", victim, "", "type names a presentation"},
-		{"vc claim, type names a presentation", "vc", "VerifiablePresentation", signer, "", "type names a presentation"},
+		{"vp claim, type names a presentation", "vp", "VerifiablePresentation", victim, "", "type must include VerifiableCredential"},
+		{"vc claim, type names a presentation", "vc", "VerifiablePresentation", signer, "", "type must include VerifiableCredential"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := vc.ParseCredential(credential(t, c.claim, c.typ, c.issuer), vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithExpectedProofPurpose(c.purpose))

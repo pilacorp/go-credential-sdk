@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // signTestCredential creates a VC with credentialStatus and a past validUntil,
@@ -730,8 +731,8 @@ func TestVerify_IndexAliasInjection(t *testing.T) {
 	requireNotCompacted(t, raw, opts, "@index")
 }
 
-// A credential type renamed through an alias keeps its IRI; the SDK reads
-// type by name.
+// A credential type renamed through an alias keeps its IRI, and so the proof;
+// the SDK reads type by name, so the document is no credential to it.
 func TestVerify_TypeAlias(t *testing.T) {
 	raw, opts := signVocabCredential(t)
 	raw = editJSON(t, raw, func(doc map[string]interface{}) {
@@ -748,7 +749,9 @@ func TestVerify_TypeAlias(t *testing.T) {
 			}}})
 		doc["type"] = []interface{}{"VC"}
 	})
-	requireNotCompacted(t, raw, opts, "type")
+	if _, err := ParseJSONCredential(raw, append(opts, WithVerifyProof())...); !errors.Is(err, jose.ErrMalformed) {
+		t.Fatalf("err = %v, want the aliased type refused", err)
+	}
 }
 
 // Two claims a bundled context names, swapped through an alias pair, keep the

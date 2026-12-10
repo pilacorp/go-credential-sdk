@@ -127,6 +127,9 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
 	}
+	if err := vcdm.RequirePresentationType(m["type"]); err != nil {
+		return nil, err
+	}
 	if err := checkCredentialMember(m); err != nil {
 		return nil, err
 	}

@@ -235,31 +235,12 @@ func TestVC_IssuerForgeryThroughProofPurposeRouting(t *testing.T) {
 			}
 			token := signingInput + "." + sig
 
-			// Parse must not be the thing that saves us: these payloads are
-			// well-formed credentials, so a refusal here would mean the test
-			// stopped exercising the routing.
-			cred, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver))
-			if err != nil {
-				t.Fatalf("refused at parse, so the purpose routing was never reached: %v", err)
+			// Parsing refuses the ambiguous kind. The routing behind it keeps
+			// its own check, tested in common/jwt (verifier_test.go).
+			_, err = vc.ParseCredential([]byte(token), vc.WithResolver(resolver))
+			if err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
+				t.Fatalf("err = %v, want a credential %s signed for %s refused for its ambiguous kind", err, attackerDID, victimDID)
 			}
-			err = cred.Verify(vc.WithResolver(resolver))
-			if err == nil {
-				t.Fatalf("a credential signed by %s verified as issued by %s",
-					attackerDID, cred.ExtractField("issuer"))
-			}
-			// It must be refused for naming the wrong signer, an ambiguous kind,
-			// or a media type contradicting the payload — not for some unrelated
-			// reason that would stop protecting this the moment it changes.
-			for _, want := range []string{
-				"names both a credential and a presentation",
-				"but its payload is a",
-				"does not match",
-			} {
-				if strings.Contains(err.Error(), want) {
-					return
-				}
-			}
-			t.Fatalf("refused, but not for the forgery: %v", err)
 		})
 	}
 }

@@ -521,7 +521,11 @@ type statusListView struct {
 func readStatusList(m jsonmap.JSONMap, entryPurpose string) (statusListView, error) {
 	var sl statusListView
 
-	// Check credential type (§2.1: MUST include BitstringStatusListCredential).
+	// A status list is a credential, so its type names one (VC Data Model 1.1
+	// §4.3, 2.0 §4.5), and BitstringStatusListCredential beside it (§2.1).
+	if err := vcdm.RequireCredentialType(m["type"]); err != nil {
+		return sl, fmt.Errorf("status list: %w", err)
+	}
 	if !vcdm.HasType(m["type"], "BitstringStatusListCredential") {
 		return sl, fmt.Errorf("status list credential type must include BitstringStatusListCredential")
 	}

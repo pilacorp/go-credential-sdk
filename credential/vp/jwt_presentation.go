@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
@@ -173,6 +174,9 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	vpMap, ok := vpData.(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("vp claim is not a valid JSON object: %w", jose.ErrMalformed)
+	}
+	if err := vcdm.RequirePresentationType(vpMap["type"]); err != nil {
+		return nil, err
 	}
 	if err := checkCredentialMember(PresentationData(vpMap)); err != nil {
 		return nil, err

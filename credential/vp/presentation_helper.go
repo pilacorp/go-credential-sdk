@@ -260,6 +260,9 @@ func serializePresentationContents(vpc *PresentationContents, carry credentialCa
 	if err != nil {
 		return nil, err
 	}
+	if err := vcdm.RequirePresentationType(vpJSON["type"]); err != nil {
+		return nil, err
+	}
 	if err := carryCredentials(vpJSON, vpc.VerifiableCredentials, carry); err != nil {
 		return nil, err
 	}

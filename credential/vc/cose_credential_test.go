@@ -818,7 +818,6 @@ func TestCOSECredential_TypeNamingBothKindsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
 	payload, err := json.Marshal(map[string]interface{}{
 		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		"type":              []interface{}{"VerifiableCredential", "VerifiablePresentation"},
@@ -832,12 +831,8 @@ func TestCOSECredential_TypeNamingBothKindsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := vc.ParseCOSECredential(msg)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if err := parsed.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
-		t.Fatalf("Verify = %v, want the ambiguous type refused", err)
+	if _, err := vc.ParseCOSECredential(msg); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
+		t.Fatalf("parse = %v, want the ambiguous type refused", err)
 	}
 }
 

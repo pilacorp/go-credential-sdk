@@ -16,6 +16,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"golang.org/x/sync/errgroup"
 )
@@ -202,6 +203,10 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	vcMap, ok := vcData.(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("vc claim is not a valid JSON object: %w", jose.ErrMalformed)
+	}
+
+	if err := vcdm.RequireCredentialType(vcMap["type"]); err != nil {
+		return nil, err
 	}
 
 	signingInput := headerEncoded + "." + payloadEncoded

@@ -70,15 +70,17 @@ func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential
 // Required on every credential by VC Data Model 2.0 §4.3, §4.5, §4.7, §4.8.
 var requiredCredentialProperties = []string{"@context", "type", "issuer", "credentialSubject"}
 
-// requireCredentialProperties checks presence only; value rules like the v2
-// @context URL would reject the VC 1.1 documents this SDK still signs.
+// requireCredentialProperties holds a credential of either data model version
+// to what both require: those properties present, and a type naming a
+// credential. The v2 @context URL is not among them: it would reject the
+// VC 1.1 documents this SDK still signs.
 func requireCredentialProperties(m CredentialData) error {
 	for _, p := range requiredCredentialProperties {
 		if isEmptyValue(m[p]) {
 			return fmt.Errorf("credential is missing %s", p)
 		}
 	}
-	return nil
+	return vcdm.RequireCredentialType(m["type"])
 }
 
 // credentialsV2Context is the @context VC Data Model 2.0 §4.3 requires first on
@@ -96,10 +98,7 @@ func requireJOSECredential(m CredentialData) error {
 	if err := requireCredentialProperties(m); err != nil {
 		return err
 	}
-	if err := requireV2Context(m["@context"]); err != nil {
-		return err
-	}
-	return requireCredentialType(m["type"])
+	return requireV2Context(m["@context"])
 }
 
 // requireV2Context enforces VCDM 2.0 §4.3: the v2 URL comes first. The data
@@ -110,15 +109,6 @@ func requireV2Context(v interface{}) error {
 		return fmt.Errorf("credential must name %q first in @context, got %.64q", credentialsV2Context, vcdm.FirstContext(v))
 	}
 	return nil
-}
-
-// requireCredentialType keeps a presentation — or any other document — from
-// being read as a credential just because the header said vc+jwt.
-func requireCredentialType(v interface{}) error {
-	if hasType(v, "VerifiableCredential") {
-		return nil
-	}
-	return fmt.Errorf("credential type must include VerifiableCredential, got %q", errtext.Clip(fmt.Sprint(v)))
 }
 
 // hasType reports whether a type property names want. Shared with the vp package

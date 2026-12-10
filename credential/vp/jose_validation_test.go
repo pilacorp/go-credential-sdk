@@ -74,14 +74,14 @@ func TestJOSEPresentation_RefusesANonVCDM2Payload(t *testing.T) {
 			name: "no type",
 			payload: map[string]interface{}{
 				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"}, "holder": did},
-			wantErr: "must have type VerifiablePresentation",
+			wantErr: "type must include VerifiablePresentation",
 		},
 		{
 			name: "a credential wearing the vp+jwt label",
 			payload: map[string]interface{}{
 				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				"type":     []interface{}{"VerifiableCredential"}, "holder": did},
-			wantErr: "must have type VerifiablePresentation",
+			wantErr: "type must include VerifiablePresentation",
 		},
 		{
 			name:    "nothing but a holder",

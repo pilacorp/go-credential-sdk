@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -60,6 +61,31 @@ func HasType(v interface{}, want string) bool {
 	}
 
 	return false
+}
+
+// RequireCredentialType refuses a document whose type property does not name a
+// credential. VC Data Model 1.1 §4.3 and 2.0 §4.5 require VerifiableCredential
+// there; without it a document signed as something else would be read as a
+// credential. The refusal wraps jose.ErrMalformed.
+func RequireCredentialType(typ interface{}) error {
+	return requireType("credential", typ, "VerifiableCredential")
+}
+
+// RequirePresentationType is RequireCredentialType for a presentation and
+// VerifiablePresentation (1.1 §4.3, 2.0 §4.13).
+func RequirePresentationType(typ interface{}) error {
+	return requireType("presentation", typ, "VerifiablePresentation")
+}
+
+// requireType asks TypeKind first: a type naming both kinds is neither.
+func requireType(what string, typ interface{}, want string) error {
+	if _, _, err := TypeKind(typ); err != nil {
+		return err
+	}
+	if HasType(typ, want) {
+		return nil
+	}
+	return fmt.Errorf("%s type must include %s, got %s: %w", what, want, errtext.Value(typ), jose.ErrMalformed)
 }
 
 // TypeKind reports whether a type property names a credential

@@ -247,6 +247,18 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   carries both a `vc` and a `vp` claim (RFC 8725 §3.12). An `iss`, `exp`, `nbf` or `iat` of
   the wrong type, refused by `Verify`, is refused when the token is parsed. A JWT this SDK
   issued has none of these.
+- A JSON-LD or VC 1.1 JWT credential whose `type` does not include `VerifiableCredential`,
+  or presentation whose `type` does not include `VerifiablePresentation`, is refused with
+  `jose.ErrMalformed`, both when it is built (`vc.NewJSONCredential`, `vc.NewJWTCredential`,
+  `vp.NewJSONPresentation`, `vp.NewJWTPresentation`) and when it is parsed (VC Data Model
+  1.1 §4.3, 2.0 §4.5 and §4.13). v1.15.0 held only `vc+jwt`, `vc+sd-jwt` and `vp+jwt` to
+  it, and built, signed and verified the others under any `type`. A status list credential
+  is held to it as well, beside `BitstringStatusListCredential`. A `type` that names both
+  kinds is refused the same way on every route, when the document is built or parsed; v1.15.0
+  took it for a credential or a presentation, whichever the caller asked for, on JSON-LD and
+  the VC 1.1 JWT. A service that passes on
+  the types its client sends must check them, and a document issued without the type is no
+  longer read.
 - A JWT whose `iss` is present but is not a non-empty string (a number, null, an array,
   an object, `""`) is refused with `jose.ErrMalformed`: RFC 7519 §4.1.1 makes `iss` a
   StringOrURI, VC-JOSE-COSE §4.1.2 has it match `issuer`, and VC Data Model 1.1 §6.3.1
