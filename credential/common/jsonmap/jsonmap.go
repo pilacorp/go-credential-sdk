@@ -1088,8 +1088,9 @@ func checkRawProof(proofType string, raw interface{}) error {
 
 // rejectPreviousProof refuses a proof chain. Data Integrity 1.0 §4.5 needs
 // the referenced proofs inside the signed input, which this SDK does not
-// build. It reads the raw proof: the decoder drops "previousProof": null and
-// matches the key in any case.
+// build. It reads the raw proof: the decoder drops "previousProof": null. A
+// name that differs only by case is refused too, since a reader on
+// encoding/json takes it for previousProof.
 func rejectPreviousProof(raw interface{}) error {
 	m, _ := raw.(map[string]interface{})
 	for k := range m {
@@ -1158,7 +1159,7 @@ func (m *JSONMap) proofHashData(docHash []byte, proof *dto.Proof, limits process
 	if err != nil {
 		return nil, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
-	cfgCanonical, err := processor.Canonicalize(cfg, limits)
+	cfgCanonical, err := diproof.CanonicalConfig(cfg, limits)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize proof configuration: %w", err)
 	}

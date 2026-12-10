@@ -232,7 +232,7 @@ func TestVerifyDetachedProof_RefusesADateThatIsNoDateTimeStamp(t *testing.T) {
 func TestVerifyProof_RefusesAProofDateThatIsNoDateTimeStamp(t *testing.T) {
 	sp, pub := testKeyPair(t)
 	resolver := &countingResolver{inner: issuerResolver(t, pub)}
-	for _, name := range []string{"created", "expires", "Expires"} {
+	for _, name := range []string{"created", "expires"} {
 		for _, value := range []interface{}{nil, "", "yesterday", "2026-01-01", 42, []interface{}{"2026-01-01T00:00:00Z"}} {
 			m := testCredential()
 			attachSignedECDSAProof(t, &m, sp, &dto.Proof{
@@ -247,7 +247,7 @@ func TestVerifyProof_RefusesAProofDateThatIsNoDateTimeStamp(t *testing.T) {
 			m.getFirstProof().(map[string]interface{})[name] = value
 			for _, targetVM := range []string{"", "did:example:issuer#key-1"} {
 				_, err := (&m).VerifyProof(issuerResolver(t, pub), targetVM)
-				if err == nil || !strings.Contains(err.Error(), "invalid proof."+strings.ToLower(name)) {
+				if err == nil || !strings.Contains(err.Error(), "invalid proof."+name) {
 					t.Errorf("%s=%#v, targetVM %q: err = %v, want it refused", name, value, targetVM, err)
 				}
 			}

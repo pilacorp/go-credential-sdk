@@ -43,13 +43,13 @@ func TestCheckDates(t *testing.T) {
 		{"2026-01-01T00:60:00Z", false}, // minute 60
 		{"2026-01-01T00:00:60Z", false}, // second 60
 	} {
-		for _, name := range []string{"created", "expires", "Expires"} {
+		for _, name := range []string{"created", "expires"} {
 			err := CheckDates("DataIntegrityProof", map[string]interface{}{name: tc.value})
 			if tc.ok && err != nil {
 				t.Errorf("%s %v: %v", name, tc.value, err)
 			}
 			// The error names the field once.
-			if want := "proof." + strings.ToLower(name); !tc.ok && (err == nil || strings.Count(err.Error(), want) != 1) {
+			if want := "proof." + name; !tc.ok && (err == nil || strings.Count(err.Error(), want) != 1) {
 				t.Errorf("%s %v: err = %v, want a refusal naming %s once", name, tc.value, err, want)
 			}
 		}

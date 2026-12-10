@@ -353,6 +353,22 @@ with a time zone, `null` and `""` included, is refused before any of the documen
 has its DID resolved; a
 `JwtProof2020` proof's are not read.
 
+**Security fix.** The members of a `DataIntegrityProof`, `JsonWebSignature2020` or
+`EcdsaSecp256k1Signature2019` proof must now say what the proof signs, or the proof is
+refused, when signed and when verified: `type`, `cryptosuite`, `created`, `expires`,
+`verificationMethod`, `proofPurpose`, `challenge`, `domain`, `nonce` and `previousProof`.
+The SDK reads no other member, and does not compare `id` or one it does not know. v1.15.1
+and earlier do not make this comparison, so a verifier that passes an expected challenge or
+domain for a JSON-LD presentation should upgrade. The refusal wraps `vp.ErrNotCompactedForm`
+(`vc.ErrNotCompactedForm` on a credential). A member name is now read exactly, so one that
+differs only by case is another member. A document whose own
+`@context` gives a proof member another meaning, or a proof with a member under `@nest` or
+under its full IRI, is refused. So are a proof that contains another proof of its type, a proof
+whose type no context defines by name (`@vocab` alone), and a `cryptosuite` on
+`JsonWebSignature2020` or `EcdsaSecp256k1Signature2019` under `undefined-terms/v2` or
+`examples/v2`. Any other proof under the published contexts verifies as before. A
+legacy hex `proofValue` still signs no member.
+
 These refusals can be told apart with `errors.Is`, so match on the error, not its text:
 
 - an expired or not-yet-valid token wraps `jwt.ErrExpired` or `jwt.ErrNotYetValid` from

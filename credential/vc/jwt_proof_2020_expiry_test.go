@@ -12,6 +12,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
@@ -79,9 +80,9 @@ func TestJwtProof2020_ExpiredWithV2Context(t *testing.T) {
 // VC-JWT 1.1 moves no presentation date, so a VP-JWT in JSON form may show no
 // date member at all: only its exp tells it expired.
 func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
-	// "Type" too: the proof check reads the type case-insensitively
-	// (encoding/json), so the expiry check must read the same proofs.
-	for _, typeKey := range []string{"type", "Type"} {
+	// A proof whose type is written "Type" has no type, so it is refused as a
+	// proof this presentation cannot carry and its JWT is never read.
+	for typeKey, want := range map[string]error{"type": josejwt.ErrExpired, "Type": jsonmap.ErrProofPurposeMismatch} {
 		t.Run(typeKey, func(t *testing.T) {
 			exp := time.Now().Add(-time.Hour).Unix()
 			jwt, resolver := signExpiryJWT(t, map[string]interface{}{
@@ -101,8 +102,8 @@ func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("https://verifier.example")); !errors.Is(err, josejwt.ErrExpired) {
-				t.Fatalf("err = %v, want the exp claim refused with jwt.ErrExpired", err)
+			if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("https://verifier.example")); !errors.Is(err, want) {
+				t.Fatalf("err = %v, want %v", err, want)
 			}
 		})
 	}

@@ -6,7 +6,6 @@ package diproof
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -17,25 +16,23 @@ import (
 )
 
 // CheckDates refuses a proof whose created or expires is there and is not an
-// XML Schema dateTimeStamp, null and "" included (§2.1: "If present, it MUST
-// be"). raw is the proof as received: the decoder of dto.Proof drops null and
-// "" and matches a name in any case.
+// XML Schema dateTimeStamp, as §2.1 requires of both, null and "" included.
+// raw is the proof as received: the decoder of dto.Proof drops null and "".
 func CheckDates(proofType string, raw map[string]interface{}) error {
 	if proofType == jwtproof.ProofType {
 		return nil
 	}
 	for _, name := range []string{"created", "expires"} {
-		for k, v := range raw {
-			if !strings.EqualFold(k, name) {
-				continue
-			}
-			s, ok := v.(string)
-			if !ok {
-				return fmt.Errorf("invalid proof.%s: it must be a date-time string, such as 2026-01-01T00:00:00Z", name)
-			}
-			if _, err := parseDate(name, s); err != nil {
-				return err
-			}
+		v, present := raw[name]
+		if !present {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("invalid proof.%s: it must be a date-time string, such as 2026-01-01T00:00:00Z", name)
+		}
+		if _, err := parseDate(name, s); err != nil {
+			return err
 		}
 	}
 	return nil
