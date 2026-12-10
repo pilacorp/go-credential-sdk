@@ -194,7 +194,7 @@ func CheckClaimTypes(claims map[string]interface{}) error {
 		}
 		doc, isObject := raw.(map[string]interface{})
 		if !isObject {
-			return fmt.Errorf("%s claim must be a JSON object, got %T: %w", name, raw, jose.ErrMalformed)
+			return fmt.Errorf("%s claim must be a JSON object, got %s: %w", name, errtext.Value(raw), jose.ErrMalformed)
 		}
 		if v, present := doc[party]; present {
 			if _, err := Party(name+"."+party, v); err != nil {
@@ -205,12 +205,35 @@ func CheckClaimTypes(claims map[string]interface{}) error {
 	return nil
 }
 
-// CheckVC11Typ enforces VC Data Model 1.1 (W3C REC 2022-03-03) §6.3.1 on the
-// header of a VC 1.1 JWT, a JwtProof2020 JWT included: "typ, if present, MUST
-// be set to JWT". The value is compared as a media type (RFC 7515 §4.1.9), so
-// "jwt" and "application/jwt" name the same type. A typ that is not a string,
-// or names another type, wraps jws.ErrUnsupportedHeader.
-func CheckVC11Typ(header map[string]interface{}) error {
+// CheckVC11Header enforces the header rules of a VC 1.1 JWT, a JwtProof2020
+// JWT included. VC Data Model 1.1 (W3C REC 2022-03-03) §6.3.1: "typ, if
+// present, MUST be set to JWT", compared as a media type (RFC 7515 §4.1.9), so
+// "jwt" and "application/jwt" name the same type. cty "JWT" marks a nested JWT
+// (RFC 7519 §5.2), which neither carries, and cty and kid, when present, are
+// strings. Another typ or a nested JWT wraps jws.ErrUnsupportedHeader, a cty
+// or kid that is not a string jose.ErrMalformed.
+func CheckVC11Header(header map[string]interface{}) error {
+	if err := checkVC11Typ(header); err != nil {
+		return err
+	}
+	if cty, present := header["cty"]; present {
+		s, ok := cty.(string)
+		if !ok {
+			return fmt.Errorf("JWT header cty must be a string: %w", jose.ErrMalformed)
+		}
+		if (jws.Header{"typ": s}).TypIs("JWT") {
+			return fmt.Errorf("JWT header cty must not be JWT: a nested JWT is not a JWT credential or presentation: %w", jws.ErrUnsupportedHeader)
+		}
+	}
+	if kid, present := header["kid"]; present {
+		if _, ok := kid.(string); !ok {
+			return fmt.Errorf("JWT header kid must be a string: %w", jose.ErrMalformed)
+		}
+	}
+	return nil
+}
+
+func checkVC11Typ(header map[string]interface{}) error {
 	typ, present := header["typ"]
 	if !present {
 		return nil
@@ -276,12 +299,13 @@ func TrimRecoveryByte(signature []byte) []byte {
 // KindClaims reports whether a JWT payload carries the vc claim and the vp
 // claim of VC Data Model 1.1 §6.3.1. A payload with both is refused: a
 // credential parser and a presentation parser would each accept it as its
-// own kind (RFC 8725 §3.12). The caller prefixes the error with what it read.
+// own kind (RFC 8725 §3.12). The refusal wraps jose.ErrMalformed, and the
+// caller prefixes it with what it read.
 func KindClaims(claims map[string]interface{}) (vc, vp bool, err error) {
 	_, vc = claims["vc"]
 	_, vp = claims["vp"]
 	if vc && vp {
-		return false, false, errors.New("carries both vc and vp claims; its kind is ambiguous")
+		return false, false, fmt.Errorf("carries both vc and vp claims; its kind is ambiguous: %w", jose.ErrMalformed)
 	}
 	return vc, vp, nil
 }

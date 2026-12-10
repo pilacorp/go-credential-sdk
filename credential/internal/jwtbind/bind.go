@@ -30,7 +30,7 @@ var ErrBinding = errors.New("JwtProof2020 body binding failed")
 // for both callers. A failure wraps ErrBinding.
 func Bind(body, claims map[string]interface{}, presentation bool) error {
 	if _, _, err := jwtutil.KindClaims(claims); err != nil {
-		return bindingErr("JWT " + err.Error())
+		return fmt.Errorf("JWT %w: %w", err, ErrBinding)
 	}
 	claimKey := "vc"
 	if presentation {

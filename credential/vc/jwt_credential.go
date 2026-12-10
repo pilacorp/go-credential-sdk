@@ -163,7 +163,7 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	if err != nil {
 		return nil, fmt.Errorf("invalid JWT header: %w", err)
 	}
-	if err := jwtutil.CheckVC11Typ(header); err != nil {
+	if err := jwtutil.CheckVC11Header(header); err != nil {
 		return nil, err
 	}
 	signature := ""
@@ -179,6 +179,12 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	payloadMap, err := jwtutil.DecodeJSONObject(payloadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
+	}
+	if _, _, err := jwtutil.KindClaims(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
+	}
+	if err := jwtutil.CheckClaimTypes(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
 	}
 
 	// Digests in the signed payload make it an SD-JWT whether or not any

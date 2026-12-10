@@ -240,6 +240,13 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   JWT"). The value is compared as a media type (RFC 7515 §4.1.9), so `jwt` and
   `application/jwt` pass. v1.15.0 refused only a `typ` naming the other kind of document
   (`vp+jwt` on a credential, `vc+jwt` or `vc+sd-jwt` on a presentation).
+- `vc.ParseJWTCredential` and `vp.ParseJWTPresentation` refuse, when they parse, a VC 1.1
+  JWT whose header `cty` is `JWT`, which marks a nested JWT (RFC 7519 §5.2), wrapping
+  `jws.ErrUnsupportedHeader`; and, wrapping `jose.ErrMalformed`, one whose `cty` or `kid`
+  is not a string, whose `sub` or `jti` is not a string (RFC 7519 §4.1.2, §4.1.7), or that
+  carries both a `vc` and a `vp` claim (RFC 8725 §3.12). An `iss`, `exp`, `nbf` or `iat` of
+  the wrong type, refused by `Verify`, is refused when the token is parsed. A JWT this SDK
+  issued has none of these.
 - A JWT whose `iss` is present but is not a non-empty string (a number, null, an array,
   an object, `""`) is refused with `jose.ErrMalformed`: RFC 7519 §4.1.1 makes `iss` a
   StringOrURI, VC-JOSE-COSE §4.1.2 has it match `issuer`, and VC Data Model 1.1 §6.3.1
