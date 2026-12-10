@@ -373,6 +373,13 @@ whose type no context defines by name (`@vocab` alone), and a `cryptosuite` on
 `examples/v2`. Any other proof under the published contexts verifies as before. A
 legacy hex `proofValue` still signs no member.
 
+**Breaking change.** The status list check (`WithCheckRevocation`) holds the list to what
+its proof signs, as `vc` `Verify` holds the credential: a list whose `@context` gives
+`issuer`, `encodedList`, `statusPurpose` or a validity date a meaning the proof does not
+sign is refused with `ErrStatusVerification`, wrapping `processor.ErrNotCompactedForm`.
+v1.15.1 and earlier verified no proof on a status list. A list under the published contexts
+is read as before; so is one whose proof is a `JwtProof2020`, which signs a JWT.
+
 These refusals can be told apart with `errors.Is`, so match on the error, not its text:
 
 - an expired or not-yet-valid token wraps `jwt.ErrExpired` or `jwt.ErrNotYetValid` from

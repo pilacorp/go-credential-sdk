@@ -16,7 +16,9 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
@@ -398,6 +400,9 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err := c.verifyListProofs(vcMap); err != nil {
 		return nil, err
 	}
+	if err := checkListForm(vcMap); err != nil {
+		return nil, withKind(ErrStatusVerification, err)
+	}
 
 	bits, msbFirst, err := decodeBitstring(sl.subject.EncodedList)
 	if err != nil {
@@ -485,6 +490,36 @@ func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap) error {
 	}
 	if !ok {
 		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof is invalid"))
+	}
+	return nil
+}
+
+// listForm lists the properties checkListFields and readStatusList take from a
+// list by name.
+var listForm = compactform.Rules{
+	Single:         []string{"issuer", "validFrom", "validUntil", "issuanceDate", "expirationDate"},
+	Nodes:          []string{"issuer", "credentialSubject"},
+	NamedVCDMTerms: true,
+}
+
+// checkListForm refuses a list whose JSON does not say what its proof signs,
+// for a property in listForm. The proof covers the list's RDF, and whoever
+// serves the list writes its @context, so they could keep the signed
+// encodedList under another name and put one of their own in its place
+// (VC Data Integrity 1.0 §2.4.1, §4.6). vc and vp Verify hold a document to the
+// same rule.
+func checkListForm(vcMap jsonmap.JSONMap) error {
+	canonical, err := vcMap.SignsCanonicalForm()
+	if err != nil || !canonical {
+		return err
+	}
+	body, err := vcMap.ToMap()
+	if err != nil {
+		return fmt.Errorf("status list credential: %w", err)
+	}
+	delete(body, "proof")
+	if err := compactform.Check(body, listForm, processor.JSONLDLimits{}); err != nil {
+		return fmt.Errorf("status list credential: %w", err)
 	}
 	return nil
 }
