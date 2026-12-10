@@ -2,9 +2,12 @@ package joseenv
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // SDHash computes sd_hash only under an algorithm Recreate would accept, so
@@ -49,6 +52,25 @@ func TestOpenTypRefusalShowsTheValue(t *testing.T) {
 		_, _, err := Open(seg(header)+"."+seg(`{}`)+".c2ln", p)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("header %s: err = %v, want it to show %q", header, err, want)
+		}
+	}
+}
+
+// sub and jti are strings (RFC 7519 §4.1.2, §4.1.7) on a vc+jwt and a
+// vc+sd-jwt as on a VC 1.1 JWT.
+func TestOpenChecksTheTypeOfSubAndJti(t *testing.T) {
+	seg := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	p := Profile{Kind: "credential", TypeName: "JOSECredential", PlainTyp: "vc+jwt", SDTyp: "vc+sd-jwt"}
+	for typ, end := range map[string]string{"vc+jwt": "", "vc+sd-jwt": "~"} {
+		for payload, want := range map[string]error{
+			`{"sub":"did:example:a","jti":"urn:uuid:1"}`: nil,
+			`{"sub":7}`:     jose.ErrMalformed,
+			`{"sub":null}`:  jose.ErrMalformed,
+			`{"jti":["a"]}`: jose.ErrMalformed,
+		} {
+			if _, _, err := Open(seg(`{"alg":"ES256","typ":"`+typ+`"}`)+"."+seg(payload)+".c2ln"+end, p); !errors.Is(err, want) {
+				t.Errorf("%s %s: err = %v, want %v", typ, payload, err, want)
+			}
 		}
 	}
 }

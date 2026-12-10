@@ -143,7 +143,7 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 	}
 
 	if !tok.SD {
-		if err := RefuseVCVPClaims(signed); err != nil {
+		if err := checkClaims(signed); err != nil {
 			return Token{}, nil, err
 		}
 		return tok, signed, nil
@@ -157,11 +157,19 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 	}
 	// Reconstruction keeps every signed name, so this covers signed and
 	// disclosed claims alike.
-	if err := RefuseVCVPClaims(claims); err != nil {
+	if err := checkClaims(claims); err != nil {
 		return Token{}, nil, err
 	}
 	tok.signed, tok.signedFor = signed, tok.SigningInput
 	return tok, claims, nil
+}
+
+// checkClaims refuses vc and vp, then any registered claim of the wrong type.
+func checkClaims(claims map[string]interface{}) error {
+	if err := RefuseVCVPClaims(claims); err != nil {
+		return err
+	}
+	return jwtutil.CheckClaimTypes(claims)
 }
 
 // Reconstruct puts disclosures back into the signed payload (RFC 9901 §7.1:

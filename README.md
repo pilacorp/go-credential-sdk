@@ -248,6 +248,10 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   carries both a `vc` and a `vp` claim (RFC 8725 §3.12). An `iss`, `exp`, `nbf` or `iat` of
   the wrong type, refused by `Verify`, is refused when the token is parsed. A JWT this SDK
   issued has none of these.
+- A `vc+jwt`, `vc+sd-jwt`, `vp+jwt` or `vp+sd-jwt` token is held to the same claim types
+  when it is built or parsed: a `sub` or `jti` that is not a string is now refused, and an
+  `iss`, `exp`, `nbf` or `iat` of the wrong type is refused there instead of by `Verify`,
+  wrapping `jose.ErrMalformed`.
 - A JSON-LD or VC 1.1 JWT credential whose `type` does not include `VerifiableCredential`,
   or presentation whose `type` does not include `VerifiablePresentation`, is refused with
   `jose.ErrMalformed`, both when it is built (`vc.NewJSONCredential`, `vc.NewJWTCredential`,
