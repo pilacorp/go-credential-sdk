@@ -2,6 +2,8 @@ package jsonmap
 
 import (
 	"crypto/sha256"
+	"errors"
+	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
@@ -44,6 +46,15 @@ type digestCache struct {
 
 	// limits bounds the JSON-LD work of each canonicalization.
 	limits processor.JSONLDLimits
+	// lossyLegacyHex is WithLossyLegacyHex.
+	lossyLegacyHex bool
+	// legacyForm is WithLegacyCanonicalForm.
+	legacyForm bool
+	// oldForm makes this cache canonicalize the body and the proof
+	// configuration as SDK v1.11.0 to v1.15.1 did. Only the view legacyView
+	// returns sets it.
+	oldForm bool
+	legacy  *digestCache
 
 	// misses counts the canonical forms this cache computed. Tests use it to
 	// check that a proof set reuses them.
@@ -67,6 +78,15 @@ func (c *digestCache) computeDocumentDigest(m *JSONMap) ([]byte, error) {
 	body, err := c.bodyWithoutProof(m)
 	if err != nil {
 		return nil, err
+	}
+	if c.oldForm {
+		canonical, err := processor.LegacyCanonicalize(body, c.limits)
+		if err != nil {
+			return nil, err
+		}
+		c.misses++
+		digest := sha256.Sum256(canonical)
+		return digest[:], nil
 	}
 	canonical, err := nquads.Join(c.canonicalNQuads(body))
 	if err != nil {
@@ -97,7 +117,7 @@ func (c *digestCache) legacyHexCanonicalize(m *JSONMap) ([]byte, error) {
 		return m.LegacyHexCanonicalize()
 	}
 	if !c.legacyDigestOK {
-		c.legacyDigest, c.legacyDigestErr = m.legacyHexCanonicalize(c.limits)
+		c.legacyDigest, c.legacyDigestErr = m.legacyHexCanonicalize(c.limits, c.lossyLegacyHex)
 		c.legacyDigestOK = true
 		if c.legacyDigestErr == nil {
 			c.misses++
@@ -133,6 +153,57 @@ func (c *digestCache) sdCanonicalizer(m *JSONMap) (func() ([]string, error), err
 	}
 	return func() ([]string, error) { return c.canonicalNQuads(body) }, nil
 }
+
+// legacyView returns a cache, kept for the rest of the call, whose
+// ecdsaHashData builds the hashData SDK v1.11.0 to v1.15.1 signed and whose
+// legacyHexCanonicalize is the lossy document digest the JsonWebSignature2020
+// proofs of v1.8.0 to v1.15.1 signed.
+func (c *digestCache) legacyView() *digestCache {
+	if c.legacy == nil {
+		c.legacy = &digestCache{limits: c.limits, oldForm: true, lossyLegacyHex: true}
+	}
+	return c.legacy
+}
+
+// orLegacyForm runs verify on c and, when WithLegacyCanonicalForm is on and
+// that did not verify, once more on legacyView. Only a success of the second
+// run changes the answer; otherwise the error names both causes, the standard
+// one first and wrapping both, so the caller sees why each check failed. When
+// neither check has an error, only a bad signature, it returns (false, nil) as
+// the standard check alone does.
+func (c *digestCache) orLegacyForm(verify func(*digestCache) (bool, error)) (bool, error) {
+	return c.orLegacy(verify, verify)
+}
+
+// orLegacy is orLegacyForm for a suite whose old proofs need a check of their
+// own: legacy runs on legacyView in place of verify.
+func (c *digestCache) orLegacy(verify, legacy func(*digestCache) (bool, error)) (bool, error) {
+	ok, err := verify(c)
+	if ok || c == nil || !c.legacyForm {
+		return ok, err
+	}
+	lok, lerr := legacy(c.legacyView())
+	switch {
+	case lok && lerr == nil:
+		return true, nil
+	case err == nil && lerr == nil:
+		// Both only said no: the caller reports a bad signature as it does
+		// without the option.
+		return false, nil
+	case err == nil:
+		err = errSignatureMismatch
+	case lerr == nil:
+		lerr = errSignatureMismatch
+	}
+	if lerr.Error() == err.Error() {
+		return false, err
+	}
+	return false, fmt.Errorf("%w; checked as an older SDK made it: %w", err, lerr)
+}
+
+// errSignatureMismatch stands for a check that returned no error but did not
+// verify, when the other check of orLegacy has an error to name.
+var errSignatureMismatch = errors.New("signature does not verify")
 
 // jsonldLimits returns the limits of a verification, none for a nil cache.
 func (c *digestCache) jsonldLimits() processor.JSONLDLimits {

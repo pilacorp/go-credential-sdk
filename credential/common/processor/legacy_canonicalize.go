@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,12 +11,17 @@ import (
 
 // LegacyCanonicalizeDocument returns the bytes CanonicalizeDocument gave in SDK
 // v1.15.1 and earlier, which ran on piprate/json-gold v0.7.0. It exists to
-// derive a digest one of those releases stored, so it must not sign or verify.
-// limits, when given, bounds the work by MaxValues; piprate/json-gold cannot
-// count scoped contexts, so MaxScopedContextUses has no effect.
+// derive a digest one of those releases stored, and to check a legacy hex proof
+// under jsonmap.WithLossyLegacyHex; it must not sign.
+// limits, when given, bounds the work (JSONLDLimits); a document of more than
+// LegacyMaxValues values is refused whatever limits say.
 func LegacyCanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) (out []byte, err error) {
 	defer finishJSONLD(&err, "legacy canonicalize document")
-	if _, err := limitsFor(doc, limits); err != nil {
+	l, err := legacyLimitsFor(doc, limits)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkScopedContextUses(doc, standardizeToJSONLD, l); err != nil {
 		return nil, err
 	}
 	std, err := standardizeToJSONLD(doc)
@@ -34,7 +40,11 @@ func LegacyCanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimi
 // LegacyCanonicalizeDocument.
 func LegacyCanonicalize(doc map[string]interface{}, limits ...JSONLDLimits) (out []byte, err error) {
 	defer finishJSONLD(&err, "legacy canonicalize")
-	if _, err := limitsFor(doc, limits); err != nil {
+	l, err := legacyLimitsFor(doc, limits)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkScopedContextUses(doc, standardizeForCanonicalization, l); err != nil {
 		return nil, err
 	}
 	std, err := standardizeForCanonicalization(doc)
@@ -62,6 +72,88 @@ func LegacyCanonicalize(doc map[string]interface{}, limits ...JSONLDLimits) (out
 		return nil, fmt.Errorf("canonicalization produced no N-Quads; the document has no @context or no JSON-LD terms")
 	}
 	return canonical, nil
+}
+
+// LegacyMaxValues is the most values (JSONLDLimits.MaxValues) a document may
+// hold for LegacyCanonicalizeDocument and LegacyCanonicalize, whatever limits
+// the caller passes. piprate/json-gold v0.7.0 takes time that grows with the
+// square of the values one property holds (20,000 take seconds), and the
+// credentials those releases issued are far smaller.
+const LegacyMaxValues = 10000
+
+// ErrLegacyTooManyValues is returned when a document holds more than
+// LegacyMaxValues values. It is not ErrTooManyValues: the caller's limits did
+// not refuse the document, and the standard form may still take it.
+var ErrLegacyTooManyValues = errors.New("document exceeds the values the old canonical forms take")
+
+// legacyLimitsFor is limitsFor that then holds doc to LegacyMaxValues, so a
+// caller's lower MaxValues is the one reported.
+func legacyLimitsFor(doc map[string]interface{}, limits []JSONLDLimits) (JSONLDLimits, error) {
+	l, err := limitsFor(doc, limits)
+	if err != nil {
+		return JSONLDLimits{}, err
+	}
+	if err := checkValues(doc, JSONLDLimits{MaxValues: LegacyMaxValues}); err != nil {
+		if errors.Is(err, ErrTooManyValues) {
+			return JSONLDLimits{}, fmt.Errorf("%w: limit is %d (processor.LegacyMaxValues)", ErrLegacyTooManyValues, LegacyMaxValues)
+		}
+		return JSONLDLimits{}, err
+	}
+	return l, nil
+}
+
+// checkScopedContextUses holds doc to limits.MaxScopedContextUses, which
+// piprate/json-gold cannot count: pilacorp/json-gold expands its own copy and
+// stops at the limit. It loads the same contexts the legacy run does
+// (forkLegacyLoader over a budget of its own) and a panic of pilacorp/json-gold
+// leaves the verdict to the legacy run. It is stricter than that run in one
+// way: pilacorp/json-gold loads every scoped context a context defines, used or
+// not, so with the limit set a document whose unused term has a scoped context
+// that does not load is refused, where the legacy run would accept it. The
+// check stops at the first such error so that run does not load the same
+// context again.
+func checkScopedContextUses(doc map[string]interface{}, standardize func(map[string]interface{}) (map[string]interface{}, error), limits JSONLDLimits) (err error) {
+	if limits.MaxScopedContextUses <= 0 {
+		return nil
+	}
+	std, err := standardize(doc)
+	if err != nil {
+		return err
+	}
+	budget := newContextBudget()
+	budget.terms.addDocument(std)
+	if err := budget.terms.check(maxInlineContextTerms); err != nil {
+		return fmt.Errorf("expand: %w", err)
+	}
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	opts := ld.NewJsonLdOptions("")
+	opts.DocumentLoader = forkLegacyLoader{budget}
+	opts.MaxRemoteContexts = maxContextLoads
+	limits.apply(opts)
+	_, err = ld.NewJsonLdProcessor().Expand(std, opts)
+	err = markScopedContextOverflow(markContextOverflow(err))
+	for _, refused := range []error{ErrTooManyScopedContextUses, ErrContextLoad, ErrContextAddress,
+		ErrContextScheme, ErrContextRequests, ErrContextOverflow} {
+		if errors.Is(err, refused) {
+			return err
+		}
+	}
+	return nil
+}
+
+// forkLegacyLoader is legacyLoader for pilacorp/json-gold.
+type forkLegacyLoader struct{ budget *contextBudget }
+
+// LoadDocument implements ld.DocumentLoader.
+func (l forkLegacyLoader) LoadDocument(url string) (*ld.RemoteDocument, error) {
+	if bundled, ok := legacyContextURLs[url]; ok {
+		url = bundled
+	}
+	return l.budget.LoadDocument(url)
 }
 
 // legacyExpand expands std, which json-gold may change, under the context

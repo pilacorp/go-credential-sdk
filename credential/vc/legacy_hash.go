@@ -13,15 +13,20 @@ import (
 // SDK moved to JSON-LD 1.1 (README "Upgrading from piprate/json-gold"); a token
 // has the same value under both.
 //
-// Look a record up by Hash first and by LegacyHash when that finds nothing, and
+// Look a record up by Hash first and by LegacyHash when that fails or finds nothing, and
 // store new records under Hash. A match finds a record and proves nothing about
 // the credential: LegacyHash leaves out what those releases left out, such as
-// an @json array, so two credentials can share one. Verify decides, and it
-// refuses some of the credentials whose Hash changed.
+// an @json array, so two credentials can share one. A hex credential whose
+// type lacks VerifiableCredential under the bare VC 2.0 or 1.1 context keeps
+// only its id and type, and not its proof: changing its subject, issuer, dates
+// or the members of its proof leaves LegacyHash as it was (such a credential
+// parses only with WithLegacyDocuments). Verify decides, and it refuses some of the
+// credentials whose Hash changed.
 //
-// The time taken grows with the square of the values one property holds. For a
-// credential from an issuer you do not know, pass limits with MaxValues set, as
-// for WithJSONLDLimits; MaxScopedContextUses has no effect here.
+// The time taken grows with the square of the values one property holds, so a
+// credential of more than processor.LegacyMaxValues values is refused. Pass
+// limits with a lower MaxValues, as for WithJSONLDLimits, when your
+// credentials are smaller.
 //
 // c must be a credential of this package: a type of your own that wraps one is
 // refused, since its Hash may be the new value.

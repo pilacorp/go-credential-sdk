@@ -320,10 +320,14 @@ func WithVerifyProof() PresentationOpt {
 // check run either way.
 //
 // It covers the presentation and every credential Verify verifies inside it,
-// as vc.WithLegacyDocuments does for one credential. It applies to Verify and
+// as vc.WithLegacyDocuments does for one credential, whose godoc says which
+// members of an old hex credential are then unsigned, such as, for one whose
+// type lacks VerifiableCredential, its subject, issuer and dates. It applies to Verify and
 // the Parse functions. A build or a sign refuses it: the SDK signs conforming
 // documents only; a holder that checks old credentials while it signs passes
-// WithVCValidation(vc.WithLegacyDocuments()).
+// WithVCValidation(vc.WithLegacyDocuments()), which still refuses a carried
+// credential whose type lacks VerifiableCredential: only this option lets
+// that one past parsing.
 func WithLegacyDocuments() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.legacyDocuments = true

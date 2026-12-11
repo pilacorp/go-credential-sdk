@@ -532,7 +532,10 @@ func TestJSONCredential_ALegacyHexProofLeavesNoTermUndefined(t *testing.T) {
 		}
 	}
 	unsigned(signed(t, undefined).Verify(vc.WithResolver(resolver)))
-	unsigned(signed(t, undefined).Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments()))
+	// WithLegacyDocuments verifies it as SDK v1.14.0 did, term unsigned.
+	if err := signed(t, undefined).Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments()); err != nil {
+		t.Fatalf("WithLegacyDocuments: %v", err)
+	}
 	unchecked := map[string]interface{}{
 		"type": "JsonWebSignature2020", "proofPurpose": "assertionMethod", "created": "2026-09-14T08:51:57Z",
 		"verificationMethod": did + "#key-2", "jws": "a..b",

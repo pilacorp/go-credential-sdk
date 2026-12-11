@@ -60,7 +60,8 @@ func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCred
 }
 
 func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JSONLD)
+	if err != nil {
 		return nil, err
 	}
 	if !isJSONCredential(rawJSON) {
@@ -75,10 +76,11 @@ func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal credential: %w", err)
 	}
-	if err := requireCredentialProperties(m); err != nil {
+	// executeOptions checks this again for Verify; here a document that is no
+	// credential gets no credential back.
+	if err := requireParsedCredentialProperties(m, liftsLegacyHex(options, m)); err != nil {
 		return nil, err
 	}
-
 	e := &JSONCredential{credentialData: m}
 
 	return e, e.executeOptions(opts...)
@@ -98,6 +100,47 @@ func requireCredentialProperties(m CredentialData) error {
 		}
 	}
 	return vcdm.RequireCredentialType(m["type"])
+}
+
+// requireParsedCredentialProperties is requireCredentialProperties for a
+// credential that already exists. For a legacy hex credential under
+// WithLegacyDocuments (legacyHex) a type without VerifiableCredential passes,
+// as it did on v1.14.0 and earlier, which issued such credentials; a type that
+// names a presentation is still refused, so a signed presentation is never
+// read as a credential.
+func requireParsedCredentialProperties(m CredentialData, legacyHex bool) error {
+	if !legacyHex {
+		return requireCredentialProperties(m)
+	}
+	for _, p := range requiredCredentialProperties {
+		if isEmptyValue(m[p]) {
+			return fmt.Errorf("credential is missing %s: %w", p, ErrNonConformingDocument)
+		}
+	}
+	return requireLegacyCredentialType(m["type"])
+}
+
+// requireLegacyCredentialType is the type check WithLegacyDocuments leaves on a
+// credential an older release issued: a type without VerifiableCredential,
+// or none, passes, as releases up to v1.15.1 let it, but one that names a
+// presentation is refused, so a signed presentation is never read as a
+// credential. A JSON-LD caller checks for a missing type before this.
+func requireLegacyCredentialType(typ interface{}) error {
+	_, isPresentation, err := vcdm.TypeKind(typ)
+	if err != nil {
+		return err
+	}
+	if isPresentation {
+		return fmt.Errorf("credential type names a presentation: %w", ErrNonConformingDocument)
+	}
+	return nil
+}
+
+// liftsLegacyHex reports whether WithLegacyDocuments lifts what v1.14.0 did
+// not check for m: only when every proof is a legacy hex one, so a holder
+// cannot strip the issuer's multibase proof of its checks by adding one.
+func liftsLegacyHex(o *credentialOptions, m CredentialData) bool {
+	return o.legacyDocuments && (*jsonmap.JSONMap)(&m).OnlyLegacyHexProofs()
 }
 
 // credentialsV2Context is the @context VC Data Model 2.0 §4.3 requires first on
@@ -416,6 +459,17 @@ func (e *JSONCredential) ExtractField(path string) any {
 func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
 
+	// WithLegacyDocuments reads a credential whose every proof is a legacy hex
+	// one as SDK v1.14.0 did. Every proof, not the first: a holder can add or
+	// reorder proofs, but cannot take the issuer's multibase one away.
+	legacyHex := liftsLegacyHex(options, e.credentialData)
+
+	// Here, not only in the Parse functions: Verify holds a credential parsed
+	// under WithLegacyDocuments to its own options.
+	if err := requireParsedCredentialProperties(e.credentialData, legacyHex); err != nil {
+		return err
+	}
+
 	if options.isCheckRevocation && !options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
 	}
@@ -437,6 +491,19 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
+	// The lossy canonical form below runs the old processor on whatever
+	// context it is given, so the context is held to the bundled and
+	// approved ones before it runs and before the DID is resolved; the check
+	// after the proof would come too late (VC Data Integrity 1.0 §4.6). The
+	// retry over the old canonical form runs that processor too, so it runs
+	// only on a context that passes the same check; any other is refused
+	// after the proof anyway.
+	if options.isVerifyProof && legacyHex {
+		if err := processor.ValidateContext(e.credentialData["@context"], options.knownContexts); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
+	}
+
 	// Step 1: verify the proof first. The proof check works on the canonical
 	// RDF of the document, so it accepts any equivalent JSON shape. All later
 	// checks read the raw JSON by key name, so they need the compacted form.
@@ -448,6 +515,9 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			jsonmap.WithDocumentKind(jsonmap.Credential),
 			jsonmap.WithMaxProofs(options.maxProofs),
 			jsonmap.WithJSONLDLimits(options.jsonldLimits),
+			jsonmap.WithLossyLegacyHex(legacyHex),
+			jsonmap.WithLegacyCanonicalForm(options.legacyDocuments &&
+				processor.ValidateContext(e.credentialData["@context"], options.knownContexts) == nil),
 		)
 		if err != nil {
 			return fmt.Errorf("credential verification failed: verify proof: %w", err)
@@ -479,6 +549,12 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// under it the form is a matter of the data model alone: the
 		// conformance check below holds a 2.0 document to it.
 		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, options.jsonldLimits)
+		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
+			// Read as v1.14.0 read it. Checking the form only in part would
+			// not help: one undefined type added to the document stops the
+			// check early.
+			err = nil
+		}
 		if err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}

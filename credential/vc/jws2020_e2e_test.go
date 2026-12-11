@@ -134,6 +134,11 @@ func TestJWS2020EndToEnd_TamperRejected(t *testing.T) {
 	if err := tampered.Verify(vc.WithResolver(resolver)); err == nil {
 		t.Fatal("tampered credential must not verify")
 	}
+	// The legacy check signs a different input, so it cannot let a proof
+	// made now through.
+	if err := tampered.Verify(vc.WithResolver(resolver), vc.WithKnownContexts(doc["@context"]), vc.WithLegacyDocuments()); err == nil {
+		t.Fatal("tampered credential must not verify under WithLegacyDocuments")
+	}
 }
 
 func TestJWS2020EndToEnd_WrongKeyRejected(t *testing.T) {

@@ -144,7 +144,8 @@ func encodeJWTHeader(key jwt.SigningKey) (string, error) {
 }
 
 func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JWT11)
+	if err != nil {
 		return nil, err
 	}
 	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
@@ -209,7 +210,13 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 		return nil, fmt.Errorf("vc claim is not a valid JSON object: %w", jose.ErrMalformed)
 	}
 
-	if err := vcdm.RequireCredentialType(vcMap["type"]); err != nil {
+	// One signature covers the whole payload, so unlike a JSON-LD credential
+	// (liftsLegacyHex) no proof a holder adds can ride on the lifted check.
+	requireType := vcdm.RequireCredentialType
+	if options.legacyDocuments {
+		requireType = requireLegacyCredentialType
+	}
+	if err := requireType(vcMap["type"]); err != nil {
 		return nil, err
 	}
 

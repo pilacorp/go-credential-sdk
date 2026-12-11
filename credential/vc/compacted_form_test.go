@@ -1192,10 +1192,18 @@ func TestVerify_ABlankNodeProperty(t *testing.T) {
 				edited := editJSON(t, raw, func(doc map[string]interface{}) {
 					edit(doc, doc["credentialSubject"].(map[string]interface{}))
 				})
-				for _, o := range [][]CredentialOpt{opts, append(slices.Clone(opts), WithLegacyDocuments())} {
-					if err := verifyJSON(t, edited, o); err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
-						t.Fatalf("err = %v, want a refusal that names _:vip", err)
+				if err := verifyJSON(t, edited, opts); err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
+					t.Fatalf("err = %v, want a refusal that names _:vip", err)
+				}
+				// WithLegacyDocuments verifies a legacy hex proof as SDK v1.14.0
+				// did, which signed no such member; a multibase proof stays refused.
+				err := verifyJSON(t, edited, append(slices.Clone(opts), WithLegacyDocuments()))
+				if suite == "legacy hex" {
+					if err != nil {
+						t.Fatalf("WithLegacyDocuments: %v", err)
 					}
+				} else if err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
+					t.Fatalf("WithLegacyDocuments: err = %v, want a refusal that names _:vip", err)
 				}
 			})
 		}

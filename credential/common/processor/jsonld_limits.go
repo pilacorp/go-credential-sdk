@@ -13,7 +13,11 @@ import (
 // changes nothing. The processor functions that take it enforce both fields,
 // MaxValues on their input before json-gold runs and MaxScopedContextUses
 // through json-gold, except CompactJSONLD, whose expanded input MaxValues
-// does not measure, and the Legacy functions, which enforce MaxValues alone.
+// does not measure, and the Legacy functions, which run piprate/json-gold
+// and enforce MaxScopedContextUses through a pre-count with pilacorp/json-gold
+// (see that field). piprate/json-gold takes time that grows with the square of
+// the values one property holds, so the Legacy functions also refuse more than
+// LegacyMaxValues values whatever MaxValues says.
 //
 // The SDK sets no default: only a consumer knows the largest credential it
 // issues, and a limit below that would stop its own credentials verifying. A
@@ -45,6 +49,9 @@ type JSONLDLimits struct {
 	// canonicalization and runs the other two, and the JWT and SD-JWT ones
 	// first process the @context once more, with the scoped contexts of the
 	// document's types, to tell their claims from members of the document.
+	// On the legacy canonical forms (LegacyCanonicalize and
+	// LegacyCanonicalizeDocument) a set limit also needs every scoped context
+	// the document's @context defines to load, used or not.
 	MaxScopedContextUses int
 }
 

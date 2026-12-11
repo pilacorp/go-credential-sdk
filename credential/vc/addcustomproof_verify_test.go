@@ -242,3 +242,25 @@ func TestAddCustomProof_VerifyProof_RefusesOtherSuites(t *testing.T) {
 		t.Error("the proof was not attached without the option")
 	}
 }
+
+// Under WithLegacyDocuments a proof made now that fails both checks is reported
+// as it is without the option, not as a failure of the old form alone.
+func TestVC_LegacyDocumentsKeepsTheBadSignatureError(t *testing.T) {
+	did, _, resolver := customProofDIDs(t)
+	cred := customProofCredential(t, did)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddCustomProof(externalProofFor(t, cred, other, did+"#key-1")); err != nil {
+		t.Fatal(err)
+	}
+	plain := cred.Verify(vc.WithResolver(resolver))
+	legacy := cred.Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments())
+	if plain == nil || legacy == nil {
+		t.Fatalf("a proof by another key verified: plain %v, legacy %v", plain, legacy)
+	}
+	if plain.Error() != legacy.Error() {
+		t.Errorf("WithLegacyDocuments changed the error:\n got %v\nwant %v", legacy, plain)
+	}
+}

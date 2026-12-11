@@ -163,7 +163,7 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 		return err
 	}
 
-	contents, err := parsePresentationContents(jsonPresentation)
+	contents, err := parsePresentationContents(jsonPresentation, options.legacyDocuments)
 	if err != nil {
 		return fmt.Errorf("failed to parse presentation contents: %w", err)
 	}
@@ -550,8 +550,11 @@ func parseDates(vp PresentationData, contents *PresentationContents) error {
 	return nil
 }
 
-// parseVerifiableCredentials extracts the verifiableCredential field from a Presentation.
-func parseVerifiableCredentials(vp PresentationData, contents *PresentationContents) error {
+// parseVerifiableCredentials extracts the verifiableCredential field from a
+// Presentation. legacy is vp.WithLegacyDocuments: the credentials are then
+// parsed with vc.WithLegacyDocuments, and verifyCredentials verifies them
+// under it.
+func parseVerifiableCredentials(vp PresentationData, contents *PresentationContents, legacy bool) error {
 	// Same shape rule as requireEnvelopedCredentials: a single value is valid
 	// VCDM 2.0. Reading only the array form left a one-credential presentation
 	// looking empty, and verifyCredentials then reported "credential input is
@@ -566,6 +569,10 @@ func parseVerifiableCredentials(vp PresentationData, contents *PresentationConte
 		vcs = []interface{}{v}
 	}
 
+	var parseCarried []vc.CredentialOpt
+	if legacy {
+		parseCarried = append(parseCarried, vc.WithLegacyDocuments())
+	}
 	for i, vcItem := range vcs {
 		if vcItem == nil {
 			return fmt.Errorf("credential at index %d is null: %w", i, vcdm.ErrNonConformingDocument)
@@ -575,13 +582,13 @@ func parseVerifiableCredentials(vp PresentationData, contents *PresentationConte
 		var err error
 
 		if vcStr, isString := vcItem.(string); isString {
-			credential, err = vc.ParseCredential([]byte(vcStr))
+			credential, err = vc.ParseCredential([]byte(vcStr), parseCarried...)
 		} else {
 			vcItemBytes, marshalErr := json.Marshal(vcItem)
 			if marshalErr != nil {
 				return fmt.Errorf("failed to marshal credential at index %d: %w", i, marshalErr)
 			}
-			credential, err = vc.ParseCredential(vcItemBytes)
+			credential, err = vc.ParseCredential(vcItemBytes, parseCarried...)
 		}
 
 		if err != nil {
@@ -603,7 +610,7 @@ func parseProofs(vp PresentationData, contents *PresentationContents) error {
 }
 
 // parsePresentationContents parses the Presentation into structured contents.
-func parsePresentationContents(vp PresentationData) (PresentationContents, error) {
+func parsePresentationContents(vp PresentationData, legacy bool) (PresentationContents, error) {
 	var contents PresentationContents
 	parsers := []func(PresentationData, *PresentationContents) error{
 		parseContext,
@@ -611,7 +618,9 @@ func parsePresentationContents(vp PresentationData) (PresentationContents, error
 		parseTypes,
 		parseHolder,
 		parseDates,
-		parseVerifiableCredentials,
+		func(vp PresentationData, c *PresentationContents) error {
+			return parseVerifiableCredentials(vp, c, legacy)
+		},
 		parseProofs,
 	}
 
