@@ -493,7 +493,12 @@ func TestJSONCredential_ALegacyHexProofLeavesNoTermUndefined(t *testing.T) {
 		for k, v := range with {
 			doc[k] = v
 		}
-		digest, err := (*jsonmap.JSONMap)(&doc).LegacyHexCanonicalize()
+		// The bytes SDK v1.10.0 and earlier signed, which leave the term out.
+		canonical, err := processor.CanonicalizeDocument(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := processor.ComputeDigest(canonical)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -522,8 +527,8 @@ func TestJSONCredential_ALegacyHexProofLeavesNoTermUndefined(t *testing.T) {
 	// The term is unsigned, so an old credential is refused too.
 	unsigned := func(err error) {
 		t.Helper()
-		if !errors.Is(err, vc.ErrNotCompactedForm) || !strings.Contains(err.Error(), "favouriteColour") {
-			t.Fatalf("err = %v, want ErrNotCompactedForm naming favouriteColour", err)
+		if err == nil || !strings.Contains(err.Error(), "failed to canonicalize") || !strings.Contains(err.Error(), "invalid property") {
+			t.Fatalf("err = %v, want the proof step to refuse the undefined property", err)
 		}
 	}
 	unsigned(signed(t, undefined).Verify(vc.WithResolver(resolver)))

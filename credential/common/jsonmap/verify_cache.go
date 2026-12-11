@@ -36,8 +36,8 @@ type digestCache struct {
 	bodyDigestErr error
 	bodyDigestOK  bool
 
-	// LegacyHexCanonicalize result: ComputeDigest(CanonicalizeDocument(body)).
-	// Used by legacy hex proofs and JsonWebSignature2020.
+	// LegacyHexCanonicalize result: ComputeDigest(CanonicalizeDocumentLossless(body)).
+	// Used by legacy hex proofs.
 	legacyDigest    []byte
 	legacyDigestErr error
 	legacyDigestOK  bool

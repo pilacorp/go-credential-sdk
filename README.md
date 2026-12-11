@@ -94,7 +94,9 @@ in `jws`, a `proofValue` is not the signature and no longer counts. The legacy h
 is the signature of a hex proof from SDK v1.10.0 or earlier, and the `Hash()`
 of a credential whose first proof is any other, `EcdsaSecp256k1Signature2019` and
 `JsonWebSignature2020` included. A
-case that names no path applies to both.
+case that names no path applies to both. Where that path drops something, only `Hash()`
+does: verifying a hex proof refuses the document instead
+(see [Behaviour changes since v1.15.0](#behaviour-changes-since-v1150)).
 
 - a string with a control character other than tab, line feed and carriage return, or DEL,
   U+FFFE or U+FFFF: it is now escaped;
@@ -146,6 +148,15 @@ context (VCDM 2.0 §4.3), at build, parse, signing and verification.
 ## Behaviour changes since v1.15.0
 
 This section lists the main changes since v1.15.0, not all of them.
+
+**Security fix, also in v1.15.1.** A hex `proofValue` of SDK v1.10.0 and earlier is refused
+when the document holds something its canonical form drops: a term or a type no context
+defines, a relative `id`, an IRI or a language tag that is not well-formed. The signature
+does not cover it, so a holder could have added it. A document the issuer itself signed that
+way is refused too, and `WithLegacyDocuments` does not lift this: re-issue it. `Hash()`
+keeps its value. The 65th byte of such a signature, when present, must be 0, 1, 27 or 28.
+A segment of a detached JWS or of a `JwtProof2020` must be unpadded base64url with no other
+character and no stray bits.
 
 A `JwtProof2020` proof is now verified from its signed JWT. v1.15.0 checked only the
 signature over the JWT, with the key `proof.verificationMethod` named or else the `kid` in
@@ -392,9 +403,6 @@ when signed and when verified, and no option lifts it:
   value objects, each with its `@language`, under that one name (VC Data Model 2.0 §11.1); one written under a term of
   the issuer's own per language is refused, since a holder could do the same to take a
   signed name away from its reader;
-- in a document whose proof was made without JSON-LD safe mode (the legacy hex `proofValue`),
-  a node with a relative `id`, a relative type, or a term no context defines: that proof did
-  not sign them, so `WithLegacyDocuments` does not lift this either;
 - `holder`, `verifiableCredential`, `termsOfUse`, `refreshService`, `renderMethod`,
   `confidenceMethod` or a validity date of a presentation under its VC Data Model IRI, or
   under another name for that IRI. An expired presentation could be read as one without a
@@ -596,12 +604,10 @@ At `Verify` the conformance check expands a 2.0 document itself in two cases, le
 `proof` out, and refuses an undefined term with `ErrNonConformingDocument`:
 
 - it names `undefined-terms/v2` elsewhere than last;
-- its proofs do not refuse such a term: a `JwtProof2020`, which signs a JWT, and the legacy
-  hex `proofValue` of SDK v1.10.0 and earlier.
+- its only proofs are `JwtProof2020`, which signs a JWT and so refuses no such term.
 
 In the second case it also compares the document with its compacted form where no earlier
-step did. For the legacy hex `proofValue` that comparison runs first, so an undefined term is
-refused with `ErrNotCompactedForm`, also under `WithLegacyDocuments`. Expanding a presentation expands what it carries: an undefined term in a credential
+step did. Expanding a presentation expands what it carries: an undefined term in a credential
 it carries is refused with it, a VC 1.1 one included. The contexts a document names are
 fetched for this unless the SDK bundles them.
 
@@ -635,7 +641,8 @@ Who has to change:
   v1.14.0, v1.15.1) verify with the option and are refused without it. What else the same
   releases could build, when its ids are URLs:
   - a JSON-LD credential under the 2.0 context verifies without the option, unless it has the
-    hex `proofValue` of v1.10.0 and earlier and a term its contexts do not define;
+    hex `proofValue` of v1.10.0 and earlier and a term its contexts do not define, which is
+    refused with the option too;
   - a JSON-LD credential under the 1.1 context needs it, since their builders wrote no
     `issuanceDate`;
   - a VC 1.1 JWT under the 1.1 context verifies without it when it was built with a
@@ -1008,7 +1015,7 @@ against. Do not add an inline `@vocab` of your own: §5.2 says a document SHOULD
 
 ```
 // @context: ["https://www.w3.org/ns/credentials/v2"]
-// signing refuses the type; the legacy hex path drops it from the canonical form
+// signing refuses the type, and so does verifying a legacy hex proof
 
 // @context: ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"]
 _:c14n1 <...#type> <https://www.w3.org/ns/credentials/undefined-term#PresentationRequiredPolicy> .
@@ -1016,7 +1023,7 @@ _:c14n1 <...#type> <https://www.w3.org/ns/credentials/undefined-term#Presentatio
 
 This is **mandatory** for the `ecdsa-rdfc-2019` and `ecdsa-sd-2023` proof suites, which sign
 over canonicalized RDF. An undeclared type is a relative IRI, which has no RDF form: signing
-refuses it, and verifying a legacy hex proof drops it, so the proof does not cover the type.
+refuses it, and so does verifying a legacy hex proof, which does not cover the type.
 Credentials signed by SDK releases before the `pilacorp/json-gold` fork kept such a type as
 a relative IRI in the signed bytes; their legacy hex proofs and `Hash()` no longer match.
 JWT credentials do not canonicalize and are unaffected — but a credential issued today may

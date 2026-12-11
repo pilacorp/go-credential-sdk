@@ -91,8 +91,8 @@ func expandForm(body map[string]interface{}, limits []JSONLDLimits) (form, error
 		return form{}, fmt.Errorf("compact document form: %w", err)
 	}
 	// RDF conversion drops a node with a relative id, and a relative type, so
-	// a proof made without safe mode (legacy hex) signs neither, while both
-	// compacted forms would show them.
+	// a proof over the RDF signs neither, while both compacted forms would show
+	// them.
 	for _, check := range []func(interface{}) error{rejectRelativeIDs, checkExpandedTypes} {
 		if err := check(expanded); err != nil {
 			return form{}, fmt.Errorf("%w: %s", ErrNotCompactedForm, err.Error())

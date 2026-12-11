@@ -1122,10 +1122,16 @@ func TestSign_ANameInSeveralLanguagesOnAnyNode(t *testing.T) {
 	}
 }
 
-// A legacy hex proof over VC Data Model 1.1 was made without JSON-LD safe
-// mode, which drops a node whose id is relative with every statement about it.
-// Such a node in the JSON is unsigned, whoever added it.
+// A legacy hex proof was made without JSON-LD safe mode, which drops a node
+// whose id is relative with every statement about it. Such a node in the JSON
+// is unsigned, whoever added it, so the proof step refuses it.
 func TestVerify_ANodeTheProofDoesNotSign(t *testing.T) {
+	requireUnsigned := func(raw []byte, opts []CredentialOpt, name string) {
+		t.Helper()
+		if err := verifyJSON(t, raw, opts); err == nil || !strings.Contains(err.Error(), "verify proof") || !strings.Contains(err.Error(), name) {
+			t.Fatalf("err = %v, want the proof step to refuse %s", err, name)
+		}
+	}
 	raw, opts := signLegacyHexJSON(t, `{
 		"@context": ["https://www.w3.org/2018/credentials/v1", {"@vocab": "https://example.org/vocab#"}],
 		"id": "urn:uuid:legacy-v1", "type": ["VerifiableCredential"], "issuer": "did:example:legacy-v1",
@@ -1138,7 +1144,7 @@ func TestVerify_ANodeTheProofDoesNotSign(t *testing.T) {
 	edited := editJSON(t, raw, func(doc map[string]interface{}) {
 		doc["credentialSubject"].(map[string]interface{})["award"] = map[string]interface{}{"id": "forged-award", "level": "Gold"}
 	})
-	requireRefused(t, edited, opts, "forged-award")
+	requireUnsigned(edited, opts, "forged-award")
 	// A type no context defines is dropped the same way.
 	raw, opts = signLegacyHexJSON(t, `{
 		"@context": ["https://www.w3.org/2018/credentials/v1"],
@@ -1151,7 +1157,7 @@ func TestVerify_ANodeTheProofDoesNotSign(t *testing.T) {
 	edited = editJSON(t, raw, func(doc map[string]interface{}) {
 		doc["credentialSubject"].(map[string]interface{})["type"] = "ForgedAward"
 	})
-	requireRefused(t, edited, opts, "ForgedAward")
+	requireUnsigned(edited, opts, "did:example:holder")
 }
 
 func verifyJSON(t *testing.T, raw []byte, opts []CredentialOpt) error {

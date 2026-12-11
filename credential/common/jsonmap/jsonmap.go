@@ -80,6 +80,7 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 // any proof option (challenge, domain, created, ...), so it must only be used
 // to verify those proofs, never to issue new ones — ecdsaHashData is the Data
 // Integrity replacement.
+// Undefined terms are an error: they were never signed.
 func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
 	return m.legacyHexCanonicalize(processor.JSONLDLimits{})
 }
@@ -102,7 +103,7 @@ func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits) ([]byte, 
 		return nil, fmt.Errorf("failed to unmarshal JSONMap copy: %w", err)
 	}
 
-	canonicalDoc, err := processor.CanonicalizeDocument(doc, limits)
+	canonicalDoc, err := processor.CanonicalizeDocumentLossless(doc, limits)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
@@ -895,18 +896,17 @@ func (m *JSONMap) SignsCanonicalForm() (bool, error) {
 
 // RefusesUndefinedTerms reports whether making or checking one of proofs
 // refuses a document with a term its contexts do not define. The suites that
-// canonicalize in safe mode do. A JwtProof2020 signs a JWT, and the hex
-// proofValue of SDK v1.10.0 and earlier signs a canonical form that drops such
-// a term without an error. A suite this list does not name reports false, so
-// the caller expands the document once more and leaves no term unchecked.
+// canonicalize in safe mode do, the hex proofValue of SDK v1.10.0 and earlier
+// included (LegacyHexCanonicalize). A JwtProof2020 signs a JWT. A suite this
+// list does not name reports false, so the caller expands the document once
+// more and leaves no term unchecked.
 func RefusesUndefinedTerms(proofs ...dto.Proof) bool {
 	for i := range proofs {
 		switch proofs[i].Type {
 		case EcdsaSecp256k1Signature2019, JsonWebSignature2020:
 			return true
 		case DataIntegrityProof:
-			if proofs[i].Cryptosuite == ECDSASD2023 ||
-				proofs[i].Cryptosuite == ECDSARDFC2019 && strings.HasPrefix(proofs[i].ProofValue, MultibaseBase58BTCPrefix) {
+			if proofs[i].Cryptosuite == ECDSASD2023 || proofs[i].Cryptosuite == ECDSARDFC2019 {
 				return true
 			}
 		}

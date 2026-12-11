@@ -181,9 +181,19 @@ func finishJSONLD(err *error, op string) {
 	*err = markScopedContextOverflow(markContextOverflow(*err))
 }
 
-// CanonicalizeDocument canonicalizes a document using JSON-LD processing.
+// CanonicalizeDocument drops undefined terms silently; only for digests already anchored on chain.
 // limits, when given, bounds the work (JSONLDLimits).
-func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) (out []byte, err error) {
+func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
+	return canonicalizeDocument(doc, false, limits)
+}
+
+// CanonicalizeDocumentLossless errors on undefined terms; otherwise same bytes as CanonicalizeDocument.
+// limits, when given, bounds the work (JSONLDLimits).
+func CanonicalizeDocumentLossless(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
+	return canonicalizeDocument(doc, true, limits)
+}
+
+func canonicalizeDocument(doc map[string]interface{}, safeMode bool, limits []JSONLDLimits) (out []byte, err error) {
 	if doc == nil {
 		return nil, fmt.Errorf("failed to canonicalize document: document is nil")
 	}
@@ -194,10 +204,10 @@ func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) (o
 	}
 	processor := ld.NewJsonLdProcessor()
 	// The two steps of processor.Normalize, which cannot stop between them to
-	// check the cost. SafeMode stays off, as legacy signatures were made that
-	// way: see TestCanonicalizeDocument_SilentlyDropsUndefinedTerm.
+	// check the cost, and which drops SafeMode.
 	jsonldOptions := ld.NewJsonLdOptions("")
 	jsonldOptions.DocumentLoader = newContextBudget()
+	jsonldOptions.SafeMode = safeMode
 	l.apply(jsonldOptions)
 
 	standardizedDoc, err := standardizeToJSONLD(doc)
