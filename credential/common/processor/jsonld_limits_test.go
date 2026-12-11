@@ -84,6 +84,14 @@ var limitEntries = map[string]func(map[string]interface{}, JSONLDLimits) error{
 		_, err := Canonicalize(d, l)
 		return err
 	},
+	"LegacyCanonicalizeDocument": func(d map[string]interface{}, l JSONLDLimits) error {
+		_, err := LegacyCanonicalizeDocument(d, l)
+		return err
+	},
+	"LegacyCanonicalize": func(d map[string]interface{}, l JSONLDLimits) error {
+		_, err := LegacyCanonicalize(d, l)
+		return err
+	},
 	"ExpandJSONLD": func(d map[string]interface{}, l JSONLDLimits) error {
 		_, err := ExpandJSONLD(d, l)
 		return err

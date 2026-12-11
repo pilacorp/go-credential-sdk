@@ -71,6 +71,7 @@ type Credential interface {
 	// ECDSA lets anyone holding the token derive a second valid signature,
 	// so a verifier must not treat Hash() as a unique identifier for a
 	// credential it did not issue.
+	// LegacyHash returns the value SDK v1.15.1 and earlier gave.
 	Hash() (string, error)
 
 	GetContents() ([]byte, error)

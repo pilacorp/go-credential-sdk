@@ -364,7 +364,8 @@ func (e *JSONCredential) Serialize() (any, error) {
 // credential (Merkle leaf). A multibase proof ("z" / "u", Data Integrity) is
 // hashed with processor.Canonicalize; any other proof keeps CanonicalizeFull,
 // so its digest changes only for the cases README lists under "Upgrading from
-// piprate/json-gold". Only the first proof decides.
+// piprate/json-gold"; LegacyHash returns the earlier digest. Only the first
+// proof decides.
 func (e *JSONCredential) Hash() (string, error) {
 	if e.credentialData["proof"] == nil {
 		return "", fmt.Errorf("credential must have proof before hashing")

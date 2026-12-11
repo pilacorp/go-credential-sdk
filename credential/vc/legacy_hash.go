@@ -1,0 +1,54 @@
+package vc
+
+import (
+	"encoding/hex"
+	"fmt"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+)
+
+// LegacyHash returns the Hash() SDK v1.15.1 and earlier gave c, for finding a
+// record stored under it. Hash changed for some JSON-LD credentials when the
+// SDK moved to JSON-LD 1.1 (README "Upgrading from piprate/json-gold"); a token
+// has the same value under both.
+//
+// Look a record up by Hash first and by LegacyHash when that finds nothing, and
+// store new records under Hash. A match finds a record and proves nothing about
+// the credential: LegacyHash leaves out what those releases left out, such as
+// an @json array, so two credentials can share one. Verify decides, and it
+// refuses some of the credentials whose Hash changed.
+//
+// The time taken grows with the square of the values one property holds. For a
+// credential from an issuer you do not know, pass limits with MaxValues set, as
+// for WithJSONLDLimits; MaxScopedContextUses has no effect here.
+//
+// c must be a credential of this package: a type of your own that wraps one is
+// refused, since its Hash may be the new value.
+//
+// One older value is out of reach: SDK v1.10.0 and earlier hashed a credential
+// with a multibase proofValue, such as ecdsa-sd-2023, another way when it holds
+// a number, a boolean, some @json values, an undefined type or a relative id.
+// For those LegacyHash answers as v1.11.0 to v1.15.1 did, which is an error for
+// the last two.
+func LegacyHash(c Credential, limits ...processor.JSONLDLimits) (string, error) {
+	switch v := c.(type) {
+	case nil:
+		return "", fmt.Errorf("credential is nil")
+	case *ECDSASDCredential:
+		return LegacyHash(v.base, limits...)
+	case *JSONCredential:
+		if v.credentialData["proof"] == nil {
+			return "", fmt.Errorf("credential must have proof before hashing")
+		}
+		digest, err := (*jsonmap.JSONMap)(&v.credentialData).LegacyDigest(limits...)
+		if err != nil {
+			return "", fmt.Errorf("failed to canonicalize credential: %w", err)
+		}
+		return hex.EncodeToString(digest), nil
+	case *JWTCredential, *JOSECredential, *COSECredential:
+		return c.Hash()
+	default:
+		return "", fmt.Errorf("legacy hash: %T is not a credential type of this SDK; pass the credential it wraps", c)
+	}
+}

@@ -149,6 +149,29 @@ func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
 	return processor.ComputeDigest(canonicalDoc)
 }
 
+// LegacyDigest returns the SHA-256 digest SDK v1.15.1 and earlier gave the full
+// JSONMap, proof included. They picked the canonicalizer by the first proof's
+// proofValue alone, so this does not use HasMultibaseProof, which reads the
+// proof type too. limits is LegacyCanonicalizeDocument's.
+func (m *JSONMap) LegacyDigest(limits ...processor.JSONLDLimits) ([]byte, error) {
+	doc, err := m.ToMap()
+	if err != nil {
+		return nil, err
+	}
+	canonicalize := processor.LegacyCanonicalizeDocument
+	if proof, ok := m.getFirstProof().(map[string]interface{}); ok {
+		pv, _ := proof["proofValue"].(string)
+		if strings.HasPrefix(pv, MultibaseBase58BTCPrefix) || strings.HasPrefix(pv, "u") {
+			canonicalize = processor.LegacyCanonicalize
+		}
+	}
+	canonicalDoc, err := canonicalize(doc, limits...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
+	}
+	return processor.ComputeDigest(canonicalDoc)
+}
+
 // ProofOpt configures proof creation.
 type ProofOpt func(*proofOptions)
 

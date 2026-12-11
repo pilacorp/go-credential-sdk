@@ -108,7 +108,20 @@ does: verifying a hex proof refuses the document instead
 - a language tag that is not well-formed: now refused on the multibase path; the legacy hex
   path drops it as before;
 - a type its contexts do not define, on the legacy hex path
-  (see [Terms of Use](#terms-of-use));
+  (see [Terms of Use](#terms-of-use)). The type of the proof counts: the VC 1.1 context does
+  not define `DataIntegrityProof`, so `Hash()` changes for every credential with a hex proof
+  under that context alone, and for one with a `JsonWebSignature2020` or
+  `EcdsaSecp256k1Signature2019` proof whose `@context` does not define that suite. The
+  1.1 and 2.0 contexts do not define `JwtProof2020` either, so it changes for a credential with
+  that proof unless another context defines the type or sets `@vocab`, as `examples/v2` and
+  `undefined-terms/v2` do;
+- a node that gives its type under two names, such as `type` and `@type`: earlier releases could
+  drop one of them;
+- a context named `https://www.w3.org/ns/credentials/v2.jsonld` or
+  `https://www.w3.org/ns/credentials/examples/v2.jsonld`: no longer bundled, so `Hash()` has to
+  fetch it; `LegacyHash` does not;
+- a member named by a blank node, such as `"_:x"`, on the multibase path, and a context that
+  loads more than 31 others in a chain: `Hash()` now refuses both;
 - for an `ecdsa-sd-2023` credential, a string with a backslash before `n`, `r` or `t`, such
   as `C:\new`, or with text like `<urn:bnid:b0>`: its base proof from an earlier release no
   longer verifies, so re-issue it;
@@ -126,8 +139,38 @@ does: verifying a hex proof refuses the document instead
 - on the multibase path, a node with only an id directly inside a `@graph` container term:
   earlier releases dropped it, and signing and `Hash()` now refuse it.
 
-Credentials outside these cases keep their signatures and `Hash()`. A store keyed by
-`Hash()` should be scanned for these cases before upgrading.
+These are the cases we know. Other credentials keep their signatures and `Hash()`; to be sure of
+a stored one, compare its two hashes as below.
+
+`vc.LegacyHash(cred)` returns the `Hash()` of v1.15.1 and earlier, for a store keyed by it.
+Look a record up by `Hash()`, then by `LegacyHash` when that finds nothing, and store new
+records under `Hash()`. The two are equal for every token format. A match finds a record
+and proves nothing about the credential: two that differ only in what those releases left out,
+such as an `@json` array, share one `LegacyHash`. `Verify` decides, and it refuses some of the
+credentials above, such as one with a hex proof and an undefined type in its body. To find the
+records the upgrade renames, compare the two over the stored credentials:
+
+```go
+hash, err := cred.Hash() // may refuse a document v1.15.1 hashed: see the list above
+legacy, legacyErr := vc.LegacyHash(cred)
+if legacyErr != nil {
+	// Not compared: a context could not be loaded, or v1.15.1 refused the document too.
+}
+renamed := legacyErr == nil && (err != nil || legacy != hash)
+```
+
+- The time `LegacyHash` takes grows with the square of the values one property holds. For a
+  credential from an issuer you do not know, pass a limit:
+  `vc.LegacyHash(cred, processor.JSONLDLimits{MaxValues: n})`.
+- It runs `piprate/json-gold` v0.7.0, the version those releases used; another version can
+  give another hash. If `go list -m github.com/piprate/json-gold` in your module shows another
+  one, because a dependency asks for it, pin v0.7.0 with a `replace` line.
+- It needs a credential this version parses. v1.15.1 also hashed a JSON-LD credential without
+  the type `VerifiableCredential`, and an SD-JWT with an empty part or
+  without the final `~`; these are now refused.
+- SDK v1.10.0 and earlier hashed a credential with a multibase `proofValue` another way when it
+  holds a number, a boolean, some `@json` values, an undefined type or a relative `id`;
+  `LegacyHash` does not return that value.
 
 JSON presentations under the `credentials/v2` context change in both directions. A
 presentation with an embedded credential now signs that credential as its own named
@@ -153,7 +196,9 @@ This section lists the main changes since v1.15.0, not all of them.
 holds something its canonical form drops: a term or a type no context defines, a relative
 `id`, an IRI or a language tag that is not well-formed. The signature does not cover it, so a
 holder could have added it. A document the issuer itself signed that way is refused too, and
-`WithLegacyDocuments` does not lift this: re-issue it. `Hash()` keeps its value. v1.15.1
+`WithLegacyDocuments` does not lift this: re-issue it. `Hash()` still gives a value, though for
+some of these documents another one than before (see
+[Upgrading from piprate/json-gold](#upgrading-from-pipratejson-gold)). v1.15.1
 refuses a member whose name no context defines, but still verifies a holder's edit that adds
 a node with a relative `id`, so a verifier that accepts these proofs should upgrade.
 
@@ -203,8 +248,9 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   is refused too.
 - The header must have `alg` `ES256K` and, when present, `typ` `JWT`; `ES256K-R`, another
   `alg`, `cty` `JWT` and `crit` are refused. The signature must be the 64-byte R‖S: a
-  65-byte signature with a recovery byte is refused. `Hash()` of such a document does not
-  change.
+  65-byte signature with a recovery byte is refused. `Hash()` still gives a value for such a
+  document, which can differ from the one before
+  (see [Upgrading from piprate/json-gold](#upgrading-from-pipratejson-gold)).
 - The body must say what the JWT signs, read either by the VC Data Model 1.1 §6.3.1
   mapping or as did-jwt-vc decodes it; a member that differs is refused with
   `crypto.ErrJwtProofBinding`. A credential body must have `issuer`, a presentation body
@@ -1040,7 +1086,8 @@ This is **mandatory** for the `ecdsa-rdfc-2019` and `ecdsa-sd-2023` proof suites
 over canonicalized RDF. An undeclared type is a relative IRI, which has no RDF form: signing
 refuses it, and so does verifying a legacy hex proof.
 Credentials signed by SDK releases before the `pilacorp/json-gold` fork kept such a type as
-a relative IRI in the signed bytes; their legacy hex proofs and `Hash()` no longer match.
+a relative IRI in the signed bytes; their legacy hex proofs and `Hash()` no longer match, and
+`vc.LegacyHash` returns the old hash.
 JWT credentials do not canonicalize and are unaffected — but a credential issued today may
 be re-issued under a Data Integrity proof later.
 

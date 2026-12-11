@@ -13,7 +13,7 @@ import (
 // changes nothing. The processor functions that take it enforce both fields,
 // MaxValues on their input before json-gold runs and MaxScopedContextUses
 // through json-gold, except CompactJSONLD, whose expanded input MaxValues
-// does not measure.
+// does not measure, and the Legacy functions, which enforce MaxValues alone.
 //
 // The SDK sets no default: only a consumer knows the largest credential it
 // issues, and a limit below that would stop its own credentials verifying. A

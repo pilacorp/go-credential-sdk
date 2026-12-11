@@ -181,7 +181,8 @@ func finishJSONLD(err *error, op string) {
 	*err = markScopedContextOverflow(markContextOverflow(*err))
 }
 
-// CanonicalizeDocument drops what has no RDF form silently (an undefined term, a relative id); only for digests already anchored on chain.
+// CanonicalizeDocument drops what has no RDF form silently (an undefined term, a relative id), so it must not sign or
+// verify. A digest SDK v1.15.1 or earlier anchored can need LegacyCanonicalizeDocument.
 // limits, when given, bounds the work (JSONLDLimits).
 func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
 	return canonicalizeDocument(doc, false, limits)
