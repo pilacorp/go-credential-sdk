@@ -161,8 +161,6 @@ func (o *credentialOptions) replacesProof() bool { return o.replaceProof }
 
 func (o *credentialOptions) hasExpectedAudience() bool { return o.expectedAudience != "" }
 
-func (o *credentialOptions) acceptsLegacyDocuments() bool { return o.legacyDocuments }
-
 func (o *credentialOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
 // checkOptions parses opts and refuses one that does not apply at this entry

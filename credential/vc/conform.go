@@ -41,7 +41,7 @@ var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
 // and it keeps the securing mechanism's errors first and a document nobody
 // signed away from JSON-LD processing, which may fetch a context.
 func (o *credentialOptions) verifiesConformance() bool {
-	return o.isVerifyProof && !o.legacyDocuments
+	return o.isVerifyProof && !o.acceptsLegacyDocuments()
 }
 
 // requireConformingJSONLD holds a JSON credential to its data model, less what

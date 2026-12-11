@@ -16,7 +16,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"golang.org/x/sync/errgroup"
 )
@@ -210,13 +209,7 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 		return nil, fmt.Errorf("vc claim is not a valid JSON object: %w", jose.ErrMalformed)
 	}
 
-	// One signature covers the whole payload, so unlike a JSON-LD credential
-	// (liftsLegacyHex) no proof a holder adds can ride on the lifted check.
-	requireType := vcdm.RequireCredentialType
-	if options.legacyDocuments {
-		requireType = requireLegacyCredentialType
-	}
-	if err := requireType(vcMap["type"]); err != nil {
+	if err := jwtCredentialTypeRule(options)(vcMap["type"]); err != nil {
 		return nil, err
 	}
 

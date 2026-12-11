@@ -102,47 +102,6 @@ func requireCredentialProperties(m CredentialData) error {
 	return vcdm.RequireCredentialType(m["type"])
 }
 
-// requireParsedCredentialProperties is requireCredentialProperties for a
-// credential that already exists. For a legacy hex credential under
-// WithLegacyDocuments (legacyHex) a type without VerifiableCredential passes,
-// as it did on v1.14.0 and earlier, which issued such credentials; a type that
-// names a presentation is still refused, so a signed presentation is never
-// read as a credential.
-func requireParsedCredentialProperties(m CredentialData, legacyHex bool) error {
-	if !legacyHex {
-		return requireCredentialProperties(m)
-	}
-	for _, p := range requiredCredentialProperties {
-		if isEmptyValue(m[p]) {
-			return fmt.Errorf("credential is missing %s: %w", p, ErrNonConformingDocument)
-		}
-	}
-	return requireLegacyCredentialType(m["type"])
-}
-
-// requireLegacyCredentialType is the type check WithLegacyDocuments leaves on a
-// credential an older release issued: a type without VerifiableCredential,
-// or none, passes, as releases up to v1.15.1 let it, but one that names a
-// presentation is refused, so a signed presentation is never read as a
-// credential. A JSON-LD caller checks for a missing type before this.
-func requireLegacyCredentialType(typ interface{}) error {
-	_, isPresentation, err := vcdm.TypeKind(typ)
-	if err != nil {
-		return err
-	}
-	if isPresentation {
-		return fmt.Errorf("credential type names a presentation: %w", ErrNonConformingDocument)
-	}
-	return nil
-}
-
-// liftsLegacyHex reports whether WithLegacyDocuments lifts what v1.14.0 did
-// not check for m: only when every proof is a legacy hex one, so a holder
-// cannot strip the issuer's multibase proof of its checks by adding one.
-func liftsLegacyHex(o *credentialOptions, m CredentialData) bool {
-	return o.legacyDocuments && (*jsonmap.JSONMap)(&m).OnlyLegacyHexProofs()
-}
-
 // credentialsV2Context is the @context VC Data Model 2.0 §4.3 requires first on
 // every credential. vc-jose-cose is defined against 2.0 only, so the JOSE paths
 // hold documents to it, and so does NewJSONCredential; the VC 1.1 paths do not,
@@ -516,7 +475,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			jsonmap.WithMaxProofs(options.maxProofs),
 			jsonmap.WithJSONLDLimits(options.jsonldLimits),
 			jsonmap.WithLossyLegacyHex(legacyHex),
-			jsonmap.WithLegacyCanonicalForm(options.legacyDocuments &&
+			jsonmap.WithLegacyCanonicalForm(options.acceptsLegacyDocuments() &&
 				processor.ValidateContext(e.credentialData["@context"], options.knownContexts) == nil),
 		)
 		if err != nil {

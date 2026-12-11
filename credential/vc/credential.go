@@ -427,62 +427,6 @@ func WithLegacyStatusList() CredentialOpt {
 	}
 }
 
-// WithLegacyDocuments makes Verify accept the credentials SDK releases before
-// the conformance check signed: a document that breaks a MUST of its data
-// model (VC Data Model 2.0 §4 to §6, VC Data Model 1.1 §4 to §6), such as a
-// VC 1.1 JWT under the 2.0 context, an id that is no URL, or a
-// credentialSchema without a type. Without it Verify refuses such a document
-// with ErrNonConformingDocument, as VC Data Model 2.0 §1.3 and 1.1 §1.4 require. The
-// dates, the status and every other check run either way; the signature check
-// changes only as the two paragraphs below say.
-//
-// On a JSON-LD credential whose every proof has the hex proofValue of SDK
-// v1.10.0 and earlier it also verifies what v1.14.0 verified, once its
-// @context is bundled or approved (WithKnownContexts): a type without VerifiableCredential, the
-// proof checked over the lossy canonical form (jsonmap.WithLossyLegacyHex),
-// and no ErrNotCompactedForm. The members that form drops are then unsigned:
-// anyone holding the credential can add or change them. That form keeps only
-// what the @context defines: under the bare VC 2.0 or 1.1 context it drops
-// every credentialSubject member the context does not define, and when the
-// type lacks VerifiableCredential it drops issuer, the dates and
-// credentialSubject too, so only the id and type are signed. LegacyHash does not
-// change with them either. Read such values only from a source the issuer
-// vouches for, and have the issuer re-issue such credentials.
-//
-// On a credential whose @context is bundled or approved, an
-// EcdsaSecp256k1Signature2019 or multibase ecdsa-rdfc-2019 proof that does not
-// verify over the standard canonical form is checked again over the form
-// v1.11.0 to v1.15.1 signed (jsonmap.WithLegacyCanonicalForm). That form writes
-// an error text in place of an @json array, null or string (except a string
-// holding a JSON object or array that JCS accepts, which is signed in that
-// form), and drops an http(s) IRI of 2,083 characters or more and a value whose
-// language tag is not well-formed; such a value is then unsigned too. A
-// JsonWebSignature2020 proof that does not verify is checked again as v1.8.0
-// to v1.15.1 made it: over the digest of the lossy canonical form without the
-// proof options, with the RS and PS algorithms too and a PSS salt of any
-// length; its proof options (created, proofPurpose and the rest) and what that
-// form drops are then unsigned.
-//
-// The old forms (the hex path and the second check above) run
-// piprate/json-gold v0.7.0, whose time grows with the square of the values one
-// property holds, so they refuse a credential of more than
-// processor.LegacyMaxValues values whatever WithJSONLDLimits says; such a
-// credential verifies only over the standard form.
-//
-// On a VC 1.1 JWT it also accepts a type without VerifiableCredential, or no
-// type at all (releases up to v1.10.0 could issue one without), as v1.15.1
-// and earlier did; a type naming a presentation is still refused. The JWT
-// signature covers the whole payload, so nothing goes unsigned.
-//
-// It applies to Verify and the Parse functions. A build or a sign refuses it:
-// the SDK signs conforming documents only. Pass it while the issuers you
-// accept still hold credentials issued before they moved.
-func WithLegacyDocuments() CredentialOpt {
-	return func(c *credentialOptions) {
-		c.legacyDocuments = true
-	}
-}
-
 // WithKnownContexts approves @context values beyond the contexts the SDK
 // bundles, for Verify of a credential whose proof is over its RDF (Data
 // Integrity, the legacy hex proofValue). Such a proof does not cover
