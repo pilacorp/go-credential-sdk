@@ -344,7 +344,8 @@ func (e *JSONCredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
 		return err
 	}
-	opts = append(opts, WithVerifyProof())
+	// The caller owns opts: append to a copy, never into its spare capacity.
+	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
 
 	return e.executeOptions(opts...)
 }

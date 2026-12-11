@@ -322,7 +322,8 @@ func (j *JWTCredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
 		return err
 	}
-	opts = append(opts, WithVerifyProof())
+	// The caller owns opts: append to a copy, never into its spare capacity.
+	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
 	return j.executeOptions(opts...)
 }
 

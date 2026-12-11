@@ -212,7 +212,8 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 	if !c.env.Signed() {
 		return fmt.Errorf("credential must be signed before verifying")
 	}
-	opts = append(opts, WithVerifyProof())
+	// The caller owns opts: append to a copy, never into its spare capacity.
+	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
 	return c.executeOptions(opts...)
 }
 
