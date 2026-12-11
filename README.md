@@ -149,14 +149,27 @@ context (VCDM 2.0 §4.3), at build, parse, signing and verification.
 
 This section lists the main changes since v1.15.0, not all of them.
 
-**Security fix, also in v1.15.1.** A hex `proofValue` of SDK v1.10.0 and earlier is refused
-when the document holds something its canonical form drops: a term or a type no context
-defines, a relative `id`, an IRI or a language tag that is not well-formed. The signature
-does not cover it, so a holder could have added it. A document the issuer itself signed that
-way is refused too, and `WithLegacyDocuments` does not lift this: re-issue it. `Hash()`
-keeps its value. The 65th byte of such a signature, when present, must be 0, 1, 27 or 28.
-A segment of a detached JWS or of a `JwtProof2020` must be unpadded base64url with no other
-character and no stray bits.
+**Security fix.** A hex `proofValue` of SDK v1.10.0 and earlier is refused when the document
+holds something its canonical form drops: a term or a type no context defines, a relative
+`id`, an IRI or a language tag that is not well-formed. The signature does not cover it, so a
+holder could have added it. A document the issuer itself signed that way is refused too, and
+`WithLegacyDocuments` does not lift this: re-issue it. `Hash()` keeps its value. v1.15.1
+refuses a member whose name no context defines, but still verifies a holder's edit that adds
+a node with a relative `id`, so a verifier that accepts these proofs should upgrade.
+
+The 65th byte of such a signature, when present, must be 0, 1, 27 or 28, as in v1.15.1. Each
+segment of a detached JWS or of a `JwtProof2020` must be unpadded base64url with no other
+character, line breaks included, and no stray bits; v1.15.1 checks the stray bits of the
+signature only.
+
+**Security fix.** A member whose name starts with `_:`, such as `"_:vip"`, or that its context
+maps to such a name, is refused in a JSON-LD credential or presentation, when signed and when
+its proof is verified; such a key inside an `@json` value is data and passes. A Data Integrity or
+legacy hex proof does not sign such a member, since JSON-LD makes no statement of it, and
+v1.15.1 and earlier verified a document a holder had added one to. `Hash()` refuses it too
+when the first proof has a multibase `proofValue`. A JWT or a `JwtProof2020` does sign it:
+there, under the 2.0 context, it is refused as an undefined term is, and
+`WithLegacyDocuments` lifts that.
 
 A `JwtProof2020` proof is now verified from its signed JWT. v1.15.0 checked only the
 signature over the JWT, with the key `proof.verificationMethod` named or else the `kid` in
@@ -380,7 +393,9 @@ presentation carries are judged on their own. v1.15.1 signed and verified a cred
 
 - `@type` or `@id` where the context names the keyword `type` or `id`, as the published
   `credentials` contexts do, in a value object such as `{"@value": "5", "@type": "..."}` too;
-- `@nest`, a `null` in an array, and a value object with nothing but `@value`.
+- `@nest`, a `null` in an array, and a value object with nothing but `@value`;
+- a value of an `@json` term that has `@type` or `@id` at its top level. The proof signs it as
+  data, but the compaction of `pilacorp/json-gold` renames the key. Deeper in the value both pass.
 
 The case of a language tag does not matter: `vi-VN` and `vi-vn` both pass.
 
@@ -1023,7 +1038,7 @@ _:c14n1 <...#type> <https://www.w3.org/ns/credentials/undefined-term#Presentatio
 
 This is **mandatory** for the `ecdsa-rdfc-2019` and `ecdsa-sd-2023` proof suites, which sign
 over canonicalized RDF. An undeclared type is a relative IRI, which has no RDF form: signing
-refuses it, and so does verifying a legacy hex proof, which does not cover the type.
+refuses it, and so does verifying a legacy hex proof.
 Credentials signed by SDK releases before the `pilacorp/json-gold` fork kept such a type as
 a relative IRI in the signed bytes; their legacy hex proofs and `Hash()` no longer match.
 JWT credentials do not canonicalize and are unaffected — but a credential issued today may
@@ -1162,6 +1177,11 @@ The signature is computed over `proofConfigHash || transformedDocumentHash`
 alongside the credential body, and the canonicalization preserves JSON number
 types (`"age": 30` and `"age": "30"` no longer produce the same digest).
 
+No proof over JSON-LD statements signs the `@direction` of a text: the conversion to RDF
+leaves it out, and VC Data Model 2.0 §11.1 lets an issuer write it. A holder can add, change
+or remove it and the document still verifies, so use it for display only. The same holds for
+a member whose value is `null` or an empty array, which says nothing.
+
 `proofValue` is **multibase base58btc** (§ 3.2.1 step 6), i.e. a string starting
 with `z`:
 
@@ -1184,8 +1204,10 @@ triples, so this does not change the statements being signed.
 > **Migration.** Credentials issued before this change carry a bare hex
 > `proofValue`. Verification picks the format from the first character — `z`
 > selects the new path, anything else the previous one, and the two cannot
-> collide because the hex alphabet has no `z` — so **already-issued credentials
-> keep verifying unchanged and there is no re-issuance**. There is no option to
+> collide because the hex alphabet has no `z` — so already-issued credentials keep
+> verifying with no re-issuance, **except** one that holds something its signature does
+> not cover, such as an undefined term or a relative `id`
+> (see [Behaviour changes since v1.15.0](#behaviour-changes-since-v1150)). There is no option to
 > issue in the old format. Because an older SDK will reject the new format,
 > **upgrade every verifying component before any issuing component.**
 

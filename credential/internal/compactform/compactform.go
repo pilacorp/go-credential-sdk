@@ -30,8 +30,8 @@
 // @reverse and, for a credential, must name every VC Data Model term it holds:
 // any of these means a reader would read an unsigned member or miss a signed
 // one. Before either form is made, the document must hold no node with a
-// relative id or type, which RDF conversion drops: a proof made without safe
-// mode would not sign it (processor.CompactedForms).
+// relative id or type and no property named by a blank node, which RDF
+// conversion drops (processor.CompactedForms).
 //
 // RDF has no tree: what is said of a node can be written in any node object
 // with its id, at the same proof. So no node object below the root may hold,
@@ -45,7 +45,9 @@
 // validates that context first (VC Data Integrity 1.0 §4.6,
 // processor.ValidateContext): it is bundled or the verifier approved it.
 //
-// What remains: a claim of a node the issuer names in two places, such as an
+// What remains: RDF conversion also drops the @direction of a text, which VC
+// Data Model 2.0 §11.1 lets an issuer write, so one can be added, changed or
+// removed. And a claim of a node the issuer names in two places, such as an
 // issuer that is its own subject, can be moved from one to the other, and the
 // values of one subject can be split over two objects with its id. Refusing
 // either would refuse documents issuers write.

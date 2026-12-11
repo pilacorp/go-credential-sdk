@@ -2,6 +2,7 @@ package processor
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -13,6 +14,42 @@ func TestCanonicalizeDocumentLossless_RejectsUndefinedTerm(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "invalid property") {
 		t.Errorf("expected an invalid-property error, got: %v", err)
+	}
+}
+
+// A blank node property has no RDF form, unless it is a key inside a JSON
+// literal, which is signed as data.
+func TestCanonicalizeDocumentLossless_BlankNodeProperty(t *testing.T) {
+	doc := func(subject map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{
+			"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", map[string]interface{}{"data": map[string]interface{}{"@id": "urn:x:data", "@type": "@json"}}},
+			"type":              []interface{}{"VerifiableCredential"},
+			"credentialSubject": subject,
+		}
+	}
+	added := doc(map[string]interface{}{"id": "did:example:s", "_:vip": "gold"})
+	if _, err := CanonicalizeDocumentLossless(added); err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
+		t.Errorf("CanonicalizeDocumentLossless: err = %v, want a refusal that names _:vip", err)
+	}
+	if _, err := Canonicalize(added); err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
+		t.Errorf("Canonicalize: err = %v, want a refusal that names _:vip", err)
+	}
+	if _, err := CanonicalizeDocument(added); err != nil {
+		t.Errorf("CanonicalizeDocument must keep the digests already anchored: %v", err)
+	}
+	if _, _, err := CompactedForms(added); !errors.Is(err, ErrNotCompactedForm) || !strings.Contains(err.Error(), `"_:vip"`) {
+		t.Errorf("CompactedForms: err = %v, want ErrNotCompactedForm that names _:vip", err)
+	}
+	for key, value := range map[string]string{"_:vip": "gold", "@type": "Person", "@id": "#me"} {
+		literal := doc(map[string]interface{}{"id": "did:example:s", "data": map[string]interface{}{key: value}})
+		for name, canonicalize := range map[string]func(map[string]interface{}, ...JSONLDLimits) ([]byte, error){
+			"Canonicalize": Canonicalize, "CanonicalizeDocumentLossless": CanonicalizeDocumentLossless,
+		} {
+			out, err := canonicalize(literal)
+			if err != nil || !strings.Contains(string(out), key) || !strings.Contains(string(out), value) {
+				t.Errorf("%s: a key of a JSON literal is signed data: err = %v, out = %s", name, err, out)
+			}
+		}
 	}
 }
 

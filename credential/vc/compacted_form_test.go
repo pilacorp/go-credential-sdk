@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1157,7 +1158,48 @@ func TestVerify_ANodeTheProofDoesNotSign(t *testing.T) {
 	edited = editJSON(t, raw, func(doc map[string]interface{}) {
 		doc["credentialSubject"].(map[string]interface{})["type"] = "ForgedAward"
 	})
-	requireUnsigned(edited, opts, "did:example:holder")
+	requireUnsigned(edited, opts, "ForgedAward")
+}
+
+// RDF has no statement for a property a blank node names (JSON-LD 1.1 API
+// §8.1), so a holder can add one at the same proof.
+func TestVerify_ABlankNodeProperty(t *testing.T) {
+	const doc = `{
+		"@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
+		"id": "urn:uuid:blank-property", "type": ["VerifiableCredential"], "issuer": %q,
+		"credentialSubject": {"id": "did:example:holder", "degree": {"name": "BSc"}}
+	}`
+	for suite, sign := range map[string]func() ([]byte, []CredentialOpt){
+		"multibase": func() ([]byte, []CredentialOpt) {
+			return signCredentialJSON(t, fmt.Sprintf(doc, "did:example:issuer-179v"))
+		},
+		"legacy hex": func() ([]byte, []CredentialOpt) {
+			return signLegacyHexJSON(t, fmt.Sprintf(doc, "did:example:legacy-v1"))
+		},
+	} {
+		raw, opts := sign()
+		if err := verifyJSON(t, raw, opts); err != nil {
+			t.Fatalf("%s: the credential as signed: %v", suite, err)
+		}
+		for place, edit := range map[string]func(doc, subject map[string]interface{}){
+			"root":    func(doc, _ map[string]interface{}) { doc["_:vip"] = "gold" },
+			"subject": func(_, subject map[string]interface{}) { subject["_:vip"] = "gold" },
+			"nested": func(_, subject map[string]interface{}) {
+				subject["degree"].(map[string]interface{})["_:vip"] = map[string]interface{}{"id": "did:example:forged"}
+			},
+		} {
+			t.Run(suite+" "+place, func(t *testing.T) {
+				edited := editJSON(t, raw, func(doc map[string]interface{}) {
+					edit(doc, doc["credentialSubject"].(map[string]interface{}))
+				})
+				for _, o := range [][]CredentialOpt{opts, append(slices.Clone(opts), WithLegacyDocuments())} {
+					if err := verifyJSON(t, edited, o); err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
+						t.Fatalf("err = %v, want a refusal that names _:vip", err)
+					}
+				}
+			})
+		}
+	}
 }
 
 func verifyJSON(t *testing.T, raw []byte, opts []CredentialOpt) error {

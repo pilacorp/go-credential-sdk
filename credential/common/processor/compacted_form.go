@@ -90,13 +90,10 @@ func expandForm(body map[string]interface{}, limits []JSONLDLimits) (form, error
 	if err != nil {
 		return form{}, fmt.Errorf("compact document form: %w", err)
 	}
-	// RDF conversion drops a node with a relative id, and a relative type, so
-	// a proof over the RDF signs neither, while both compacted forms would show
-	// them.
-	for _, check := range []func(interface{}) error{rejectRelativeIDs, checkExpandedTypes} {
-		if err := check(expanded); err != nil {
-			return form{}, fmt.Errorf("%w: %s", ErrNotCompactedForm, err.Error())
-		}
+	// A proof over the RDF does not sign what RDF conversion drops, while both
+	// compacted forms would show it.
+	if err := rejectDropped(expanded); err != nil {
+		return form{}, fmt.Errorf("%w: %s", ErrNotCompactedForm, err.Error())
 	}
 	return form{expanded: expanded, own: ctx, known: known, limits: l}, nil
 }

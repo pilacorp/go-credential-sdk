@@ -162,7 +162,7 @@ func TestJWS2020EndToEnd_WrongKeyRejected(t *testing.T) {
 	}
 }
 
-// Only the canonical base64url spelling of the signature may verify.
+// Only the canonical base64url spelling, with no padding or line break, of the signature may verify.
 func TestJWS2020EndToEnd_NonCanonicalSignatureRejected(t *testing.T) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -195,16 +195,23 @@ func TestJWS2020EndToEnd_NonCanonicalSignatureRejected(t *testing.T) {
 		}
 	}
 	if alt == "" {
-		t.Skip("signature length leaves no spare bits in the last character")
+		t.Fatal("a 256-byte signature leaves spare bits in its last character")
 	}
-	proof["jws"] = jws[:len(jws)-len(sig)] + alt
-	editedBytes, _ := json.Marshal(doc)
+	for name, spelling := range map[string]string{
+		"spare bits": alt,
+		"line feed":  sig[:8] + "\n" + sig[8:],
+		"CR LF":      sig + "\r\n",
+		"padding":    sig + "==",
+	} {
+		proof["jws"] = jws[:len(jws)-len(sig)] + spelling
+		editedBytes, _ := json.Marshal(doc)
 
-	edited, err := vc.ParseJSONCredential(editedBytes)
-	if err != nil {
-		t.Fatalf("parse edited: %v", err)
-	}
-	if err := edited.Verify(vc.WithResolver(resolver)); err == nil {
-		t.Fatal("a non-canonical base64url signature must not verify")
+		edited, err := vc.ParseJSONCredential(editedBytes)
+		if err != nil {
+			t.Fatalf("%s: parse edited: %v", name, err)
+		}
+		if err := edited.Verify(vc.WithResolver(resolver)); err == nil {
+			t.Errorf("%s: a non-canonical base64url signature must not verify", name)
+		}
 	}
 }

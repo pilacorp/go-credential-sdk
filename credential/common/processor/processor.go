@@ -181,13 +181,15 @@ func finishJSONLD(err *error, op string) {
 	*err = markScopedContextOverflow(markContextOverflow(*err))
 }
 
-// CanonicalizeDocument drops undefined terms silently; only for digests already anchored on chain.
+// CanonicalizeDocument drops what has no RDF form silently (an undefined term, a relative id); only for digests already anchored on chain.
 // limits, when given, bounds the work (JSONLDLimits).
 func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
 	return canonicalizeDocument(doc, false, limits)
 }
 
-// CanonicalizeDocumentLossless errors on undefined terms; otherwise same bytes as CanonicalizeDocument.
+// CanonicalizeDocumentLossless errors on a term or type no context defines, a relative id, a blank
+// node property, and an IRI or language tag that is not well-formed; otherwise same bytes as
+// CanonicalizeDocument. What else has no RDF form, such as @index, CompactedForms lets a caller see.
 // limits, when given, bounds the work (JSONLDLimits).
 func CanonicalizeDocumentLossless(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
 	return canonicalizeDocument(doc, true, limits)
@@ -203,7 +205,7 @@ func canonicalizeDocument(doc map[string]interface{}, safeMode bool, limits []JS
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
 	processor := ld.NewJsonLdProcessor()
-	// The two steps of processor.Normalize, which cannot stop between them to
+	// The steps of processor.Normalize, which cannot stop between them to
 	// check the cost, and which drops SafeMode.
 	jsonldOptions := ld.NewJsonLdOptions("")
 	jsonldOptions.DocumentLoader = newContextBudget()
@@ -218,12 +220,22 @@ func canonicalizeDocument(doc map[string]interface{}, safeMode bool, limits []JS
 		return nil, fmt.Errorf("failed to normalize document: %w", err)
 	}
 
-	dataset, err := processor.ToRDF(standardizedDoc, jsonldOptions)
+	// processor.ToRDF in its two steps, to check what expansion kept.
+	expanded, err := processor.Expand(standardizedDoc, jsonldOptions)
+	if err != nil {
+		return nil, fmt.Errorf("failed to normalize document: %w", err)
+	}
+	if safeMode {
+		if err := rejectDropped(expanded); err != nil {
+			return nil, fmt.Errorf("failed to normalize document: %w", err)
+		}
+	}
+	dataset, err := ld.NewJsonLdApi().ToRDF(expanded, jsonldOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to normalize document: %w", err)
 	}
 
-	canonicalized, err := normalizeDataset(dataset.(*ld.RDFDataset))
+	canonicalized, err := normalizeDataset(dataset)
 	if err != nil {
 		return nil, fmt.Errorf("failed to normalize document: %w", err)
 	}

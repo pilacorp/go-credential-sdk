@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +120,27 @@ func signTestPresentation(t *testing.T) ([]byte, []vp.PresentationOpt) {
 		vp.WithVCValidation(vc.WithResolver(issuerResolver)),
 	}
 	return raw, resolverOpts
+}
+
+// RDF has no statement for a property a blank node names, so a proof over the
+// RDF does not cover one added to a signed presentation.
+func TestVerify_ABlankNodeProperty(t *testing.T) {
+	raw, opts := signTestPresentation(t)
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["_:vip"] = "gold"
+	edited, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{"as signed": raw, "edited": edited} {
+		_, err := vp.ParsePresentation(body, append(opts, vp.WithVerifyProof())...)
+		if refused := err != nil && strings.Contains(err.Error(), `"_:vip"`); refused != (name == "edited") || err != nil && !refused {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
 }
 
 // vpMoveUnderNest moves a top-level key into "@nest": {key: value}.
