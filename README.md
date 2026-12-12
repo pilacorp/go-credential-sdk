@@ -170,8 +170,9 @@ renamed := legacyErr == nil && (err != nil || legacy != hash)
   one, because a dependency asks for it, pin v0.7.0 with a `replace` line.
 - It needs a credential this version parses. v1.15.1 also hashed a JSON-LD credential without
   the type `VerifiableCredential`: parse it with `vc.WithLegacyDocuments()`, which accepts such
-  a type only when every proof is a legacy hex one; with any other proof it is refused. It also hashed an
-  SD-JWT with an empty part or without the final `~`; these are now refused.
+  a type only when every proof is a legacy hex one; with any other proof it is refused. A missing
+  or empty `type` is refused with any proof, so `LegacyHash` cannot reach such a credential.
+  It also hashed an SD-JWT with an empty part or without the final `~`; these are now refused.
 - `Hash()` refuses a JSON-LD credential whose first proof has no multibase `proofValue` and
   whose canonical form holds no statement, such as one under the `credentials/v2` context alone whose `type` lacks
   `VerifiableCredential`: the hash of nothing would be shared by all of them. `LegacyHash`
@@ -1416,8 +1417,8 @@ For a JSON-LD credential whose every proof is a `DataIntegrityProof` with crypto
 `vc.WithLegacyDocuments` (directly, through `vp.WithLegacyDocuments` or through
 `vp.WithVCValidation`) also verifies what v1.14.0 verified:
 
-- parsing accepts a `type` without `VerifiableCredential`, though not one naming
-  `VerifiablePresentation`;
+- parsing accepts a `type` without `VerifiableCredential`, though not a missing or empty one,
+  nor one naming `VerifiablePresentation`;
 - a proof that does not verify over the standard canonical form is checked once more against
   the form v1.15.1 and earlier hashed, which drops a term, a type or a relative `id` no context
   defines instead of refusing it;
