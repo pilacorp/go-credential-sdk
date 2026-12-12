@@ -328,6 +328,17 @@ func WithVerifyProof() PresentationOpt {
 // WithVCValidation(vc.WithLegacyDocuments()), which still refuses a carried
 // credential whose type lacks VerifiableCredential: only this option lets
 // that one past parsing.
+//
+// It also checks the presentation's own proof as vc.WithLegacyDocuments checks
+// a credential's: one whose every proof has the hex proofValue of SDK v1.10.0
+// and earlier is checked over the lossy canonical form too, without
+// ErrNotCompactedForm, and an EcdsaSecp256k1Signature2019, multibase
+// ecdsa-rdfc-2019 or JsonWebSignature2020 proof over the form v1.8.0 to
+// v1.15.1 signed, once the @context is bundled or approved (WithKnownContexts).
+// What those forms drop is then unsigned. A hex proof, and a
+// JsonWebSignature2020 proof checked that way, do not sign challenge and
+// domain either: anyone holding such a presentation can present it again
+// under a new challenge, and the verifier cannot tell.
 func WithLegacyDocuments() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.legacyDocuments = true

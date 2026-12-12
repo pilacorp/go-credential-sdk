@@ -409,3 +409,92 @@ func TestVC_LegacyDocumentsVerifiesALegacyJWS2020Proof(t *testing.T) {
 		}
 	}
 }
+
+// signedHexVC signs doc as SDK v1.10.0 and earlier did: a DataIntegrityProof
+// with a hex proofValue, a secp256k1 signature over the digest of the
+// document's canonical form (equal to the lossy one for a clean document).
+func signedHexVC(t *testing.T, did string, doc map[string]interface{}) ([]byte, vmpkg.ResolverProvider) {
+	t.Helper()
+	key, err := gcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := processor.CanonicalizeDocumentLossless(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := processor.ComputeDigest(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := gcrypto.Sign(digest, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc["proof"] = map[string]interface{}{
+		"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": "assertionMethod",
+		"created": "2025-01-01T00:00:00Z", "verificationMethod": did + "#key-1", "proofValue": hex.EncodeToString(sig),
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vmpkg.NewSecp256k1VM(did, "key-1",
+		hex.EncodeToString(gcrypto.FromECDSAPub(&key.PublicKey)))))
+	return raw, resolver
+}
+
+// A hex credential that verifies over the standard canonical form verifies
+// under WithLegacyDocuments too: the option only adds the lossy form as a
+// second check. Over processor.LegacyMaxValues values the lossy form refuses,
+// so a first check over it would refuse what Verify accepts without the option.
+func TestVC_LegacyDocumentsChecksAHexProofOverTheStandardFormFirst(t *testing.T) {
+	const did = "did:example:hex-many-values"
+	names := make([]interface{}, processor.LegacyMaxValues)
+	for i := range names {
+		names[i] = "v"
+	}
+	raw, resolver := signedHexVC(t, did, map[string]interface{}{
+		"@context":          []interface{}{contextV2},
+		"type":              []interface{}{"VerifiableCredential"},
+		"issuer":            did,
+		"validFrom":         "2025-01-01T00:00:00Z",
+		"credentialSubject": map[string]interface{}{"id": "did:example:s", "name": names},
+	})
+	verify := []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithResolver(resolver)}
+
+	if _, err := vc.ParseCredential(raw, verify...); err != nil {
+		t.Fatalf("without WithLegacyDocuments: %v", err)
+	}
+	if _, err := vc.ParseCredential(raw, append(verify, vc.WithLegacyDocuments())...); err != nil {
+		t.Fatalf("WithLegacyDocuments: %v", err)
+	}
+}
+
+// Signed by SDK v1.14.0 (ecdsa-rdfc-2019, multibase proofValue, P-256 test key)
+// over a subject whose claims term is @json, which that release's
+// piprate/json-gold v0.7.0 canonicalized to an error text.
+const legacyMultibaseJSONLiteralVC = `{"@context":["https://www.w3.org/ns/credentials/v2",{"claims":{"@id":"https://auth.example/claims","@type":"@json"}}],"credentialSubject":{"claims":["role","user"],"id":"did:example:subj"},"id":"urn:uuid:5a4e8f8e-1111-4c1d-9e1e-000000000005","issuer":"did:example:vp-holder","proof":{"created":"2026-12-12T04:55:36Z","cryptosuite":"ecdsa-rdfc-2019","proofPurpose":"assertionMethod","proofValue":"z5isPFiojiwAr18u7PHwygxcbfp8ZVQA7juVgnfxCaHnF1e5eQG1hzQWpf2NvwQ4PFFNsRqULtigkBhq7wr2DjHYj","type":"DataIntegrityProof","verificationMethod":"did:example:vp-holder#key-2"},"type":["VerifiableCredential"],"validFrom":"2025-01-01T00:00:00Z"}`
+
+func TestVC_LegacyDocumentsVerifiesAMultibaseProofOverTheOldCanonicalForm(t *testing.T) {
+	const did = "did:example:vp-holder"
+	d, _ := new(big.Int).SetString("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", 16)
+	x, y := elliptic.P256().ScalarBaseMult(d.Bytes())
+	vm, err := vmpkg.NewP256VM(did, "key-2", &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
+	var m map[string]any
+	if err := json.Unmarshal([]byte(legacyMultibaseJSONLiteralVC), &m); err != nil {
+		t.Fatal(err)
+	}
+	verify := []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithKnownContexts(m["@context"])}
+
+	if _, err := vc.ParseCredential([]byte(legacyMultibaseJSONLiteralVC), verify...); err == nil {
+		t.Fatal("without WithLegacyDocuments: verified, want the standard form to refuse the signature")
+	}
+	if _, err := vc.ParseCredential([]byte(legacyMultibaseJSONLiteralVC), append(verify, vc.WithLegacyDocuments())...); err != nil {
+		t.Fatalf("WithLegacyDocuments: %v", err)
+	}
+}

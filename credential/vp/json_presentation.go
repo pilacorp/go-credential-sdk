@@ -416,6 +416,22 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 	}
 
+	// WithLegacyDocuments reads the presentation's own proof as it reads a
+	// credential's (vc.WithLegacyDocuments): a presentation whose every proof
+	// is a legacy hex one is checked over the lossy form too, and any other
+	// proof over the form an older SDK signed, once the @context is known.
+	legacyHex := options.acceptsLegacyDocuments() &&
+		(*jsonmap.JSONMap)(&e.presentationData).OnlyLegacyHexProofs()
+
+	// The lossy form runs the old processor on whatever context it is given,
+	// so the context is held to the bundled and approved ones before it runs
+	// and before the DID is resolved (VC Data Integrity 1.0 §4.6).
+	if options.isVerifyProof && legacyHex {
+		if err := processor.ValidateContext(e.presentationData["@context"], options.knownContexts); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+	}
+
 	// Step 1: verify the proof first. The proof check works on the canonical
 	// RDF, so it accepts any equivalent JSON shape. All later checks read the
 	// raw JSON by key name, so they need the compacted form.
@@ -430,6 +446,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			jsonmap.WithDocumentKind(jsonmap.Presentation),
 			jsonmap.WithMaxProofs(options.maxProofs),
 			jsonmap.WithJSONLDLimits(options.jsonldLimits),
+			jsonmap.WithLossyLegacyHex(legacyHex),
+			jsonmap.WithLegacyCanonicalForm(options.acceptsLegacyDocuments() &&
+				processor.ValidateContext(e.presentationData["@context"], options.knownContexts) == nil),
 		)
 		if err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
@@ -443,6 +462,10 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// JwtProof2020 binds its body key by key, and the conformance check
 		// below holds a 2.0 document to its form.
 		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, options.jsonldLimits)
+		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
+			// Read as v1.14.0 read it, as for a legacy hex credential.
+			err = nil
+		}
 		if err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
@@ -571,9 +594,10 @@ func (e *JSONPresentation) verifyCompactedForm(limits processor.JSONLDLimits) er
 // reads nonce as the challenge), and those are read in their place. That JWT
 // is held to the aud rule of every JWT presentation (checkAudience), so a
 // present aud fails without WithExpectedDomain. A legacy
-// hex signature covers the document alone, so on such a proof these values
-// are not bound to the signer and prove nothing about who the presentation
-// was made for.
+// hex signature covers the document alone, and so does a JsonWebSignature2020
+// proof that WithLegacyDocuments checks as v1.8.0 to v1.15.1 made it, so on
+// such a proof these values are not bound to the signer and prove nothing
+// about who the presentation was made for.
 func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions) error {
 	proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
 	if err != nil {

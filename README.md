@@ -204,7 +204,8 @@ This section lists the main changes since v1.15.0, not all of them.
 holds something its canonical form drops: a term or a type no context defines, a relative
 `id`, an IRI or a language tag that is not well-formed. The signature does not cover it, so a
 holder could have added it. A document the issuer itself signed that way is refused too.
-`vc.WithLegacyDocuments` lifts this for a credential, as described
+`vc.WithLegacyDocuments` lifts this for a credential, and `vp.WithLegacyDocuments` for a
+presentation whose every proof is a legacy hex one, as described
 [below](#vcwithlegacydocuments--vpwithlegacydocuments). `Hash()` still gives a value, though for
 some of these documents another one than before (see
 [Upgrading from piprate/json-gold](#upgrading-from-pipratejson-gold)). v1.15.1
@@ -223,8 +224,8 @@ legacy hex proof does not sign such a member, since JSON-LD makes no statement o
 v1.15.1 and earlier verified a document a holder had added one to. `Hash()` refuses it too
 when the first proof has a multibase `proofValue`. A JWT or a `JwtProof2020` does sign it:
 there, under the 2.0 context, it is refused as an undefined term is, and
-`WithLegacyDocuments` lifts that. `vc.WithLegacyDocuments` also lifts it for a credential whose
-every proof is a legacy hex one, which then verifies as in v1.14.0.
+`WithLegacyDocuments` lifts that. `WithLegacyDocuments` also lifts it for a credential or a
+presentation whose every proof is a legacy hex one, which then verifies as in v1.14.0.
 
 A `JwtProof2020` proof is now verified from its signed JWT. v1.15.0 checked only the
 signature over the JWT, with the key `proof.verificationMethod` named or else the `kid` in
@@ -459,8 +460,8 @@ The case of a language tag does not matter: `vi-VN` and `vi-vn` both pass.
 JSON where they stand. A holder could move `validUntil` or `credentialStatus` out of a
 credential into a second object with the credential's `id`, and `Verify` then reported an
 expired or revoked credential as good. These are now refused with `ErrNotCompactedForm`,
-when signed and when verified, and no option lifts it, except `vc.WithLegacyDocuments` on a
-credential whose every proof is a legacy hex one
+when signed and when verified, and no option lifts it, except `WithLegacyDocuments` on a
+credential or a presentation whose every proof is a legacy hex one
 ([below](#vcwithlegacydocuments--vpwithlegacydocuments)):
 
 - `@included` or `@reverse` anywhere in the document, also under a name of your own. VC Data
@@ -547,8 +548,8 @@ Two refusals above keep their own error and do not wrap `ErrNonConformingDocumen
 document: a form that is not compacted (`ErrNotCompactedForm` alone), when the document is
 signed and when its Data Integrity or legacy hex proof is verified; and a credential a
 presentation cannot carry (`vp.ErrCredentialNotCarried`), when the presentation is built,
-signed or so verified. `WithLegacyDocuments` does not lift them, except on a credential whose
-every proof is a legacy hex one, where it lifts the first. When the document holds only
+signed or so verified. `WithLegacyDocuments` does not lift them, except on a credential or a
+presentation whose every proof is a legacy hex one, where it lifts the first. When the document holds only
 a `JwtProof2020`, `Verify` wraps `ErrNonConformingDocument` in both, and the option lifts
 them. On a token format a form that is not compacted wraps both errors, at build and at
 `Verify`.
@@ -666,8 +667,8 @@ took 7.
 A `DataIntegrityProof`, `JsonWebSignature2020` or `EcdsaSecp256k1Signature2019` proof is
 itself created and verified over the expanded document, so an undefined term is refused
 there at `Verify`, by the proof step's error, which does not wrap `ErrNonConformingDocument`
-and which `WithLegacyDocuments` does not lift, except on a credential whose every proof is a
-legacy hex one.
+and which `WithLegacyDocuments` does not lift, except on a credential or a presentation whose
+every proof is a legacy hex one.
 
 `NewJSONCredential`, `NewECDSASDCredential` and `NewJSONPresentation` process no JSON-LD and
 fetch no context: they do not look for an undefined term or a form that is not compacted.
@@ -707,7 +708,7 @@ Who has to change:
 - **Verifiers that still receive such documents.** `Verify` refuses them by default.
   Pass `vc.WithLegacyDocuments()`, or `vp.WithLegacyDocuments()` for a presentation and
   the credentials it carries, until the issuer has moved. The option skips this check and,
-  for a credential whose every proof is a legacy hex one, changes what is listed under
+  for a credential or a presentation whose every proof is a legacy hex one, changes what is listed under
   [`vc.WithLegacyDocuments()`](#vcwithlegacydocuments--vpwithlegacydocuments); no other: the
   dates, the status and the audience are checked as without it, by the
   rules of this release. So it does not bring back what another change above refuses, such as
@@ -1417,8 +1418,9 @@ For a JSON-LD credential whose every proof is a `DataIntegrityProof` with crypto
 
 - parsing accepts a `type` without `VerifiableCredential`, though not one naming
   `VerifiablePresentation`;
-- the proof is checked against the canonical form v1.15.1 and earlier hashed, which drops a
-  term, a type or a relative `id` no context defines instead of refusing it;
+- a proof that does not verify over the standard canonical form is checked once more against
+  the form v1.15.1 and earlier hashed, which drops a term, a type or a relative `id` no context
+  defines instead of refusing it;
 - the JSON is not held to its compacted form (`ErrNotCompactedForm`): a member the signed form
   does not hold, such as `issuer` or `validUntil` under a `type` without
   `VerifiableCredential`, a member named `_:…`, or `validUntil` or `credentialStatus` moved
@@ -1439,8 +1441,10 @@ only under that type: the signature then covers the credential's `id` and type a
 issuer and dates and `Verify` still passes, and `vc.LegacyHash` gives the same value, so a
 record found by it does not vouch for them either. Read those values only from a source the
 issuer vouches for, and have the issuer re-issue such credentials. A credential with any other
-proof, beside the hex ones or alone, and a presentation's own proof get none of these three
-changes. The `@context` is held to the bundled ones and those `WithKnownContexts` approves
+proof, beside the hex ones or alone, gets none of these three changes. Under
+`vp.WithLegacyDocuments` a presentation whose own proofs are all hex gets the last two, and a
+hex proof does not sign `challenge` or `domain`: anyone holding such a presentation can present
+it again under a new challenge. The `@context` is held to the bundled ones and those `WithKnownContexts` approves
 before any DID is resolved, and `processor.JSONLDLimits` bounds that canonical form; its engine
 is slower, as the paragraph below says.
 
@@ -1456,8 +1460,10 @@ such a value and `Verify` still passes. A `JsonWebSignature2020` proof that does
 is checked once more as SDK v1.8.0 to v1.15.1 made it: over the digest of the document's lossy
 canonical form (the form of the legacy hex path above) without the proof options, with any of
 ES256, RS256/384/512 and PS256/384/512 and a PSS salt of any length. Its proof options
-(`created`, `proofPurpose`, `challenge`, `domain`) are then not signed either. An
-`ecdsa-sd-2023` proof and a presentation's own proof get no second check. The old forms (the hex
+(`created`, `proofPurpose`, `challenge`, `domain`) are then not signed either. Under
+`vp.WithLegacyDocuments` a presentation's own proof gets the same second check, so an old
+`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. An
+`ecdsa-sd-2023` proof gets no second check. The old forms (the hex
 path above and the second check) run piprate/json-gold v0.7.0, whose time grows with the square
 of the values one property holds:
 10,000 values, the most they accept, cost about 2 s there against about 20 ms on the standard

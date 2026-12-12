@@ -38,11 +38,12 @@ type digestCache struct {
 	bodyDigestErr error
 	bodyDigestOK  bool
 
-	// LegacyHexCanonicalize result: ComputeDigest(CanonicalizeDocumentLossless(body)).
-	// Used by legacy hex proofs.
-	legacyDigest    []byte
-	legacyDigestErr error
-	legacyDigestOK  bool
+	// Digests a legacy hex proof is checked against, indexed by lossy: the
+	// standard canonical form (CanonicalizeDocumentLossless) at 0, the lossy
+	// one SDK v1.15.1 and earlier hashed (LegacyCanonicalizeDocument) at 1.
+	hexDigest    [2][]byte
+	hexDigestErr [2]error
+	hexDigestOK  [2]bool
 
 	// limits bounds the JSON-LD work of each canonicalization.
 	limits processor.JSONLDLimits
@@ -110,21 +111,41 @@ func (c *digestCache) canonicalNQuads(body map[string]interface{}) ([]string, er
 	return c.bodyNQuads, c.bodyNQuadsErr
 }
 
-// legacyHexCanonicalize returns the legacy digest, caching the result when the
-// receiver is non-nil. A nil receiver computes fresh without storing.
+// legacyHexCanonicalize returns the legacy digest over the form the cache's
+// lossyLegacyHex picks. A nil receiver computes the standard one fresh without
+// storing.
 func (c *digestCache) legacyHexCanonicalize(m *JSONMap) ([]byte, error) {
 	if c == nil {
 		return m.LegacyHexCanonicalize()
 	}
-	if !c.legacyDigestOK {
-		c.legacyDigest, c.legacyDigestErr = m.legacyHexCanonicalize(c.limits, c.lossyLegacyHex)
-		c.legacyDigestOK = true
-		if c.legacyDigestErr == nil {
+	return c.legacyHexDigest(m, c.lossyLegacyHex)
+}
+
+// legacyHexDigest returns the legacy digest over the standard canonical form,
+// or over the lossy one when lossy is set, caching each result. A nil receiver
+// computes fresh without storing.
+func (c *digestCache) legacyHexDigest(m *JSONMap, lossy bool) ([]byte, error) {
+	if c == nil {
+		return m.legacyHexCanonicalize(processor.JSONLDLimits{}, lossy)
+	}
+	i := 0
+	if lossy {
+		i = 1
+	}
+	if !c.hexDigestOK[i] {
+		c.hexDigest[i], c.hexDigestErr[i] = m.legacyHexCanonicalize(c.limits, lossy)
+		c.hexDigestOK[i] = true
+		if c.hexDigestErr[i] == nil {
 			c.misses++
 		}
 	}
-	return c.legacyDigest, c.legacyDigestErr
+	return c.hexDigest[i], c.hexDigestErr[i]
 }
+
+// checksLossyHex reports whether a legacy hex proof that does not verify over
+// the standard canonical form is checked again over the lossy one
+// (WithLossyLegacyHex).
+func (c *digestCache) checksLossyHex() bool { return c != nil && c.lossyLegacyHex }
 
 // bodyWithoutProof returns the body-without-proof, caching the result when the
 // receiver is non-nil. A nil receiver computes fresh without storing.
@@ -183,6 +204,15 @@ func (c *digestCache) orLegacy(verify, legacy func(*digestCache) (bool, error)) 
 		return ok, err
 	}
 	lok, lerr := legacy(c.legacyView())
+	return eitherCheck(ok, err, lok, lerr)
+}
+
+// eitherCheck joins a standard check (ok, err), which did not verify, and a
+// second check over an older SDK's form (lok, lerr). Only a success of the
+// second changes the answer; otherwise the error names both causes, the
+// standard one first and wrapping both. When neither has an error, only a bad
+// signature, it returns (false, nil) as the standard check alone does.
+func eitherCheck(ok bool, err error, lok bool, lerr error) (bool, error) {
 	switch {
 	case lok && lerr == nil:
 		return true, nil

@@ -24,8 +24,9 @@ import (
 //
 // On a JSON-LD credential whose every proof has the hex proofValue of SDK
 // v1.10.0 and earlier it also verifies what v1.14.0 verified, once its
-// @context is bundled or approved (WithKnownContexts): a type without VerifiableCredential, the
-// proof checked over the lossy canonical form (jsonmap.WithLossyLegacyHex),
+// @context is bundled or approved (WithKnownContexts): a type without
+// VerifiableCredential, a proof that does not verify over the standard
+// canonical form checked again over the lossy one (jsonmap.WithLossyLegacyHex),
 // and no ErrNotCompactedForm. The members that form drops are then unsigned:
 // anyone holding the credential can add or change them. That form keeps only
 // what the @context defines: under the bare VC 2.0 or 1.1 context it drops

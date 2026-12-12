@@ -456,7 +456,8 @@ func TestJSONPresentation_AJwtProof2020LeavesNoTermUndefined(t *testing.T) {
 
 // The hex proofValue of SDK v1.10.0 and earlier drops an undefined term from
 // what it signs without an error, so Verify looks for one itself. The term
-// is unsigned, so an old presentation is refused too.
+// is unsigned, so the presentation is refused, unless WithLegacyDocuments
+// asks for what that release accepted and every proof is a hex one.
 func TestJSONPresentation_ALegacyHexProofLeavesNoTermUndefined(t *testing.T) {
 	const did = "did:example:vp-legacy-hex-terms"
 	priv, err := ethcrypto.GenerateKey()
@@ -503,13 +504,17 @@ func TestJSONPresentation_ALegacyHexProofLeavesNoTermUndefined(t *testing.T) {
 		}
 	}
 	unsigned(verify(t, presentationDoc(did, undefined)))
-	unsigned(verify(t, presentationDoc(did, undefined), vp.WithLegacyDocuments()))
+	if err := verify(t, presentationDoc(did, undefined), vp.WithLegacyDocuments()); err != nil {
+		t.Fatalf("WithLegacyDocuments: %v, want the hex proof checked over the lossy form", err)
+	}
 	// A proof the verifier did not ask to check vouches for nothing.
 	unchecked = []interface{}{map[string]interface{}{
 		"type": "JsonWebSignature2020", "proofPurpose": "authentication", "created": "2026-09-14T08:51:57Z",
 		"verificationMethod": did + "#key-2", "jws": "a..b",
 	}}
 	unsigned(verify(t, presentationDoc(did, undefined), vp.WithProofVerificationMethod(did+"#key-1")))
+	// Nor does it make the hex one an old presentation's.
+	unsigned(verify(t, presentationDoc(did, undefined), vp.WithProofVerificationMethod(did+"#key-1"), vp.WithLegacyDocuments()))
 }
 
 // The option of the presentation reaches the credentials it carries: a

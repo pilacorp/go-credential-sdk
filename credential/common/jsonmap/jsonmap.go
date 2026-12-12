@@ -636,11 +636,25 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *dig
 	// themselves. TODO(after the 14-day grace period): reject hex proofs that
 	// carry challenge or domain.
 
-	doc, err := cache.legacyHexCanonicalize(m)
+	// Under WithLossyLegacyHex a proof that does not verify over the standard
+	// form is checked again over the lossy one. The standard form goes first:
+	// the lossy one refuses documents the standard one takes
+	// (processor.LegacyMaxValues), and the option only adds a way to pass.
+	ok, err := m.verifyLegacyHex(pub, proof, cache, false)
+	if ok || !cache.checksLossyHex() {
+		return ok, err
+	}
+	lok, lerr := m.verifyLegacyHex(pub, proof, cache, true)
+	return eitherCheck(ok, err, lok, lerr)
+}
+
+// verifyLegacyHex checks a legacy hex proof against the digest of the standard
+// canonical form, or of the lossy one when lossy is set.
+func (m *JSONMap) verifyLegacyHex(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache, lossy bool) (bool, error) {
+	doc, err := cache.legacyHexDigest(m, lossy)
 	if err != nil {
 		return false, fmt.Errorf("failed to canonicalize JSONMap: %w", err)
 	}
-
 	return crypto.ECDSAVerifySignature(pub, proof.ProofValue, doc)
 }
 
@@ -1063,13 +1077,15 @@ func DIDFromField(v interface{}) (string, bool) {
 	return "", false
 }
 
-// WithLossyLegacyHex, when on, checks a legacy hex proof against the lossy
-// canonical form that SDK v1.15.1 and earlier hashed
+// WithLossyLegacyHex, when on, checks a legacy hex proof that does not verify
+// over the standard canonical form once more over the lossy canonical form
+// that SDK v1.15.1 and earlier hashed
 // (processor.LegacyCanonicalizeDocument): a term,
 // type or relative id the form cannot expand is dropped, not refused. The
 // signature then does not cover such a member, so anyone holding the document
-// can add or change it. It is for credentials issued before the refusal, under
-// vc.WithLegacyDocuments; a Data Integrity proof with a multibase proofValue
+// can add or change it. It is for credentials and presentations issued before
+// the refusal, under vc.WithLegacyDocuments and vp.WithLegacyDocuments; a Data
+// Integrity proof with a multibase proofValue
 // is not affected.
 func WithLossyLegacyHex(on bool) ProofVerifyOpt {
 	return func(c *proofVerifyConfig) { c.lossyLegacyHex = on }
@@ -1087,8 +1103,8 @@ func WithLossyLegacyHex(on bool) ProofVerifyOpt {
 // document can add, change or remove it. A JsonWebSignature2020 proof that
 // does not verify is checked once more as v1.8.0 to v1.15.1 made it (the lossy
 // form of WithLossyLegacyHex, no proof options, RS and PS algorithms, any PSS
-// salt). It is for credentials issued by those releases, under
-// vc.WithLegacyDocuments.
+// salt). It is for credentials and presentations issued by those releases,
+// under vc.WithLegacyDocuments and vp.WithLegacyDocuments.
 func WithLegacyCanonicalForm(on bool) ProofVerifyOpt {
 	return func(c *proofVerifyConfig) { c.legacyForm = on }
 }
@@ -1107,7 +1123,8 @@ type proofVerifyConfig struct {
 	maxProofs int
 	// jsonldLimits bounds the JSON-LD work of canonicalizing the document.
 	jsonldLimits processor.JSONLDLimits
-	// lossyLegacyHex hashes a legacy hex proof over the lossy canonical form.
+	// lossyLegacyHex checks a legacy hex proof over the lossy canonical form
+	// too (WithLossyLegacyHex).
 	lossyLegacyHex bool
 	// legacyForm is WithLegacyCanonicalForm.
 	legacyForm bool
