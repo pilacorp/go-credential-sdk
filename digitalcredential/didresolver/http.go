@@ -94,8 +94,8 @@ func (h *httpResolver) Resolve(ctx context.Context, did string) ([]byte, error) 
 	}
 	var status *safehttp.StatusError
 	if errors.As(err, &status) {
-		if a := answer(status.Code, fmt.Sprintf("status %d", status.Code)); a != nil {
-			return nil, a
+		if a := StatusAnswer(status.Code); a != AnswerDocument && a != AnswerNone {
+			return nil, answerError(a, fmt.Sprintf("status %d", status.Code))
 		}
 	}
 	return nil, fmt.Errorf("didresolver: resolver request failed: %w", err)

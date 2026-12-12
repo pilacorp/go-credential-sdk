@@ -5,12 +5,15 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // parseHolder mirrors vc.parseIssuer: both VC Data Model forms yield the id,
@@ -134,39 +137,123 @@ func TestWithVCValidation_TamperedVCRejected(t *testing.T) {
 	}
 }
 
-// Without WithVCValidation embedded credentials are not inspected at all:
+// With WithSkipVCValidation embedded credentials are not inspected:
 // only the presentation proof is checked.
-func TestWithoutVCValidation_VCsNotChecked(t *testing.T) {
+func TestWithSkipVCValidation_VCsNotChecked(t *testing.T) {
 	pres, resolver := vpWithSignedVC(t, func(vcMap map[string]interface{}) {
 		vcMap["credentialSubject"].(map[string]interface{})["id"] = "did:example:someone-else"
 	})
-	if err := pres.Verify(WithResolver(resolver)); err != nil {
-		t.Fatalf("VC should not have been checked without WithVCValidation: %v", err)
+	if err := pres.Verify(WithResolver(resolver), WithSkipVCValidation()); err != nil {
+		t.Fatalf("VC should not have been checked with WithSkipVCValidation: %v", err)
 	}
 }
 
-// aud may be a single string or an array of strings (RFC 7519 §4.1.3).
-func TestAudContains(t *testing.T) {
+// aud is a single string or an array of strings (RFC 7519 §4.1.3). A verifier
+// that names itself with WithExpectedDomain needs an aud naming it, and an
+// absent aud fails like a wrong one (DI 1.0 §4.4). A verifier that names
+// nobody reads only a presentation without aud: one with aud is not meant for
+// a reader that cannot identify itself (RFC 7519 §4.1.3).
+func TestCheckAudience(t *testing.T) {
+	const domain = "verifier.example"
 	cases := []struct {
-		name string
-		aud  interface{}
-		want bool
+		name     string
+		aud      interface{} // absentAud leaves the claim out
+		expected string
+		want     error // nil: accepted
 	}{
-		{"string match", "verifier.example", true},
-		{"string mismatch", "other.example", false},
-		{"array contains", []interface{}{"other.example", "verifier.example"}, true},
-		{"array missing", []interface{}{"other.example"}, false},
-		{"array non-string entries", []interface{}{1, nil, "verifier.example"}, true},
-		{"string slice", []string{"verifier.example"}, true},
-		{"nil", nil, false},
-		{"wrong type", 42, false},
+		{"string match", "verifier.example", domain, nil},
+		{"array contains", []interface{}{"other.example", "verifier.example"}, domain, nil},
+		{"string mismatch", "other.example", domain, ErrDomainMismatch},
+		{"array missing", []interface{}{"other.example"}, domain, ErrDomainMismatch},
+		{"empty array", []interface{}{}, domain, ErrDomainMismatch},
+		{"absent", absentAud, domain, ErrDomainMismatch},
+		{"case differs", "Verifier.example", domain, ErrDomainMismatch},
+		{"array non-string entries", []interface{}{1, "verifier.example"}, domain, jose.ErrMalformed},
+		{"array non-string after the match", []interface{}{"verifier.example", 5}, domain, jose.ErrMalformed},
+		{"wrong type", 42.0, domain, jose.ErrMalformed},
+		{"object", map[string]interface{}{"aud": "verifier.example"}, domain, jose.ErrMalformed},
+		{"no expected domain, aud present", "verifier.example", "", ErrAudienceUnbound},
+		{"no expected domain, aud absent", absentAud, "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := audContains(tc.aud, "verifier.example"); got != tc.want {
-				t.Fatalf("audContains(%v) = %v, want %v", tc.aud, got, tc.want)
+			claims := map[string]interface{}{}
+			if tc.aud != absentAud {
+				claims["aud"] = tc.aud
+			}
+			err := checkAudience(claims, &presentationOptions{expectedDomain: tc.expected})
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("checkAudience(%v) = %v, want nil", tc.aud, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("checkAudience(%v) = %v, want %v", tc.aud, err, tc.want)
 			}
 		})
+	}
+}
+
+// absentAud marks a TestCheckAudience case whose claims have no aud.
+var absentAud = &struct{}{}
+
+// S3: CustomFields must reject reserved VCDM 2.0 keys.
+func TestValidateCustomFields_RejectsReserved(t *testing.T) {
+	for _, key := range []string{
+		"@context", "type", "id", "holder",
+		"validFrom", "validUntil", "verifiableCredential", "proof",
+	} {
+		t.Run(key, func(t *testing.T) {
+			err := validateCustomFields(map[string]interface{}{key: "anything"})
+			if err == nil {
+				t.Fatalf("expected error for reserved key %q", key)
+			}
+			if !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "reserved") {
+				t.Fatalf("error should mention %q and reserved: %v", key, err)
+			}
+		})
+	}
+}
+
+// A key that differs from a reserved one only by case is refused too:
+// encoding/json reads "Holder" into a holder field, so a consumer would take
+// the custom value for the holder.
+func TestValidateCustomFields_RejectsCaseVariantsOfReserved(t *testing.T) {
+	for _, key := range []string{"Holder", "TYPE", "Id", "VerifiableCredential", "@Context", "validuntil"} {
+		t.Run(key, func(t *testing.T) {
+			if err := validateCustomFields(map[string]interface{}{key: "anything"}); err == nil {
+				t.Fatalf("accepted CustomFields key %q", key)
+			}
+		})
+	}
+}
+
+// S3: CustomFields with non-reserved keys must be accepted.
+func TestValidateCustomFields_AcceptsCustom(t *testing.T) {
+	err := validateCustomFields(map[string]interface{}{
+		"termsOfAgreement": "value",
+		"customClaim":      42,
+	})
+	if err != nil {
+		t.Fatalf("expected no error for custom keys: %v", err)
+	}
+}
+
+// S3: serializePresentationContents propagates the reserved-key error.
+func TestSerializePresentationContents_RejectsReservedCustomFields(t *testing.T) {
+	vpc := &PresentationContents{
+		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:        []string{"VerifiablePresentation"},
+		Holder:       "did:example:holder",
+		CustomFields: map[string]interface{}{"holder": "did:example:attacker"},
+	}
+	_, err := serializePresentationContents(vpc, carryByValue)
+	if err == nil {
+		t.Fatal("expected error for reserved CustomFields key 'holder'")
+	}
+	if !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("error should mention reserved: %v", err)
 	}
 }
 
@@ -178,4 +265,40 @@ func mustP256VM(t *testing.T, did, fragment string, pub *ecdsa.PublicKey) vmpkg.
 		t.Fatalf("NewP256VM(%s, %s): %v", did, fragment, err)
 	}
 	return entry
+}
+
+// An oversized proof set is refused before the embedded credentials are
+// verified: the tampered credential is not reached.
+func TestWithMaxProofs_RefusedBeforeVCValidation(t *testing.T) {
+	pres, resolver := vpWithSignedVC(t, func(vcMap map[string]interface{}) {
+		vcMap["credentialSubject"].(map[string]interface{})["id"] = "did:example:someone-else"
+	})
+	jp := pres.(*JSONPresentation)
+	jp.presentationData["proof"] = []interface{}{jp.presentationData["proof"], jp.presentationData["proof"]}
+
+	err := pres.Verify(WithResolver(resolver), WithVCValidation(), WithMaxProofs(1))
+	if !errors.Is(err, jsonmap.ErrTooManyProofs) {
+		t.Fatalf("err = %v, want ErrTooManyProofs", err)
+	}
+}
+
+// A challenge mismatch names the nonce the presentation carries, also when it
+// is not a string, so the caller sees what was received.
+func TestCheckChallenge_NamesTheNonceReceived(t *testing.T) {
+	opts := &presentationOptions{expectedChallenge: "n-1"}
+	for _, c := range []struct {
+		claims map[string]interface{}
+		want   string
+	}{
+		{map[string]interface{}{"nonce": "n-2"}, `nonce "n-2"`},
+		{map[string]interface{}{"nonce": 5.0}, `nonce 5`},
+		{map[string]interface{}{"nonce": nil}, `nonce null`},
+		{map[string]interface{}{"nonce": map[string]interface{}{"n": "1"}}, `nonce {"n":"1"}`},
+		{map[string]interface{}{}, `nonce ""`},
+	} {
+		err := checkChallenge(c.claims, opts)
+		if !errors.Is(err, ErrChallengeMismatch) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want ErrChallengeMismatch naming %s", c.claims, err, c.want)
+		}
+	}
 }

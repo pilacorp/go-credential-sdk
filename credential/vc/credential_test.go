@@ -13,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"net/http"
+
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
@@ -109,7 +113,7 @@ func TestParseCredential(t *testing.T) {
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			// Check the credential type and access the appropriate field
 			if _, ok := result.(*JSONCredential); ok {
 				embeddedCred := result.(*JSONCredential)
@@ -193,14 +197,14 @@ func TestCreateCredentialWithContents(t *testing.T) {
 		{
 			name: "Valid JSON contents",
 			input: CredentialContents{
-				Context: []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				ID:      "urn:uuid:1234",
 				Issuer:  "did:example:issuer",
 				Types:   []string{"VerifiableCredential"},
 				Subject: []Subject{{ID: "did:example:subject"}},
 			},
 			expected: CredentialData{
-				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				"id":                "urn:uuid:1234",
 				"issuer":            "did:example:issuer",
 				"type":              "VerifiableCredential",
@@ -217,7 +221,7 @@ func TestCreateCredentialWithContents(t *testing.T) {
 		{
 			name: "Missing type",
 			input: CredentialContents{
-				Context: []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				Issuer:  "did:example:issuer",
 				Subject: []Subject{{ID: "did:example:subject"}},
 			},
@@ -227,12 +231,36 @@ func TestCreateCredentialWithContents(t *testing.T) {
 		{
 			name: "Missing credentialSubject",
 			input: CredentialContents{
-				Context: []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				Issuer:  "did:example:issuer",
 				Types:   []string{"VerifiableCredential"},
 			},
 			expectError: true,
 			errorMsg:    "credential is missing credentialSubject",
+		},
+		{
+			// The builder writes no issuanceDate, which VC 1.1 requires.
+			name: "VC 1.1 context",
+			input: CredentialContents{
+				Context:   []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				Issuer:    "did:example:issuer",
+				Types:     []string{"VerifiableCredential"},
+				ValidFrom: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+				Subject:   []Subject{{ID: "did:example:subject"}},
+			},
+			expectError: true,
+			errorMsg:    "credential must name \"https://www.w3.org/ns/credentials/v2\" first in @context",
+		},
+		{
+			name: "VC 2.0 context not first",
+			input: CredentialContents{
+				Context: []interface{}{"https://www.w3.org/ns/credentials/examples/v2", "https://www.w3.org/ns/credentials/v2"},
+				Issuer:  "did:example:issuer",
+				Types:   []string{"VerifiableCredential"},
+				Subject: []Subject{{ID: "did:example:subject"}},
+			},
+			expectError: true,
+			errorMsg:    "credential must name \"https://www.w3.org/ns/credentials/v2\" first in @context",
 		},
 	}
 
@@ -244,10 +272,12 @@ func TestCreateCredentialWithContents(t *testing.T) {
 				assert.Error(t, err)
 				assert.Contains(t, err.Error(), tt.errorMsg)
 				assert.Nil(t, result, "Result should be nil when error is expected")
+				_, err = NewECDSASDCredential(tt.input)
+				assert.ErrorContains(t, err, tt.errorMsg)
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.NotNil(t, result, "Result should not be nil when no error is expected")
 
 			// result is already a *JSONCredential (typed constructor).
@@ -288,7 +318,7 @@ func TestParseContext(t *testing.T) {
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(t, tt.expected, contents.Context)
 		})
 	}
@@ -298,7 +328,7 @@ func TestParseID(t *testing.T) {
 	credential := CredentialData{"id": "urn:uuid:1234"}
 	var contents CredentialContents
 	err := parseID(credential, &contents)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, "urn:uuid:1234", contents.ID)
 }
 
@@ -339,7 +369,7 @@ func TestParseTypes(t *testing.T) {
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(t, tt.expected, contents.Types)
 		})
 	}
@@ -365,7 +395,7 @@ func TestParseIssuer(t *testing.T) {
 			}
 			var contents CredentialContents
 			err := parseIssuer(credential, &contents)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(t, tt.expected, contents.Issuer)
 		})
 	}
@@ -380,7 +410,7 @@ func TestParseDates(t *testing.T) {
 
 	var contents CredentialContents
 	err := parseDates(credential, &contents)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, fixedTime, contents.ValidFrom)
 	assert.Equal(t, fixedTime.Add(24*time.Hour), contents.ValidUntil)
 }
@@ -393,7 +423,7 @@ func TestCheckExpiration_ValidWindow(t *testing.T) {
 	}
 
 	err := checkExpiration(credential, 0)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 }
 
 func TestCheckExpiration_NotValidYet(t *testing.T) {
@@ -416,6 +446,34 @@ func TestCheckExpiration_Expired(t *testing.T) {
 	err := checkExpiration(credential, 0)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "credential is expired")
+}
+
+func TestCheckExpiration_V1ExpirationDatePassed(t *testing.T) {
+	credential := CredentialData{
+		"issuanceDate":   time.Now().Add(-2 * time.Hour).Format(time.RFC3339),
+		"expirationDate": time.Now().Add(-1 * time.Hour).Format(time.RFC3339),
+	}
+
+	require.ErrorContains(t, checkExpiration(credential, 0), "credential is expired")
+}
+
+func TestCheckExpiration_V1IssuanceDateAhead(t *testing.T) {
+	credential := CredentialData{
+		"issuanceDate": time.Now().Add(1 * time.Hour).Format(time.RFC3339),
+	}
+
+	require.ErrorContains(t, checkExpiration(credential, 0), "credential is not valid yet")
+}
+
+// VCDM 1.1 dates are XML Schema dateTime values: the time zone may be left
+// out (read as UTC) and T24:00:00 is the end of the day.
+func TestCheckExpiration_V1DatesInXMLSchemaForms(t *testing.T) {
+	credential := CredentialData{
+		"issuanceDate":   "2020-01-01T00:00:00",
+		"expirationDate": "2999-12-31T24:00:00Z",
+	}
+
+	require.NoError(t, checkExpiration(credential, 0))
 }
 
 func TestParseSubject(t *testing.T) {
@@ -455,7 +513,7 @@ func TestParseSubject(t *testing.T) {
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(t, tt.expected, contents.Subject)
 		})
 	}
@@ -468,7 +526,7 @@ func TestParseSchema(t *testing.T) {
 
 	var contents CredentialContents
 	err := parseSchema(credential, &contents)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, []Schema{{ID: "https://example.org/schema/1", Type: "JsonSchemaValidator2019"}}, contents.Schemas)
 }
 
@@ -479,7 +537,7 @@ func TestParseStatus(t *testing.T) {
 
 	var contents CredentialContents
 	err := parseStatus(credential, &contents)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, []Status{{ID: "https://example.org/status/1", Type: "StatusList2021Entry"}}, contents.CredentialStatus)
 }
 
@@ -491,7 +549,7 @@ func TestParseProofs(t *testing.T) {
 
 	var contents CredentialContents
 	err := parseProofs(credential, &contents)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	// Note: parseProofs now returns nil since CredentialContents doesn't have Proofs field
 	// The test just verifies no error occurs
 }
@@ -501,7 +559,7 @@ func TestSubjectFromJSON(t *testing.T) {
 	expected := Subject{ID: "did:example:subject1", CustomFields: map[string]interface{}{"name": "John Doe"}}
 
 	result, err := SubjectFromJSON(input)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, expected, result)
 }
 
@@ -522,7 +580,7 @@ func TestParseStatusEntry(t *testing.T) {
 	}
 
 	result, err := parseStatusEntry(input)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, expected, result)
 }
 
@@ -531,14 +589,14 @@ func TestParseSchemaID(t *testing.T) {
 	expected := Schema{ID: "https://example.org/schema/1", Type: "JsonSchemaValidator2019"}
 
 	result, err := parseSchemaID(input)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, expected, result)
 }
 
 func TestParseStringField(t *testing.T) {
 	input := CredentialData{"id": "did:example:subject1"}
 	result, err := parseStringField(input, "id")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, "did:example:subject1", result)
 
 	_, err = parseStringField(CredentialData{"id": 123}, "id")
@@ -547,6 +605,10 @@ func TestParseStringField(t *testing.T) {
 }
 
 func TestCheckRevocation_RevokedJSONCredential(t *testing.T) {
+	// auth-dev.pila.vn resolves to a private address; bypass SSRF for this test.
+	credentialstatus.SetDefaultHTTPClient(&http.Client{Timeout: 10 * time.Second})
+	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
+
 	credentialJSON := []byte(`{
 	  "id": "did:nda:testnet:95c00e62-76ff-46a1-b2bc-f1d3b80d0aa9",
 	  "type": "VerifiableCredential",
@@ -585,9 +647,9 @@ func TestCheckRevocation_RevokedJSONCredential(t *testing.T) {
 	  }
 	}`)
 
-	_, err := ParseCredential(credentialJSON, WithCheckRevocation())
+	_, err := ParseCredential(credentialJSON, WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "credential is revoked")
+	assert.Contains(t, err.Error(), "credential status is set for purpose")
 }
 
 func TestCheckRevocation_NotRevokedJSONCredential(t *testing.T) {
@@ -621,8 +683,12 @@ func TestCheckRevocation_NotRevokedJSONCredential(t *testing.T) {
 	  }
 	}`)
 
-	_, err := ParseCredential(credentialJSON, WithCheckRevocation())
-	assert.NoError(t, err)
+	// This unsigned credential cannot have its proof verified, so
+	// WithCheckRevocation requires WithVerifyProof and the guard
+	// fires before any outbound request.
+	_, err := ParseCredential(credentialJSON, WithCheckRevocation(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "WithCheckRevocation requires WithVerifyProof")
 }
 
 func TestCheckRevocation_EmptyStatusJSONCredential(t *testing.T) {
@@ -650,7 +716,8 @@ func TestCheckRevocation_EmptyStatusJSONCredential(t *testing.T) {
 	  }
 	}`)
 
-	_, err := ParseCredential(credentialJSON, WithCheckRevocation())
+	// Empty credentialStatus: nothing to revoke-check; just parse.
+	_, err := ParseCredential(credentialJSON)
 	assert.NoError(t, err)
 }
 
@@ -678,21 +745,112 @@ func TestCheckRevocation_NoStatusFieldJSONCredential(t *testing.T) {
 	  }
 	}`)
 
-	_, err := ParseCredential(credentialJSON, WithCheckRevocation())
+	// No credentialStatus field: nothing to revoke-check; just parse.
+	_, err := ParseCredential(credentialJSON)
 	assert.NoError(t, err)
 }
 
+func TestCheckRevocation_UnknownStatusType_Ignored(t *testing.T) {
+	// A credentialStatus with a type other than BitstringStatusListEntry
+	// should be silently ignored per PR #213 / issue #99 item 9.
+	credentialJSON := []byte(`{
+	  "id": "did:nda:testnet:test-unknown-type",
+	  "type": "VerifiableCredential",
+	  "issuer": "did:pila:testnet:0xedf82c5366eeffcbef566b2edffab102d140f212",
+	  "@context": [
+	    "https://www.w3.org/ns/credentials/v2"
+	  ],
+	  "validFrom": "2025-09-25T07:57:04Z",
+	  "validUntil": "2026-09-25T07:57:04Z",
+	  "credentialStatus": {
+	    "type": "StatusList2021Entry",
+	    "statusListCredential": "https://example.com/status/0",
+	    "statusListIndex": "5",
+	    "statusPurpose": "revocation"
+	  },
+	  "credentialSubject": {
+	    "id": "did:pila:testnet:0xedf82c5366eeffcbef566b2edffab102d140f212"
+	  }
+	}`)
+
+	// Even with WithCheckRevocation + WithVerifyProof, the unknown type is
+	// silently skipped — no fetch, no error.
+	_, err := ParseCredential(credentialJSON, WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
+	// The proof verify step fails (unsigned), but the revocation check
+	// for the unknown type should be skipped. We expect a proof error.
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "proof")
+	assert.NotContains(t, err.Error(), "revocation")
+}
+
+func TestCheckRevocation_MissingStatusPurpose_Refused(t *testing.T) {
+	// A BitstringStatusListEntry without statusPurpose must be refused.
+	// We test via checkRevocation directly (unexported but same package test)
+	// because parseCredential runs proof verify first.
+	data := CredentialData{
+		"credentialStatus": map[string]interface{}{
+			"type":                 "BitstringStatusListEntry",
+			"statusListCredential": "https://example.com/status/0",
+			"statusListIndex":      "5",
+			// no statusPurpose
+		},
+	}
+	err := checkRevocation(data, &credentialOptions{})
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "statusPurpose is required")
+}
+
+func TestCheckRevocation_UnsupportedStatusSize_Refused(t *testing.T) {
+	data := CredentialData{
+		"credentialStatus": map[string]interface{}{
+			"type":                 "BitstringStatusListEntry",
+			"statusListCredential": "https://example.com/status/0",
+			"statusListIndex":      "5",
+			"statusPurpose":        "revocation",
+			"statusSize":           float64(2),
+			"statusMessage":        []interface{}{map[string]interface{}{"status": "0x0", "message": "a"}, map[string]interface{}{"status": "0x1", "message": "b"}, map[string]interface{}{"status": "0x2", "message": "c"}, map[string]interface{}{"status": "0x3", "message": "d"}},
+		},
+	}
+	err := checkRevocation(data, &credentialOptions{})
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "statusSize")
+	assert.Contains(t, err.Error(), "not supported")
+}
+
 func TestCheckRevocation_RevokedJWTCredential(t *testing.T) {
+	// auth-dev.pila.vn resolves to a private address; bypass SSRF for this test.
+	credentialstatus.SetDefaultHTTPClient(&http.Client{Timeout: 10 * time.Second})
+	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
+
 	revokedJWT := "eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6bmRhOnRlc3RuZXQ6MHgyMjIxMzdmYjAwOTkxMTViZDBiMDQ0NmM0ZDY2YzgxY2NmNDFlMGJiI2tleS0xIiwidHlwIjoiSldUIn0.eyJleHAiOjE3ODc5OTQxMTEsImlhdCI6MTc1NjQ1ODExMSwiaXNzIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsImp0aSI6ImRpZDpuZGE6dGVzdG5ldDpjOGFjZjdmNC05ZDQzLTRhYjctYWRhOC03NjZmYmU3NTA2ZDMiLCJuYmYiOjE3NTY0NTgxMTEsInN1YiI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiLCJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvZXhhbXBsZXMvdjIiXSwiY3JlZGVudGlhbFNjaGVtYSI6eyJpZCI6Imh0dHBzOi8vYXV0aC1kZXYucGlsYS52bi9hcGkvdjEvc2NoZW1hcy83MWExNGNlMS1jOGZhLTRkZjQtOTYwYi1lMThiYjYyODJjZWUiLCJ0eXBlIjoiSnNvblNjaGVtYSJ9LCJjcmVkZW50aWFsU3RhdHVzIjp7ImlkIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYi9jcmVkZW50aWFscy9zdGF0dXMvMCMxNSIsInN0YXR1c0xpc3RDcmVkZW50aWFsIjoiaHR0cHM6Ly9hdXRoLWRldi5waWxhLnZuL2FwaS92MS9pc3N1ZXJzL2RpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIvY3JlZGVudGlhbHMvc3RhdHVzLzAiLCJzdGF0dXNMaXN0SW5kZXgiOiIxNSIsInN0YXR1c1B1cnBvc2UiOiJyZXZvY2F0aW9uIiwidHlwZSI6IkJpdHN0cmluZ1N0YXR1c0xpc3RFbnRyeSJ9LCJjcmVkZW50aWFsU3ViamVjdCI6eyJhZ2UiOjEwLCJkZXBhcnRtZW50IjoiRW5naW5lZXJpbmciLCJpZCI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJuYW1lIjoiVGVzdCBDcmVhdGUiLCJzYWxhcnkiOjUwMDAwfSwiaWQiOiJkaWQ6bmRhOnRlc3RuZXQ6YzhhY2Y3ZjQtOWQ0My00YWI3LWFkYTgtNzY2ZmJlNzUwNmQzIiwiaXNzdWVyIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsInR5cGUiOiJWZXJpZmlhYmxlQ3JlZGVudGlhbCIsInZhbGlkRnJvbSI6IjIwMjUtMDgtMjlUMDk6MDE6NTFaIiwidmFsaWRVbnRpbCI6IjIwMjYtMDgtMjlUMDk6MDE6NTFaIn19.P5ulGrKwY9KlxwqSN3Bs6aTQSGqS4z--brmJp3XtcTomXe8mse7gD3MHZF8C74V9zvgXV6RIM0vFzqdxzVUfnQ"
 
-	_, err := ParseCredential([]byte(revokedJWT), WithCheckRevocation())
-	assert.Error(t, err)
+	_, err := ParseCredential([]byte(revokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "credential status is set for purpose")
+}
+
+// devTokenLeeway lets the proof check pass on the dev server's tokens, whose
+// exp (2026-08-29T09:01:51Z) has passed and whose key this repo does not hold
+// to sign fresh ones. The tests that use it are about the status list.
+func devTokenLeeway() CredentialOpt {
+	return WithLeeway(time.Since(time.Unix(1787994111, 0)) + time.Hour)
 }
 
 func TestCheckRevocation_NotRevokedJWTCredential(t *testing.T) {
+	// auth-dev.pila.vn resolves to a private address; bypass SSRF for this test.
+	credentialstatus.SetDefaultHTTPClient(&http.Client{Timeout: 10 * time.Second})
+	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
+
 	notRevokedJWT := "eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6bmRhOnRlc3RuZXQ6MHgyMjIxMzdmYjAwOTkxMTViZDBiMDQ0NmM0ZDY2YzgxY2NmNDFlMGJiI2tleS0xIiwidHlwIjoiSldUIn0.eyJleHAiOjE3ODc5OTQxMTEsImlhdCI6MTc1NjQ1ODExMSwiaXNzIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsImp0aSI6ImRpZDpuZGE6dGVzdG5ldDpjMGExNDU3YS1kYTdmLTRlYTQtOWZmOC0xYTgxMDFhZjViMjAiLCJuYmYiOjE3NTY0NTgxMTEsInN1YiI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiLCJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvZXhhbXBsZXMvdjIiXSwiY3JlZGVudGlhbFNjaGVtYSI6eyJpZCI6Imh0dHBzOi8vYXV0aC1kZXYucGlsYS52bi9hcGkvdjEvc2NoZW1hcy83MWExNGNlMS1jOGZhLTRkZjQtOTYwYi1lMThiYjYyODJjZWUiLCJ0eXBlIjoiSnNvblNjaGVtYSJ9LCJjcmVkZW50aWFsU3RhdHVzIjp7ImlkIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYi9jcmVkZW50aWFscy9zdGF0dXMvMCMxNyIsInN0YXR1c0xpc3RDcmVkZW50aWFsIjoiaHR0cHM6Ly9hdXRoLWRldi5waWxhLnZuL2FwaS92MS9pc3N1ZXJzL2RpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIvY3JlZGVudGlhbHMvc3RhdHVzLzAiLCJzdGF0dXNMaXN0SW5kZXgiOiIxNyIsInN0YXR1c1B1cnBvc2UiOiJyZXZvY2F0aW9uIiwidHlwZSI6IkJpdHN0cmluZ1N0YXR1c0xpc3RFbnRyeSJ9LCJjcmVkZW50aWFsU3ViamVjdCI6eyJhZ2UiOjEwLCJkZXBhcnRtZW50IjoiRW5naW5lZXJpbmciLCJpZCI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJuYW1lIjoiVGVzdCBDcmVhdGUiLCJzYWxhcnkiOjUwMDAwfSwiaWQiOiJkaWQ6bmRhOnRlc3RuZXQ6YzBhMTQ1N2EtZGE3Zi00ZWE0LTlmZjgtMWE4MTAxYWY1YjIwIiwiaXNzdWVyIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsInR5cGUiOiJWZXJpZmlhYmxlQ3JlZGVudGlhbCIsInZhbGlkRnJvbSI6IjIwMjUtMDgtMjlUMDk6MDE6NTFaIiwidmFsaWRVbnRpbCI6IjIwMjYtMDgtMjlUMDk6MDE6NTFaIn19.95u0K9WTZdmAr-s7jCTppk75VqpM-vyMZVARhopZBoE418g4T3tT_1UhNZMrgFmPgvEqvLl1xJ-ZvHXqpwMKqw"
 
-	_, err := ParseCredential([]byte(notRevokedJWT), WithCheckRevocation())
+	// The dev server still serves the legacy list format. Without
+	// WithLegacyStatusList it is refused, because Bitstring Status List v1.0
+	// requires the multibase form; with it, it is read.
+	_, err := ParseCredential([]byte(notRevokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithLegacyStatusList")
+
+	_, err = ParseCredential([]byte(notRevokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
 	assert.NoError(t, err)
 }
 
@@ -718,10 +876,8 @@ func TestCreateCredentialJWT(t *testing.T) {
 			t, _ := time.Parse(time.RFC3339, "2024-01-01T00:00:00Z")
 			return t
 		}(),
-		ValidUntil: func() time.Time {
-			t, _ := time.Parse(time.RFC3339, "2025-01-01T00:00:00Z")
-			return t
-		}(),
+		// Verify checks the JWT's exp, which carries validUntil.
+		ValidUntil: time.Now().Add(24 * time.Hour),
 		Subject: []Subject{
 			{
 				ID: subjectDID,
@@ -750,19 +906,19 @@ func TestCreateCredentialJWT(t *testing.T) {
 	}
 
 	// Create credential from contents
-	credential, err := NewJWTCredential(credentialContents)
-	assert.NoError(t, err, "Failed to create credential from contents")
+	credential, err := NewJWTCredential(vc11(credentialContents))
+	require.NoError(t, err, "Failed to create credential from contents")
 
 	// Add proof to the credential
 	defaultSigner, err := signer.NewDefaultProvider(testIssuerPrivateKey)
-	assert.NoError(t, err, "NewDefaultProvider failed")
+	require.NoError(t, err, "NewDefaultProvider failed")
 
 	err = credential.AddProofByProvider(defaultSigner)
-	assert.NoError(t, err, "Failed to add proof to credential")
+	require.NoError(t, err, "Failed to add proof to credential")
 
 	// Serialize the credential to get JWT string
 	serialized, err := credential.Serialize()
-	assert.NoError(t, err, "Failed to serialize credential")
+	require.NoError(t, err, "Failed to serialize credential")
 	jwtToken, ok := serialized.(string)
 	assert.True(t, ok, "Serialized credential should be a string for JWT")
 	assert.NotEmpty(t, jwtToken, "JWT token should not be empty")
@@ -772,7 +928,7 @@ func TestCreateCredentialJWT(t *testing.T) {
 
 	// Parse the JWT credential back
 	parsedCredential, err := ParseJWTCredential(jwtToken)
-	assert.NoError(t, err, "Failed to parse JWT credential")
+	require.NoError(t, err, "Failed to parse JWT credential")
 	assert.NotNil(t, parsedCredential, "Parsed credential should not be nil")
 
 	// parsedCredential is already a *JWTCredential (typed parser).
@@ -790,7 +946,7 @@ func TestCreateCredentialJWT(t *testing.T) {
 
 	// Verify the credential
 	err = credential.Verify()
-	assert.NoError(t, err, "Failed to verify credential")
+	require.NoError(t, err, "Failed to verify credential")
 }
 
 func TestCredentialSignatureFlows(t *testing.T) {
@@ -815,10 +971,8 @@ func TestCredentialSignatureFlows(t *testing.T) {
 			t, _ := time.Parse(time.RFC3339, "2024-01-01T00:00:00Z")
 			return t
 		}(),
-		ValidUntil: func() time.Time {
-			t, _ := time.Parse(time.RFC3339, "2025-01-01T00:00:00Z")
-			return t
-		}(),
+		// Verify checks the JWT's exp, which carries validUntil.
+		ValidUntil: time.Now().Add(24 * time.Hour),
 		Subject: []Subject{
 			{
 				ID: subjectDID,
@@ -849,22 +1003,22 @@ func TestCredentialSignatureFlows(t *testing.T) {
 	t.Run("JSON Credential - AddProof Flow", func(t *testing.T) {
 		// Create JSON credential
 		credential, err := NewJSONCredential(credentialContents)
-		assert.NoError(t, err, "Failed to create JSON credential")
+		require.NoError(t, err, "Failed to create JSON credential")
 
 		// P-256, not the secp256k1 testnet key: JSON credentials sign with
 		// ecdsa-rdfc-2019. The JWT flow below keeps the secp256k1 key.
 		p256Signer, opts := p256TestIssuer(t, issuerDID)
 
 		err = credential.AddProofByProvider(p256Signer, opts...)
-		assert.NoError(t, err, "Failed to add proof to JSON credential")
+		require.NoError(t, err, "Failed to add proof to JSON credential")
 
 		// Verify the credential
 		err = credential.Verify(opts...)
-		assert.NoError(t, err, "Failed to verify JSON credential with proof")
+		require.NoError(t, err, "Failed to verify JSON credential with proof")
 
 		// Serialize and verify it has proof
 		serialized, err := credential.Serialize()
-		assert.NoError(t, err, "Failed to serialize JSON credential")
+		require.NoError(t, err, "Failed to serialize JSON credential")
 
 		// Check that serialized credential contains proof
 		credMap, ok := serialized.(map[string]interface{})
@@ -874,19 +1028,19 @@ func TestCredentialSignatureFlows(t *testing.T) {
 
 	t.Run("JWT Credential - AddProof Flow", func(t *testing.T) {
 		// Create JWT credential
-		credential, err := NewJWTCredential(credentialContents)
-		assert.NoError(t, err, "Failed to create JWT credential")
+		credential, err := NewJWTCredential(vc11(credentialContents))
+		require.NoError(t, err, "Failed to create JWT credential")
 
 		// Add proof using AddProofByProvider method
 		defaultSigner, err := signer.NewDefaultProvider(testIssuerPrivateKey)
-		assert.NoError(t, err, "NewDefaultProvider failed")
+		require.NoError(t, err, "NewDefaultProvider failed")
 
 		err = credential.AddProofByProvider(defaultSigner)
-		assert.NoError(t, err, "Failed to add proof to JWT credential")
+		require.NoError(t, err, "Failed to add proof to JWT credential")
 
 		// Serialize to get JWT token
 		serialized, err := credential.Serialize()
-		assert.NoError(t, err, "Failed to serialize JWT credential")
+		require.NoError(t, err, "Failed to serialize JWT credential")
 
 		jwtToken, ok := serialized.(string)
 		assert.True(t, ok, "Serialized JWT credential should be a string")
@@ -898,12 +1052,12 @@ func TestCredentialSignatureFlows(t *testing.T) {
 		}
 		// Parse and verify the JWT credential
 		parsedCredential, err := ParseCredential(byteJwkToken)
-		assert.NoError(t, err, "Failed to parse JWT credential")
+		require.NoError(t, err, "Failed to parse JWT credential")
 		assert.NotNil(t, parsedCredential, "Parsed credential should not be nil")
 
 		// verify
 		err = parsedCredential.Verify()
-		assert.NoError(t, err, "Failed to verify JWT credential")
+		require.NoError(t, err, "Failed to verify JWT credential")
 	})
 
 }
@@ -924,15 +1078,15 @@ func TestCredentialAddProofNilSigner(t *testing.T) {
 
 	t.Run("JSON", func(t *testing.T) {
 		cred, err := NewJSONCredential(credentialContents)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		err = cred.AddProofByProvider(nil)
 		assert.Error(t, err)
 	})
 
 	t.Run("JWT", func(t *testing.T) {
-		cred, err := NewJWTCredential(credentialContents)
-		assert.NoError(t, err)
+		cred, err := NewJWTCredential(vc11(credentialContents))
+		require.NoError(t, err)
 
 		err = cred.AddProofByProvider(nil)
 		assert.Error(t, err)
@@ -964,60 +1118,60 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 		verificationmethod.NewSecp256k1VM(issuerDID, "key-1", hex.EncodeToString(ethcrypto.FromECDSAPub(&issuerKey.PublicKey))))))
 
 	t.Run("JWT GetSigningInput + AddCustomProof", func(t *testing.T) {
-		cred, err := NewJWTCredential(contents, legacyResolver)
-		assert.NoError(t, err)
+		cred, err := NewJWTCredential(vc11(contents), legacyResolver)
+		require.NoError(t, err)
 
 		signingInput, err := cred.GetSigningInput()
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.NotEmpty(t, signingInput)
 
 		sig, err := jwt.ES256K.Sign(string(signingInput), issuerPriv)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.NotEmpty(t, sig)
 
 		err = cred.AddCustomProof(&dto.Proof{Signature: sig})
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		serialized, err := cred.Serialize()
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		jwtToken, ok := serialized.(string)
 		assert.True(t, ok)
 		assert.Equal(t, 3, len(strings.Split(jwtToken, ".")))
 	})
 
 	t.Run("JWT AddCustomProof equals AddProofByProvider", func(t *testing.T) {
-		cred1, err := NewJWTCredential(contents, legacyResolver)
-		assert.NoError(t, err)
-		cred2, err := NewJWTCredential(contents, legacyResolver)
-		assert.NoError(t, err)
+		cred1, err := NewJWTCredential(vc11(contents), legacyResolver)
+		require.NoError(t, err)
+		cred2, err := NewJWTCredential(vc11(contents), legacyResolver)
+		require.NoError(t, err)
 
 		defaultSigner, err := signer.NewDefaultProvider(issuerPriv)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
-		assert.NoError(t, cred1.AddProofByProvider(defaultSigner))
+		require.NoError(t, cred1.AddProofByProvider(defaultSigner))
 
 		signingInput, err := cred2.GetSigningInput()
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		sig, err := jwt.ES256K.Sign(string(signingInput), issuerPriv)
-		assert.NoError(t, err)
-		assert.NoError(t, cred2.AddCustomProof(&dto.Proof{Signature: sig}))
+		require.NoError(t, err)
+		require.NoError(t, cred2.AddCustomProof(&dto.Proof{Signature: sig}))
 
 		s1, err := cred1.Serialize()
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		s2, err := cred2.Serialize()
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, s1, s2)
 	})
 
 	t.Run("JWT AddCustomProof(nil) errors", func(t *testing.T) {
-		cred, err := NewJWTCredential(contents, legacyResolver)
-		assert.NoError(t, err)
+		cred, err := NewJWTCredential(vc11(contents), legacyResolver)
+		require.NoError(t, err)
 		assert.Error(t, cred.AddCustomProof(nil))
 	})
 
 	t.Run("JSON AddCustomProof attaches proof", func(t *testing.T) {
 		cred, err := NewJSONCredential(contents)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		err = cred.AddCustomProof(&dto.Proof{
 			Type:               "DataIntegrityProof",
@@ -1027,10 +1181,10 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 			Cryptosuite:        "ecdsa-rdfc-2019",
 			ProofValue:         "zdeadbeef",
 		})
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		serialized, err := cred.Serialize()
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		credMap, ok := serialized.(map[string]interface{})
 		assert.True(t, ok)
 		assert.Contains(t, credMap, "proof")
@@ -1042,7 +1196,7 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 		for name, proofValue := range map[string]string{"hex": "deadbeef", "empty": ""} {
 			t.Run(name, func(t *testing.T) {
 				cred, err := NewJSONCredential(contents)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 
 				err = cred.AddCustomProof(&dto.Proof{
 					Type:               "DataIntegrityProof",
@@ -1062,7 +1216,7 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 
 	t.Run("JSON AddCustomProof(nil) errors", func(t *testing.T) {
 		cred, err := NewJSONCredential(contents)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Error(t, cred.AddCustomProof(nil))
 	})
 }
@@ -1204,7 +1358,7 @@ func p256TestIssuer(t *testing.T, did string) (signer.SignerProvider, []Credenti
 func TestCreateJWTCredentialWithValidateSchema(t *testing.T) {
 	credentialContents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
 
-	jwtCredential, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	jwtCredential, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err != nil {
 		t.Fatalf("Failed to create JWT credential: %v", err)
 	}
@@ -1236,7 +1390,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidFieldValue(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for invalid field value, but got no error")
 	}
@@ -1268,7 +1422,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailEmptySubject(t *testing.T) {
 		},
 	}
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for empty subject, but got no error")
 	}
@@ -1283,7 +1437,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidDepartment(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for invalid department field, but got no error")
 	}
@@ -1299,7 +1453,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidSalaryType(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for invalid salary type, but got no error")
 	}
@@ -1315,7 +1469,7 @@ func TestCreateJWTCredentialWithValidateSchemaFailNegativeSalary(t *testing.T) {
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(credentialContents, WithSchemaValidation())
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
 	if err == nil {
 		t.Fatalf("Expected validation error for negative salary, but got no error")
 	}
@@ -1353,7 +1507,7 @@ func TestSerializeJSONCredential(t *testing.T) {
 // back. Moved here from the VC 1.1 path, which no longer carries SD (#100).
 func TestNewJOSECredential_WithSDSelectivePaths_ArrayElement(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:array",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1373,14 +1527,14 @@ func TestNewJOSECredential_WithSDSelectivePaths_ArrayElement(t *testing.T) {
 
 	prov, issuerOpts := p256TestIssuer(t, "did:example:issuer")
 	cred, err := NewJOSECredential(vcc, append(issuerOpts, WithSDSelectivePaths(selectivePaths))...)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.NotNil(t, cred)
 
 	if err := cred.AddProofByProvider(prov); err != nil {
 		t.Fatalf("sign: %v", err)
 	}
 	serialized, err := cred.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	s, ok := serialized.(string)
 	if !ok {
@@ -1400,11 +1554,11 @@ func TestNewJOSECredential_WithSDSelectivePaths_ArrayElement(t *testing.T) {
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(segs[1])
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	var payload map[string]interface{}
 	err = json.Unmarshal(payloadBytes, &payload)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	// vc+sd-jwt carries the credential as the payload itself, no vc wrapper.
 	csAny, ok := payload["credentialSubject"].(map[string]interface{})
@@ -1430,17 +1584,17 @@ func TestNewJOSECredential_WithSDSelectivePaths_ArrayElement(t *testing.T) {
 	assert.True(t, sdjwt.IsSDJWT(s), "expected SD-JWT format")
 
 	parsed, err := ParseCredential([]byte(s))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	joseCred, ok := parsed.(*JOSECredential)
 	assert.True(t, ok, "expected parsed credential to be JOSECredential")
 
 	payloadBytes2, err := joseCred.GetContents()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	var m2 map[string]interface{}
 	err = json.Unmarshal(payloadBytes2, &m2)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	cs2, ok := m2["credentialSubject"].(map[string]interface{})
 	assert.True(t, ok)
@@ -1455,7 +1609,7 @@ func TestNewJOSECredential_WithSDSelectivePaths_ArrayElement(t *testing.T) {
 // Moved here from the VC 1.1 path, which no longer carries SD (#100).
 func TestNewJOSECredential_WithSDSelectivePaths_RecursiveObject(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:recursive",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1478,14 +1632,14 @@ func TestNewJOSECredential_WithSDSelectivePaths_RecursiveObject(t *testing.T) {
 
 	prov, issuerOpts := p256TestIssuer(t, "did:example:issuer")
 	cred, err := NewJOSECredential(vcc, append(issuerOpts, WithSDSelectivePaths(selectivePaths))...)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.NotNil(t, cred)
 
 	if err := cred.AddProofByProvider(prov); err != nil {
 		t.Fatalf("sign: %v", err)
 	}
 	serialized, err := cred.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	s, ok := serialized.(string)
 	if !ok {
@@ -1505,11 +1659,11 @@ func TestNewJOSECredential_WithSDSelectivePaths_RecursiveObject(t *testing.T) {
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(segs[1])
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	var payload map[string]interface{}
 	err = json.Unmarshal(payloadBytes, &payload)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	// vc+sd-jwt carries the credential as the payload itself, no vc wrapper.
 	csAny, ok := payload["credentialSubject"].(map[string]interface{})
@@ -1536,17 +1690,17 @@ func TestNewJOSECredential_WithSDSelectivePaths_RecursiveObject(t *testing.T) {
 	assert.True(t, sdjwt.IsSDJWT(s), "expected SD-JWT format")
 
 	parsed, err := ParseCredential([]byte(s))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	joseCred, ok := parsed.(*JOSECredential)
 	assert.True(t, ok, "expected parsed credential to be JOSECredential")
 
 	payloadBytes2, err := joseCred.GetContents()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	var m2 map[string]interface{}
 	err = json.Unmarshal(payloadBytes2, &m2)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	cs2, ok := m2["credentialSubject"].(map[string]interface{})
 	assert.True(t, ok)
@@ -1563,7 +1717,7 @@ func TestNewJOSECredential_WithSDSelectivePaths_RecursiveObject(t *testing.T) {
 // the VC 1.1 path, which no longer carries SD (#100).
 func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:holder-test",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1583,21 +1737,28 @@ func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 
 	prov, issuerOpts := p256TestIssuer(t, "did:example:issuer")
 	cred, err := NewJOSECredential(vcc, append(issuerOpts, WithSDSelectivePaths(selectivePaths))...)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	if err := cred.AddProofByProvider(prov); err != nil {
 		t.Fatalf("sign: %v", err)
 	}
 	serialized, err := cred.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	s, ok := serialized.(string)
 	assert.True(t, ok)
 	assert.True(t, sdjwt.IsSDJWT(s), "expected SD-JWT format")
 
 	parsed, err := sdjwt.Parse(s)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	disclosures := parsed.Disclosures
 	assert.Len(t, disclosures, 2, "expected two disclosures (firstname, email)")
+	// The holder picks a disclosure by its name, not by its position.
+	for _, d := range parsed.DecodedDisclosures {
+		if d.FieldName == "firstname" {
+			disclosures = []string{d.Disclosure}
+		}
+	}
+	require.Len(t, disclosures, 1)
 
 	issuerJWT := parsed.BaseJWT
 	assert.NotEmpty(t, issuerJWT)
@@ -1607,12 +1768,12 @@ func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 	assert.True(t, sdjwt.IsSDJWT(presentation))
 
 	parsedPres, err := ParseCredential([]byte(presentation))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	contents, err := parsedPres.GetContents()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	var m map[string]interface{}
 	err = json.Unmarshal(contents, &m)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	cs, ok := m["credentialSubject"].(map[string]interface{})
 	assert.True(t, ok)
 	assert.Equal(t, "Alice", cs["firstname"])
@@ -1628,11 +1789,11 @@ func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 	assert.True(t, sdjwt.IsSDJWT(emptyPres))
 
 	parsedEmpty, err := ParseCredential([]byte(emptyPres))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	emptyContents, err := parsedEmpty.GetContents()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	var em map[string]interface{}
-	assert.NoError(t, json.Unmarshal(emptyContents, &em))
+	require.NoError(t, json.Unmarshal(emptyContents, &em))
 	emptyCS, ok := em["credentialSubject"].(map[string]interface{})
 	assert.True(t, ok)
 	for _, k := range []string{"firstname", "email", "_sd"} {
@@ -1645,9 +1806,9 @@ func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 	// The same flow through the methods a holder actually calls: list what the
 	// token can disclose, then present one of them.
 	holderCred, err := ParseJOSECredential(s)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	decoded, err := holderCred.DecodedDisclosures()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Len(t, decoded, 2, "expected two disclosures (firstname, email)")
 	var firstnameDisclosure string
 	for _, d := range decoded {
@@ -1658,11 +1819,11 @@ func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 	assert.NotEmpty(t, firstnameDisclosure, "expected a disclosure for firstname")
 
 	presented, err := holderCred.Present([]string{firstnameDisclosure})
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	presentedContents, err := presented.GetContents()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	var pm map[string]interface{}
-	assert.NoError(t, json.Unmarshal(presentedContents, &pm))
+	require.NoError(t, json.Unmarshal(presentedContents, &pm))
 	presentedCS, ok := pm["credentialSubject"].(map[string]interface{})
 	assert.True(t, ok)
 	assert.Equal(t, "Alice", presentedCS["firstname"])
@@ -1674,7 +1835,7 @@ func TestJOSECredential_SDJWTHolderFlow(t *testing.T) {
 // 1.1 path, which no longer carries SD (#100).
 func TestJOSECredential_WithSDDecoyDigests_Array(t *testing.T) {
 	vcc := CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"},
 		ID:      "urn:uuid:decoy-test-array",
 		Issuer:  "did:example:issuer",
 		Types:   []string{"VerifiableCredential"},
@@ -1756,7 +1917,7 @@ func TestJWTCredential_VerifyNamesAMissingSignature(t *testing.T) {
 	const did = "did:example:unsigned"
 	_, opts := p256TestIssuer(t, did)
 	cred, err := NewJWTCredential(CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/2018/credentials/v1"},
 		ID:        "urn:uuid:unsigned",
 		Issuer:    did,
 		Types:     []string{"VerifiableCredential"},
@@ -1793,7 +1954,7 @@ func TestExtractField(t *testing.T) {
 	}`
 
 	cred, err := ParseCredential([]byte(jsonCred))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	// Test extracting top-level field
 	name := cred.ExtractField("credentialSubject.name")
@@ -1835,8 +1996,8 @@ func TestExtractField(t *testing.T) {
 		ValidUntil: time.Now().Add(24 * time.Hour),
 	}
 
-	jwtCred, err := NewJWTCredential(vcc, WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
-	assert.NoError(t, err)
+	jwtCred, err := NewJWTCredential(vc11(vcc), WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
+	require.NoError(t, err)
 
 	// Test extracting from JWT credential
 	jwtName := jwtCred.ExtractField("credentialSubject.name")
@@ -1863,7 +2024,7 @@ func TestExtractField_EdgeCases(t *testing.T) {
 	}`
 
 	cred, err := ParseCredential([]byte(jsonCred))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	// Test empty path
 	emptyPath := cred.ExtractField("")
@@ -1941,7 +2102,7 @@ func TestValidateCredential_WithCustomSchemaLoader_Succeeds(t *testing.T) {
 	)
 
 	err := validateCredential(cred, opts)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 }
 
 func TestValidateCredential_WithCustomSchemaLoader_EmptySchemaFails(t *testing.T) {
@@ -1973,7 +2134,7 @@ func TestValidateCredential_WithCustomSchemaLoader_EmptySchemaFails(t *testing.T
 func TestJSONCredentialHash_RequiresProof(t *testing.T) {
 	contents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
 	cred, err := NewJSONCredential(contents)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	_, err = cred.Hash()
 	assert.Error(t, err)
@@ -1984,32 +2145,32 @@ func TestJSONCredentialHash_Deterministic(t *testing.T) {
 	cred := newSignedJSONCredential(t)
 
 	h1, err := cred.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	h2, err := cred.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	assert.Equal(t, h1, h2, "hash must be deterministic")
 	assert.Len(t, h1, 64, "SHA-256 hex must be 64 chars")
 	_, err = hex.DecodeString(h1)
-	assert.NoError(t, err, "hash must be valid hex")
+	require.NoError(t, err, "hash must be valid hex")
 }
 
 func TestJSONCredentialHash_StableAcrossSerializeParseRoundTrip(t *testing.T) {
 	cred := newSignedJSONCredential(t)
 
 	h1, err := cred.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	serialized, err := cred.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	raw, err := json.Marshal(serialized)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	parsed, err := ParseJSONCredential(raw)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	h2, err := parsed.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	assert.Equal(t, h1, h2, "hash must survive serialize/parse round trip")
 }
@@ -2027,18 +2188,18 @@ func TestJSONCredentialHash_SelectsCanonicalizerByProofFormat(t *testing.T) {
 		"proof": {"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "created": "2025-08-05T10:00:00Z", "proofPurpose": "assertionMethod", "verificationMethod": "did:example:issuer#key-1", "proofValue": "abab"}
 	}`)
 	legacy, err := ParseJSONCredential(legacyJSON)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	got, err := legacy.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	want, err := (*jsonmap.JSONMap)(&legacy.credentialData).CanonicalizeFull()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, hex.EncodeToString(want), got, "hex proof must keep the legacy CanonicalizeFull digest")
 
 	modern := newSignedJSONCredential(t).(*JSONCredential)
 	got, err = modern.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	legacyDigest, err := (*jsonmap.JSONMap)(&modern.credentialData).CanonicalizeFull()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.NotEqual(t, hex.EncodeToString(legacyDigest), got, "z proof must not use the legacy canonicalizer")
 }
 
@@ -2064,14 +2225,14 @@ func TestJSONCredentialHash_IndependentOfKeyOrder(t *testing.T) {
 	}`)
 
 	credA, err := ParseJSONCredential(jsonA)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	credB, err := ParseJSONCredential(jsonB)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	hA, err := credA.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	hB, err := credB.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	assert.Equal(t, hA, hB, "hash must be independent of JSON key order")
 }
@@ -2080,11 +2241,11 @@ func TestJSONCredentialHash_IncludesProof(t *testing.T) {
 	cred := newSignedJSONCredential(t)
 
 	h1, err := cred.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	// Same credential with a tampered proofValue must hash differently.
 	serialized, err := cred.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	m, ok := serialized.(map[string]interface{})
 	assert.True(t, ok)
 
@@ -2093,12 +2254,12 @@ func TestJSONCredentialHash_IncludesProof(t *testing.T) {
 	proof["proofValue"] = "zdeadbeef"
 
 	raw, err := json.Marshal(m)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	tampered, err := ParseJSONCredential(raw)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	h2, err := tampered.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	assert.NotEqual(t, h1, h2, "hash must change when proof changes")
 }
@@ -2107,14 +2268,14 @@ func TestJWTCredentialHash_MatchesSerializedString(t *testing.T) {
 	cred := newSignedJWTCredential(t)
 
 	serialized, err := cred.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	jwtStr, ok := serialized.(string)
 	assert.True(t, ok)
 
 	expected := sha256.Sum256([]byte(jwtStr))
 
 	h, err := cred.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, hex.EncodeToString(expected[:]), h)
 }
 
@@ -2122,24 +2283,24 @@ func TestJWTCredentialHash_StableAcrossSerializeParseRoundTrip(t *testing.T) {
 	cred := newSignedJWTCredential(t)
 
 	h1, err := cred.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	serialized, err := cred.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	parsed, err := ParseJWTCredential(serialized.(string))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	h2, err := parsed.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	assert.Equal(t, h1, h2, "hash must survive serialize/parse round trip")
 }
 
 func TestJWTCredentialHash_RequiresSignature(t *testing.T) {
 	contents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
-	cred, err := NewJWTCredential(contents, WithVerificationMethodKey("key-1"))
-	assert.NoError(t, err)
+	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"))
+	require.NoError(t, err)
 
 	// Unsigned: must error.
 	_, err = cred.Hash()
@@ -2148,10 +2309,10 @@ func TestJWTCredentialHash_RequiresSignature(t *testing.T) {
 
 	// Signed: must succeed.
 	err = cred.AddProofByProvider(newTestSigner(t))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	h, err := cred.Hash()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Len(t, h, 64)
 }
 
@@ -2181,7 +2342,7 @@ func newSignedJSONCredential(t *testing.T) Credential {
 func newSignedJWTCredential(t *testing.T) Credential {
 	t.Helper()
 	contents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
-	cred, err := NewJWTCredential(contents, WithVerificationMethodKey("key-1"))
+	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"))
 	if err != nil {
 		t.Fatalf("NewJWTCredential failed: %v", err)
 	}
@@ -2206,7 +2367,7 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 		vcc := baseContents()
 
 		out, err := serializeCredentialContents(&vcc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		_, present := out["termsOfUse"]
 		assert.False(t, present, "termsOfUse must be absent when no entries are set")
@@ -2217,7 +2378,7 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 		vcc.TermsOfUse = []TermsOfUse{{Type: "PresentationRequiredPolicy"}}
 
 		out, err := serializeCredentialContents(&vcc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		terms, ok := out["termsOfUse"].([]CredentialData)
 		assert.True(t, ok, "termsOfUse must serialize to an array, got %T", out["termsOfUse"])
@@ -2233,7 +2394,7 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 		}}
 
 		out, err := serializeCredentialContents(&vcc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		terms := out["termsOfUse"].([]CredentialData)
 		assert.Len(t, terms, 1)
@@ -2251,7 +2412,7 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 		}
 
 		out, err := serializeCredentialContents(&vcc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		terms := out["termsOfUse"].([]CredentialData)
 		assert.Len(t, terms, 2)
@@ -2273,19 +2434,20 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 	t.Run("survives a JWT build and parse round trip", func(t *testing.T) {
 		vcc := baseContents()
 		vcc.TermsOfUse = []TermsOfUse{{Type: "PresentationRequiredPolicy"}}
+		vcc.ValidFrom = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-		cred, err := NewJWTCredential(vcc, WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
-		assert.NoError(t, err)
+		cred, err := NewJWTCredential(vc11(vcc), WithVerificationMethodKey("key-1"), secpVMResolver(t, "did:example:issuer"))
+		require.NoError(t, err)
 
 		contents, err := cred.GetContents()
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		var payload struct {
 			TermsOfUse []struct {
 				Type string `json:"type"`
 			} `json:"termsOfUse"`
 		}
-		assert.NoError(t, json.Unmarshal(contents, &payload))
+		require.NoError(t, json.Unmarshal(contents, &payload))
 		assert.Len(t, payload.TermsOfUse, 1)
 		assert.Equal(t, "PresentationRequiredPolicy", payload.TermsOfUse[0].Type)
 	})
@@ -2322,7 +2484,7 @@ func TestSerializeCredentialContents_CredentialStatusTypeRequired(t *testing.T) 
 		}}
 
 		out, err := serializeCredentialContents(&vcc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		status, ok := out["credentialStatus"].(CredentialData)
 		assert.True(t, ok, "a single status collapses to an object, got %T", out["credentialStatus"])
@@ -2350,7 +2512,7 @@ func TestTermsOfUse_CanonicalizationProducesAbsoluteIRIs(t *testing.T) {
 		}
 
 		out, err := serializeCredentialContents(&vcc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		return normalizeCredentialData(out)
 	}
@@ -2362,27 +2524,28 @@ func TestTermsOfUse_CanonicalizationProducesAbsoluteIRIs(t *testing.T) {
 		})
 
 		nq, err := processor.CanonicalizeDocument(doc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		assert.Contains(t, string(nq), "<https://example.com/vocab#PresentationRequiredPolicy>")
 		assert.NotRegexp(t, relativeIRIPattern, string(nq),
 			"canonicalized n-quads must not contain relative IRIs")
 	})
 
-	t.Run("control: an undeclared policy type degrades to a relative IRI", func(t *testing.T) {
+	t.Run("control: an undeclared policy type has no RDF form", func(t *testing.T) {
 		// This is the trap the README warns about. Asserting it explicitly keeps
 		// the invariant above meaningful: if a future context change silently
 		// started declaring the term, this test would catch that the two cases
-		// are no longer distinct.
+		// are no longer distinct. The legacy canonicalizer drops the relative
+		// IRI; earlier json-gold releases kept it in the signed bytes.
 		doc := contentsWithContext([]interface{}{
 			"https://www.w3.org/ns/credentials/v2",
 		})
 
 		nq, err := processor.CanonicalizeDocument(doc)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
-		assert.Contains(t, string(nq), "<PresentationRequiredPolicy>")
-		assert.Regexp(t, relativeIRIPattern, string(nq))
+		assert.NotContains(t, string(nq), "PresentationRequiredPolicy")
+		assert.NotRegexp(t, relativeIRIPattern, string(nq))
 	})
 }
 
@@ -2394,4 +2557,52 @@ func mustP256VM(t *testing.T, did, fragment string, pub *ecdsa.PublicKey) verifi
 		t.Fatalf("NewP256VM(%s, %s): %v", did, fragment, err)
 	}
 	return entry
+}
+
+// VCDM allows type as an array. An entry written ["BitstringStatusListEntry"]
+// is a bitstring entry and must be checked, not skipped as an unknown type
+// (#203 review): here it reaches the statusPurpose check.
+func TestCheckRevocation_ArrayTypedEntryIsRead(t *testing.T) {
+	data := CredentialData{
+		"credentialStatus": map[string]interface{}{
+			"type":                 []interface{}{"BitstringStatusListEntry"},
+			"statusListCredential": "https://example.com/status/0",
+			"statusListIndex":      "5",
+		},
+	}
+	err := checkRevocation(data, &credentialOptions{})
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "statusPurpose is required")
+}
+
+// TestCheckRevocation_StatusArray checks VC Data Model v2.0 §4.10: a
+// credentialStatus set of several entries is read, and each entry is checked.
+func TestCheckRevocation_StatusArray(t *testing.T) {
+	bitstringEntry := func(purpose string) map[string]interface{} {
+		e := map[string]interface{}{
+			"type":                 "BitstringStatusListEntry",
+			"statusListCredential": "https://example.com/status/0",
+			"statusListIndex":      "5",
+		}
+		if purpose != "" {
+			e["statusPurpose"] = purpose
+		}
+		return e
+	}
+	unknown := map[string]interface{}{"type": "StatusList2021Entry", "statusListIndex": "5"}
+
+	// The second entry is refused before any fetch, so the error proves it was read.
+	err := checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, bitstringEntry("")}}, &credentialOptions{})
+	assert.ErrorContains(t, err, "credentialStatus[1]")
+	assert.ErrorContains(t, err, "statusPurpose is required")
+
+	// Entries of types the SDK does not read are ignored, as for a single entry.
+	assert.NoError(t, checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, unknown}}, &credentialOptions{}))
+
+	// An empty set is not "one or more objects".
+	assert.ErrorContains(t, checkRevocation(CredentialData{"credentialStatus": []interface{}{}}, &credentialOptions{}), "empty array")
+
+	// An entry that is not an object is refused.
+	err = checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, "x"}}, &credentialOptions{})
+	assert.ErrorContains(t, err, "credentialStatus[1] must be an object")
 }

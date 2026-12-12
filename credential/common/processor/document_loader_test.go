@@ -2,6 +2,8 @@ package processor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,7 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/piprate/json-gold/ld"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
+	"github.com/pilacorp/json-gold/ld"
 )
 
 func contextServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -257,11 +260,11 @@ func TestIsPublicAddr(t *testing.T) {
 		"64:ff9b::a9fe:a9fe":     false, // NAT64 of 169.254.169.254
 		"2002:a9fe:a9fe::":       false, // 6to4 of 169.254.169.254
 	} {
-		if got := isPublicAddr(netip.MustParseAddr(addr)); got != want {
+		if got := safehttp.IsPublicAddr(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("%s: got %v", addr, got)
 		}
 	}
-	if refuseNonPublic("tcp", ":443", nil) == nil {
+	if safehttp.RefuseNonPublic("tcp", ":443", nil) == nil {
 		t.Error("an address without a host must be refused")
 	}
 }
@@ -376,7 +379,7 @@ func TestCanonicalize_ContextIncludingItself(t *testing.T) {
 }
 
 func TestContextBudget_StopsAtDeadline(t *testing.T) {
-	budget := newContextBudget()
+	budget := newContextBudget(JSONLDLimits{})
 	budget.deadline = time.Now().Add(-time.Second)
 	if _, err := budget.LoadDocument("https://example.org/context"); !errors.Is(err, ErrContextOverflow) {
 		t.Fatalf("got %v", err)
@@ -506,14 +509,38 @@ func TestContextErrors_AreReachable(t *testing.T) {
 			fmt.Fprintf(w, `{"@context":"http://%s/"}`, r.Host)
 		})
 		useTestClient(t, srv)
-		if _, err := Canonicalize(docUsing(srv.URL+"/", "term")); !errors.Is(err, ErrContextOverflow) {
+		_, err := Canonicalize(docUsing(srv.URL+"/", "term"))
+		if !errors.Is(err, ErrContextOverflow) {
 			t.Fatalf("got %v", err)
+		}
+		// errors.As finds json-gold's own error, which names the context, not
+		// the sentinel.
+		var ldErr *ld.JsonLdError
+		if !errors.As(err, &ldErr) || ldErr == ErrContextOverflow || !strings.Contains(ldErr.Error(), srv.URL) {
+			t.Fatalf("errors.As gave %v", ldErr)
 		}
 	})
 }
 
-// One operation may parse maxContextBytesPerOperation and no more: a context
-// that includes itself is parsed again on each load. Bundled contexts count.
+func TestMarkContextOverflow_FindsTheLimitInAJoinedError(t *testing.T) {
+	var limit error = ld.NewJsonLdError(ld.ContextOverflow, "https://example.org/ctx")
+	var limit10 error = ld.NewJsonLdError(ld.RecursiveContextInclusion, "x")
+	for name, err := range map[string]error{
+		"join":        errors.Join(errors.New("other"), limit),
+		"two %w":      fmt.Errorf("%w; %w", errors.New("other"), limit),
+		"json-ld 1.0": fmt.Errorf("expand: %w", limit10),
+	} {
+		if got := markContextOverflow(err); !errors.Is(got, ErrContextOverflow) {
+			t.Errorf("%s: not marked: %v", name, got)
+		}
+	}
+	if got := markContextOverflow(errors.New("other")); errors.Is(got, ErrContextOverflow) {
+		t.Errorf("an unrelated error was marked")
+	}
+}
+
+// One operation may parse maxContextBytesPerOperation and no more, across
+// all the contexts it loads. Bundled contexts count.
 func TestContextBudget_BytesPerOperation(t *testing.T) {
 	srv := contextServer(t, func(w http.ResponseWriter, _ *http.Request) { writeContext(w, "term") })
 	useTestClient(t, srv)
@@ -532,12 +559,12 @@ func TestContextBudget_BytesPerOperation(t *testing.T) {
 		"bundled": {bundled, len(wellKnownContexts[bundled])},
 	} {
 		t.Run(name, func(t *testing.T) {
-			budget := newContextBudget()
+			budget := newContextBudget(JSONLDLimits{})
 			budget.bytes = maxContextBytesPerOperation - tc.size
 			if _, err := budget.LoadDocument(tc.url); err != nil {
 				t.Fatalf("at the limit: %v", err)
 			}
-			budget = newContextBudget()
+			budget = newContextBudget(JSONLDLimits{})
 			budget.bytes = maxContextBytesPerOperation - tc.size + 1
 			if _, err := budget.LoadDocument(tc.url); !errors.Is(err, ErrContextOverflow) {
 				t.Fatalf("one past the limit: %v", err)
@@ -546,22 +573,25 @@ func TestContextBudget_BytesPerOperation(t *testing.T) {
 	}
 }
 
-func TestCanonicalize_ContextIncludingItselfStopsAtTheByteLimit(t *testing.T) {
+// json-gold stops a context that includes itself (JSON-LD 1.1 §4.1.2 step
+// 5.2.3) and loads it once per operation, so a large one costs its bytes once.
+func TestCanonicalize_ContextIncludingItselfIsLoadedOnce(t *testing.T) {
 	var body string
 	srv := contextServer(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) })
 	useTestClient(t, srv)
 	const pad = 64 << 10
 	body = fmt.Sprintf(`{"@context":["%s/"%s]}`, srv.URL, strings.Repeat(",{}", pad/3))
 
-	budget := newContextBudget()
-	opts := sdOptions()
+	budget := newContextBudget(JSONLDLimits{})
+	opts := sdOptions(JSONLDLimits{})
 	opts.DocumentLoader = budget
 	_, err := ld.NewJsonLdProcessor().Expand(docUsing(srv.URL+"/", "term"), opts)
-	if !errors.Is(err, ErrContextOverflow) {
-		t.Fatalf("got %v", err)
+	var ldErr *ld.JsonLdError
+	if !errors.As(err, &ldErr) || ldErr.Code != ld.ContextOverflow {
+		t.Fatalf("got %v, want json-gold's context overflow", err)
 	}
-	if want := maxContextBytesPerOperation/pad + 1; budget.loads > want {
-		t.Fatalf("%d loads, the limit allows %d", budget.loads, want)
+	if budget.loads != 1 {
+		t.Fatalf("%d loads, want 1", budget.loads)
 	}
 }
 
@@ -594,14 +624,57 @@ func TestLoadDocument_RefusesUnparsableAlternate(t *testing.T) {
 	}
 }
 
-// The same nil dereference with no server: every other entry already recovers.
-func TestToNQuads_RecoversFromPanic(t *testing.T) {
+// A context URL ld.Resolve cannot parse once dereferenced nil and panicked;
+// json-gold now refuses it as a context it cannot load.
+func TestToNQuads_RefusesUnparsableContextURL(t *testing.T) {
 	doc := map[string]interface{}{
 		"@context": []interface{}{map[string]interface{}{"@base": "http://example.org/", "p": "https://example.org/p"}, "%zz"},
 		"@id":      "urn:x",
 		"p":        "v",
 	}
-	if _, err := ToNQuads(doc); err == nil || !strings.Contains(err.Error(), "malformed JSON-LD input") {
-		t.Fatalf("got %v", err)
+	var ldErr *ld.JsonLdError
+	if _, err := ToNQuads(doc); !errors.As(err, &ldErr) || ldErr.Code != ld.LoadingRemoteContextFailed {
+		t.Fatalf("got %v, want a remote context load failure", err)
+	}
+}
+
+// panickingJSONValue panics when json-gold reads it as JSON.
+type panickingJSONValue struct{}
+
+func (panickingJSONValue) MarshalJSON() ([]byte, error) { panic("boom") }
+
+// A panic inside json-gold must come back as an error, not crash the caller.
+func TestCanonicalize_RecoversFromPanic(t *testing.T) {
+	doc := map[string]interface{}{
+		"@context": map[string]interface{}{"p": "https://example.org/p"},
+		"@id":      "urn:x",
+		"p":        panickingJSONValue{},
+	}
+	if _, err := Canonicalize(doc); err == nil || !strings.Contains(err.Error(), "malformed JSON-LD input") {
+		t.Fatalf("got %v, want the recovered panic", err)
+	}
+}
+
+// w3.org answers 404 for these spellings, so serving them from the bundle
+// would let the SDK load, offline, a document no other processor can.
+func TestLoadLocalContext_RefusesUnpublishedSpellings(t *testing.T) {
+	for _, url := range []string{
+		"https://www.w3.org/ns/credentials/v2.jsonld",
+		"https://www.w3.org/ns/credentials/examples/v2.jsonld",
+		"https://www.w3.org/ns/credentials/undefined-terms/v2.jsonld",
+	} {
+		if loadLocalContext(url) != nil {
+			t.Errorf("%s is served from the bundle", url)
+		}
+	}
+}
+
+// The bundled undefined-terms/v2 is the document w3.org serves at its URL
+// (sha256 of the bytes fetched 2026-11-21 and again 2026-11-29).
+func TestUndefinedTermsV2Context_IsThePublishedDocument(t *testing.T) {
+	const want = "82dab514ba44eb18f5d1b0f638c5e140c6a556fbfb5089601bdc0fa5eb8b2581"
+	sum := sha256.Sum256(wellKnownContexts["https://www.w3.org/ns/credentials/undefined-terms/v2"])
+	if got := hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("sha256 = %s, want %s", got, want)
 	}
 }

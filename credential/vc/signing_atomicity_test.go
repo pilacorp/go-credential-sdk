@@ -153,7 +153,7 @@ func TestSigning_RefusesToReplaceASignature(t *testing.T) {
 		build func(t *testing.T) jwtShapedCredential
 	}{
 		{"VC 1.1 JWT", func(t *testing.T) jwtShapedCredential {
-			c, err := vc.NewJWTCredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			c, err := vc.NewJWTCredential(vc11(contents), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("NewJWTCredential: %v", err)
 			}
@@ -253,8 +253,8 @@ func TestSigning_JSONLDRefusesReplaceProof(t *testing.T) {
 			if err == nil {
 				t.Fatal("WithReplaceProof on a JSON-LD signing call must be refused, not ignored")
 			}
-			if !strings.Contains(err.Error(), "does not apply to JSON-LD") {
-				t.Errorf("err = %v, want it to say the option does not apply to JSON-LD", err)
+			if !errors.Is(err, vc.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithReplaceProof cannot be used") {
+				t.Errorf("err = %v, want ErrOptionNotApplicable", err)
 			}
 			var doc map[string]interface{}
 			if err := json.Unmarshal(contents(), &doc); err != nil {

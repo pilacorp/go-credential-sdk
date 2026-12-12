@@ -4,15 +4,16 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"testing"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil/jwtutiltest"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
@@ -31,13 +32,14 @@ const v1131SDJWT = "eyJhbGciOiJFUzI1NiIsImtpZCI6ImRpZDpleGFtcGxlOmlzc3Vlci0xMDAj
 
 func vc11FixtureKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	d, ok := new(big.Int).SetString("6f2e3a8c1b9d4e7f0a1c2b3d4e5f60718293a4b5c6d7e8f90112233445566778", 16)
-	if !ok {
-		t.Fatal("bad fixture scalar")
+	d, err := hex.DecodeString("6f2e3a8c1b9d4e7f0a1c2b3d4e5f60718293a4b5c6d7e8f90112233445566778")
+	if err != nil {
+		t.Fatalf("bad fixture scalar: %v", err)
 	}
-	k := &ecdsa.PrivateKey{D: d}
-	k.PublicKey.Curve = elliptic.P256()
-	k.PublicKey.X, k.PublicKey.Y = elliptic.P256().ScalarBaseMult(d.Bytes())
+	k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d)
+	if err != nil {
+		t.Fatalf("bad fixture scalar: %v", err)
+	}
 	return k
 }
 
@@ -126,6 +128,7 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 	if !ok {
 		t.Fatalf("processed subject is %T", res.ProcessedVC["credentialSubject"])
 	}
+	const digest = "X9yH0Ajrdm1Oij4tWso9UzzKJvPoDxwmuEcO3XAdRC0"
 
 	for _, tc := range []struct {
 		name   string
@@ -135,13 +138,21 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 		{"_sd in credentialSubject", map[string]interface{}{"name": "Alice", "_sd": processed["_sd"]}},
 		// An array element replaced by its {"...": digest} placeholder.
 		{"array element placeholder", map[string]interface{}{"emails": processed["emails"]}},
+		// Typed Go values show their digests only once marshalled, so they are
+		// caught by parsing the JSON back, which runs before the DID is resolved.
+		{"typed map _sd", map[string]interface{}{"claim": map[string]string{"_sd": "x"}}},
+		{"typed slice of ...", map[string]interface{}{"claim": []map[string]string{{"...": digest}}}},
+		{"struct with _sd", map[string]interface{}{"claim": struct {
+			SD []string `json:"_sd"`
+		}{[]string{digest}}}},
+		{"raw JSON _sd", map[string]interface{}{"claim": json.RawMessage(`{"_sd":["` + digest + `"]}`)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			contents := vc11FixtureContents(t)
 			contents.Subject = []vc.Subject{{ID: "did:example:subject", CustomFields: tc.custom}}
 			resolver := &countingResolver{inner: vc11FixtureResolver(t)}
 
-			_, err := vc.NewJWTCredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			_, err := vc.NewJWTCredential(vc11(contents), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if !errors.Is(err, vc.ErrSDJWTRequiresJOSE) {
 				t.Fatalf("err = %v, want ErrSDJWTRequiresJOSE", err)
 			}
@@ -152,20 +163,22 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 	}
 }
 
-// A plain VC 1.1 JWT is unchanged byte for byte against what v1.13.1 built.
-func TestVC11_PlainJWTIsUnchangedSinceV1131(t *testing.T) {
+// A plain VC 1.1 JWT is unchanged byte for byte against what v1.13.1 built,
+// except iat, which now states the build time (RFC 7519 §4.1.6) rather than
+// validFrom.
+func TestVC11_PlainJWTDiffersOnlyInIatSinceV1131(t *testing.T) {
+	buildStart := time.Now().Unix()
 	cred, err := vc.NewJWTCredential(vc11FixtureContents(t),
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(vc11FixtureResolver(t)))
 	if err != nil {
 		t.Fatalf("NewJWTCredential: %v", err)
 	}
+	buildEnd := time.Now().Unix()
 	input, err := cred.GetSigningInput()
 	if err != nil {
 		t.Fatalf("GetSigningInput: %v", err)
 	}
-	if string(input) != v1131PlainSigningInput {
-		t.Errorf("header.payload changed since v1.13.1:\n got %s\nwant %s", input, v1131PlainSigningInput)
-	}
+	jwtutiltest.SameButIAT(t, string(input), v1131PlainSigningInput, buildStart, buildEnd)
 
 	// And it still signs, round-trips and verifies.
 	prov, err := signer.NewP256Provider(vc11FixtureKey(t))

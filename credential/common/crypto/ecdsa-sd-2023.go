@@ -3,12 +3,14 @@ package crypto
 import (
 	"crypto/ecdsa"
 	"math/big"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 )
 
 // VerifyP256 verifies a 64-byte R||S signature over a 32-byte digest with a
 // P-256 public key. Used for the ecdsa-sd-2023 issuer base signature.
 func VerifyP256(pub *ecdsa.PublicKey, digest, sig []byte) bool {
-	if pub == nil || len(sig) != 64 {
+	if !eckey.IsPoint(pub) || len(sig) != 64 {
 		return false
 	}
 	r := new(big.Int).SetBytes(sig[:32])
@@ -22,7 +24,7 @@ func VerifyP256(pub *ecdsa.PublicKey, digest, sig []byte) bool {
 // issuer key whose go-ethereum signature is 65 bytes (R||S||V) — the trailing
 // recovery byte is dropped before verification.
 func VerifyECDSA(pub *ecdsa.PublicKey, digest, sig []byte) bool {
-	if pub == nil {
+	if !eckey.IsPoint(pub) {
 		return false
 	}
 	if len(sig) == 65 {

@@ -3,6 +3,8 @@ package verificationmethod
 import (
 	"fmt"
 	"strings"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // DIDFromVerificationMethodURL extracts the DID prefix from a verification
@@ -16,17 +18,23 @@ func DIDFromVerificationMethodURL(verificationMethodURL string) (string, error) 
 
 	didPart, _, found := strings.Cut(verificationMethodURL, "#")
 	if !found || didPart == "" {
-		return "", fmt.Errorf("invalid verification method URL, could not extract DID: %s", verificationMethodURL)
+		return "", fmt.Errorf("invalid verification method URL, could not extract DID: %q", errtext.Clip(verificationMethodURL))
 	}
 	if !strings.HasPrefix(didPart, "did:") {
-		return "", fmt.Errorf("extracted DID '%s' is invalid, must start with 'did:'", didPart)
+		return "", fmt.Errorf("extracted DID %q is invalid, must start with 'did:'", errtext.Clip(didPart))
 	}
 	return didPart, nil
 }
 
-// FindVerificationMethod returns the VerificationMethodEntry whose Id equals
-// verificationMethodURL. The lookup is by exact full-URL match; callers that
-// need fragment-form matching should normalize first.
+// FindVerificationMethod returns the VerificationMethodEntry that
+// verificationMethodURL names; the entry returned carries the absolute id.
+// The URL and the listed ids are read absolute against the document id
+// ("#k1" as did#k1). An entry written as that absolute id is matched before
+// one that only becomes it, so when a document lists one id both ways the
+// entry written in full is the one returned, whichever spelling the caller
+// passes. Callers that hold a bare fragment should normalize it first.
+// Only the methods verificationMethod lists are searched; a method a
+// relationship embeds is found with MethodFor.
 func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
@@ -35,11 +43,51 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 		return nil, fmt.Errorf("verification method is empty")
 	}
 
+	want := documentID(doc.ID, verificationMethodURL)
 	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		if vm.ID == verificationMethodURL {
-			return vm, nil
+		if doc.VerificationMethod[i].ID == want {
+			return doc.listedMethod(i), nil
 		}
 	}
-	return nil, fmt.Errorf("verification method '%s' not found in DID '%s' document", verificationMethodURL, doc.ID)
+	for i := range doc.VerificationMethod {
+		if documentID(doc.ID, doc.VerificationMethod[i].ID) == want {
+			return doc.listedMethod(i), nil
+		}
+	}
+	return nil, fmt.Errorf("verification method %q not found in DID %q document: %w", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID), ErrMethodNotFound)
+}
+
+// RequireDocumentOf checks that doc, which a ResolverProvider returned for
+// did, is the document of did: a provider that answers with the document of
+// another DID gives no key of did. It wraps ErrInvalidDocument.
+func RequireDocumentOf(doc *DIDDocument, did string) error {
+	if doc == nil {
+		return fmt.Errorf("%w: the resolver returned no document for %q", ErrInvalidDocument, errtext.Clip(did))
+	}
+	if doc.ID != did {
+		return fmt.Errorf("%w: document id %q is not the DID %q resolved", ErrInvalidDocument, errtext.Clip(doc.ID), errtext.Clip(did))
+	}
+	return nil
+}
+
+// RequireController checks that vm belongs to doc. CID 1.0 §3.3 takes the
+// DID from the verification method URL and requires both the document id and
+// the method's controller to equal that DID. A method id written relative
+// ("#k1") is read against the document id, as the lookups read it.
+func RequireController(doc *DIDDocument, vm *VerificationMethodEntry) error {
+	if doc == nil || vm == nil {
+		return fmt.Errorf("verification method controller cannot be checked without a document and a method")
+	}
+	id := documentID(doc.ID, vm.ID)
+	did, err := DIDFromVerificationMethodURL(id)
+	if err != nil {
+		return err
+	}
+	if doc.ID != did {
+		return fmt.Errorf("DID document id %q is not the DID %q that verification method %q belongs to", errtext.Clip(doc.ID), errtext.Clip(did), errtext.Clip(id))
+	}
+	if vm.Controller != did {
+		return fmt.Errorf("verification method %q controller %q is not the DID %q it belongs to", errtext.Clip(id), errtext.Clip(vm.Controller), errtext.Clip(did))
+	}
+	return nil
 }

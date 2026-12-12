@@ -7,7 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	ld "github.com/piprate/json-gold/ld"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
+	ld "github.com/pilacorp/json-gold/ld"
 )
 
 // CanonicalizeWithIdMap canonicalizes a JSON-LD document with URDNA2015 and
@@ -17,25 +19,29 @@ func CanonicalizeWithIdMap(doc map[string]interface{}) (nquads []string, idMap m
 	if doc == nil {
 		return nil, nil, fmt.Errorf("canonicalize: document is nil")
 	}
-	defer recoverJSONLD(&err, "canonicalize with id map")
-	dataset, err := toRDFDataset(doc)
+	defer finishJSONLD(&err, "canonicalize with id map")
+	std, err := standardizeForCanonicalization(doc)
+	if err != nil {
+		return nil, nil, fmt.Errorf("canonicalize: %w", err)
+	}
+	dataset, err := toRDFDataset(std, JSONLDLimits{})
 	if err != nil {
 		return nil, nil, err
 	}
 	return canonicalizeDatasetWithIdMap(dataset)
 }
 
-// toRDFDataset expands doc once and converts the expanded form to an RDF
+// toRDFDataset expands doc, standardized, once and converts the expanded form to an RDF
 // dataset. ExpandJSONLD rejects input whose terms or types would be dropped
 // (legacy credentials take the CanonicalizeDocument path instead); its output
 // is fed straight to the low-level JsonLdApi.ToRDF, which unlike
 // JsonLdProcessor.ToRDF does not expand again.
-func toRDFDataset(doc map[string]interface{}) (*ld.RDFDataset, error) {
-	expanded, err := ExpandJSONLD(doc)
+func toRDFDataset(doc map[string]interface{}, limits JSONLDLimits) (*ld.RDFDataset, error) {
+	expanded, err := expandJSONLD(doc, limits)
 	if err != nil {
 		return nil, err
 	}
-	dataset, err := ld.NewJsonLdApi().ToRDF(expanded, sdOptions())
+	dataset, err := ld.NewJsonLdApi().ToRDF(expanded, sdOptions(limits))
 	if err != nil {
 		return nil, fmt.Errorf("canonicalize: to rdf: %w", err)
 	}
@@ -48,31 +54,31 @@ func toRDFDataset(doc map[string]interface{}) (*ld.RDFDataset, error) {
 // them, and it fails on undefined terms instead of silently returning nothing.
 // Both Data Integrity cryptosuites (ecdsa-rdfc-2019 and ecdsa-sd-2023) hash
 // their documents and proof configurations through here.
-func Canonicalize(doc map[string]interface{}) ([]byte, error) {
-	nquads, err := canonicalizeNQuads(doc)
-	if err != nil {
-		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
-	}
-
-	// An empty dataset would make the signature commit to nothing.
-	canonical := []byte(strings.Join(nquads, ""))
-	if len(canonical) == 0 {
-		return nil, fmt.Errorf("canonicalization produced no N-Quads; the document has no @context or no JSON-LD terms")
-	}
-
-	return canonical, nil
+//
+// limits, when given, bounds the JSON-LD work, as for CanonicalizeNQuads.
+func Canonicalize(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
+	return nquads.Join(CanonicalizeNQuads(doc, limits...))
 }
 
-// canonicalizeNQuads is CanonicalizeWithIdMap without the blank-node map, for
-// callers that only hash the result (ecdsa-rdfc-2019, proof configurations).
-func canonicalizeNQuads(doc map[string]interface{}) (nquads []string, err error) {
+// CanonicalizeNQuads is CanonicalizeWithIdMap without the blank-node map: the
+// same RDFC-1.0 N-Quads, one per element, each ending in "\n". limits, when
+// given, bounds the work (JSONLDLimits).
+func CanonicalizeNQuads(doc map[string]interface{}, limits ...JSONLDLimits) (nquads []string, err error) {
 	if doc == nil {
 		return nil, fmt.Errorf("canonicalize: document is nil")
 	}
-	defer recoverJSONLD(&err, "canonicalize")
-	// toRDFDataset rather than Normalize, which rebuilds options and drops
-	// SafeMode.
-	dataset, err := toRDFDataset(doc)
+	defer finishJSONLD(&err, "canonicalize")
+	l, err := limitsFor(doc, limits)
+	if err != nil {
+		return nil, fmt.Errorf("canonicalize: %w", err)
+	}
+	std, err := standardizeForCanonicalization(doc)
+	if err != nil {
+		return nil, fmt.Errorf("canonicalize: %w", err)
+	}
+	// toRDFDataset rather than Normalize, whose two steps cannot stop between
+	// them to check the dataset's cost.
+	dataset, err := toRDFDataset(std, l)
 	if err != nil {
 		return nil, err
 	}
@@ -85,9 +91,10 @@ func canonicalizeNQuads(doc map[string]interface{}) (nquads []string, err error)
 }
 
 // CanonicalizeNQuadsWithIdMap canonicalizes an N-Quads dataset (the form used
-// by the selective-disclosure label-replacement step).
-func CanonicalizeNQuadsWithIdMap(nquads []string) ([]string, map[string]string, error) {
-	dataset, err := ld.ParseNQuads(strings.Join(nquads, ""))
+// by the selective-disclosure label-replacement step), as ToRDFNQuads writes it.
+func CanonicalizeNQuadsWithIdMap(lines []string) (canonical []string, idMap map[string]string, err error) {
+	defer finishJSONLD(&err, "canonicalize")
+	dataset, err := nquads.Parse(strings.Join(lines, ""))
 	if err != nil {
 		return nil, nil, fmt.Errorf("canonicalize: parse nquads: %w", err)
 	}
@@ -272,14 +279,25 @@ func masked(n ld.Node, id string) interface{} {
 	}
 }
 
-// ExpandJSONLD expands a compact JSON-LD document.
-func ExpandJSONLD(doc map[string]interface{}) (result []interface{}, err error) {
-	defer recoverJSONLD(&err, "expand")
+// ExpandJSONLD expands a compact JSON-LD document. limits, when given, bounds
+// the work (JSONLDLimits).
+func ExpandJSONLD(doc map[string]interface{}, limits ...JSONLDLimits) (result []interface{}, err error) {
+	defer finishJSONLD(&err, "expand")
+	l, err := limitsFor(doc, limits)
+	if err != nil {
+		return nil, fmt.Errorf("expand: %w", err)
+	}
 	std, err := standardizeForCanonicalization(doc)
 	if err != nil {
 		return nil, fmt.Errorf("expand: standardize: %w", err)
 	}
-	opts := sdOptions()
+	return expandJSONLD(std, l)
+}
+
+// expandJSONLD expands std, a document standardizeForCanonicalization returned.
+func expandJSONLD(std map[string]interface{}, limits JSONLDLimits) (result []interface{}, err error) {
+	defer finishJSONLD(&err, "expand")
+	opts := sdOptions(limits)
 	if err := limitInlineContexts(opts, std); err != nil {
 		return nil, fmt.Errorf("expand: %w", err)
 	}
@@ -287,21 +305,43 @@ func ExpandJSONLD(doc map[string]interface{}) (result []interface{}, err error) 
 	if err != nil {
 		return nil, fmt.Errorf("expand: %w", err)
 	}
-	// SafeMode above catches dropped properties; these catch dropped types
-	// and node identifiers.
-	if err := checkExpandedTypes(out); err != nil {
-		return nil, err
-	}
-	if err := rejectRelativeIDs(out); err != nil {
+	if err := rejectDropped(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// CompactJSONLD compacts an expanded JSON-LD document against ctx.
-func CompactJSONLD(expanded []interface{}, ctx interface{}) (result map[string]interface{}, err error) {
-	defer recoverJSONLD(&err, "compact")
-	out, err := ld.NewJsonLdProcessor().Compact(expanded, ctx, sdOptions())
+// CompactJSONLD compacts an expanded JSON-LD document against ctx. Inline
+// contexts in ctx and in the input are held to the term limits of the other
+// entries. limits, when given, bounds its scoped contexts
+// (MaxScopedContextUses). MaxValues is not counted here: it counts a compact
+// document, and the expanded input of one holds more values; it was bounded
+// when expanded.
+func CompactJSONLD(expanded []interface{}, ctx interface{}, limits ...JSONLDLimits) (map[string]interface{}, error) {
+	l, err := limitsFor(nil, limits)
+	if err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	return compactJSONLD(expanded, ctx, l)
+}
+
+func compactJSONLD(expanded []interface{}, ctx interface{}, limits JSONLDLimits) (result map[string]interface{}, err error) {
+	defer finishJSONLD(&err, "compact")
+	// json-gold processes ctx and expands its input again, so both are sized
+	// as it reads them before it does.
+	in, err := asJSONData(expanded)
+	if err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	c, err := asJSONData(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	opts := sdOptions(limits)
+	if err := limitInlineContexts(opts, []interface{}{in, map[string]interface{}{"@context": c}}); err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	out, err := ld.NewJsonLdProcessor().Compact(in, c, opts)
 	if err != nil {
 		return nil, fmt.Errorf("compact: %w", err)
 	}
@@ -311,8 +351,11 @@ func CompactJSONLD(expanded []interface{}, ctx interface{}) (result map[string]i
 // ToRDFNQuads converts a JSON-LD document to N-Quads (each ending in "\n"),
 // in toRDF order (not canonicalized).
 func ToRDFNQuads(doc interface{}) (result []string, err error) {
-	defer recoverJSONLD(&err, "to rdf")
-	opts := sdOptions()
+	defer finishJSONLD(&err, "to rdf")
+	if doc, err = asJSONData(doc); err != nil {
+		return nil, fmt.Errorf("to rdf: %w", err)
+	}
+	opts := sdOptions(JSONLDLimits{})
 	opts.Format = "application/n-quads"
 	if err := limitInlineContexts(opts, doc); err != nil {
 		return nil, fmt.Errorf("to rdf: %w", err)
@@ -328,10 +371,11 @@ func ToRDFNQuads(doc interface{}) (result []string, err error) {
 	return splitNQuadsKeepNL(s), nil
 }
 
-func sdOptions() *ld.JsonLdOptions {
+func sdOptions(limits JSONLDLimits) *ld.JsonLdOptions {
 	opts := ld.NewJsonLdOptions("")
+	limits.apply(opts)
 	opts.Algorithm = ld.AlgorithmURDNA2015
-	opts.DocumentLoader = newContextBudget()
+	opts.DocumentLoader = newContextBudget(limits)
 	// Fail on undefined terms instead of silently dropping them (lossless).
 	opts.SafeMode = true
 	return opts
@@ -361,10 +405,59 @@ func splitNQuadsKeepNL(s string) []string {
 	return out
 }
 
-// checkExpandedTypes reports `type` values RDF conversion would drop.
+// rejectDropped reports what RDF conversion would drop from an expanded
+// document. SafeMode refuses a term no context defines during expansion, when
+// the term is gone from the result; this looks at what expansion keeps.
+func rejectDropped(expanded interface{}) error {
+	for _, check := range []func(interface{}) error{checkExpandedTypes, rejectRelativeIDs, rejectBlankProperties} {
+		if err := check(expanded); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rejectBlankProperties reports a property named by a blank node, such as
+// "_:vip". JSON-LD 1.1 API §8.1 leaves out its statements, and json-gold does
+// so in SafeMode too.
+func rejectBlankProperties(expanded interface{}) error {
+	if name, found := blankProperty(expanded); found {
+		return &notWellFormedError{fmt.Sprintf("json-ld: property %q is a blank node, which RDF conversion drops", errtext.Clip(name))}
+	}
+	return nil
+}
+
+// blankProperty returns the first property of an expanded document, in sorted
+// order, that a blank node names. A JSON literal's keys are data.
+func blankProperty(v interface{}) (string, bool) {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		for _, k := range ld.GetOrderedKeys(t) {
+			if k == "@value" {
+				continue
+			}
+			if strings.HasPrefix(k, "_:") {
+				return k, true
+			}
+			if name, found := blankProperty(t[k]); found {
+				return name, true
+			}
+		}
+	case []interface{}:
+		for _, e := range t {
+			if name, found := blankProperty(e); found {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// checkExpandedTypes reports `type` values RDF conversion would drop. json-gold's
+// SafeMode refuses them too; this check runs first so the error names the type.
 func checkExpandedTypes(expanded interface{}) error {
 	if dropped := relativeKeywordValues(expanded, "@type", nil); len(dropped) > 0 {
-		return fmt.Errorf("json-ld: type %q is not defined by @context and would be dropped, leaving it unsigned", dropped[0])
+		return &notWellFormedError{fmt.Sprintf("json-ld: type %q is not defined by @context and would be dropped, leaving it unsigned", errtext.Clip(dropped[0]))}
 	}
 	return nil
 }
@@ -372,21 +465,29 @@ func checkExpandedTypes(expanded interface{}) error {
 // rejectRelativeIDs reports `id` values RDF conversion would drop. Expansion
 // resolves @id against the base IRI, and with none set a relative id stays
 // relative; ToRDF then skips the node, taking every statement about it (on the
-// root: type, issuer, validUntil, ...) out of the signed bytes.
+// root: type, issuer, validUntil, ...) out of the signed bytes. json-gold's
+// SafeMode refuses such a subject too; this check runs first so the error names
+// the id.
 func rejectRelativeIDs(expanded interface{}) error {
 	if dropped := relativeKeywordValues(expanded, "@id", nil); len(dropped) > 0 {
-		return fmt.Errorf("json-ld: id %q is not an absolute IRI and would be dropped, leaving the node unsigned", dropped[0])
+		return &notWellFormedError{fmt.Sprintf("json-ld: id %q is not an absolute IRI and would be dropped, leaving the node unsigned", errtext.Clip(dropped[0]))}
 	}
 	return nil
 }
 
 // relativeKeywordValues collects the string values of keyword (@type or @id)
 // that RDF conversion would drop: not a keyword, blank node, or absolute IRI,
-// the same test json-gold applies before emitting a quad.
+// the same test json-gold applies before emitting a quad. A JSON literal's keys
+// are data. It walks keys in sorted order, so the callers name the same value
+// on every run.
 func relativeKeywordValues(v interface{}, keyword string, out []string) []string {
 	switch t := v.(type) {
 	case map[string]interface{}:
-		for k, val := range t {
+		for _, k := range ld.GetOrderedKeys(t) {
+			if k == "@value" {
+				continue
+			}
+			val := t[k]
 			if k != keyword {
 				out = relativeKeywordValues(val, keyword, out)
 				continue

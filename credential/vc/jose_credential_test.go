@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ import (
 
 func joseContents(issuerDID string) vc.CredentialContents {
 	return vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:jose-test-001",
 		Types:     []string{"VerifiableCredential", "AlumniCredential"},
 		Issuer:    issuerDID,
@@ -207,7 +206,7 @@ func TestJOSECredential_RejectsForbiddenVCClaim(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString(pJSON) + ".fakesig"
 
 	_, err := vc.ParseJOSECredential(fakeToken)
-	if err == nil || !strings.Contains(err.Error(), "'vc' claim MUST NOT be present") {
+	if err == nil || !strings.Contains(err.Error(), "carries a 'vc' claim") {
 		t.Fatalf("expected rejection of 'vc' claim, got: %v", err)
 	}
 }
@@ -253,6 +252,17 @@ func TestJOSECredential_RejectsNonCredentialPayload(t *testing.T) {
 			name: "VC 1.1 context under a vc+jwt label",
 			payload: map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				"type":              []interface{}{"VerifiableCredential"},
+				"issuer":            "did:example:123",
+				"credentialSubject": subject,
+			},
+			wantErr: `must name "https://www.w3.org/ns/credentials/v2" first in @context`,
+		},
+		{
+			// v2 present but not first: VCDM 2.0 §4.3 orders the set.
+			name: "v2 after another context",
+			payload: map[string]interface{}{
+				"@context":          []interface{}{"https://example.org/ctx", "https://www.w3.org/ns/credentials/v2"},
 				"type":              []interface{}{"VerifiableCredential"},
 				"issuer":            "did:example:123",
 				"credentialSubject": subject,
@@ -340,12 +350,12 @@ func TestParseCredential_EnvelopeRequiresEnvelopedType(t *testing.T) {
 		{
 			name:    "no type",
 			raw:     envelope(nil, token),
-			wantErr: "not EnvelopedVerifiableCredential",
+			wantErr: "type must be EnvelopedVerifiableCredential",
 		},
 		{
 			name:    "typed as a plain credential",
 			raw:     envelope([]interface{}{"VerifiableCredential"}, token),
-			wantErr: "not EnvelopedVerifiableCredential",
+			wantErr: "type must be EnvelopedVerifiableCredential",
 		},
 		{
 			// The envelope is defined to hold a vc+jwt; a VC 1.1 JWT inside one
@@ -353,7 +363,7 @@ func TestParseCredential_EnvelopeRequiresEnvelopedType(t *testing.T) {
 			name: "wrapping a VC 1.1 JWT",
 			raw: envelope([]interface{}{"EnvelopedVerifiableCredential"},
 				unsignedJOSEToken(t, "JWT", map[string]interface{}{"vc": map[string]interface{}{"id": "urn:uuid:1"}})),
-			wantErr: "invalid typ header",
+			wantErr: "typ is not application/vc+jwt",
 		},
 	}
 
@@ -367,9 +377,9 @@ func TestParseCredential_EnvelopeRequiresEnvelopedType(t *testing.T) {
 	}
 }
 
-// iat must be when the token was signed. The soft-revocation check asks "was
-// this signed before the key was revoked", and a credential may state a
-// validFrom years away from its signing moment in either direction.
+// iat must be when the token was signed (VC-JOSE-COSE §3.3.3: the issuance
+// time of the signature), and a credential may state a validFrom years away
+// from its signing moment in either direction.
 func TestJOSECredential_EmitsIatAsSigningTime(t *testing.T) {
 	const did = "did:example:jose-time"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -471,7 +481,7 @@ func TestJOSECredential_ExpiredByExpClaimAlone(t *testing.T) {
 	// No WithCheckExpiration: an expired signature is a proof problem, so the
 	// bound holds on a plain Verify.
 	err = parsed.Verify(vc.WithResolver(resolver))
-	if err == nil || !strings.Contains(err.Error(), "signature expired at") {
+	if err == nil || !strings.Contains(err.Error(), "jwt: expired") {
 		t.Fatalf("error = %v, want the exp claim to be enforced", err)
 	}
 }
@@ -539,27 +549,32 @@ func TestJOSECredential_EnvelopedCredential_Unwrap(t *testing.T) {
 		t.Fatalf("serialize: %v", err)
 	}
 
-	// Create EnvelopedVerifiableCredential JSON
-	enveloped := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
-		"type":     []interface{}{"EnvelopedVerifiableCredential"},
-		"id":       fmt.Sprintf("data:application/vc+jwt,%s", serialized.(string)),
-	}
-	envJSON, err := json.Marshal(enveloped)
-	if err != nil {
-		t.Fatalf("marshal enveloped: %v", err)
-	}
+	// RFC 3986 section 3.1 and RFC 2045 section 5.1: the scheme and the media
+	// type are case-insensitive, so every spelling of the prefix unwraps (#220).
+	for _, prefix := range []string{"data:application/vc+jwt,", "DATA:Application/VC+JWT,"} {
+		t.Run(prefix, func(t *testing.T) {
+			enveloped := map[string]interface{}{
+				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"type":     []interface{}{"EnvelopedVerifiableCredential"},
+				"id":       prefix + serialized.(string),
+			}
+			envJSON, err := json.Marshal(enveloped)
+			if err != nil {
+				t.Fatalf("marshal enveloped: %v", err)
+			}
 
-	// ParseCredential should auto-unwrap data:application/vc+jwt
-	parsed, err := vc.ParseCredential(envJSON, vc.WithResolver(resolver))
-	if err != nil {
-		t.Fatalf("ParseCredential on enveloped VC error: %v", err)
-	}
-	if parsed.GetType() != "JOSE" {
-		t.Fatalf("parsed type = %q, want 'JOSE'", parsed.GetType())
-	}
-	if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
-		t.Fatalf("verify unpacked credential: %v", err)
+			// ParseCredential should auto-unwrap data:application/vc+jwt
+			parsed, err := vc.ParseCredential(envJSON, vc.WithResolver(resolver))
+			if err != nil {
+				t.Fatalf("ParseCredential on enveloped VC error: %v", err)
+			}
+			if parsed.GetType() != "JOSE" {
+				t.Fatalf("parsed type = %q, want 'JOSE'", parsed.GetType())
+			}
+			if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
+				t.Fatalf("verify unpacked credential: %v", err)
+			}
+		})
 	}
 }
 
@@ -702,7 +717,7 @@ func TestJOSECredential_SelectiveDisclosure(t *testing.T) {
 		}
 	})
 
-	// Every property at the top level is one a verifier decides on.
+	// Properties a verifier decides on cannot be made disclosable.
 	for _, path := range []string{"issuer", "validUntil", "validFrom", "credentialStatus", "type"} {
 		t.Run("a top-level path is refused: "+path, func(t *testing.T) {
 			c := contents()
@@ -713,7 +728,7 @@ func TestJOSECredential_SelectiveDisclosure(t *testing.T) {
 			if err == nil {
 				t.Fatalf("%q was made disclosable", path)
 			}
-			if !strings.Contains(err.Error(), "_sd at the root") &&
+			if !strings.Contains(err.Error(), "was selectively disclosed") &&
 				!strings.Contains(err.Error(), "failed to build SD-JWT disclosures") {
 				t.Fatalf("err = %v, want the top-level path to be refused", err)
 			}
@@ -818,5 +833,24 @@ func TestJOSECredential_AddCustomProofRollsBackOnFailure(t *testing.T) {
 	}
 	if strings.Count(serialized.(string), ".") != 1 {
 		t.Fatalf("a rejected proof was left attached: %q", serialized)
+	}
+}
+
+// vc.ParseCredential opens an envelope by the same rules as the vp+jwt gate
+// (vcdm.OpenEnvelope): before, it opened one with no @context, which the
+// gate refused.
+func TestParseCredential_EnvelopeRequiresV2Context(t *testing.T) {
+	tok := unsignedJOSEToken(t, "vc+jwt", map[string]interface{}{
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":              []interface{}{"VerifiableCredential"},
+		"issuer":            "did:example:123",
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	})
+	raw, _ := json.Marshal(map[string]interface{}{
+		"type": "EnvelopedVerifiableCredential",
+		"id":   "data:application/vc+jwt," + tok,
+	})
+	if _, err := vc.ParseCredential(raw); err == nil || !strings.Contains(err.Error(), "@context must include") {
+		t.Fatalf("err = %v, want the @context refusal", err)
 	}
 }

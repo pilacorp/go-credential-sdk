@@ -2,17 +2,20 @@ package verificationmethod
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/mr-tron/base58"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/jose"
+	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
 
 // stripHexPrefix drops a leading "0x" or "0X"; hex.DecodeString accepts neither.
@@ -33,84 +36,66 @@ func ecCurveForJWK(crv string) (elliptic.Curve, int, error) {
 	case "P-384":
 		return elliptic.P384(), 48, nil
 	default:
-		return nil, 0, fmt.Errorf("unsupported curve: %s (want secp256k1, P-256 or P-384)", crv)
+		return nil, 0, fmt.Errorf("unsupported curve: %.64q (want secp256k1, P-256 or P-384)", crv)
 	}
 }
 
 // ECPubFromJWK builds an *ecdsa.PublicKey from an EC JWK on secp256k1, P-256 or
-// P-384, rejecting off-curve points. A short coordinate is left-padded (some DID
-// documents strip leading zeros); a coordinate longer than the field is refused.
+// P-384, rejecting off-curve points. x and y must be the full size of a
+// coordinate, leading zeros kept (RFC 7518 §6.2.1.2 and §6.2.1.3, RFC 8812
+// §3.1), as module jose requires: otherwise two JWKs would name one key.
 func ECPubFromJWK(jwk *JWK) (*ecdsa.PublicKey, error) {
 	if jwk == nil {
 		return nil, fmt.Errorf("jwk is nil")
 	}
 	if jwk.Kty != "EC" {
-		return nil, fmt.Errorf("unsupported key type: %s", jwk.Kty)
+		return nil, fmt.Errorf("unsupported key type: %.64q", jwk.Kty)
+	}
+	if jwk.hasPrivate {
+		return nil, errPrivateJWK
 	}
 	curve, size, err := ecCurveForJWK(jwk.Crv)
 	if err != nil {
 		return nil, err
 	}
+	// RFC 8812 §3.2 as module jose holds a secp256k1 JWK to it, so the key
+	// verifies on the VC path only where it does on the DC path. hasPrivate
+	// already covers the private members CheckMembers also checks.
+	if jwk.Crv == "secp256k1" {
+		members, err := jwk.members()
+		if err != nil {
+			return nil, err
+		}
+		if err := josejwk.CheckMembers(members); err != nil {
+			return nil, err
+		}
+	}
 
-	xBytes, err := base64.RawURLEncoding.DecodeString(jwk.X)
+	// Key members decode as module jose decodes them (RFC 7515 §2): no line
+	// break, padding or non-zero pad bits, which encoding/base64 lets through,
+	// so a JWK the DC path refuses is not read here either.
+	xBytes, err := jose.DecodeSegment(jwk.X)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode X coordinate: %w", err)
 	}
-	yBytes, err := base64.RawURLEncoding.DecodeString(jwk.Y)
+	yBytes, err := jose.DecodeSegment(jwk.Y)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode Y coordinate: %w", err)
 	}
-	if len(xBytes) > size || len(yBytes) > size {
-		return nil, fmt.Errorf("jwk %s: coordinates must be at most %d bytes, got x=%d y=%d",
+	if len(xBytes) != size || len(yBytes) != size {
+		return nil, fmt.Errorf("jwk %s: coordinates must be %d bytes, got x=%d y=%d",
 			jwk.Crv, size, len(xBytes), len(yBytes))
 	}
 
-	pub := &ecdsa.PublicKey{
-		Curve: curve,
-		X:     new(big.Int).SetBytes(xBytes),
-		Y:     new(big.Int).SetBytes(yBytes),
-	}
-	if err := checkOnCurve(jwk.Crv, pub); err != nil {
-		return nil, err
+	point := make([]byte, 1+2*size)
+	point[0] = 4
+	copy(point[1:1+size], xBytes)
+	copy(point[1+size:], yBytes)
+	pub, err := eckey.ParseUncompressed(curve, point)
+	if err != nil {
+		return nil, fmt.Errorf("jwk %s: invalid public key point: %w", jwk.Crv, err)
 	}
 	return pub, nil
-}
-
-// checkOnCurve rejects an off-curve point, via each curve's own parser
-// (elliptic.Curve.IsOnCurve is deprecated as of Go 1.21).
-func checkOnCurve(crv string, pub *ecdsa.PublicKey) error {
-	uncompressed := marshalUncompressed(pub)
-	var err error
-	switch crv {
-	case "secp256k1":
-		_, err = crypto.UnmarshalPubkey(uncompressed)
-	case "P-256":
-		_, err = ecdh.P256().NewPublicKey(uncompressed)
-	case "P-384":
-		_, err = ecdh.P384().NewPublicKey(uncompressed)
-	default:
-		return fmt.Errorf("unsupported curve: %s", crv)
-	}
-	if err != nil {
-		return fmt.Errorf("jwk %s: invalid public key point: %w", crv, err)
-	}
-	return nil
-}
-
-// curveSize is the coordinate size in bytes for a curve.
-func curveSize(c elliptic.Curve) int {
-	return (c.Params().BitSize + 7) / 8
-}
-
-// marshalUncompressed renders a public key as SEC1 uncompressed bytes
-// (0x04 || X || Y), coordinates left-padded to the field size.
-func marshalUncompressed(pub *ecdsa.PublicKey) []byte {
-	size := curveSize(pub.Curve)
-	buf := make([]byte, 1+2*size)
-	buf[0] = 4
-	pub.X.FillBytes(buf[1 : 1+size])
-	pub.Y.FillBytes(buf[1+size:])
-	return buf
 }
 
 // P256PubKeyFromJWK builds an *ecdsa.PublicKey from a crv=P-256 JWK, refusing
@@ -120,7 +105,7 @@ func P256PubKeyFromJWK(jwk *JWK) (*ecdsa.PublicKey, error) {
 		return nil, fmt.Errorf("jwk is nil")
 	}
 	if jwk.Crv != "P-256" {
-		return nil, fmt.Errorf("unsupported curve: %s (want P-256)", jwk.Crv)
+		return nil, fmt.Errorf("unsupported curve: %.64q (want P-256)", jwk.Crv)
 	}
 	return ECPubFromJWK(jwk)
 }
@@ -131,24 +116,71 @@ func RSAPubKeyFromJWK(jwk *JWK) (*rsa.PublicKey, error) {
 		return nil, fmt.Errorf("jwk is nil")
 	}
 	if jwk.Kty != "RSA" {
-		return nil, fmt.Errorf("unsupported key type: %s", jwk.Kty)
+		return nil, fmt.Errorf("unsupported key type: %.64q", jwk.Kty)
+	}
+	if jwk.hasPrivate {
+		return nil, errPrivateJWK
 	}
 	if jwk.N == "" || jwk.E == "" {
 		return nil, fmt.Errorf("RSA jwk missing n or e")
 	}
-	nBytes, err := base64.RawURLEncoding.DecodeString(jwk.N)
+	nBytes, err := jose.DecodeSegment(jwk.N)
 	if err != nil {
 		return nil, fmt.Errorf("decode n: %w", err)
 	}
-	eBytes, err := base64.RawURLEncoding.DecodeString(jwk.E)
+	eBytes, err := jose.DecodeSegment(jwk.E)
 	if err != nil {
 		return nil, fmt.Errorf("decode e: %w", err)
 	}
-	return &rsa.PublicKey{
-		N: new(big.Int).SetBytes(nBytes),
-		E: int(new(big.Int).SetBytes(eBytes).Int64()),
-	}, nil
+	// n and e are Base64urlUInt (RFC 7518 §6.3.1.1, §6.3.1.2), written in the
+	// fewest octets (§2): a leading zero octet would let two JWKs name one key.
+	// The §6.3.1.1 note names the usual cause, a library that prefixes a zero
+	// octet to the modulus; the issuer strips it.
+	if len(nBytes) > 1 && nBytes[0] == 0 {
+		return nil, fmt.Errorf("RSA jwk n starts with a zero octet; RFC 7518 §2 writes it in the fewest octets")
+	}
+	if len(eBytes) > 1 && eBytes[0] == 0 {
+		return nil, fmt.Errorf("RSA jwk e starts with a zero octet; RFC 7518 §2 writes it in the fewest octets")
+	}
+	n := new(big.Int).SetBytes(nBytes)
+	// JsonWebSignature2020 §3.1 lists RSA keys as "RSA 2048+". Verifying costs
+	// the square of the modulus size, so a modulus a DID document can hold
+	// would take minutes; maxRSABits bounds it.
+	if bits := n.BitLen(); bits < minRSABits {
+		return nil, fmt.Errorf("RSA jwk modulus is %d bits; at least %d are required", bits, minRSABits)
+	} else if bits > maxRSABits {
+		return nil, fmt.Errorf("RSA jwk modulus is %d bits; at most %d are accepted", bits, maxRSABits)
+	}
+	// crypto/rsa takes an exponent of at most 31 bits; a larger one would
+	// otherwise be cut to its low bits and name another key.
+	e := new(big.Int).SetBytes(eBytes)
+	if e.BitLen() > 31 {
+		return nil, fmt.Errorf("RSA jwk exponent is %d bits; at most 31 are accepted", e.BitLen())
+	}
+	return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 }
+
+// minRSABits and maxRSABits bound an RSA modulus. Neither RFC 7518 nor
+// JsonWebSignature2020 §3.1 ("RSA 2048+") sets a maximum, so 8192 is stricter:
+// it is the bound crypto/tls sets on a peer's RSA key for the same cost.
+const (
+	minRSABits = 2048
+	maxRSABits = 8192
+)
+
+// ErrKeyNotPoint is wrapped by every error of this module that refuses a
+// non-nil *ecdsa.PublicKey argument which is not a point on its curve: no
+// curve or coordinate, a coordinate outside [0, p) (SEC 1 v2.0 §2.3.6), a
+// point its curve does not hold, or a bare elliptic.CurveParams other than
+// P-224, P-256, P-384 or P-521. The verifiers, the signers, the binding of a
+// signer to its verification method and the verification method encoders
+// return it. Key material read from a DID document (publicKeyHex,
+// publicKeyJwk, publicKeyMultibase) is refused by its parser with the
+// parser's own error, and module didv2 has its own check.
+var ErrKeyNotPoint = eckey.ErrNotPoint
+
+// errPrivateJWK refuses a verification method JWK that carries the private key.
+var errPrivateJWK = fmt.Errorf("publicKeyJwk must not contain private key members such as d (CID 1.0 §2.2.3)")
 
 // Multicodec varint prefixes for P-256 Multikeys:
 //
@@ -175,7 +207,7 @@ func ECPubFromVM(vm *VerificationMethodEntry) (*ecdsa.PublicKey, error) {
 	case vm.PublicKeyMultibase != "":
 		return ECPubFromMultibase(vm.PublicKeyMultibase)
 	}
-	return nil, fmt.Errorf("verification method '%s' has no public key material", vm.ID)
+	return nil, fmt.Errorf("verification method %q has no public key material", errtext.Clip(vm.ID))
 }
 
 // Secp256k1PubFromHex parses a secp256k1 public key from hex, compressed
@@ -190,7 +222,7 @@ func Secp256k1PubFromHex(h string) (*ecdsa.PublicKey, error) {
 	case len(b) == 33 && (b[0] == 0x02 || b[0] == 0x03):
 		pub, err = crypto.DecompressPubkey(b)
 	case len(b) == 65 && b[0] == 0x04:
-		pub, err = crypto.UnmarshalPubkey(b)
+		pub, err = eckey.ParseUncompressed(crypto.S256(), b) // coordinates below p
 	default:
 		return nil, fmt.Errorf("secp256k1 public key: want 33 compressed or 65 uncompressed bytes, got %d", len(b))
 	}
@@ -220,7 +252,16 @@ func ECPubFromMultikeyBytes(raw []byte) (*ecdsa.PublicKey, error) {
 	if x == nil {
 		return nil, fmt.Errorf("multikey: invalid %s compressed point", curve.Params().Name)
 	}
-	return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
+	size := (curve.Params().BitSize + 7) / 8
+	point := make([]byte, 1+2*size)
+	point[0] = 4
+	x.FillBytes(point[1 : 1+size])
+	y.FillBytes(point[1+size:])
+	pub, err := eckey.ParseUncompressed(curve, point)
+	if err != nil {
+		return nil, fmt.Errorf("multikey: invalid %s compressed point: %w", curve.Params().Name, err)
+	}
+	return pub, nil
 }
 
 // ECPubFromMultibase decodes a Multikey string, curve taken from its prefix.
@@ -232,17 +273,44 @@ func ECPubFromMultibase(s string) (*ecdsa.PublicKey, error) {
 	return ECPubFromMultikeyBytes(raw)
 }
 
-// DecodeMultibaseKey decodes a base58btc ('z') multibase string into its raw
-// bytes (including any multicodec prefix).
+// maxMultikeyBytes is the size of the longest Multikey this package reads: a
+// P-384 public key, its two-byte header and a 49-byte compressed point.
+const maxMultikeyBytes = 2 + 49
+
+// DecodeMultibaseKey decodes a base58btc ('z') Multikey into its raw bytes,
+// multicodec header included, refusing one longer than any Multikey this
+// package reads.
 func DecodeMultibaseKey(s string) ([]byte, error) {
+	return DecodeMultibase(s, maxMultikeyBytes)
+}
+
+// DecodeMultibase decodes a base58btc ('z') multibase string of at most
+// maxBytes bytes. base58 decoding takes time quadratic in the length, so a
+// string longer than maxBytes bytes can be written in is refused before it is
+// decoded.
+func DecodeMultibase(s string, maxBytes int) ([]byte, error) {
 	if len(s) == 0 || s[0] != 'z' {
-		return nil, fmt.Errorf("multikey: expected base58btc 'z' multibase")
+		return nil, fmt.Errorf("multibase: expected base58btc 'z' multibase")
+	}
+	tooLong := fmt.Errorf("multibase: longer than %d bytes", maxBytes)
+	if len(s)-1 > base58Len(maxBytes) {
+		return nil, tooLong
 	}
 	b, err := base58.Decode(s[1:])
 	if err != nil {
-		return nil, fmt.Errorf("multikey: base58 decode: %w", err)
+		return nil, fmt.Errorf("multibase: base58 decode: %w", err)
+	}
+	if len(b) > maxBytes {
+		return nil, tooLong
 	}
 	return b, nil
+}
+
+// base58Len bounds the base58 length of n bytes from above: a byte takes
+// log 256 / log 58 ≈ 1.3657 characters, rounded up here to 1.366, and a
+// leading zero byte one character.
+func base58Len(n int) int {
+	return (n*1366 + 999) / 1000
 }
 
 // EncodeMultibaseKey encodes raw bytes as a base58btc ('z') multibase string.
@@ -267,12 +335,23 @@ func PubToMultikeyBytes(pub *ecdsa.PublicKey) ([]byte, error) {
 	if pub == nil {
 		return nil, fmt.Errorf("public key is nil")
 	}
+	if !eckey.IsPoint(pub) {
+		return nil, ErrKeyNotPoint // before pubMulticodecFor reads the curve
+	}
 
 	prefix, err := pubMulticodecFor(pub.Curve)
 	if err != nil {
 		return nil, err
 	}
-	compressed := elliptic.MarshalCompressed(pub.Curve, pub.X, pub.Y)
+	point, err := eckey.UncompressedBytes(pub)
+	if err != nil {
+		return nil, fmt.Errorf("multikey: %w", err)
+	}
+	// SEC 1 §2.3.3 compressed form: 0x02 or 0x03 by the parity of Y, then X.
+	size := (len(point) - 1) / 2
+	compressed := make([]byte, 1+size)
+	compressed[0] = 2 | point[len(point)-1]&1
+	copy(compressed[1:], point[1:1+size])
 	return append(append([]byte{}, prefix...), compressed...), nil
 }
 
@@ -294,21 +373,9 @@ func DecodeP256PrivMultibase(s string) (*ecdsa.PrivateKey, error) {
 	if !bytes.HasPrefix(raw, p256PrivMulticodec) {
 		return nil, fmt.Errorf("multikey: not a p256-priv multikey")
 	}
-	d := raw[len(p256PrivMulticodec):]
-	if len(d) != 32 {
-		return nil, fmt.Errorf("multikey: p256 secret key must be 32 bytes, got %d", len(d))
-	}
-	ecdhPriv, err := ecdh.P256().NewPrivateKey(d)
+	priv, err := eckey.ParseP256PrivateKey(raw[len(p256PrivMulticodec):])
 	if err != nil {
 		return nil, fmt.Errorf("multikey: invalid p256 secret key: %w", err)
 	}
-	pubBytes := ecdhPriv.PublicKey().Bytes() // 0x04 || X(32) || Y(32)
-	return &ecdsa.PrivateKey{
-		PublicKey: ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(pubBytes[1:33]),
-			Y:     new(big.Int).SetBytes(pubBytes[33:65]),
-		},
-		D: new(big.Int).SetBytes(d),
-	}, nil
+	return priv, nil
 }

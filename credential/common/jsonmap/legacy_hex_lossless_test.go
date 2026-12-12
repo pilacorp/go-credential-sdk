@@ -46,7 +46,7 @@ func TestVerifyECDSA_LegacyHex_RejectsUndefinedTerm(t *testing.T) {
 	proof := &dto.Proof{Type: "DataIntegrityProof", Cryptosuite: "ecdsa-rdfc-2019", ProofValue: hex.EncodeToString(sig)}
 
 	tampered := legacyHexVC(v1, "999999999999")
-	ok, err := tampered.verifyECDSA(&key.PublicKey, proof)
+	ok, err := tampered.verifyECDSA(&key.PublicKey, proof, nil)
 	if ok || err == nil {
 		t.Fatalf("expected an error for a claim the signature does not cover, got ok=%v err=%v", ok, err)
 	}
@@ -74,11 +74,11 @@ func TestVerifyECDSA_LegacyHex_DefinedTermsStillVerify(t *testing.T) {
 	}
 	proof := &dto.Proof{Type: "DataIntegrityProof", Cryptosuite: "ecdsa-rdfc-2019", ProofValue: hex.EncodeToString(sig)}
 
-	if ok, err := signed.verifyECDSA(&key.PublicKey, proof); err != nil || !ok {
+	if ok, err := signed.verifyECDSA(&key.PublicKey, proof, nil); err != nil || !ok {
 		t.Fatalf("expected the untouched credential to verify, got ok=%v err=%v", ok, err)
 	}
 	tampered := legacyHexVC(ctx, "999999999999")
-	if ok, _ := tampered.verifyECDSA(&key.PublicKey, proof); ok {
+	if ok, _ := tampered.verifyECDSA(&key.PublicKey, proof, nil); ok {
 		t.Fatal("expected an edited claim to fail verification")
 	}
 }

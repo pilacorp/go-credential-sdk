@@ -93,7 +93,7 @@ func TestVP_HolderForgeryThroughTheSignerBinding(t *testing.T) {
 			name: "a key granted only assertionMethod signs a presentation",
 			doc:  issuingOnly, key: holderKey, kid: holderVM.ID,
 			claims:  map[string]interface{}{"holder": holderDID},
-			wantErr: "is not granted purpose 'authentication'",
+			wantErr: "is not granted purpose \"authentication\"",
 		},
 		{
 			// issuer must not stand in for holder on a presentation: its signer
@@ -123,6 +123,7 @@ func TestVP_HolderForgeryThroughTheSignerBinding(t *testing.T) {
 			payload := map[string]interface{}{
 				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				"type":     []interface{}{"VerifiablePresentation"},
+				"aud":      testVerifierAudience,
 			}
 			for k, v := range tc.claims {
 				payload[k] = v
@@ -134,7 +135,7 @@ func TestVP_HolderForgeryThroughTheSignerBinding(t *testing.T) {
 				t.Fatalf("refused at parse, so the signer binding was never reached: %v", err)
 			}
 
-			err = pres.Verify(vp.WithResolver(resolver))
+			err = pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("an honest presentation was refused: %v", err)

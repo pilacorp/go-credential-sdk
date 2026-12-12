@@ -3,6 +3,7 @@ package vp_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // signJOSEVP signs payload as a vp+jwt by hand, so a test can present a payload
@@ -74,14 +76,14 @@ func TestJOSEPresentation_RefusesANonVCDM2Payload(t *testing.T) {
 			name: "no type",
 			payload: map[string]interface{}{
 				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"}, "holder": did},
-			wantErr: "must have type VerifiablePresentation",
+			wantErr: "type must include VerifiablePresentation",
 		},
 		{
 			name: "a credential wearing the vp+jwt label",
 			payload: map[string]interface{}{
 				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				"type":     []interface{}{"VerifiableCredential"}, "holder": did},
-			wantErr: "must have type VerifiablePresentation",
+			wantErr: "type must include VerifiablePresentation",
 		},
 		{
 			name:    "nothing but a holder",
@@ -98,6 +100,9 @@ func TestJOSEPresentation_RefusesANonVCDM2Payload(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
+			}
+			if !errors.Is(err, jose.ErrMalformed) {
+				t.Fatalf("err = %v, want jose.ErrMalformed", err)
 			}
 		})
 	}
@@ -127,7 +132,7 @@ func TestNewJOSEPresentation_RefusesANonV2Context(t *testing.T) {
 	contents.Context = []interface{}{"https://www.w3.org/2018/credentials/v1"}
 
 	_, err := vp.NewJOSEPresentation(contents,
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err == nil || !strings.Contains(err.Error(), "must name") {
 		t.Fatalf("err = %v, want a v1 context to be refused before signing", err)
 	}
@@ -217,6 +222,7 @@ func TestJOSEPresentation_RefusesBareCredentials(t *testing.T) {
 				"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
 				"type":                 []interface{}{"VerifiablePresentation"},
 				"holder":               did,
+				"aud":                  testVerifierAudience,
 				"verifiableCredential": shape.wrap(tc.item),
 			}), resolver)
 		}
@@ -245,7 +251,7 @@ func runCase(t *testing.T, name string, wantErr bool, vpToken string, resolver v
 		// And the credential inside is actually reached, in both shapes: a single
 		// value used to leave verifyCredentials reporting "credential input is
 		// nil" about a presentation that carried one.
-		if err := pres.Verify(vp.WithResolver(resolver), vp.WithVCValidation()); err != nil {
+		if err := pres.Verify(vp.WithResolver(resolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
 	})

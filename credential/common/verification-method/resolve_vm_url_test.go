@@ -2,6 +2,10 @@ package verificationmethod
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -106,8 +110,8 @@ func TestResolveSigningVM_RevokedKey(t *testing.T) {
 
 	t.Run("revoked kid rejected", func(t *testing.T) {
 		_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "key-1", resolver)
-		if err == nil || !strings.Contains(err.Error(), "was revoked at") {
-			t.Fatalf("err = %v, want a revoked-key error", err)
+		if err == nil || !strings.Contains(err.Error(), "was revoked at") || !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("err = %v, want a revoked-key error wrapping ErrKeyRevoked", err)
 		}
 	})
 
@@ -257,6 +261,252 @@ func TestResolveSigningVM_DefaultSelection(t *testing.T) {
 			Authentication:     []string{did + "#key-1"},
 		}); err == nil {
 			t.Fatal("want an error when the only VM is not granted assertionMethod")
+		}
+	})
+}
+
+// CID 1.0 §3.3: RequireController compares both doc.ID and vm.Controller with
+// the DID extracted from the verification method URL, not with each other.
+func TestRequireController(t *testing.T) {
+	const did = "did:example:issuer"
+
+	t.Run("matching doc id and controller pass", func(t *testing.T) {
+		doc := &DIDDocument{ID: did}
+		vm := &VerificationMethodEntry{ID: did + "#key-1", Controller: did}
+		if err := RequireController(doc, vm); err != nil {
+			t.Fatalf("RequireController: %v", err)
+		}
+	})
+
+	t.Run("doc id differs from DID in vm URL", func(t *testing.T) {
+		doc := &DIDDocument{ID: "did:example:other"}
+		vm := &VerificationMethodEntry{ID: did + "#key-1", Controller: did}
+		err := RequireController(doc, vm)
+		if err == nil || !strings.Contains(err.Error(), "did:example:other") {
+			t.Fatalf("err = %v, want doc.ID mismatch error", err)
+		}
+	})
+
+	t.Run("vm controller differs from DID in vm URL", func(t *testing.T) {
+		doc := &DIDDocument{ID: did}
+		vm := &VerificationMethodEntry{ID: did + "#key-1", Controller: "did:example:other"}
+		err := RequireController(doc, vm)
+		if err == nil || !strings.Contains(err.Error(), "controller") {
+			t.Fatalf("err = %v, want controller mismatch error", err)
+		}
+	})
+
+	t.Run("both doc id and controller wrong but agree with each other", func(t *testing.T) {
+		// Before the fix, this passed because the old code only compared
+		// doc.ID with vm.Controller. Now both must match the DID in the URL.
+		doc := &DIDDocument{ID: "did:example:other"}
+		vm := &VerificationMethodEntry{ID: did + "#key-1", Controller: "did:example:other"}
+		err := RequireController(doc, vm)
+		if err == nil {
+			t.Fatal("doc and controller agree but neither matches the DID in the VM URL; want an error")
+		}
+	})
+
+	t.Run("vm URL without fragment", func(t *testing.T) {
+		doc := &DIDDocument{ID: did}
+		vm := &VerificationMethodEntry{ID: did, Controller: did}
+		err := RequireController(doc, vm)
+		if err == nil {
+			t.Fatal("want an error for a VM URL without a fragment")
+		}
+	})
+
+	t.Run("nil inputs", func(t *testing.T) {
+		if err := RequireController(nil, &VerificationMethodEntry{}); err == nil {
+			t.Fatal("want error for nil doc")
+		}
+		if err := RequireController(&DIDDocument{}, nil); err == nil {
+			t.Fatal("want error for nil vm")
+		}
+	})
+}
+
+// A DID that cannot be resolved is quoted in the error, so a line break in it
+// does not start a new line in the caller's log.
+func TestResolveVM_QuotesTheDID(t *testing.T) {
+	const did = "did:example:a\nlevel=info"
+	_, err := ResolveVerificationMethodURLForKey(context.Background(), did, "assertionMethod", KeySecp256k1, NewStaticResolver())
+	if err == nil || strings.Contains(err.Error(), "\n") {
+		t.Errorf("ResolveVerificationMethodURLForKey: err = %q, want one line", err)
+	}
+	_, _, err = ResolveSigningVM(context.Background(), did, "assertionMethod", "", NewStaticResolver())
+	if err == nil || strings.Contains(err.Error(), "\n") {
+		t.Errorf("ResolveSigningVM: err = %q, want one line", err)
+	}
+}
+
+// A provider that answers with the document of another DID gives no method
+// URL for the DID asked, whatever the provider.
+func TestResolveVMURLForKey_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := NewP256VM("did:example:other", "key-1", &priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := NewDIDDocument("did:example:other", vm)
+	wrong := resolverFunc(func(context.Context, string) (*DIDDocument, error) { return other, nil })
+	if url, err := ResolveVerificationMethodURLForKey(context.Background(), "did:example:issuer", "assertionMethod", KeyP256, wrong); err == nil {
+		t.Fatalf("got %q for did:example:issuer from the document of did:example:other", url)
+	}
+}
+
+// ResolveSigningVM, with no kid pinned, picks no method from the document of
+// another DID.
+func TestResolveSigningVM_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := NewP256VM("did:example:other", "key-1", &priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := NewDIDDocument("did:example:other", vm)
+	wrong := resolverFunc(func(context.Context, string) (*DIDDocument, error) { return other, nil })
+	if _, id, err := ResolveSigningVM(context.Background(), "did:example:issuer", "assertionMethod", "", wrong); !errors.Is(err, ErrInvalidDocument) {
+		t.Fatalf("got %q, err = %v, want ErrInvalidDocument", id, err)
+	}
+}
+
+// A key revoked for keyCompromise refuses every signature at the verifier
+// (requireNotRevokedAt), with or without a revoked time, so signing must not
+// pick it or accept it when pinned.
+func TestResolveSigningVM_HardReasonWithoutTime(t *testing.T) {
+	const did = "did:pila:abc123"
+	vm := func(fragment, reason string) VerificationMethodEntry {
+		return VerificationMethodEntry{
+			ID:               did + "#" + fragment,
+			Type:             "EcdsaSecp256k1VerificationKey2019",
+			Controller:       did,
+			PublicKeyHex:     "0x04aa",
+			RevocationReason: reason,
+		}
+	}
+
+	t.Run("pinned", func(t *testing.T) {
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{vm("key-1", ReasonKeyCompromise), vm("key-2", "")},
+			AssertionMethod:    []string{did + "#key-1", did + "#key-2"},
+		}
+		_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "key-1", &stubResolver{doc: doc})
+		if !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("err = %v, want ErrKeyRevoked", err)
+		}
+	})
+
+	t.Run("only key", func(t *testing.T) {
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{vm("key-1", ReasonKeyCompromise)},
+			AssertionMethod:    []string{did + "#key-1"},
+		}
+		_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", &stubResolver{doc: doc})
+		if !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("err = %v, want ErrKeyRevoked", err)
+		}
+	})
+
+	t.Run("unpinned skips it", func(t *testing.T) {
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{vm("key-1", ""), vm("key-2", ReasonKeyCompromise)},
+			AssertionMethod:    []string{did + "#key-1", did + "#key-2"},
+		}
+		_, url, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", &stubResolver{doc: doc})
+		if err != nil || url != did+"#key-1" {
+			t.Fatalf("url, err = %q, %v; want %q", url, err, did+"#key-1")
+		}
+	})
+
+	t.Run("every key compromised", func(t *testing.T) {
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{vm("key-1", ReasonKeyCompromise), vm("key-2", ReasonKeyCompromise)},
+			AssertionMethod:    []string{did + "#key-1", did + "#key-2"},
+		}
+		_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", &stubResolver{doc: doc})
+		if !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("err = %v, want ErrKeyRevoked", err)
+		}
+	})
+
+	t.Run("for key kind", func(t *testing.T) {
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{vm("key-1", ""), vm("key-2", ReasonKeyCompromise)},
+			AssertionMethod:    []string{did + "#key-1", did + "#key-2"},
+		}
+		url, err := ResolveVerificationMethodURLForKey(context.Background(), did, "assertionMethod", KeySecp256k1, &stubResolver{doc: doc})
+		if err != nil || url != did+"#key-1" {
+			t.Fatalf("url, err = %q, %v; want %q", url, err, did+"#key-1")
+		}
+		doc.VerificationMethod[0].RevocationReason = ReasonKeyCompromise
+		if _, err := ResolveVerificationMethodURLForKey(context.Background(), did, "assertionMethod", KeySecp256k1, &stubResolver{doc: doc}); !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("err = %v, want ErrKeyRevoked", err)
+		}
+	})
+
+	t.Run("compromised with a revoked time", func(t *testing.T) {
+		past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		k1, k2 := vm("key-1", ReasonKeyCompromise), vm("key-2", ReasonKeyCompromise)
+		k1.Revoked, k2.Revoked = &past, &past
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{k1, k2},
+			AssertionMethod:    []string{did + "#key-1", did + "#key-2"},
+		}
+		if _, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", &stubResolver{doc: doc}); !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("ResolveSigningVM err = %v, want ErrKeyRevoked", err)
+		}
+		if _, err := ResolveVerificationMethodURLForKey(context.Background(), did, "assertionMethod", KeySecp256k1, &stubResolver{doc: doc}); !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("ResolveVerificationMethodURLForKey err = %v, want ErrKeyRevoked", err)
+		}
+		doc.VerificationMethod = doc.VerificationMethod[:1]
+		doc.AssertionMethod = doc.AssertionMethod[:1]
+		if _, err := ResolveVerificationMethodURLForKey(context.Background(), did, "assertionMethod", KeySecp256k1, &stubResolver{doc: doc}); !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("one key: ResolveVerificationMethodURLForKey err = %v, want ErrKeyRevoked", err)
+		}
+	})
+
+	t.Run("SelectDefaultSigningVM refuses the only key", func(t *testing.T) {
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{vm("key-1", ReasonKeyCompromise)},
+			AssertionMethod:    []string{did + "#key-1"},
+		}
+		if got, err := SelectDefaultSigningVM(doc, "assertionMethod"); !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("got %v, err = %v; want ErrKeyRevoked", got, err)
+		}
+	})
+
+	t.Run("compromised and expired", func(t *testing.T) {
+		past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		k := vm("key-1", ReasonKeyCompromise)
+		k.Revoked, k.Expires = &past, &past
+		doc := &DIDDocument{ID: did, VerificationMethod: []VerificationMethodEntry{k}, AssertionMethod: []string{did + "#key-1"}}
+		if _, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "key-1", &stubResolver{doc: doc}); !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("err = %v, want ErrKeyRevoked", err)
+		}
+	})
+
+	t.Run("soft reason without time still signs", func(t *testing.T) {
+		doc := &DIDDocument{
+			ID:                 did,
+			VerificationMethod: []VerificationMethodEntry{vm("key-1", ""), vm("key-2", ReasonSuperseded)},
+			AssertionMethod:    []string{did + "#key-1", did + "#key-2"},
+		}
+		_, url, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", &stubResolver{doc: doc})
+		if err != nil || url != did+"#key-2" {
+			t.Fatalf("url, err = %q, %v; want %q", url, err, did+"#key-2")
 		}
 	})
 }

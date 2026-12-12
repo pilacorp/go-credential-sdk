@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/piprate/json-gold/ld"
+	"github.com/pilacorp/json-gold/ld"
 )
 
 // ToNQuads serializes a JSON-LD document (compact or expanded) to a sorted slice
@@ -13,7 +13,10 @@ import (
 // sorted N-Quads are already canonical per RDFC-1.0; callers that may have blank
 // nodes should canonicalize with an id map instead (see CanonicalizeWithIdMap).
 func ToNQuads(input interface{}) (result []string, err error) {
-	defer recoverJSONLD(&err, "to nquads")
+	defer finishJSONLD(&err, "to nquads")
+	if input, err = asJSONData(input); err != nil {
+		return nil, fmt.Errorf("to nquads: %w", err)
+	}
 	proc, opts := newProcessor()
 	opts.Format = "application/n-quads"
 	if err := limitInlineContexts(opts, input); err != nil {
@@ -58,7 +61,7 @@ func newProcessor() (*ld.JsonLdProcessor, *ld.JsonLdOptions) {
 	proc := ld.NewJsonLdProcessor()
 	opts := ld.NewJsonLdOptions("")
 	opts.Algorithm = ld.AlgorithmURDNA2015
-	opts.DocumentLoader = newContextBudget()
+	opts.DocumentLoader = newContextBudget(JSONLDLimits{})
 	// Lossless processing: fail (don't silently drop) on terms that don't
 	// expand to an absolute IRI or keyword (W3C VC-DI DATA_LOSS_DETECTION).
 	opts.SafeMode = true

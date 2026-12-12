@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	ld "github.com/piprate/json-gold/ld"
+	ld "github.com/pilacorp/json-gold/ld"
 )
 
 var linkContext = map[string]interface{}{
@@ -58,6 +58,14 @@ func canonicalizers() map[string]func(map[string]interface{}) error {
 		},
 		"Canonicalize": func(d map[string]interface{}) error {
 			_, err := Canonicalize(d)
+			return err
+		},
+		"LegacyCanonicalizeDocument": func(d map[string]interface{}) error {
+			_, err := LegacyCanonicalizeDocument(d)
+			return err
+		},
+		"LegacyCanonicalize": func(d map[string]interface{}) error {
+			_, err := LegacyCanonicalize(d)
 			return err
 		},
 		"CanonicalizeWithIdMap": func(d map[string]interface{}) error {
@@ -140,7 +148,7 @@ func repeated(value string, times int) []interface{} {
 
 // A clique just inside the score must stay cheap: the limit bounds the time.
 func TestBlankNodeWork_LimitIsCheap(t *testing.T) {
-	dataset, err := toRDFDataset(blankClique(3))
+	dataset, err := toRDFDataset(blankClique(3), JSONLDLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +183,6 @@ func TestCanonicalizeDocument_MatchesNormalize(t *testing.T) {
 	opts.Format = "application/n-quads"
 	opts.Algorithm = ld.AlgorithmURDNA2015
 	opts.DocumentLoader = defaultDocumentLoader
-	opts.SafeMode = true
 	want, err := ld.NewJsonLdProcessor().Normalize(standardized, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +196,7 @@ func TestCanonicalizeDocument_MatchesNormalize(t *testing.T) {
 // URDNA2015 suite. go test puts the go tool on PATH.
 func normalizationInputs(t *testing.T) []string {
 	t.Helper()
-	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/piprate/json-gold").Output()
+	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/pilacorp/json-gold").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +222,7 @@ func TestCanonicalNQuads_MatchesMain(t *testing.T) {
 				}
 				return dataset
 			}
-			opts := sdOptions()
+			opts := sdOptions(JSONLDLimits{})
 			opts.Format = "application/n-quads"
 			want, err := ld.NewNormalisationAlgorithm(ld.AlgorithmURDNA2015).Main(parse(), opts)
 			if err != nil {
@@ -238,7 +245,7 @@ func TestNormalizeDataset_AllocatesLinearly(t *testing.T) {
 		"@context": map[string]interface{}{"values": map[string]interface{}{"@id": "https://example.org/values", "@container": "@list"}},
 		"@id":      "https://example.org/subject",
 		"values":   numbers(3000),
-	})
+	}, JSONLDLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +278,7 @@ func TestBlankNodeWork_AllocatesLinearly(t *testing.T) {
 	dataset, err := toRDFDataset(map[string]interface{}{
 		"@context": linkContext,
 		"knows":    map[string]interface{}{"knows": children},
-	})
+	}, JSONLDLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +325,7 @@ func TestCanonicalize_BlankNodeWorkLimit(t *testing.T) {
 			"values":   repeated("x", n),
 		}
 	}
-	at, err := toRDFDataset(list(102))
+	at, err := toRDFDataset(list(102), JSONLDLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +347,7 @@ func TestBlankNodeWork_IgnoresGroupsWithNoSearch(t *testing.T) {
 		// Each child differs from its neighbour only through the object it holds.
 		children[i] = map[string]interface{}{"name": "same", "knows": map[string]interface{}{"name": fmt.Sprint(i)}}
 	}
-	dataset, err := toRDFDataset(map[string]interface{}{"@context": linkContext, "knows": map[string]interface{}{"knows": children}})
+	dataset, err := toRDFDataset(map[string]interface{}{"@context": linkContext, "knows": map[string]interface{}{"knows": children}}, JSONLDLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}

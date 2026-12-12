@@ -1,78 +1,89 @@
 package crypto
 
 import (
-	"bytes"
 	"crypto/ecdsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
-	"strings"
 
-	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
+// ErrJwtProofBinding is returned when an unsigned member of a document with
+// a JwtProof2020 proof says something its signed JWT does not: a body member
+// the JWT does not cover or contradicts, or a proof.verificationMethod naming
+// another key than the JWT's kid. vc and vp Verify check both; VerifyJwtProof
+// checks only the body. proof.created is not read. A malformed JWT
+// (jose.ErrMalformed, a claim of the wrong type included), a header this SDK
+// does not accept or a bad signature is another error, as on the VC-JWT path,
+// and so is a document whose type names neither a credential nor a
+// presentation, or both, or, on vc and vp Verify, the other kind
+// (jose.ErrMalformed). Use errors.Is to test.
+var ErrJwtProofBinding = jwtbind.ErrBinding
+
+// VerifyJwtProof checks the JwtProof2020 proof of req against pub, a key the
+// caller has already chosen: the JWT header (jwtproof.Parse), its ES256K
+// signature, and that the JWT covers the body. req's type says whether it is
+// a credential or a presentation, never the JWT, which must carry the matching
+// vc or vp claim: a signer choosing the kind would choose whether the body is
+// compared with issuer or with holder (RFC 8725 §3.12). Which DID signed, and
+// whether pub is that DID's key for the purpose, is not checked here: vc and
+// vp Verify do that, through jsonmap.VerifyProof. Nor are the JWT's exp, nbf
+// and aud: vc and vp Verify check those, so a caller of VerifyJwtProof alone
+// checks them itself (RFC 7519 §4.1.3-§4.1.5). It is safe to call when proof
+// is an array or any other non-object: it returns an error, never a panic.
 func VerifyJwtProof(req *map[string]interface{}, pub *ecdsa.PublicKey) (bool, error) {
-	jwtToken, ok := (*req)["proof"].(map[string]interface{})["jwt"].(string)
-	if jwtToken == "" || !ok {
-		return false, fmt.Errorf("JWT token is missing")
+	if req == nil {
+		return false, fmt.Errorf("credential is nil")
+	}
+	jwtToken, err := extractJwtFromProof(*req)
+	if err != nil {
+		return false, err
 	}
 	if pub == nil {
 		return false, fmt.Errorf("public key is nil")
 	}
-
-	signature, message, err := getSignatureAndMessage(jwtToken)
+	credential, presentation, err := vcdm.TypeKind((*req)["type"])
 	if err != nil {
-		return false, fmt.Errorf("failed to extract signature and message from JWT: %w", err)
+		return false, fmt.Errorf("document %w", err)
 	}
-
-	// verifySignature compares against the compressed form.
-	return verifySignature(crypto.CompressPubkey(pub), message, signature), nil
+	if !credential && !presentation {
+		return false, fmt.Errorf("a JwtProof2020 proof is checked against a credential or a presentation, and the document's type names neither: %w", jose.ErrMalformed)
+	}
+	tok, err := jwtproof.Parse(jwtToken)
+	if err != nil {
+		return false, err
+	}
+	// The point check names the SDK's sentinel before jose/jws sees the key.
+	if !eckey.IsPoint(pub) {
+		return false, fmt.Errorf("verification method key: %w", eckey.ErrNotPoint)
+	}
+	if err := tok.Verify(pub); err != nil {
+		return false, err
+	}
+	if err := jwtbind.Bind(*req, tok.Claims, presentation); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-func getSignatureAndMessage(jwtToken string) ([]byte, []byte, error) {
-	parts := strings.Split(jwtToken, ".")
-	if len(parts) != 3 {
-		return nil, nil, fmt.Errorf("invalid JWT format")
+// extractJwtFromProof safely extracts the JWT string from the proof field.
+// Returns an error (never panics) if the proof is not a JSON object or has no
+// jwt field.
+func extractJwtFromProof(body map[string]interface{}) (string, error) {
+	raw, ok := body["proof"]
+	if !ok || raw == nil {
+		return "", fmt.Errorf("JWT token is missing")
 	}
-
-	headerB64, payloadB64, signatureB64 := parts[0], parts[1], parts[2]
-
-	signature, err := base64.RawURLEncoding.Strict().DecodeString(signatureB64)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to decode signature: %w", err)
+	proofMap, ok := raw.(map[string]interface{})
+	if !ok {
+		return "", fmt.Errorf("JWT token is missing")
 	}
-
-	message := []byte(headerB64 + "." + payloadB64)
-
-	return signature, message, nil
-}
-
-// verifySignature verifies a signature of type secp256k1
-// The length of the public key is 33 bytes
-// The length of the message is positive
-// The length of the signature should be 65 bytes (64 bytes + 1 recovery byte).
-func verifySignature(publicKey, message, signature []byte) bool {
-	if len(signature) != 65 || len(publicKey) != 33 || len(message) == 0 {
-		return verifySignatureWithoutV(publicKey, message, signature)
+	jwt, ok := proofMap["jwt"].(string)
+	if !ok || jwt == "" {
+		return "", fmt.Errorf("JWT token is missing")
 	}
-
-	// Create hash of the message (same as in SignMessage)
-	hash := sha256.Sum256(message)
-
-	// Recover the public key from the signature
-	recoveredPubKey, err := crypto.Ecrecover(hash[:], signature)
-	if err != nil {
-		return false
-	}
-
-	// Compress the recovered public key for comparison
-	recoveredPubKeyObj, err := crypto.UnmarshalPubkey(recoveredPubKey)
-	if err != nil {
-		return false
-	}
-
-	compressedRecoveredPubKey := crypto.CompressPubkey(recoveredPubKeyObj)
-
-	// Compare the compressed public keys
-	return len(publicKey) == 33 && bytes.Equal(compressedRecoveredPubKey, publicKey)
+	return jwt, nil
 }

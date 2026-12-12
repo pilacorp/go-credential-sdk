@@ -2,17 +2,22 @@ package vp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 type JWTPresentation struct {
@@ -26,8 +31,12 @@ type JWTPresentation struct {
 var _ Presentation = (*JWTPresentation)(nil)
 
 func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWTPresentation, error) {
+	options, err := checkOptions(opts, optrules.Build, optrules.JWT11)
+	if err != nil {
+		return nil, err
+	}
 	// Convert PresentationContents to PresentationData
-	m, err := serializePresentationContents(&vpc)
+	m, err := serializePresentationContents(&vpc, carryByValue)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
@@ -43,12 +52,18 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 	if !vpc.ValidUntil.IsZero() {
 		otherClaims["exp"] = vpc.ValidUntil.Unix()
 	}
+	// iat is when this JWT is built (RFC 7519 §4.1.6). validFrom, written as
+	// nbf, is when the document becomes valid and may lie in the past or the
+	// future, so it does not state when the JWT was issued.
+	jwtutil.SetIssuedAt(otherClaims, time.Now())
 	if !vpc.ValidFrom.IsZero() {
-		otherClaims["iat"] = vpc.ValidFrom.Unix()
 		otherClaims["nbf"] = vpc.ValidFrom.Unix()
 	}
 	if vpc.ID != "" {
 		otherClaims["jti"] = vpc.ID
+	}
+	if err := requireConformingJWT11(payloadData, otherClaims, true); err != nil {
+		return nil, fmt.Errorf("NewJWTPresentation: %w", err)
 	}
 
 	// Build payload with vp claim and other claims
@@ -60,16 +75,7 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 		payload[key] = value
 	}
 
-	options := getOptions(opts...)
-
-	// Challenge/domain map to the standard JWT claims used by OpenID4VP and
-	// VC-JWT: nonce (replay protection) and aud (intended verifier).
-	if options.challenge != "" {
-		payload["nonce"] = options.challenge
-	}
-	if options.domain != "" {
-		payload["aud"] = options.domain
-	}
+	maps.Copy(payload, challengeDomainClaims(options))
 
 	// Resolve the VM so alg reflects the key it actually holds, and so a kid
 	// that does not exist or is not granted authentication is caught here.
@@ -86,17 +92,18 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 	}
 
 	// Encode header and payload
-	headerJSON, err := json.Marshal(header)
+	headerEncoded, err := jwtutil.EncodeSegment(header)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal header: %w", err)
 	}
-	headerEncoded := base64.RawURLEncoding.EncodeToString(headerJSON)
+	if err := jwtutil.CheckHeaderToSign(headerEncoded, signingKey.ID); err != nil {
+		return nil, err
+	}
 
-	payloadJSON, err := json.Marshal(payload)
+	payloadEncoded, err := jwtutil.EncodeSegment(payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal payload: %w", err)
 	}
-	payloadEncoded := base64.RawURLEncoding.EncodeToString(payloadJSON)
 
 	// Create signing input (header.payload)
 	signingInput := headerEncoded + "." + payloadEncoded
@@ -114,8 +121,11 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 }
 
 func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentation, error) {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+		return nil, err
+	}
 	if !isJWTPresentation(rawJWT) {
-		return nil, fmt.Errorf("invalid JWT format")
+		return nil, fmt.Errorf("invalid JWT format: %w", jose.ErrMalformed)
 	}
 
 	// prevent " from marshalling to json
@@ -127,32 +137,55 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	// Extract the payload and header
 	headerEncoded := parts[0]
 	payloadEncoded := parts[1]
+	// Read by the rules VerifyJWT reads it with, so parsing refuses what
+	// verifying would.
+	header, err := jwtutil.DecodeHeaderSegment(headerEncoded)
+	if err != nil {
+		return nil, fmt.Errorf("invalid JWT header: %w", err)
+	}
+	if err := jwtutil.CheckVC11Header(header); err != nil {
+		return nil, err
+	}
 	signature := ""
 	if len(parts) == 3 {
 		signature = parts[2]
 	}
 
 	// Decode the payload and header
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(payloadEncoded)
+	payloadBytes, err := jose.DecodeSegment(payloadEncoded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode payload: %w", err)
 	}
 
-	var payloadMap map[string]interface{}
-	err = json.Unmarshal(payloadBytes, &payloadMap)
+	payloadMap, err := jwtutil.DecodeJSONObject(payloadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
+	}
+	if _, _, err := jwtutil.KindClaims(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
+	}
+	if err := jwtutil.CheckClaimTypes(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
 	}
 
 	// Store the vp claim in payload as payloadData
 	vpData, ok := payloadMap["vp"]
 	if !ok {
-		return nil, fmt.Errorf("vp claim not found in JWT payload")
+		return nil, fmt.Errorf("vp claim not found in JWT payload: %w", jose.ErrMalformed)
 	}
 
 	vpMap, ok := vpData.(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("vp claim is not a valid JSON object")
+		return nil, fmt.Errorf("vp claim is not a valid JSON object: %w", jose.ErrMalformed)
+	}
+	if err := vcdm.RequirePresentationType(vpMap["type"]); err != nil {
+		return nil, err
+	}
+	if err := checkCredentialMember(PresentationData(vpMap)); err != nil {
+		return nil, err
+	}
+	if err := openEnvelopedEntries(PresentationData(vpMap)); err != nil {
+		return nil, err
 	}
 
 	// Create signing input (header.payload)
@@ -181,8 +214,8 @@ func (j *JWTPresentation) AddProofByProvider(provider signer.SignerProvider, opt
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o, false); err != nil {
+	o, err := checkOptions(opts, optrules.Sign, optrules.JWT11)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.signature, o); err != nil {
@@ -200,12 +233,10 @@ func (j *JWTPresentation) AddProofByProvider(provider signer.SignerProvider, opt
 		return err
 	}
 
-	digest := sha256.Sum256([]byte(signingInput))
-	raw, err := provider.Sign(digest[:])
-	if err != nil {
-		return fmt.Errorf("failed to sign signing input: %w", err)
-	}
-	signature, err := j.signingKey.Accept(signingInput, raw)
+	// Sign checks the 64-byte r||s shape and verifies the signature against
+	// the key the header names, so a signer that does not hold that key fails
+	// here instead of at the verifier.
+	signature, err := j.signingKey.Sign(signingInput, provider)
 	if err != nil {
 		return err
 	}
@@ -221,6 +252,8 @@ func (j *JWTPresentation) GetSigningInput() ([]byte, error) {
 // AddCustomProof attaches a signature made outside the SDK over GetSigningInput.
 // It is held to the same check as every signing path: the signature must be
 // 64-byte r||s and verify against the verification method the header names.
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
@@ -229,8 +262,8 @@ func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationO
 		return fmt.Errorf("proof signature cannot be empty")
 	}
 
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o, true); err != nil {
+	o, err := checkOptions(opts, optrules.Attach, optrules.JWT11)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.signature, o); err != nil {
@@ -250,7 +283,10 @@ func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationO
 }
 
 func (j *JWTPresentation) Verify(opts ...PresentationOpt) error {
-	opts = append(opts, WithVerifyProof())
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+		return err
+	}
+	opts = append(verifyOptions(opts), WithVerifyProof())
 
 	return j.executeOptions(opts...)
 }
@@ -280,30 +316,29 @@ func (j *JWTPresentation) ExtractField(path string) interface{} {
 func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
-	if options.isValidateVC {
-		if err := verifyCredentials(PresentationData(j.payloadData), options); err != nil {
-			return fmt.Errorf("failed to verify presentation: %w", err)
-		}
+	if err := checkCredentialCount(PresentationData(j.payloadData), options); err != nil {
+		return fmt.Errorf("failed to verify presentation: %w", err)
 	}
 
 	if options.isCheckExpiration {
-		// Same split as the credential path: validFrom/validUntil describe the
-		// presentation and sit in the payload, exp/nbf describe the token and sit
-		// in the top-level claims this builder also writes. Checking one pair and
-		// not the other let a presentation past its own exp verify.
-		//
-		// The document's own window is reported first, so a presentation that was
-		// already refused keeps the message it had; the RFC 7519 wording appears
-		// only for tokens whose exp or nbf nothing else covers.
+		// The document's own window is reported first, as before: the proof
+		// step, which reads the JWT's exp and nbf, runs after this block.
 		if err := checkExpiration(PresentationData(j.payloadData), options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
-		if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
+		// Without a proof check, nothing below reads the JWT's exp and nbf,
+		// and WithCheckExpiration has always included them.
+		if !options.isVerifyProof {
+			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+				return fmt.Errorf("failed to check expiration: %w", err)
+			}
 		}
 	}
 
 	if options.isVerifyProof {
+		if err := requireVerifier(options); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
 		// Same reason as the vp+jwt path: Serialize returns any and, when there
 		// is no signature, returns the two-segment signing input — which reaches
 		// VerifyJWT as "invalid JWT format" instead of saying it is unsigned.
@@ -315,7 +350,28 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := verifier.VerifyJWT(j.signingInput + "." + j.signature); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
-		if err := j.checkChallengeAndDomain(options); err != nil {
+		// exp and nbf bound the signature, not the presentation, so they
+		// belong to this check, as on vp+jwt, and not to the optional expiry
+		// check on the document's dates.
+		if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+		if err := checkChallengeAndDomain(j.jwtClaims, options); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+		// The proof holds, so the document is held to its data model
+		// (verifiesConformance).
+		if options.verifiesConformance() {
+			if err := requireConformingJWT11(PresentationData(j.payloadData), j.jwtClaims, false); err != nil {
+				return fmt.Errorf("failed to verify presentation: %w", err)
+			}
+		}
+	}
+
+	// The enclosed credentials last: each costs a DID resolution and a proof
+	// check, so a presentation the holder's own proof refuses costs none.
+	if options.isValidateVC {
+		if err := verifyCredentials(PresentationData(j.payloadData), options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 	}
@@ -342,90 +398,53 @@ func (j *JWTPresentation) pendingChallengeDomain(options *presentationOptions) (
 		return nil, "", fmt.Errorf("presentation has no JWT claims to update")
 	}
 
-	claims := make(map[string]interface{}, len(j.jwtClaims)+2)
-	for k, v := range j.jwtClaims {
-		claims[k] = v
+	set := challengeDomainClaims(options)
+	claims := make(map[string]interface{}, len(j.jwtClaims)+len(set))
+	maps.Copy(claims, j.jwtClaims)
+	maps.Copy(claims, set)
+
+	signingInput, err := jwtutil.SetPayloadClaims(j.signingInput, set)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to set nonce and aud: %w", err)
 	}
+	return claims, signingInput, nil
+}
+
+// challengeDomainClaims maps WithChallenge and WithDomain to the JWT claims
+// OpenID4VP and VC-JWT use for them: nonce (replay protection) and aud (the
+// intended verifier). Constructors and signing calls of both JWT formats write
+// them from here.
+func challengeDomainClaims(options *presentationOptions) map[string]interface{} {
+	claims := map[string]interface{}{}
 	if options.challenge != "" {
 		claims["nonce"] = options.challenge
 	}
 	if options.domain != "" {
 		claims["aud"] = options.domain
 	}
-
-	payloadJSON, err := json.Marshal(claims)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to marshal payload: %w", err)
-	}
-	header, _, _ := strings.Cut(j.signingInput, ".")
-	return claims, header + "." + base64.RawURLEncoding.EncodeToString(payloadJSON), nil
+	return claims
 }
 
-// checkChallengeAndDomain enforces WithExpectedChallenge / WithExpectedDomain
-// against the nonce and aud claims. Runs after signature verification, so the
-// values compared are the signed ones.
-func (j *JWTPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	if options.expectedChallenge != "" {
-		nonce, _ := j.jwtClaims["nonce"].(string)
-		if nonce != options.expectedChallenge {
-			return fmt.Errorf("nonce %q does not match expected challenge %q", nonce, options.expectedChallenge)
-		}
+// checkAudience checks a presentation's aud claim against WithExpectedDomain,
+// the verifier's identity. An aud that is not a string or an array of strings
+// wraps jose.ErrMalformed, whatever the options. aud is optional (RFC 7519
+// §4.1.3), so a verifier that names no domain accepts a presentation without
+// one. A verifier that names itself asks for the binding RFC 8725 §3.9
+// describes: the aud must be present and list it, else ErrDomainMismatch (a
+// proof without proof.domain fails the same way, Data Integrity 1.0 §4.4).
+// A present aud must name the
+// verifier (RFC 7519 §4.1.3), which a verifier without WithExpectedDomain
+// cannot do, so it fails with ErrAudienceUnbound. Both refusals wrap
+// jwt.ErrAudience as well.
+func checkAudience(claims map[string]interface{}, options *presentationOptions) error {
+	err := jwtutil.CheckAudience(claims, options.expectedDomain, options.expectedDomain != "")
+	switch {
+	case err == nil || !errors.Is(err, josejwt.ErrAudience):
+		return err
+	case options.expectedDomain == "":
+		return fmt.Errorf("aud %s: %w (%w)", jwtutil.AudText(claims), ErrAudienceUnbound, err)
+	default:
+		return fmt.Errorf("aud %s does not name the expected domain %q: %w (%w)",
+			jwtutil.AudText(claims), errtext.Clip(options.expectedDomain), ErrDomainMismatch, err)
 	}
-	return checkAudience(j.jwtClaims["aud"], options)
-}
-
-// checkAudience applies RFC 7519 §4.1.3 to a presentation's aud claim: naming
-// this verifier is what checks it.
-//
-// WithRequireAudience alone used to pass a presentation that named no audience
-// at all, and refuse one that did — exactly backwards from what the option says,
-// and it left a verifier believing it had closed the replay the aud claim exists
-// to prevent while accepting the unbound presentations it meant to reject.
-func checkAudience(aud interface{}, options *presentationOptions) error {
-	if options.expectedDomain != "" {
-		if !audContains(aud, options.expectedDomain) {
-			return fmt.Errorf("aud %v does not match expected domain %q", aud, options.expectedDomain)
-		}
-		return nil
-	}
-	if options.requireAudience {
-		return ErrAudienceUnbound
-	}
-
-	return nil
-}
-
-// audContains reports whether the aud claim (a string or array of strings per
-// RFC 7519 §4.1.3) includes domain.
-func audContains(aud interface{}, domain string) bool {
-	switch v := aud.(type) {
-	case string:
-		return v == domain
-	case []interface{}:
-		for _, item := range v {
-			if s, ok := item.(string); ok && s == domain {
-				return true
-			}
-		}
-	case []string:
-		for _, s := range v {
-			if s == domain {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// rejectBuildTimeOptions refuses options a signing call can no longer apply:
-// the header's kid always; nonce/aud too when the signature was made outside
-// the SDK (signedOutside), since it already covers the signing input.
-func rejectBuildTimeOptions(o *presentationOptions, signedOutside bool) error {
-	if o.verificationMethodKey != "" {
-		return fmt.Errorf("WithVerificationMethodKey cannot be applied when signing a JWT: the header's kid was fixed when the token was built — pass the option to NewJWTPresentation")
-	}
-	if signedOutside && (o.challenge != "" || o.domain != "") {
-		return fmt.Errorf("WithChallenge / WithDomain cannot be applied by AddCustomProof: the signature already covers the signing input — pass them to NewJWTPresentation before GetSigningInput, or sign with AddProofByProvider")
-	}
-	return nil
 }

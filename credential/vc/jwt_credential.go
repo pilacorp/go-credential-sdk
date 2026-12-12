@@ -3,11 +3,10 @@ package vc
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
@@ -15,6 +14,9 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
+	"github.com/pilacorp/go-credential-sdk/jose"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -31,14 +33,12 @@ type JWTCredential struct {
 var _ Credential = (*JWTCredential)(nil)
 
 func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCredential, error) {
-	options := getOptions(opts...)
-
-	// Selective disclosure is issued as vc+sd-jwt only (#100). A VC 1.1 JWT types
-	// itself "JWT", so a verifier outside this SDK had no way to tell it carried
-	// disclosures. Refused before anything is built, and before the DID is
-	// resolved, so a call that cannot succeed costs no network round trip.
-	if options.hasSDOptions() {
-		return nil, fmt.Errorf("NewJWTCredential: %w", ErrSDJWTRequiresJOSE)
+	// Selective disclosure is issued as vc+sd-jwt only (#100): a VC 1.1 JWT
+	// types itself "JWT", so a verifier outside this SDK had no way to tell it
+	// carried disclosures. credentialRules refuses the WithSD* options here.
+	options, err := checkOptions(opts, optrules.Build, optrules.JWT11)
+	if err != nil {
+		return nil, err
 	}
 
 	m, err := serializeCredentialContents(&vcc)
@@ -68,17 +68,41 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 	if !vcc.ValidUntil.IsZero() {
 		otherClaims["exp"] = vcc.ValidUntil.Unix()
 	}
+	// iat is when this JWT is built (RFC 7519 §4.1.6). validFrom, written as
+	// nbf, is when the document becomes valid and may lie in the past or the
+	// future, so it does not state when the JWT was issued.
+	jwtutil.SetIssuedAt(otherClaims, time.Now())
 	if !vcc.ValidFrom.IsZero() {
-		otherClaims["iat"] = vcc.ValidFrom.Unix()
 		otherClaims["nbf"] = vcc.ValidFrom.Unix()
 	}
 	if vcc.ID != "" {
 		otherClaims["jti"] = vcc.ID
 	}
 
+	if err := requireConformingJWT11(payloadData, otherClaims, true); err != nil {
+		return nil, fmt.Errorf("NewJWTCredential (ID is written as jti, Issuer as iss, the first subject's ID as sub, ValidFrom as nbf, ValidUntil as exp): %w", err)
+	}
+
 	payload := map[string]interface{}{"vc": payloadData}
 	for key, value := range otherClaims {
 		payload[key] = value
+	}
+
+	payloadEncoded, err := jwtutil.MarshalSegment(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	// The parser's rules run on the bytes that will be signed, whatever Go
+	// types the contents held, so the SDK never signs what it refuses. They
+	// run before the DID is resolved, which may cost a network call, under a
+	// provisional header as joseenv.Seal does: no parse rule reads alg or kid.
+	draftHeader, err := encodeJWTHeader(jwt.SigningKey{ID: options.verificationMethodKey, Alg: jwt.AlgES256})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ParseJWTCredential(draftHeader + "." + payloadEncoded + "." + jwtutil.PlaceholderSignature()); err != nil {
+		return nil, fmt.Errorf("the SDK cannot parse back this credential: %w", err)
 	}
 
 	// Resolve the VM so alg reflects the key it actually holds, and so a kid
@@ -88,39 +112,41 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 	if err != nil {
 		return nil, err
 	}
-
-	header := map[string]interface{}{
-		"typ": "JWT",
-		"alg": signingKey.Alg,
-		"kid": signingKey.ID,
-	}
-
-	headerJSON, err := json.Marshal(header)
+	// The resolved kid is the full DID URL, longer than the one the caller
+	// passed, so the header size is checked again.
+	headerEncoded, err := encodeJWTHeader(signingKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal header: %w", err)
+		return nil, err
 	}
-	headerEncoded := base64.RawURLEncoding.EncodeToString(headerJSON)
-
-	payloadJSON, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal payload: %w", err)
-	}
-	payloadEncoded := base64.RawURLEncoding.EncodeToString(payloadJSON)
-
-	signingInput := headerEncoded + "." + payloadEncoded
 
 	e := &JWTCredential{
-		signingInput: signingInput,
+		signingInput: headerEncoded + "." + payloadEncoded,
 		payloadData:  payloadData,
 		jwtClaims:    otherClaims,
 		signature:    "",
 		signingKey:   signingKey,
 	}
-
 	return e, e.executeOptions(opts...)
 }
 
+// encodeJWTHeader is the VC 1.1 JWT header naming key, refused when a
+// verifier would refuse it for its size.
+func encodeJWTHeader(key jwt.SigningKey) (string, error) {
+	seg, err := jwtutil.MarshalSegment(map[string]interface{}{"typ": "JWT", "alg": key.Alg, "kid": key.ID})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal header: %w", err)
+	}
+	if err := jwtutil.CheckHeaderToSign(seg, key.ID); err != nil {
+		return "", err
+	}
+	return seg, nil
+}
+
 func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, error) {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JWT11)
+	if err != nil {
+		return nil, err
+	}
 	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
 
 	// base64url has no "~", so a valid JWT never contains one: a "~" means the
@@ -130,26 +156,40 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 		return nil, fmt.Errorf("ParseJWTCredential: token is in SD-JWT combined form: %w", ErrSDJWTRequiresJOSE)
 	}
 	if !isJWTCredential(rawJWT) {
-		return nil, fmt.Errorf("invalid JWT format")
+		return nil, fmt.Errorf("invalid JWT format: %w", jose.ErrMalformed)
 	}
 
 	parts := strings.Split(rawJWT, ".")
 	headerEncoded := parts[0]
 	payloadEncoded := parts[1]
+	// Read by the rules VerifyJWT reads it with, so parsing refuses what
+	// verifying would.
+	header, err := jwtutil.DecodeHeaderSegment(headerEncoded)
+	if err != nil {
+		return nil, fmt.Errorf("invalid JWT header: %w", err)
+	}
+	if err := jwtutil.CheckVC11Header(header); err != nil {
+		return nil, err
+	}
 	signature := ""
 	if len(parts) == 3 {
 		signature = parts[2]
 	}
 
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(payloadEncoded)
+	payloadBytes, err := jose.DecodeSegment(payloadEncoded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode payload: %w", err)
 	}
 
-	var payloadMap map[string]interface{}
-	err = json.Unmarshal(payloadBytes, &payloadMap)
+	payloadMap, err := jwtutil.DecodeJSONObject(payloadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
+	}
+	if _, _, err := jwtutil.KindClaims(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
+	}
+	if err := jwtutil.CheckClaimTypes(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
 	}
 
 	// Digests in the signed payload make it an SD-JWT whether or not any
@@ -161,12 +201,16 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 
 	vcData, ok := payloadMap["vc"]
 	if !ok {
-		return nil, fmt.Errorf("vc claim not found in JWT payload")
+		return nil, fmt.Errorf("vc claim not found in JWT payload: %w", jose.ErrMalformed)
 	}
 
 	vcMap, ok := vcData.(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("vc claim is not a valid JSON object")
+		return nil, fmt.Errorf("vc claim is not a valid JSON object: %w", jose.ErrMalformed)
+	}
+
+	if err := jwtCredentialTypeRule(options)(vcMap["type"]); err != nil {
+		return nil, err
 	}
 
 	signingInput := headerEncoded + "." + payloadEncoded
@@ -199,7 +243,7 @@ func carriesSDJWT(m map[string]interface{}) bool {
 			return true
 		}
 	}
-	return carriesSDMachinery(m)
+	return sdclaims.CarriesMachinery(m)
 }
 
 // Deprecated: prefer AddProofByProvider with a signer provider; this legacy signing helper may be removed in a future release.
@@ -215,8 +259,8 @@ func (j *JWTCredential) AddProofByProvider(signerProvider signer.SignerProvider,
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o); err != nil {
+	o, err := checkOptions(opts, optrules.Sign, optrules.JWT11)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.signature, o); err != nil {
@@ -227,12 +271,10 @@ func (j *JWTCredential) AddProofByProvider(signerProvider signer.SignerProvider,
 		return err
 	}
 
-	digest := sha256.Sum256([]byte(j.signingInput))
-	raw, err := signerProvider.Sign(digest[:])
-	if err != nil {
-		return fmt.Errorf("failed to sign signing input: %w", err)
-	}
-	signature, err := j.signingKey.Accept(j.signingInput, raw)
+	// Sign checks the 64-byte r||s shape and verifies the signature against
+	// the key the header names, so a signer that does not hold that key fails
+	// here instead of at the verifier.
+	signature, err := j.signingKey.Sign(j.signingInput, signerProvider)
 	if err != nil {
 		return err
 	}
@@ -247,6 +289,8 @@ func (j *JWTCredential) GetSigningInput() ([]byte, error) {
 // AddCustomProof attaches a signature made outside the SDK over GetSigningInput.
 // It is held to the same check as every signing path: the signature must be
 // 64-byte r||s and verify against the verification method the header names.
+// A high-S signature is attached as its low-S twin (s replaced by n-s): both
+// verify, and one form keeps one Hash().
 func (j *JWTCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
@@ -254,8 +298,8 @@ func (j *JWTCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) 
 	if len(proof.Signature) == 0 {
 		return fmt.Errorf("proof signature cannot be empty")
 	}
-	o := getOptions(opts...)
-	if err := rejectBuildTimeOptions(o); err != nil {
+	o, err := checkOptions(opts, optrules.Attach, optrules.JWT11)
+	if err != nil {
 		return err
 	}
 	if err := refuseOverwrite(j.signature, o); err != nil {
@@ -275,7 +319,11 @@ func (j *JWTCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) 
 }
 
 func (j *JWTCredential) Verify(opts ...CredentialOpt) error {
-	opts = append(opts, WithVerifyProof())
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+		return err
+	}
+	// The caller owns opts: append to a copy, never into its spare capacity.
+	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
 	return j.executeOptions(opts...)
 }
 
@@ -348,21 +396,16 @@ func (j *JWTCredential) Present(selectedDisclosures []string) (Credential, error
 func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
 
+	if options.isCheckRevocation && !options.isVerifyProof {
+		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
+	}
+
 	g := &errgroup.Group{}
 
 	if options.isValidateSchema {
 		g.Go(func() error {
 			if err := validateCredential(j.payloadData, options); err != nil {
 				return fmt.Errorf("validate credential: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if options.isCheckRevocation {
-		g.Go(func() error {
-			if err := checkRevocation(j.payloadData); err != nil {
-				return fmt.Errorf("check revocation: %w", err)
 			}
 			return nil
 		})
@@ -379,6 +422,15 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 			if err := verifier.VerifyJWT(issuerJWT); err != nil {
 				return fmt.Errorf("verify proof: %w", err)
 			}
+			// exp and nbf bound the signature, not the credential, so they
+			// belong to this check, as on vc+jwt, and not to the optional
+			// expiry check on the document's dates.
+			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+				return fmt.Errorf("verify proof: %w", err)
+			}
+			if err := jwtutil.CheckExpectedAudience(j.jwtClaims, options.expectedAudience); err != nil {
+				return fmt.Errorf("verify proof: %w", err)
+			}
 			return nil
 		})
 	}
@@ -386,43 +438,39 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("credential verification failed: %w", err)
 	}
+	if options.verifiesConformance() {
+		if err := requireConformingJWT11(j.payloadData, j.jwtClaims, false); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
+	}
+
+	// Revocation check runs after the proof is verified: an unsigned or
+	// forged credential must not trigger a GET to the statusListCredential
+	// URL the attacker chose.
+	if options.isCheckRevocation {
+		// VC Data Model v1.1 (W3C REC 2022-03-03) §6.3.1: when "iss"
+		// is present it sets the issuer.
+		iss, _ := j.jwtClaims["iss"].(string)
+		if err := checkRevocation(j.payloadData, options, iss); err != nil {
+			return fmt.Errorf("credential verification failed: check revocation: %w", err)
+		}
+	}
 
 	if options.isCheckExpiration {
-		// Two time windows, in two places. validFrom/validUntil live inside the
-		// vc claim and describe the credential; exp/nbf live beside it, at the top
-		// level, and describe the token. This path writes both — exp and nbf are
-		// derived from ValidUntil and ValidFrom at signing — so checking only the
-		// inner pair let a token past its own exp verify.
-		//
-		// Unlike the vc+jwt path, which enforces exp and nbf on every Verify,
-		// this stays behind the option: credentials already issued carry an exp
-		// mirroring validUntil, and making it unconditional would start refusing
-		// them on a plain Verify that accepts them today.
-		//
-		// The credential's own window is reported first, so a credential that was
-		// already refused keeps the message it had; the RFC 7519 wording appears
-		// only for tokens whose exp or nbf nothing else covers.
+		// Without a proof check, the document's own window is reported
+		// first, as before. With one, the JWT's exp and nbf already refused
+		// in the proof step above.
 		if err := checkExpiration(j.payloadData, options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
-		if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
+		// Without a proof check, nothing above read the JWT's exp and nbf,
+		// and WithCheckExpiration has always included them.
+		if !options.isVerifyProof {
+			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+				return fmt.Errorf("failed to check expiration: %w", err)
+			}
 		}
 	}
 
-	return nil
-}
-
-// rejectBuildTimeOptions refuses options that only the constructors apply — the
-// header's kid (NewJWTCredential, NewJOSECredential) and the SD-JWT options
-// (NewJOSECredential) — so a signing call does not drop them silently. Shared by
-// JWTCredential and JOSECredential.
-func rejectBuildTimeOptions(o *credentialOptions) error {
-	if o.verificationMethodKey != "" {
-		return fmt.Errorf("WithVerificationMethodKey cannot be applied when signing a JWT: the header's kid was fixed when the token was built — pass the option to NewJWTCredential or NewJOSECredential")
-	}
-	if o.hasSDOptions() {
-		return fmt.Errorf("SD-JWT options cannot be applied when signing: the disclosures were fixed when the token was built — pass them to NewJOSECredential")
-	}
 	return nil
 }

@@ -440,16 +440,14 @@ func GenerateVCTest(t *testing.T) []vc.Credential {
 		Context: []interface{}{
 			"https://www.w3.org/ns/credentials/v2",
 			"https://www.w3.org/ns/credentials/examples/v2",
-			map[string]interface{}{
-				"@vocab":                     "https://schema.org/version/latest/schemaorg-all-https.jsonld",
-				"VerifiableAttestation":      "ex:VerifiableAttestation",
-				"VerifiableEducationalID":    "ex:VerifiableEducationalID",
-				"eduPersonScopedAffiliation": "ex:eduPersonScopedAffiliation",
-				"identifier":                 "ex:identifier",
-			},
 		},
 		ID: "urn:uuid:db2a23dc-80e2-4ef8-b708-5d2ea7b5deb6",
+		// VerifiableCredential is the type that scopes issuer, validFrom and
+		// credentialStatus in the v2 context; without it the @vocab below
+		// gives those names another meaning, and VP verification, which now
+		// checks embedded credentials by default, refuses the credential.
 		Types: []string{
+			"VerifiableCredential",
 			"VerifiableCredentialDTA",
 			"VerifiableAttestation",
 			"VerifiableEducationalID",
@@ -528,7 +526,7 @@ func TestCreatePresentationJWT(t *testing.T) {
 	}
 
 	// Create presentation from contents
-	presentation, err := vp.NewJWTPresentation(presentationContentJWT, vp.WithResolver(testResolver(t)))
+	presentation, err := vp.NewJWTPresentation(vp11(presentationContentJWT), vp.WithResolver(testResolver(t)), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to create presentation from contents: %v", err)
 	}
@@ -540,7 +538,7 @@ func TestCreatePresentationJWT(t *testing.T) {
 	}
 
 	// The signature must verify against the header key, not just be well-formed.
-	err = presentation.Verify(vp.WithResolver(testResolver(t)))
+	err = presentation.Verify(vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to verify presentation: %v", err)
 	}
@@ -653,7 +651,7 @@ func TestPresentationSignatureFlows(t *testing.T) {
 
 	t.Run("JWT Presentation - AddProof Flow", func(t *testing.T) {
 		// Create JWT presentation
-		presentation, err := vp.NewJWTPresentation(presentationContents, vp.WithResolver(testResolver(t)))
+		presentation, err := vp.NewJWTPresentation(vp11(presentationContents), vp.WithResolver(testResolver(t)), vp.WithDomain(testVerifierAudience))
 		if err != nil {
 			t.Fatalf("Failed to create JWT presentation: %v", err)
 		}
@@ -665,7 +663,7 @@ func TestPresentationSignatureFlows(t *testing.T) {
 		}
 
 		// The signature must verify against the header key, not just be well-formed.
-		err = presentation.Verify(vp.WithResolver(testResolver(t)))
+		err = presentation.Verify(vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 		if err != nil {
 			t.Fatalf("Failed to verify presentation: %v", err)
 		}
@@ -719,7 +717,7 @@ func TestPresentationAddProofNilSigner(t *testing.T) {
 	})
 
 	t.Run("JWT", func(t *testing.T) {
-		p, err := vp.NewJWTPresentation(vpc)
+		p, err := vp.NewJWTPresentation(vp11(vpc))
 		if err != nil {
 			t.Fatalf("NewJWTPresentation: %v", err)
 		}
@@ -744,7 +742,7 @@ func TestPresentation_LegacyExternalSigningFlow(t *testing.T) {
 	legacyOpts := []vp.PresentationOpt{vp.WithResolver(testResolver(t)), vp.WithVerificationMethodKey("key-1")}
 
 	t.Run("JWT GetSigningInput + AddCustomProof", func(t *testing.T) {
-		p, err := vp.NewJWTPresentation(vpc, legacyOpts...)
+		p, err := vp.NewJWTPresentation(vp11(vpc), legacyOpts...)
 		if err != nil {
 			t.Fatalf("NewJWTPresentation: %v", err)
 		}
@@ -776,11 +774,11 @@ func TestPresentation_LegacyExternalSigningFlow(t *testing.T) {
 	})
 
 	t.Run("JWT AddCustomProof equals AddProofByProvider", func(t *testing.T) {
-		p1, err := vp.NewJWTPresentation(vpc, legacyOpts...)
+		p1, err := vp.NewJWTPresentation(vp11(vpc), legacyOpts...)
 		if err != nil {
 			t.Fatalf("NewJWTPresentation: %v", err)
 		}
-		p2, err := vp.NewJWTPresentation(vpc, legacyOpts...)
+		p2, err := vp.NewJWTPresentation(vp11(vpc), legacyOpts...)
 		if err != nil {
 			t.Fatalf("NewJWTPresentation: %v", err)
 		}
@@ -889,10 +887,11 @@ func TestJSONPresentationFlow(t *testing.T) {
 	issuerDID := "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce"
 	holderDID := "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce"
 
-	// Create both JSON and JWT credentials
-	jsonVC, jwtVC := createTestCredentials(t, issuerDID, privateKeyHex)
+	// A JSON presentation embeds JSON credentials only; a JWT credential is
+	// refused (TestNewJSONPresentationRefusesEnvelopingCredential).
+	jsonVC, _ := createTestCredentials(t, issuerDID, privateKeyHex)
 
-	// 1. Create JSON VP with both JSON VC and JWT VC
+	// 1. Create JSON VP with a JSON VC
 	presentationContents := vp.PresentationContents{
 		Context: []interface{}{
 			"https://www.w3.org/ns/credentials/v2",
@@ -901,7 +900,7 @@ func TestJSONPresentationFlow(t *testing.T) {
 		ID:                    "urn:uuid:json-vp-test-12345678",
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
-		VerifiableCredentials: []vc.Credential{jsonVC, jwtVC},
+		VerifiableCredentials: []vc.Credential{jsonVC},
 	}
 
 	presentation, err := vp.NewJSONPresentation(presentationContents)
@@ -1038,8 +1037,8 @@ func TestJWTPresentationFlow(t *testing.T) {
 		VerifiableCredentials: []vc.Credential{jsonVC, jwtVC},
 	}
 
-	presentation, err := vp.NewJWTPresentation(presentationContents,
-		vp.WithResolver(testResolver(t)), vp.WithVerificationMethodKey("#key-1"))
+	presentation, err := vp.NewJWTPresentation(vp11(presentationContents),
+		vp.WithResolver(testResolver(t)), vp.WithVerificationMethodKey("#key-1"), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to create JWT presentation: %v", err)
 	}
@@ -1051,7 +1050,7 @@ func TestJWTPresentationFlow(t *testing.T) {
 	}
 
 	// 3. Verify VP
-	err = presentation.Verify(vp.WithResolver(testResolver(t)))
+	err = presentation.Verify(vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to verify JWT presentation: %v", err)
 	}
@@ -1068,13 +1067,13 @@ func TestJWTPresentationFlow(t *testing.T) {
 	}
 
 	// Parse the JWT into another VP
-	parsedPresentation, err := vp.ParsePresentation([]byte(jwtToken), vp.WithVCValidation(), vp.WithResolver(testResolver(t)))
+	parsedPresentation, err := vp.ParsePresentation([]byte(jwtToken), vp.WithVCValidation(), vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to parse JWT presentation: %v", err)
 	}
 
 	// 5. Verify the another VP
-	err = parsedPresentation.Verify(vp.WithResolver(testResolver(t)))
+	err = parsedPresentation.Verify(vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to verify parsed JWT presentation: %v", err)
 	}
@@ -1147,7 +1146,7 @@ func createTestCredentials(t *testing.T, issuerDID, privateKeyHex string) (vc.Cr
 	signedJSONVC := signJSONVCP256(t, jsonVC, issuerDID)
 
 	// Create JWT credential
-	jwtVC, err := vc.NewJWTCredential(credentialContents, vc.WithResolver(testResolver(t)), vc.WithVerificationMethodKey(issuerDID+"#key-1"))
+	jwtVC, err := vc.NewJWTCredential(vc11(credentialContents), vc.WithResolver(testResolver(t)), vc.WithVerificationMethodKey(issuerDID+"#key-1"))
 	if err != nil {
 		t.Fatalf("Failed to create JWT credential: %v", err)
 	}
@@ -1173,8 +1172,8 @@ func TestJWTPresentationWithTimeFields(t *testing.T) {
 		t.Fatal("Failed to generate test credentials")
 	}
 
-	// Fixed time for testing
-	fixedTime := time.Date(2025, 1, 15, 10, 30, 0, 0, time.UTC)
+	// A window around now: the signature check refuses an expired JWT.
+	fixedTime := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	validFrom := fixedTime
 	validUntil := fixedTime.Add(24 * time.Hour * 30) // 30 days later
 
@@ -1191,10 +1190,12 @@ func TestJWTPresentationWithTimeFields(t *testing.T) {
 	}
 
 	// Create JWT presentation
-	presentation, err := vp.NewJWTPresentation(presentationContents, vp.WithResolver(testResolver(t)))
+	buildStart := time.Now().Unix()
+	presentation, err := vp.NewJWTPresentation(vp11(presentationContents), vp.WithResolver(testResolver(t)), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to create JWT presentation: %v", err)
 	}
+	buildEnd := time.Now().Unix()
 
 	// Add proof
 	err = presentation.AddProofByProvider(mustP256Signer(t))
@@ -1203,7 +1204,7 @@ func TestJWTPresentationWithTimeFields(t *testing.T) {
 	}
 
 	// The signature must verify against the header key, not just be well-formed.
-	err = presentation.Verify(vp.WithResolver(testResolver(t)))
+	err = presentation.Verify(vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to verify presentation: %v", err)
 	}
@@ -1261,15 +1262,12 @@ func TestJWTPresentationWithTimeFields(t *testing.T) {
 		}
 	}
 
-	// Verify iat claim (issued at)
+	// iat is when the JWT was built (RFC 7519 §4.1.6), not validFrom.
 	iat, ok := payloadMap["iat"].(float64)
 	if !ok {
 		t.Errorf("Expected iat claim to be a number, got %T", payloadMap["iat"])
-	} else {
-		expectedIat := float64(validFrom.Unix())
-		if iat != expectedIat {
-			t.Errorf("Expected iat claim to be %f, got %f", expectedIat, iat)
-		}
+	} else if int64(iat) < buildStart || int64(iat) > buildEnd {
+		t.Errorf("iat = %d, want the build time in [%d, %d]", int64(iat), buildStart, buildEnd)
 	}
 
 	// Verify nbf claim (not before)
@@ -1325,10 +1323,12 @@ func TestJWTPresentationWithoutTimeFields(t *testing.T) {
 	}
 
 	// Create JWT presentation
-	presentation, err := vp.NewJWTPresentation(presentationContents, vp.WithResolver(testResolver(t)))
+	buildStart := time.Now().Unix()
+	presentation, err := vp.NewJWTPresentation(vp11(presentationContents), vp.WithResolver(testResolver(t)), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to create JWT presentation: %v", err)
 	}
+	buildEnd := time.Now().Unix()
 
 	// Add proof
 	err = presentation.AddProofByProvider(mustP256Signer(t))
@@ -1337,7 +1337,7 @@ func TestJWTPresentationWithoutTimeFields(t *testing.T) {
 	}
 
 	// The signature must verify against the header key, not just be well-formed.
-	err = presentation.Verify(vp.WithResolver(testResolver(t)))
+	err = presentation.Verify(vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to verify presentation: %v", err)
 	}
@@ -1366,13 +1366,14 @@ func TestJWTPresentationWithoutTimeFields(t *testing.T) {
 		t.Fatalf("Failed to unmarshal payload: %v", err)
 	}
 
-	// Verify that exp, iat, nbf are NOT present when time fields are zero
+	// exp and nbf are absent when the time fields are zero; iat states the
+	// build time either way (RFC 7519 §4.1.6).
 	if _, exists := payloadMap["exp"]; exists {
 		t.Error("Expected exp claim to be absent when ValidUntil is zero")
 	}
 
-	if _, exists := payloadMap["iat"]; exists {
-		t.Error("Expected iat claim to be absent when ValidFrom is zero")
+	if iat, ok := payloadMap["iat"].(float64); !ok || int64(iat) < buildStart || int64(iat) > buildEnd {
+		t.Errorf("iat = %v, want the build time in [%d, %d]", payloadMap["iat"], buildStart, buildEnd)
 	}
 
 	if _, exists := payloadMap["nbf"]; exists {
@@ -1401,8 +1402,8 @@ func TestParsePresentationWithTimeFields(t *testing.T) {
 		t.Fatal("Failed to generate test credentials")
 	}
 
-	// Fixed time for testing
-	fixedTime := time.Date(2025, 6, 20, 14, 0, 0, 0, time.UTC)
+	// A window around now: the signature check refuses an expired JWT.
+	fixedTime := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	validFrom := fixedTime
 	validUntil := fixedTime.Add(24 * time.Hour * 60) // 60 days later
 
@@ -1419,7 +1420,7 @@ func TestParsePresentationWithTimeFields(t *testing.T) {
 	}
 
 	// Create JWT presentation
-	presentation, err := vp.NewJWTPresentation(presentationContents, vp.WithResolver(testResolver(t)))
+	presentation, err := vp.NewJWTPresentation(vp11(presentationContents), vp.WithResolver(testResolver(t)), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to create JWT presentation: %v", err)
 	}
@@ -1431,7 +1432,7 @@ func TestParsePresentationWithTimeFields(t *testing.T) {
 	}
 
 	// The signature must verify against the header key, not just be well-formed.
-	err = presentation.Verify(vp.WithResolver(testResolver(t)))
+	err = presentation.Verify(vp.WithResolver(testResolver(t)), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("Failed to verify presentation: %v", err)
 	}
@@ -1597,11 +1598,11 @@ func TestJWTPresentation_SignerMustHoldTheHeaderKey(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := []vp.PresentationOpt{vp.WithResolver(resolver)}
+			opts := []vp.PresentationOpt{vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience)}
 			if tc.pin != "" {
 				opts = append(opts, vp.WithVerificationMethodKey(tc.pin))
 			}
-			p, err := vp.NewJWTPresentation(vpc, opts...)
+			p, err := vp.NewJWTPresentation(vp11(vpc), opts...)
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)
 			}
@@ -1620,7 +1621,7 @@ func TestJWTPresentation_SignerMustHoldTheHeaderKey(t *testing.T) {
 				if err != nil {
 					t.Fatalf("sign: %v", err)
 				}
-				if err := p.Verify(vp.WithResolver(resolver)); err != nil {
+				if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 					t.Fatalf("verify: %v", err)
 				}
 				return

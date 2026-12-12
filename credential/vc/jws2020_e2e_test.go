@@ -43,7 +43,7 @@ func jwsCredentialJSON() []byte {
 	return []byte(fmt.Sprintf(`{
       "@context": [
         "https://www.w3.org/ns/credentials/v2",
-        {"@vocab": "https://example.org/vocab#"}
+        "https://www.w3.org/ns/credentials/examples/v2"
       ],
       "id": "urn:uuid:jws-e2e-001",
       "type": ["VerifiableCredential", "IdentityCredential"],
@@ -134,6 +134,11 @@ func TestJWS2020EndToEnd_TamperRejected(t *testing.T) {
 	if err := tampered.Verify(vc.WithResolver(resolver)); err == nil {
 		t.Fatal("tampered credential must not verify")
 	}
+	// The legacy check signs a different input, so it cannot let a proof
+	// made now through.
+	if err := tampered.Verify(vc.WithResolver(resolver), vc.WithKnownContexts(doc["@context"]), vc.WithLegacyDocuments()); err == nil {
+		t.Fatal("tampered credential must not verify under WithLegacyDocuments")
+	}
 }
 
 func TestJWS2020EndToEnd_WrongKeyRejected(t *testing.T) {
@@ -162,7 +167,7 @@ func TestJWS2020EndToEnd_WrongKeyRejected(t *testing.T) {
 	}
 }
 
-// Only the canonical base64url spelling of the signature may verify.
+// Only the canonical base64url spelling, with no padding or line break, of the signature may verify.
 func TestJWS2020EndToEnd_NonCanonicalSignatureRejected(t *testing.T) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -195,16 +200,23 @@ func TestJWS2020EndToEnd_NonCanonicalSignatureRejected(t *testing.T) {
 		}
 	}
 	if alt == "" {
-		t.Skip("signature length leaves no spare bits in the last character")
+		t.Fatal("a 256-byte signature leaves spare bits in its last character")
 	}
-	proof["jws"] = jws[:len(jws)-len(sig)] + alt
-	editedBytes, _ := json.Marshal(doc)
+	for name, spelling := range map[string]string{
+		"spare bits": alt,
+		"line feed":  sig[:8] + "\n" + sig[8:],
+		"CR LF":      sig + "\r\n",
+		"padding":    sig + "==",
+	} {
+		proof["jws"] = jws[:len(jws)-len(sig)] + spelling
+		editedBytes, _ := json.Marshal(doc)
 
-	edited, err := vc.ParseJSONCredential(editedBytes)
-	if err != nil {
-		t.Fatalf("parse edited: %v", err)
-	}
-	if err := edited.Verify(vc.WithResolver(resolver)); err == nil {
-		t.Fatal("a non-canonical base64url signature must not verify")
+		edited, err := vc.ParseJSONCredential(editedBytes)
+		if err != nil {
+			t.Fatalf("%s: parse edited: %v", name, err)
+		}
+		if err := edited.Verify(vc.WithResolver(resolver)); err == nil {
+			t.Errorf("%s: a non-canonical base64url signature must not verify", name)
+		}
 	}
 }
