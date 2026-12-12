@@ -82,7 +82,7 @@ func expandForm(body map[string]interface{}, limits []JSONLDLimits) (form, error
 	if !ok || ctx == nil {
 		return form{}, fmt.Errorf("%w: no @context", ErrNotCompactedForm)
 	}
-	known := knownContext(ctx)
+	known := knownContext(ctx, l)
 	if len(known) == 0 {
 		return form{}, fmt.Errorf("%w: @context names no context this SDK knows", ErrNotCompactedForm)
 	}
@@ -121,11 +121,12 @@ func contextEntries(ctx interface{}) []interface{} {
 // knownContext returns the string entries of ctx that are bundled contexts, in
 // their order. The examples context is among them: it maps every term through
 // @vocab to https://www.w3.org/ns/credentials/examples#, and issuers write
-// their claims under it.
-func knownContext(ctx interface{}) []interface{} {
+// their claims under it. With l.LegacyContextSpellings the old spellings
+// count, as ValidateContext counts them.
+func knownContext(ctx interface{}, l JSONLDLimits) []interface{} {
 	var out []interface{}
 	for _, e := range contextEntries(ctx) {
-		if isBundled(e) {
+		if isBundled(e, l.legacyContextSpellings) {
 			out = append(out, e)
 		}
 	}
@@ -140,7 +141,7 @@ func expandPermissive(std map[string]interface{}, limits JSONLDLimits) (result [
 	defer finishJSONLD(&err, "expand")
 	opts := ld.NewJsonLdOptions("")
 	opts.Algorithm = ld.AlgorithmURDNA2015
-	opts.DocumentLoader = newContextBudget()
+	opts.DocumentLoader = newContextBudget(limits)
 	limits.apply(opts)
 	if err := limitInlineContexts(opts, std); err != nil {
 		return nil, fmt.Errorf("expand: %w", err)

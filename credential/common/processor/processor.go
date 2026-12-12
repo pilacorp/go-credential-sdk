@@ -209,7 +209,7 @@ func canonicalizeDocument(doc map[string]interface{}, safeMode bool, limits []JS
 	// The steps of processor.Normalize, which cannot stop between them to
 	// check the cost, and which drops SafeMode.
 	jsonldOptions := ld.NewJsonLdOptions("")
-	jsonldOptions.DocumentLoader = newContextBudget()
+	jsonldOptions.DocumentLoader = newContextBudget(l)
 	jsonldOptions.SafeMode = safeMode
 	l.apply(jsonldOptions)
 

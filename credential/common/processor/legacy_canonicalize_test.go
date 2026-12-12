@@ -18,7 +18,7 @@ var legacyCanonicalizers = map[string]func(map[string]interface{}, ...JSONLDLimi
 // overflow that follows ends the process past any recover.
 func TestLegacyCanonicalize_StopsAtAContextIncludingItself(t *testing.T) {
 	srv := contextServer(t, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"@context":"http://%s/"}`, r.Host)
+		_, _ = fmt.Fprintf(w, `{"@context":"http://%s/"}`, r.Host)
 	})
 	useTestClient(t, srv)
 	for name, canonicalize := range legacyCanonicalizers {

@@ -64,9 +64,23 @@ import (
 // and earlier did; a type naming a presentation is still refused. The JWT
 // signature covers the whole payload, so nothing goes unsigned.
 //
+// "Bundled or approved" holds for every @context in the credential, below
+// the root and in the proof's members too, but the root proof's own, which the
+// suite replaces with the document's: under this option a credential with any other is refused with
+// ErrUnknownContext before its proof is checked, when its proofs are hex, and
+// otherwise is checked over the standard form only. The spellings
+// credentials/v2.jsonld and credentials/examples/v2.jsonld, which v1.15.1 and
+// earlier bundled and w3.org does not serve, count as bundled and load
+// offline. A signature over a form that holds no statement is refused with
+// ErrEmptyCanonicalForm, as without the option: it would fit every such
+// credential.
+//
 // It applies to Verify and the Parse functions. A build or a sign refuses it:
 // the SDK signs conforming documents only. Pass it while the issuers you
 // accept still hold credentials issued before they moved.
+//
+// It serves only documents of SDK v1.15.1 and earlier, and is removed in a
+// later minor release, together with what only it uses.
 func WithLegacyDocuments() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.legacyDocuments = true
@@ -125,6 +139,15 @@ func jwtCredentialTypeRule(o *credentialOptions) func(interface{}) error {
 	}
 	return vcdm.RequireCredentialType
 }
+
+// ErrEmptyCanonicalForm is returned, wrapped, when the form a call signs or
+// hashes holds no statement: nothing in it expands under its @context. A
+// signature or hash of that form would commit to nothing and be the same for
+// every such credential. Verify, Hash and LegacyHash each refuse it for their
+// own form, with or without WithLegacyDocuments. The form LegacyHash hashes
+// is the old engine's, which keeps an undefined type as a relative IRI where
+// the standard engine drops it, so it refuses less often than Hash.
+var ErrEmptyCanonicalForm = nquads.ErrEmpty
 
 // explainEmptyCanonicalForm adds to the error of a credential with nothing to
 // hash the cause it has when an older release issued it: the 1.1 and 2.0

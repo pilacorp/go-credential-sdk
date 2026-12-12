@@ -119,7 +119,9 @@ does: verifying a hex proof refuses the document instead
   drop one of them;
 - a context named `https://www.w3.org/ns/credentials/v2.jsonld` or
   `https://www.w3.org/ns/credentials/examples/v2.jsonld`: no longer bundled, so `Hash()` has to
-  fetch it; `LegacyHash` does not;
+  fetch it, which w3.org does not serve; `LegacyHash` does not. `Verify` refuses it by default
+  and, under `vc.WithLegacyDocuments()` or `vp.WithLegacyDocuments()`, reads it offline as the
+  context it names;
 - a member named by a blank node, such as `"_:x"`, on the multibase path, and a context that
   loads more than 31 others in a chain: `Hash()` now refuses both;
 - for an `ecdsa-sd-2023` credential, a string with a backslash before `n`, `r` or `t`, such
@@ -155,7 +157,9 @@ records the upgrade renames, compare the two over the stored credentials:
 ```go
 hash, err := cred.Hash() // may refuse a document v1.15.1 hashed: see the list above
 legacy, legacyErr := vc.LegacyHash(cred)
-if legacyErr != nil {
+if errors.Is(legacyErr, vc.ErrEmptyCanonicalForm) {
+	// Signed over nothing: the value is shared by every such credential, so it finds no record.
+} else if legacyErr != nil {
 	// Not compared: a context could not be loaded, or v1.15.1 refused the document too.
 }
 renamed := legacyErr == nil && (err != nil || legacy != hash)
@@ -176,7 +180,11 @@ renamed := legacyErr == nil && (err != nil || legacy != hash)
 - `Hash()` refuses a JSON-LD credential whose first proof has no multibase `proofValue` and
   whose canonical form holds no statement, such as one under the `credentials/v2` context alone whose `type` lacks
   `VerifiableCredential`: the hash of nothing would be shared by all of them. `LegacyHash`
-  still gives the value v1.15.1 and earlier stored.
+  still gives the value v1.15.1 stored: it hashes the form the v1.15.1 engine made, which keeps
+  an undefined type as a relative IRI where the standard engine drops it. Only when that old
+  form, proof included, holds no statement, such as under the jws-2020 context alone, does `LegacyHash` refuse it, with
+  `vc.ErrEmptyCanonicalForm`, and `Verify` refuses a signature over an empty form with or
+  without `WithLegacyDocuments`, since that signature fits every such credential.
 - SDK v1.10.0 and earlier hashed a credential with a multibase `proofValue` another way when it
   holds a number, a boolean, some `@json` values, an undefined type or a relative `id`;
   `LegacyHash` does not return that value.
@@ -526,8 +534,13 @@ What this leaves to the verifier:
   whose client can serve pinned bytes for that URL. Fetched contexts are cached, at most 64,
   and an entry can be evicted and fetched again, so the cache pins nothing. A client set
   there drops the SDK's refusal of non-public addresses, so it must filter them itself.
-- A `@context` below the root is refused by the compacted form check, but one inside `proof`
-  is not: the proof suite replaces it with the document's.
+- Without `WithLegacyDocuments`, the compacted form check refuses a `@context` in the
+  document's own body, outside its root proofs and `@json` values; a credential a presentation
+  carries is checked only under `vp.WithVCValidation`. A `@context` anywhere else is not
+  checked (#240): one in a member of the root proof (the proof suite replaces the root proof's
+  own `@context` with the document's) or anywhere in a carried credential, its proof's own
+  `@context` included, is loaded when the signed form reads it, and one in a `@json` value is
+  never loaded: the value is data.
 
 **Breaking change.** `NewJSONCredential` and `NewECDSASDCredential` refuse contents whose
 `@context` does not start with `https://www.w3.org/ns/credentials/v2` (VC Data Model 2.0
@@ -714,7 +727,7 @@ Who has to change:
   dates, the status and the audience are checked as without it, by the
   rules of this release. So it does not bring back what another change above refuses, such as
   a JSON presentation under the 2.0 context an earlier release signed over a carried
-  credential: re-sign it. SDK releases from v1.2.1 to v1.15.1 built a VC 1.1
+  credential: re-sign it. SDK releases from v1.2.0 to v1.15.1 built a VC 1.1
   JWT or presentation under the 2.0 context when asked to. Tokens built that way by eleven
   of them (v1.2.1, v1.4.1, v1.5.1, v1.5.8, v1.6.0, v1.7.0, v1.9.1, v1.12.0, v1.13.1,
   v1.14.0, v1.15.1) verify with the option and are refused without it. What else the same
@@ -744,7 +757,9 @@ Who has to change:
 A parse that verifies nothing (`ParseCredential`, `ParsePresentation` without
 `WithVerifyProof`) checks less, and a document it refuses for a member below wraps
 `ErrNonConformingDocument`. A JSON credential and a `vc+jwt`, `vc+sd-jwt` or `vc+cose` must
-hold `@context`, `type`, `issuer` and `credentialSubject`. A VC 1.1 JWT must name
+hold `@context`, `type`, `issuer` and `credentialSubject`, and a JSON credential's `type`
+must name `VerifiableCredential` (a type without it parses only under
+`vc.WithLegacyDocuments()` when every proof is a legacy hex one). A VC 1.1 JWT must name
 `VerifiableCredential` or `VerifiablePresentation` in the `type` of its `vc` or `vp` claim
 (a `vc` claim only without `vc.WithLegacyDocuments()`),
 and a presentation of any format must name `VerifiablePresentation`. Every format of
@@ -1415,7 +1430,9 @@ credentials issued as a VC 1.1 JWT under the 2.0 context.
 For a JSON-LD credential whose every proof is a `DataIntegrityProof` with cryptosuite
 `ecdsa-rdfc-2019` and the hex `proofValue` of SDK v1.10.0 and earlier,
 `vc.WithLegacyDocuments` (directly, through `vp.WithLegacyDocuments` or through
-`vp.WithVCValidation`) also verifies what v1.14.0 verified:
+`vp.WithVCValidation`) also verifies what v1.14.0 verified; for a carried credential the first
+change below comes only with `vp.WithLegacyDocuments`, since the presentation parses the
+credentials it carries without the `vp.WithVCValidation` options:
 
 - parsing accepts a `type` without `VerifiableCredential`, though not a missing or empty one,
   nor one naming `VerifiablePresentation`;
@@ -1445,8 +1462,13 @@ issuer vouches for, and have the issuer re-issue such credentials. A credential 
 proof, beside the hex ones or alone, gets none of these three changes. Under
 `vp.WithLegacyDocuments` a presentation whose own proofs are all hex gets the last two, and a
 hex proof does not sign `challenge` or `domain`: anyone holding such a presentation can present
-it again under a new challenge. The `@context` is held to the bundled ones and those `WithKnownContexts` approves
-before any DID is resolved, and `processor.JSONLDLimits` bounds that canonical form; its engine
+it again under a new challenge. When every proof is hex, the `@context` is held to the bundled
+ones and those `WithKnownContexts` approves before any DID is resolved, at the root and in every
+node below it, the root proof's members included, but the root proof's own `@context`; with any
+other proof it is checked as without the option. The
+`credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and load
+offline. A signature over a form that holds no statement is refused under the option as
+without it. `processor.JSONLDLimits` bounds that canonical form; its engine
 is slower, as the paragraph below says.
 
 On any credential, an `EcdsaSecp256k1Signature2019` or multibase `ecdsa-rdfc-2019` proof that

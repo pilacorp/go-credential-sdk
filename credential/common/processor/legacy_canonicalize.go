@@ -16,6 +16,9 @@ import (
 // under jsonmap.WithLossyLegacyHex; it must not sign.
 // limits, when given, bounds the work (JSONLDLimits); a document of more than
 // LegacyMaxValues values is refused whatever limits say.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 func LegacyCanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) (out []byte, err error) {
 	defer finishJSONLD(&err, "legacy canonicalize document")
 	l, err := legacyLimitsFor(doc, limits)
@@ -39,6 +42,9 @@ func LegacyCanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimi
 // LegacyCanonicalize returns the bytes Canonicalize gave in SDK v1.11.0 to
 // v1.15.1, for the same use and under the same limits as
 // LegacyCanonicalizeDocument.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 func LegacyCanonicalize(doc map[string]interface{}, limits ...JSONLDLimits) (out []byte, err error) {
 	defer finishJSONLD(&err, "legacy canonicalize")
 	l, err := legacyLimitsFor(doc, limits)
@@ -80,6 +86,9 @@ func LegacyCanonicalize(doc map[string]interface{}, limits ...JSONLDLimits) (out
 // the caller passes. piprate/json-gold v0.7.0 takes time that grows with the
 // square of the values one property holds (20,000 take seconds), and the
 // credentials those releases issued are far smaller.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 const LegacyMaxValues = 10000
 
 // ErrLegacyTooManyValues is returned when a document holds more than
@@ -121,7 +130,7 @@ func checkScopedContextUses(doc map[string]interface{}, standardize func(map[str
 	if err != nil {
 		return err
 	}
-	budget := newContextBudget()
+	budget := newContextBudget(limits)
 	budget.terms.addDocument(std)
 	if err := budget.terms.check(maxInlineContextTerms); err != nil {
 		return fmt.Errorf("expand: %w", err)
@@ -160,7 +169,8 @@ func (l forkLegacyLoader) LoadDocument(url string) (*ld.RemoteDocument, error) {
 // legacyExpand expands std, which json-gold may change, under the context
 // limits every other operation has.
 func legacyExpand(std interface{}, safeMode bool) ([]interface{}, *legacyld.JsonLdOptions, error) {
-	budget := newContextBudget()
+	// legacyLoader maps the old spellings itself.
+	budget := newContextBudget(JSONLDLimits{})
 	budget.terms.addDocument(std)
 	if err := budget.terms.check(maxInlineContextTerms); err != nil {
 		return nil, nil, fmt.Errorf("expand: %w", err)

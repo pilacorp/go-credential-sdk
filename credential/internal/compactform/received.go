@@ -14,7 +14,7 @@ import (
 // body is a copy the caller owns: its proof member is removed. A document
 // being signed goes to Check: §4.6 is the verifier's step.
 func CheckReceived(body map[string]interface{}, rules Rules, approved []interface{}, limits processor.JSONLDLimits) error {
-	if err := processor.ValidateContext(body["@context"], approved); err != nil {
+	if err := processor.ValidateContext(body["@context"], approved, limits); err != nil {
 		return err
 	}
 	delete(body, "proof")

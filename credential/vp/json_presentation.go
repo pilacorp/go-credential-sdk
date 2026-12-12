@@ -18,6 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -422,11 +423,17 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// proof over the form an older SDK signed, once the @context is known.
 	legacyHex := liftsLegacyHex(options, e.presentationData)
 
-	// The lossy form runs the old processor on whatever context it is given,
-	// so the context is held to the bundled and approved ones before it runs
-	// and before the DID is resolved (VC Data Integrity 1.0 §4.6).
-	if options.isVerifyProof && legacyHex {
-		if err := processor.ValidateContext(e.presentationData["@context"], options.knownContexts); err != nil {
+	// As for a credential: under WithLegacyDocuments the context is held to
+	// the bundled and approved ones before the proof and before the DID is
+	// resolved (VC Data Integrity 1.0 §4.6); without it the gate changes
+	// nothing.
+	jsonldLimits := options.jsonldLimits
+	var legacyOpts []jsonmap.ProofVerifyOpt
+	if options.isVerifyProof {
+		var err error
+		legacyOpts, jsonldLimits, err = legacydoc.Gate(options.acceptsLegacyDocuments(),
+			e.presentationData, legacyHex, options.knownContexts, options.jsonldLimits)
+		if err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 	}
@@ -438,17 +445,14 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := requireVerifier(options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
-		isValid, err := (*jsonmap.JSONMap)(&e.presentationData).VerifyProof(
-			options.resolver,
-			options.proofVerificationMethod,
+		proofOpts := append([]jsonmap.ProofVerifyOpt{
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Presentation),
 			jsonmap.WithMaxProofs(options.maxProofs),
-			jsonmap.WithJSONLDLimits(options.jsonldLimits),
-			jsonmap.WithLossyLegacyHex(legacyHex),
-			jsonmap.WithLegacyCanonicalForm(options.acceptsLegacyDocuments() &&
-				processor.ValidateContext(e.presentationData["@context"], options.knownContexts) == nil),
-		)
+			jsonmap.WithJSONLDLimits(jsonldLimits),
+		}, legacyOpts...)
+		isValid, err := (*jsonmap.JSONMap)(&e.presentationData).VerifyProof(
+			options.resolver, options.proofVerificationMethod, proofOpts...)
 		if err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
@@ -460,7 +464,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// document says (see vpCompactedForm). As for a credential, a
 		// JwtProof2020 binds its body key by key, and the conformance check
 		// below holds a 2.0 document to its form.
-		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, options.jsonldLimits)
+		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, jsonldLimits)
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it, as for a legacy hex credential.
 			err = nil

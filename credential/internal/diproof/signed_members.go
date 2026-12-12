@@ -65,9 +65,34 @@ func CanonicalConfig(config map[string]interface{}, limits ...processor.JSONLDLi
 	if err != nil {
 		return nil, err
 	}
-	dataset, err := nquads.Parse(string(canonical))
+	if err := checkSignedMembers(config, canonical); err != nil {
+		return nil, err
+	}
+	return canonical, nil
+}
+
+// LegacyCanonicalConfig is CanonicalConfig over the canonical form SDK v1.11.0
+// to v1.15.1 signed (processor.LegacyCanonicalize), for checking a proof those
+// releases made: the members are held to what that form says, as on the
+// standard one, so a proof retried over it cannot hide a member the standard
+// check refuses. Removed with vc.WithLegacyDocuments.
+func LegacyCanonicalConfig(config map[string]interface{}, limits processor.JSONLDLimits) ([]byte, error) {
+	canonical, err := processor.LegacyCanonicalize(config, limits)
 	if err != nil {
 		return nil, err
+	}
+	if err := checkSignedMembers(config, canonical); err != nil {
+		return nil, err
+	}
+	return canonical, nil
+}
+
+// checkSignedMembers refuses, with processor.ErrNotCompactedForm, a proof
+// configuration whose members do not say what its canonical N-Quads say.
+func checkSignedMembers(config map[string]interface{}, canonical []byte) error {
+	dataset, err := nquads.Parse(string(canonical))
+	if err != nil {
+		return err
 	}
 	statements := dataset.Graphs["@default"]
 
@@ -83,16 +108,16 @@ func CanonicalConfig(config map[string]interface{}, limits ...processor.JSONLDLi
 	}
 	switch len(proofs) {
 	case 0:
-		return nil, notSigned("type")
+		return notSigned("type")
 	case 1:
 	default:
-		return nil, fmt.Errorf("%w: proof.type is the type of %d nodes the proof signs, so its members do not say which they are about", processor.ErrNotCompactedForm, len(proofs))
+		return fmt.Errorf("%w: proof.type is the type of %d nodes the proof signs, so its members do not say which they are about", processor.ErrNotCompactedForm, len(proofs))
 	}
 
 	for _, m := range members {
 		read, ok := stringsOf(config[m.name])
 		if !ok {
-			return nil, notSigned(m.name)
+			return notSigned(m.name)
 		}
 		if m.iri != nil {
 			for i := range read {
@@ -105,15 +130,15 @@ func CanonicalConfig(config map[string]interface{}, limits ...processor.JSONLDLi
 				continue
 			}
 			if ld.IsLiteral(s.Object) == (m.iri != nil) {
-				return nil, notSigned(m.name)
+				return notSigned(m.name)
 			}
 			signed = append(signed, s.Object.GetValue())
 		}
 		if !sameSet(read, signed) {
-			return nil, notSigned(m.name)
+			return notSigned(m.name)
 		}
 	}
-	return canonical, nil
+	return nil
 }
 
 func notSigned(name string) error {

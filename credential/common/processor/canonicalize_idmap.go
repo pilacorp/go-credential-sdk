@@ -375,7 +375,7 @@ func sdOptions(limits JSONLDLimits) *ld.JsonLdOptions {
 	opts := ld.NewJsonLdOptions("")
 	limits.apply(opts)
 	opts.Algorithm = ld.AlgorithmURDNA2015
-	opts.DocumentLoader = newContextBudget()
+	opts.DocumentLoader = newContextBudget(limits)
 	// Fail on undefined terms instead of silently dropping them (lossless).
 	opts.SafeMode = true
 	return opts

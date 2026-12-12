@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/pilacorp/json-gold/ld"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacyctx"
 )
 
 // JSONLDLimits bounds the JSON-LD work a document can cause when it is
@@ -53,6 +55,29 @@ type JSONLDLimits struct {
 	// LegacyCanonicalizeDocument) a set limit also needs every scoped context
 	// the document's @context defines to load, used or not.
 	MaxScopedContextUses int
+
+	// legacyContextSpellings serves the @context URLs SDK v1.15.1 and earlier
+	// bundled under other spellings (legacyContextURLs) from the bundled
+	// copies, and counts them as bundled in ValidateContext. Only
+	// LegacyContextSpellings sets it.
+	legacyContextSpellings bool
+}
+
+// LegacyContextSpellings returns l with the @context spellings SDK v1.15.1
+// and earlier bundled, and this SDK does not (credentials/v2.jsonld and
+// credentials/examples/v2.jsonld), served offline as the contexts they name
+// and counted as bundled by ValidateContext. w3.org does not serve those
+// URLs, so without it a document that names one does not verify.
+//
+// Its argument is a token only this module can make (legacyctx.New); with
+// any other, a zero one included, it returns l unchanged. So only
+// vc.WithLegacyDocuments and vp.WithLegacyDocuments turn the spellings on.
+// It is removed with those options in a later minor release.
+func (l JSONLDLimits) LegacyContextSpellings(t legacyctx.Token) JSONLDLimits {
+	if t.Valid() {
+		l.legacyContextSpellings = true
+	}
+	return l
 }
 
 // ErrTooManyValues is returned when the document holds more values than

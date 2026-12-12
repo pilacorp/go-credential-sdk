@@ -55,7 +55,7 @@ func TestNotWellFormed(t *testing.T) {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/ld+json")
 			w.WriteHeader(code)
-			fmt.Fprint(w, body)
+			_, _ = fmt.Fprint(w, body)
 		}
 	}
 	servedIn := func(place func(interface{}) map[string]interface{}, body func(http.ResponseWriter, *http.Request)) func(*testing.T) map[string]interface{} {
@@ -93,7 +93,7 @@ func TestNotWellFormed(t *testing.T) {
 			w.Header().Set("Link", fmt.Sprintf(`</%d>; rel="alternate"; type="application/ld+json"`, hits.Add(1)))
 		})},
 		{name: "a context that names itself", doc: served(func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, `{"@context":"http://%s/"}`, r.Host)
+			_, _ = fmt.Fprintf(w, `{"@context":"http://%s/"}`, r.Host)
 		})},
 		{name: "a fetched context with too many terms", doc: served(func(w http.ResponseWriter, _ *http.Request) {
 			var b strings.Builder
@@ -102,7 +102,7 @@ func TestNotWellFormed(t *testing.T) {
 				fmt.Fprintf(&b, `,"t%d":"https://example.org/t%d"`, i, i)
 			}
 			b.WriteString(`}}`)
-			fmt.Fprint(w, b.String())
+			_, _ = fmt.Fprint(w, b.String())
 		})},
 		{name: "an inline context with too many terms", doc: fixed(withContext(inlineTerms(maxInlineContextTerms + 1)))},
 		{name: "an inline term too long", doc: fixed(withContext(map[string]interface{}{"term": "https://example.org/" + strings.Repeat("a", maxContextTermBytes)}))},

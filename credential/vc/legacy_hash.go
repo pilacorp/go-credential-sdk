@@ -3,6 +3,7 @@ package vc
 import (
 	"encoding/hex"
 	"fmt"
+	"reflect"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
@@ -35,11 +36,17 @@ import (
 // with a multibase proofValue, such as ecdsa-sd-2023, another way when it holds
 // a number, a boolean, some @json values, an undefined type or a relative id.
 // For those LegacyHash answers as v1.11.0 to v1.15.1 did, which is an error for
-// the last two.
+// the last two. A credential whose old form, proof included, holds no
+// statement has the same value as every other such one, so LegacyHash refuses
+// it with ErrEmptyCanonicalForm, where older releases returned that value.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with WithLegacyDocuments in a later minor release.
 func LegacyHash(c Credential, limits ...processor.JSONLDLimits) (string, error) {
-	switch v := c.(type) {
-	case nil:
+	if c == nil || reflect.ValueOf(c).Kind() == reflect.Pointer && reflect.ValueOf(c).IsNil() {
 		return "", fmt.Errorf("credential is nil")
+	}
+	switch v := c.(type) {
 	case *ECDSASDCredential:
 		return LegacyHash(v.base, limits...)
 	case *JSONCredential:

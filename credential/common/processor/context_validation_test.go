@@ -2,9 +2,13 @@ package processor
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacyctx"
 )
 
 func TestValidateContext(t *testing.T) {
@@ -68,5 +72,79 @@ func TestValidateContext_NoContext(t *testing.T) {
 		if err := ValidateContext(ctx, nil); !errors.Is(err, ErrUnknownContext) {
 			t.Fatalf("%v: err = %v, want ErrUnknownContext", ctx, err)
 		}
+	}
+}
+
+// The .jsonld spellings v1.15.1 bundled are bundled only once
+// LegacyContextSpellings is on; no other limit field turns them on.
+func TestValidateContext_LegacyContextSpellings(t *testing.T) {
+	for _, url := range []string{
+		"https://www.w3.org/ns/credentials/v2.jsonld",
+		"https://www.w3.org/ns/credentials/examples/v2.jsonld",
+	} {
+		ctx := []interface{}{url}
+		if err := ValidateContext(ctx, nil); !errors.Is(err, ErrUnknownContext) {
+			t.Errorf("%s without limits: err = %v, want ErrUnknownContext", url, err)
+		}
+		if err := ValidateContext(ctx, nil, JSONLDLimits{MaxValues: 10, MaxScopedContextUses: 10}); !errors.Is(err, ErrUnknownContext) {
+			t.Errorf("%s with limits but no spellings: err = %v, want ErrUnknownContext", url, err)
+		}
+		if err := ValidateContext(ctx, nil, JSONLDLimits{}.LegacyContextSpellings(legacyctx.New())); err != nil {
+			t.Errorf("%s with the spellings: %v", url, err)
+		}
+	}
+	// Only the two spellings; another .jsonld URL stays unknown.
+	other := []interface{}{"https://www.w3.org/ns/credentials/undefined-terms/v2.jsonld"}
+	if err := ValidateContext(other, nil, JSONLDLimits{}.LegacyContextSpellings(legacyctx.New())); !errors.Is(err, ErrUnknownContext) {
+		t.Errorf("undefined-terms/v2.jsonld: err = %v, want ErrUnknownContext", err)
+	}
+}
+
+// The loader serves the old spellings from the bundled copy only when the
+// limits turn them on; otherwise it goes to the network.
+func TestCanonicalizeDocument_LegacyContextSpellingsOffline(t *testing.T) {
+	SetDocumentLoaderHTTPClient(&http.Client{Transport: refuseTransport{}})
+	t.Cleanup(func() { SetDocumentLoaderHTTPClient(nil) })
+	doc := func(ctx string) map[string]interface{} {
+		return map[string]interface{}{
+			"@context":          []interface{}{ctx},
+			"type":              []interface{}{"VerifiableCredential"},
+			"issuer":            "did:example:issuer",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subj"},
+		}
+	}
+	want, err := CanonicalizeDocumentLossless(doc("https://www.w3.org/ns/credentials/v2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spelled := doc("https://www.w3.org/ns/credentials/v2.jsonld")
+	got, err := CanonicalizeDocumentLossless(spelled, JSONLDLimits{}.LegacyContextSpellings(legacyctx.New()))
+	if err != nil {
+		t.Fatalf("with the spellings: %v", err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("with the spellings: got %q, want the form of credentials/v2 %q", got, want)
+	}
+	if _, err := CanonicalizeDocumentLossless(spelled); err == nil {
+		t.Error("without the spellings: canonicalized with no network, want the URL fetched and refused")
+	}
+}
+
+type refuseTransport struct{}
+
+func (refuseTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
+}
+
+// A token not made by legacyctx.New, such as the zero one generic code can
+// make without naming its type, turns nothing on.
+func TestLegacyContextSpellings_ZeroTokenTurnsNothingOn(t *testing.T) {
+	callZero := func(f func(legacyctx.Token) JSONLDLimits) JSONLDLimits {
+		var zero legacyctx.Token
+		return f(zero)
+	}
+	l := callZero(JSONLDLimits{}.LegacyContextSpellings)
+	if err := ValidateContext([]interface{}{"https://www.w3.org/ns/credentials/v2.jsonld"}, nil, l); !errors.Is(err, ErrUnknownContext) {
+		t.Fatalf("zero token: err = %v, want ErrUnknownContext", err)
 	}
 }

@@ -35,7 +35,12 @@ import "github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 // What those forms drop is then unsigned. A hex proof, and a
 // JsonWebSignature2020 proof checked that way, do not sign challenge and
 // domain either: anyone holding such a presentation can present it again
-// under a new challenge, and the verifier cannot tell.
+// under a new challenge, and the verifier cannot tell. Its @context, at the
+// root and below, is held to the bundled and approved ones as a credential's
+// is, with the same two old spellings counted as bundled.
+//
+// It serves only documents of SDK v1.15.1 and earlier, and is removed in a
+// later minor release, together with what only it uses.
 func WithLegacyDocuments() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.legacyDocuments = true

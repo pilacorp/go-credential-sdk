@@ -3,18 +3,23 @@ package vc_test
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	gcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/mr-tron/base58"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -397,8 +402,11 @@ const (
 func TestVC_LegacyDocumentsVerifiesALegacyJWS2020Proof(t *testing.T) {
 	const did = "did:example:jws-issuer"
 	d, _ := new(big.Int).SetString("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", 16)
-	x, y := elliptic.P256().ScalarBaseMult(d.Bytes())
-	p256VM, err := vmpkg.NewP256VM(did, "key-1", &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y})
+	priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256VM, err := vmpkg.NewP256VM(did, "key-1", &priv.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,8 +513,11 @@ const legacyMultibaseJSONLiteralVC = `{"@context":["https://www.w3.org/ns/creden
 func TestVC_LegacyDocumentsVerifiesAMultibaseProofOverTheOldCanonicalForm(t *testing.T) {
 	const did = "did:example:vp-holder"
 	d, _ := new(big.Int).SetString("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", 16)
-	x, y := elliptic.P256().ScalarBaseMult(d.Bytes())
-	vm, err := vmpkg.NewP256VM(did, "key-2", &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y})
+	priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := vmpkg.NewP256VM(did, "key-2", &priv.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,5 +533,399 @@ func TestVC_LegacyDocumentsVerifiesAMultibaseProofOverTheOldCanonicalForm(t *tes
 	}
 	if _, err := vc.ParseCredential([]byte(legacyMultibaseJSONLiteralVC), append(verify, vc.WithLegacyDocuments())...); err != nil {
 		t.Fatalf("WithLegacyDocuments: %v", err)
+	}
+}
+
+// A proof checked over the form an older SDK signed is held to the members
+// check of the standard form: a member hidden under @nest is not what the
+// proof signs, so moving proof.expires there cannot drop the expiry.
+func TestVC_LegacyDocumentsChecksTheProofMembersOverTheOldForm(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const did = "did:example:nest-expires"
+	entry, err := vmpkg.NewP256MultikeyVM(did, "key-1", &key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, entry))
+	body, err := json.Marshal(map[string]interface{}{
+		"@context":          []interface{}{contextV2},
+		"id":                "urn:uuid:22222222-2222-4222-8222-222222222222",
+		"type":              []interface{}{"VerifiableCredential"},
+		"issuer":            did,
+		"validFrom":         "2025-01-01T00:00:00Z",
+		"credentialSubject": map[string]interface{}{"id": "did:example:subj"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := vc.ParseJSONCredential(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docHash, err := c.GetSigningInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := &dto.Proof{Type: "DataIntegrityProof", Cryptosuite: "ecdsa-rdfc-2019",
+		Created: "2020-01-01T00:00:00Z", Expires: "2021-01-01T00:00:00Z",
+		VerificationMethod: did + "#key-1", ProofPurpose: "assertionMethod"}
+	digest, err := c.CreateProofSigning(docHash, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	proof.ProofValue = "z" + base58.Encode(sig)
+	if err := c.AddCustomProof(proof); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := c.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	p := m["proof"].(map[string]interface{})
+	p["@nest"] = map[string]interface{}{"expires": p["expires"]}
+	delete(p, "expires")
+	nested, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = vc.ParseCredential(nested, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLegacyDocuments())
+	if !errors.Is(err, vc.ErrNotCompactedForm) {
+		t.Fatalf("WithLegacyDocuments: err = %v, want ErrNotCompactedForm", err)
+	}
+}
+
+// A form with no statement in it, the digest of an empty string, commits to
+// nothing: one signature over it fits every document whose form is empty.
+// Verify refuses it, with or without WithLegacyDocuments, and LegacyHash gives
+// no hash for it, though older releases accepted it.
+func TestVC_EmptySignedFormRefused(t *testing.T) {
+	key, err := gcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const did = "did:example:empty-form"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vmpkg.NewSecp256k1VM(did, "key-1",
+		hex.EncodeToString(gcrypto.FromECDSAPub(&key.PublicKey)))))
+	empty := sha256.Sum256(nil)
+	sig, err := gcrypto.Sign(empty[:], key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ctx := range []string{
+		"https://www.w3.org/2018/credentials/v1", "https://www.w3.org/ns/credentials/v2",
+		"https://www.w3.org/ns/credentials/examples/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2",
+		"https://w3id.org/security/data-integrity/v2", "https://w3id.org/security/v1", "https://w3id.org/security/v2",
+		"https://w3id.org/security/suites/secp256k1-2019/v1", "https://w3id.org/security/suites/jws-2020/v1",
+	} {
+		raw, err := json.Marshal(map[string]interface{}{
+			"@context":          []interface{}{ctx},
+			"type":              []interface{}{"Foo"},
+			"issuer":            "did:example:anyone",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subj"},
+			"proof": map[string]interface{}{
+				"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": "assertionMethod",
+				"created": "2025-01-01T00:00:00Z", "verificationMethod": did + "#key-1", "proofValue": hex.EncodeToString(sig),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, legacy := range []bool{false, true} {
+			opts := []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithResolver(resolver)}
+			if legacy {
+				opts = append(opts, vc.WithLegacyDocuments())
+			}
+			_, err := vc.ParseCredential(raw, opts...)
+			if err == nil {
+				t.Errorf("%s, WithLegacyDocuments %v: verified a signature over the empty form", ctx, legacy)
+			}
+			// Under the jws-2020 context alone the type passes and the form
+			// is empty; the others are refused before the form is made.
+			if legacy && ctx == "https://w3id.org/security/suites/jws-2020/v1" && !errors.Is(err, vc.ErrEmptyCanonicalForm) {
+				t.Errorf("%s: err = %v, want ErrEmptyCanonicalForm", ctx, err)
+			}
+		}
+		c, err := vc.ParseCredential(raw, vc.WithLegacyDocuments())
+		if err != nil {
+			continue // refused before any hash, which is fine
+		}
+		if h, err := vc.LegacyHash(c); err == nil && h == hex.EncodeToString(empty[:]) {
+			t.Errorf("%s: LegacyHash = the digest of nothing, want an error", ctx)
+		}
+	}
+}
+
+// The empty form is refused with an error a caller can match.
+func TestVC_EmptySignedFormError(t *testing.T) {
+	raw := []byte(`{"@context":["https://w3id.org/security/suites/jws-2020/v1"],"type":["Foo"],"issuer":"did:example:a","credentialSubject":{"id":"did:example:s"},"proof":{"type":"DataIntegrityProof","cryptosuite":"ecdsa-rdfc-2019","proofPurpose":"assertionMethod","created":"2025-01-01T00:00:00Z","verificationMethod":"did:example:a#key-1","proofValue":"` + strings.Repeat("11", 65) + `"}}`)
+	c, err := vc.ParseCredential(raw, vc.WithLegacyDocuments())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vc.LegacyHash(c); !errors.Is(err, vc.ErrEmptyCanonicalForm) {
+		t.Fatalf("LegacyHash: err = %v, want ErrEmptyCanonicalForm", err)
+	}
+	if _, err := c.Hash(); !errors.Is(err, vc.ErrEmptyCanonicalForm) {
+		t.Fatalf("Hash: err = %v, want ErrEmptyCanonicalForm", err)
+	}
+}
+
+// v1.15.1 and earlier bundled credentials/v2 and credentials/examples/v2 also
+// under their .jsonld spellings, which w3.org does not serve. A credential
+// that names one verifies offline under WithLegacyDocuments, over the
+// standard form and over the lossy one, and is refused without it.
+func TestVC_LegacyDocumentsReadsTheOldContextSpellingsOffline(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+
+	const did = "did:example:jsonld-spelling"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := vmpkg.NewP256MultikeyVM(did, "key-1", &key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	multibaseResolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, entry))
+	doc := func() map[string]interface{} {
+		return map[string]interface{}{
+			"@context":          []interface{}{contextV2, "https://www.w3.org/ns/credentials/examples/v2"},
+			"type":              []interface{}{"VerifiableCredential", "ExampleDegreeCredential"},
+			"issuer":            did,
+			"validFrom":         "2025-01-01T00:00:00Z",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subj"},
+		}
+	}
+	// The two spellings name the same context, so a proof made under the
+	// bundled URLs holds once they are renamed.
+	respell := func(raw []byte) []byte {
+		var m map[string]interface{}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["@context"] = []interface{}{contextV2 + ".jsonld", "https://www.w3.org/ns/credentials/examples/v2.jsonld"}
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	c, err := vc.ParseJSONCredential(mustJSON(t, doc()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docHash, err := c.GetSigningInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := &dto.Proof{Type: "DataIntegrityProof", Cryptosuite: "ecdsa-rdfc-2019",
+		Created: "2025-01-01T00:00:00Z", VerificationMethod: did + "#key-1", ProofPurpose: "assertionMethod"}
+	digest, err := c.CreateProofSigning(docHash, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	proof.ProofValue = "z" + base58.Encode(sig)
+	if err := c.AddCustomProof(proof); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := c.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hexRaw, hexResolver := signedHexVC(t, did, doc())
+
+	for _, tc := range []struct {
+		name     string
+		raw      []byte
+		resolver vmpkg.ResolverProvider
+	}{
+		{"multibase", respell(mustJSON(t, signed)), multibaseResolver},
+		{"hex", respell(hexRaw), hexResolver},
+	} {
+		verify := []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithResolver(tc.resolver)}
+		if _, err := vc.ParseCredential(tc.raw, append(verify, vc.WithLegacyDocuments())...); err != nil {
+			t.Errorf("%s, WithLegacyDocuments: %v", tc.name, err)
+		}
+		if _, err := vc.ParseCredential(tc.raw, verify...); err == nil {
+			t.Errorf("%s, without WithLegacyDocuments: verified, want the .jsonld spellings refused", tc.name)
+		}
+	}
+}
+
+// Under WithLegacyDocuments a hex proof skips the compacted form check, which
+// is what refuses a @context below the root. Each nested @context is held to
+// the bundled and approved ones before any proof runs, so none is fetched.
+func TestVC_LegacyDocumentsChecksNestedContextsBeforeTheProof(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+
+	const did = "did:example:nested-context"
+	for _, nested := range []interface{}{
+		"https://attacker.example/ctx",
+		map[string]interface{}{"name": "https://attacker.example/name"},
+		[]interface{}{contextV2, "https://attacker.example/ctx"},
+	} {
+		signed, resolver := signedHexVC(t, did, map[string]interface{}{
+			"@context":          []interface{}{contextV2},
+			"type":              []interface{}{"VerifiableCredential"},
+			"issuer":            did,
+			"validFrom":         "2025-01-01T00:00:00Z",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subj"},
+		})
+		var m map[string]interface{}
+		if err := json.Unmarshal(signed, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["credentialSubject"].(map[string]interface{})["degree"] = map[string]interface{}{"@context": nested, "name": "x"}
+		_, err := vc.ParseCredential(mustJSON(t, m), vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLegacyDocuments())
+		if !errors.Is(err, vc.ErrUnknownContext) {
+			t.Errorf("nested @context %v: err = %v, want ErrUnknownContext", nested, err)
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v interface{}) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// LegacyHash answers a nil credential of any type of this package with an
+// error, as it answers a nil interface, and does not panic.
+func TestVC_LegacyHashNilCredentials(t *testing.T) {
+	for name, c := range map[string]vc.Credential{
+		"nil":                       nil,
+		"(*JSONCredential)(nil)":    (*vc.JSONCredential)(nil),
+		"(*ECDSASDCredential)(nil)": (*vc.ECDSASDCredential)(nil),
+		"&ECDSASDCredential{}":      &vc.ECDSASDCredential{},
+		"(*JWTCredential)(nil)":     (*vc.JWTCredential)(nil),
+		"(*JOSECredential)(nil)":    (*vc.JOSECredential)(nil),
+		"(*COSECredential)(nil)":    (*vc.COSECredential)(nil),
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: panic %v", name, r)
+				}
+			}()
+			if _, err := vc.LegacyHash(c); err == nil {
+				t.Errorf("%s: no error", name)
+			}
+		}()
+	}
+}
+
+// VC Data Integrity 1.0 §4.6 refuses a document when any subtree holds an
+// @context, a @json value included. The default path does not read one there
+// (the value is a literal), so it accepts the credential; under the option it
+// is refused before any DID is resolved.
+func TestVC_LegacyDocumentsRefusesAContextInsideAJSONValue(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	const did = "did:example:json-value"
+	ctx := []interface{}{contextV2, map[string]interface{}{"data": map[string]interface{}{"@id": "https://ex.example/data", "@type": "@json"}}}
+	for name, value := range map[string]interface{}{
+		"object":   map[string]interface{}{"@context": "https://attacker.example/ctx", "a": 1.0},
+		"in array": []interface{}{map[string]interface{}{"@context": "https://attacker.example/ctx", "a": 1.0}},
+	} {
+		raw, resolver := signedHexVC(t, did, map[string]interface{}{
+			"@context": ctx, "type": []interface{}{"VerifiableCredential"}, "issuer": did,
+			"validFrom":         "2025-01-01T00:00:00Z",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "data": value},
+		})
+		verify := []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithKnownContexts(ctx)}
+		if _, err := vc.ParseCredential(raw, append(verify, vc.WithResolver(resolver))...); err != nil {
+			t.Errorf("%s without the option: %v, want accepted", name, err)
+		}
+		_, err := vc.ParseCredential(raw, append(verify, vc.WithResolver(vmpkg.NewStaticResolver()), vc.WithLegacyDocuments())...)
+		if !errors.Is(err, vc.ErrUnknownContext) {
+			t.Errorf("%s with the option: err = %v, want ErrUnknownContext before the DID is resolved", name, err)
+		}
+	}
+}
+
+// A credential a presentation carries is a subtree of the presentation, and
+// its canonical form reads it, so an unknown @context anywhere in it, its
+// proof's own included, is refused under vp.WithLegacyDocuments before any DID
+// is resolved and without a request, whether or not the carried credentials
+// are validated.
+func TestVP_LegacyDocumentsRefusesAnUnknownContextInACarriedProof(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	const did = "did:example:carried-proof"
+	for name, set := range map[string]func(credential map[string]interface{}){
+		"proof's own @context": func(c map[string]interface{}) {
+			c["proof"].(map[string]interface{})["@context"] = "https://attacker.example/ctx"
+		},
+		"@included in the proof": func(c map[string]interface{}) {
+			c["proof"].(map[string]interface{})["@included"] = []interface{}{map[string]interface{}{"@context": "https://attacker.example/ctx", "id": "urn:x"}}
+		},
+		"credential root": func(c map[string]interface{}) {
+			c["@context"] = []interface{}{contextV2, "https://attacker.example/ctx"}
+		},
+		"credential body": func(c map[string]interface{}) {
+			c["credentialSubject"].(map[string]interface{})["https://ex.example/p"] = map[string]interface{}{"@context": "https://attacker.example/ctx", "@id": "urn:y"}
+		},
+	} {
+		raw, _ := signedHexVC(t, did, map[string]interface{}{
+			"@context": []interface{}{contextV2}, "type": []interface{}{"VerifiableCredential"}, "issuer": did,
+			"validFrom": "2025-01-01T00:00:00Z", "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+		})
+		var credential map[string]interface{}
+		if err := json.Unmarshal(raw, &credential); err != nil {
+			t.Fatal(err)
+		}
+		set(credential)
+		presentation, err := json.Marshal(map[string]interface{}{
+			"@context": []interface{}{contextV2}, "type": []interface{}{"VerifiablePresentation"}, "holder": "did:example:holder",
+			"verifiableCredential": []interface{}{credential},
+			"proof": map[string]interface{}{
+				"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": "authentication",
+				"created": "2025-01-01T00:00:00Z", "verificationMethod": "did:example:holder#key-1", "proofValue": "ab",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for validated, opts := range map[bool][]vp.PresentationOpt{
+			false: {vp.WithVerifyProof(), vp.WithResolver(vmpkg.NewStaticResolver()), vp.WithLegacyDocuments()},
+			true:  {vp.WithVerifyProof(), vp.WithResolver(vmpkg.NewStaticResolver()), vp.WithLegacyDocuments(), vp.WithVCValidation(vc.WithResolver(vmpkg.NewStaticResolver()))},
+		} {
+			_, err = vp.ParsePresentation(presentation, opts...)
+			if !errors.Is(err, vc.ErrUnknownContext) {
+				t.Errorf("%s, carried credentials validated %v: err = %v, want ErrUnknownContext before the DID is resolved", name, validated, err)
+			}
+		}
 	}
 }

@@ -114,6 +114,11 @@ func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits, lossy boo
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
+	// The digest of nothing would be one value every such document shares, so
+	// one signature would fit them all.
+	if len(canonicalDoc) == 0 {
+		return nil, nquads.ErrEmpty
+	}
 
 	return processor.ComputeDigest(canonicalDoc)
 }
@@ -138,6 +143,9 @@ func (m *JSONMap) HasMultibaseProof() bool {
 // proof is the legacy hex form SDK v1.10.0 and earlier issued: a
 // DataIntegrityProof with cryptosuite ecdsa-rdfc-2019 whose proofValue is not
 // multibase (verifyECDSA's legacy path).
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 func (m *JSONMap) OnlyLegacyHexProofs() bool {
 	proofs := m.rawProofList()
 	if len(proofs) == 0 {
@@ -190,6 +198,9 @@ func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
 // JSONMap, proof included. They picked the canonicalizer by the first proof's
 // proofValue alone, so this does not use HasMultibaseProof, which reads the
 // proof type too. limits is LegacyCanonicalizeDocument's.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 func (m *JSONMap) LegacyDigest(limits ...processor.JSONLDLimits) ([]byte, error) {
 	doc, err := m.ToMap()
 	if err != nil {
@@ -205,6 +216,11 @@ func (m *JSONMap) LegacyDigest(limits ...processor.JSONLDLimits) ([]byte, error)
 	canonicalDoc, err := canonicalize(doc, limits...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
+	}
+	// Those releases hashed an empty form too; the value is shared by every
+	// such credential, so it finds no one record.
+	if len(canonicalDoc) == 0 {
+		return nil, nquads.ErrEmpty
 	}
 	return processor.ComputeDigest(canonicalDoc)
 }
@@ -739,14 +755,15 @@ func (m *JSONMap) ecdsaHashData(proof *dto.Proof, cache *digestCache) ([]byte, e
 }
 
 // legacyProofHashData is proofHashData over the proof configuration's
-// canonical form of SDK v1.11.0 to v1.15.1 (processor.LegacyCanonicalize). It
-// only checks proofs those releases signed; nothing signs with it.
+// canonical form of SDK v1.11.0 to v1.15.1 (diproof.LegacyCanonicalConfig),
+// with the same members check. It only checks proofs those releases signed;
+// nothing signs with it.
 func (m *JSONMap) legacyProofHashData(docHash []byte, proof *dto.Proof, limits processor.JSONLDLimits) ([]byte, error) {
 	cfg, err := m.ecdsaProofConfig(proof)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
-	cfgCanonical, err := processor.LegacyCanonicalize(cfg, limits)
+	cfgCanonical, err := diproof.LegacyCanonicalConfig(cfg, limits)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize proof configuration: %w", err)
 	}
@@ -1088,6 +1105,9 @@ func DIDFromField(v interface{}) (string, bool) {
 // the refusal, under vc.WithLegacyDocuments and vp.WithLegacyDocuments; a Data
 // Integrity proof with a multibase proofValue
 // is not affected.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 func WithLossyLegacyHex(on bool) ProofVerifyOpt {
 	return func(c *proofVerifyConfig) { c.lossyLegacyHex = on }
 }
@@ -1106,6 +1126,9 @@ func WithLossyLegacyHex(on bool) ProofVerifyOpt {
 // form of WithLossyLegacyHex, no proof options, RS and PS algorithms, any PSS
 // salt). It is for credentials and presentations issued by those releases,
 // under vc.WithLegacyDocuments and vp.WithLegacyDocuments.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 func WithLegacyCanonicalForm(on bool) ProofVerifyOpt {
 	return func(c *proofVerifyConfig) { c.legacyForm = on }
 }

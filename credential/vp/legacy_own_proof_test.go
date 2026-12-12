@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
 
@@ -49,8 +51,11 @@ func legacyOwnProofResolver(t *testing.T) vmpkg.ResolverProvider {
 		t.Fatal(err)
 	}
 	d, _ := new(big.Int).SetString("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", 16)
-	x, y := elliptic.P256().ScalarBaseMult(d.Bytes())
-	k2, err := vmpkg.NewP256VM(legacyOwnProofHolder, "key-2", &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y})
+	priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := vmpkg.NewP256VM(legacyOwnProofHolder, "key-2", &priv.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +68,7 @@ func legacyOwnProofResolver(t *testing.T) vmpkg.ResolverProvider {
 
 // A presentation's own proof made by an older SDK verifies under
 // vp.WithLegacyDocuments, as a credential's does under vc.WithLegacyDocuments,
-// and stays refused without it. A changed presentation is refused either way.
+// and stays refused without it or with vc.WithLegacyDocuments alone. A changed presentation is refused either way.
 func TestVP_LegacyDocumentsVerifiesAnOldOwnProof(t *testing.T) {
 	resolver := legacyOwnProofResolver(t)
 	for name, raw := range legacyOwnProofVPs {
@@ -78,6 +83,10 @@ func TestVP_LegacyDocumentsVerifiesAnOldOwnProof(t *testing.T) {
 		}
 		if _, err := vp.ParsePresentation([]byte(raw), append(verify, vp.WithLegacyDocuments())...); err != nil {
 			t.Errorf("%s with WithLegacyDocuments: %v", name, err)
+		}
+		// vc.WithLegacyDocuments reaches the carried credentials only.
+		if _, err := vp.ParsePresentation([]byte(raw), append(verify, vp.WithVCValidation(vc.WithLegacyDocuments()))...); err == nil {
+			t.Errorf("%s with WithVCValidation(vc.WithLegacyDocuments()) only: verified, want refused", name)
 		}
 		tampered := strings.Replace(raw, `"id":"urn:uuid:5a4e8f8e-1111-4c1d-9e1e-`, `"id":"urn:uuid:5a4e8f8e-2222-4c1d-9e1e-`, 1)
 		if _, err := vp.ParsePresentation([]byte(tampered), append(verify, vp.WithLegacyDocuments())...); err == nil {
@@ -194,4 +203,51 @@ func TestVP_LegacyDocumentsChecksTheContextBeforeTheOldForms(t *testing.T) {
 	if err == nil || errors.Is(err, vp.ErrUnknownContext) {
 		t.Fatalf("multibase: err = %v, want the standard form's proof failure", err)
 	}
+}
+
+// As for a credential: a @context below the root of a presentation with an
+// old hex proof is held to the bundled and approved ones before any DID is
+// resolved, and the .jsonld spellings v1.15.1 bundled verify offline under
+// vp.WithLegacyDocuments only.
+func TestVP_LegacyDocumentsNestedContextsAndOldSpellings(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: refuseNetwork{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	read := func() map[string]any {
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(legacyOwnProofVPs["hex, undefined term"]), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+
+	nested := read()
+	nested["evidence"] = map[string]any{"@context": "https://attacker.example/ctx", "name": "x"}
+	raw, err := json.Marshal(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &ownProofCountingResolver{ResolverProvider: legacyOwnProofResolver(t)}
+	_, err = vp.ParsePresentation(raw, vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithLegacyDocuments())
+	if !errors.Is(err, vp.ErrUnknownContext) || resolver.calls != 0 {
+		t.Fatalf("nested @context: err = %v after %d resolutions, want ErrUnknownContext before any", err, resolver.calls)
+	}
+
+	spelled := read()
+	spelled["@context"] = []any{"https://www.w3.org/ns/credentials/v2.jsonld"}
+	if raw, err = json.Marshal(spelled); err != nil {
+		t.Fatal(err)
+	}
+	verify := []vp.PresentationOpt{vp.WithVerifyProof(), vp.WithResolver(legacyOwnProofResolver(t))}
+	if _, err := vp.ParsePresentation(raw, append(verify, vp.WithLegacyDocuments())...); err != nil {
+		t.Errorf("v2.jsonld, WithLegacyDocuments: %v", err)
+	}
+	if _, err := vp.ParsePresentation(raw, verify...); err == nil {
+		t.Error("v2.jsonld, without WithLegacyDocuments: verified, want it refused")
+	}
+}
+
+type refuseNetwork struct{}
+
+func (refuseNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
+	return nil, errors.New("network access is forbidden: " + r.URL.String())
 }

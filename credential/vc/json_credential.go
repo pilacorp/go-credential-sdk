@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -450,15 +451,18 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
-	// The lossy canonical form below runs the old processor on whatever
-	// context it is given, so the context is held to the bundled and
-	// approved ones before it runs and before the DID is resolved; the check
-	// after the proof would come too late (VC Data Integrity 1.0 §4.6). The
-	// retry over the old canonical form runs that processor too, so it runs
-	// only on a context that passes the same check; any other is refused
-	// after the proof anyway.
-	if options.isVerifyProof && legacyHex {
-		if err := processor.ValidateContext(e.credentialData["@context"], options.knownContexts); err != nil {
+	// The old forms run a processor on whatever context they are given, so
+	// under WithLegacyDocuments the context is held to the bundled and
+	// approved ones before the proof and before the DID is resolved; the
+	// check after the proof would come too late (VC Data Integrity 1.0 §4.6).
+	// Without the option the gate changes nothing.
+	jsonldLimits := options.jsonldLimits
+	var legacyOpts []jsonmap.ProofVerifyOpt
+	if options.isVerifyProof {
+		var err error
+		legacyOpts, jsonldLimits, err = legacydoc.Gate(options.acceptsLegacyDocuments(),
+			e.credentialData, legacyHex, options.knownContexts, options.jsonldLimits)
+		if err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}
@@ -467,17 +471,14 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	// RDF of the document, so it accepts any equivalent JSON shape. All later
 	// checks read the raw JSON by key name, so they need the compacted form.
 	if options.isVerifyProof {
-		isValid, err := (*jsonmap.JSONMap)(&e.credentialData).VerifyProof(
-			options.resolver,
-			options.proofVerificationMethod,
+		proofOpts := append([]jsonmap.ProofVerifyOpt{
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Credential),
 			jsonmap.WithMaxProofs(options.maxProofs),
-			jsonmap.WithJSONLDLimits(options.jsonldLimits),
-			jsonmap.WithLossyLegacyHex(legacyHex),
-			jsonmap.WithLegacyCanonicalForm(options.acceptsLegacyDocuments() &&
-				processor.ValidateContext(e.credentialData["@context"], options.knownContexts) == nil),
-		)
+			jsonmap.WithJSONLDLimits(jsonldLimits),
+		}, legacyOpts...)
+		isValid, err := (*jsonmap.JSONMap)(&e.credentialData).VerifyProof(
+			options.resolver, options.proofVerificationMethod, proofOpts...)
 		if err != nil {
 			return fmt.Errorf("credential verification failed: verify proof: %w", err)
 		}
@@ -507,7 +508,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// from what the keys say. A JwtProof2020 binds its body key by key, so
 		// under it the form is a matter of the data model alone: the
 		// conformance check below holds a 2.0 document to it.
-		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, options.jsonldLimits)
+		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, jsonldLimits)
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it. Checking the form only in part would
 			// not help: one undefined type added to the document stops the

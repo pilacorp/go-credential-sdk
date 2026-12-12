@@ -18,6 +18,9 @@ func VerifyRSAJWS(alg string, pub *rsa.PublicKey, signingInput, sig []byte) erro
 // VerifyRSAJWSAnySalt is VerifyRSAJWS with a PSS salt of any length, as SDK
 // v1.15.1 and earlier verified (and signed) it. It is only for proofs those
 // releases made.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
 func VerifyRSAJWSAnySalt(alg string, pub *rsa.PublicKey, signingInput, sig []byte) error {
 	return verifyRSAJWS(alg, pub, signingInput, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto})
 }

@@ -23,9 +23,14 @@ var ErrUnknownContext = errors.New("document names a context the verifier has no
 // application knows. Anything else, no @context, an inline context or a URL
 // the SDK does not bundle, is refused with ErrUnknownContext.
 //
-// What it leaves to others: a @context below the root, outside the proof
-// (whose @context the suite replaces), is refused by the compacted form check
-// (ErrNotCompactedForm). Bundled contexts are served from embedded copies,
+// What it leaves to others: a @context in the document's own body, outside
+// its root proof and @json values, is refused by the compacted form check
+// (ErrNotCompactedForm); one elsewhere is not checked on that path (#240).
+// Under vc.WithLegacyDocuments and vp.WithLegacyDocuments, which skip that
+// check for a hex proof, every one is checked first by running
+// ValidateContext on it, in the root proof's members, carried credentials and
+// @json values too; the root proof's own @context is replaced by the suite
+// with the document's. Bundled contexts are served from embedded copies,
 // but a URL in an approved value is loaded like any context: pinning what it
 // serves (§4.6, the check of each context file) is the caller's, through the
 // HTTP client of SetDocumentLoaderHTTPClient. Bundled contexts pass in any
@@ -36,14 +41,21 @@ var ErrUnknownContext = errors.New("document names a context the verifier has no
 // The base comes first by the data model check, which WithLegacyDocuments
 // skips: there a holder can swap credentials/v2 for v1 and hide the terms only
 // v2 defines, so such a caller checks @context[0] before reading them.
-func ValidateContext(ctx interface{}, approved []interface{}) error {
+//
+// limits, when given, may count the spellings of
+// JSONLDLimits.LegacyContextSpellings as bundled; nothing else in it is read.
+func ValidateContext(ctx interface{}, approved []interface{}, limits ...JSONLDLimits) error {
 	entries := contextEntries(ctx)
 	if len(entries) == 0 {
 		return fmt.Errorf("%w: the document has no @context (VC Data Integrity 1.0 §4.6)", ErrUnknownContext)
 	}
+	legacySpellings := false
+	for _, l := range limits {
+		legacySpellings = legacySpellings || l.legacyContextSpellings
+	}
 	unknown := -1
 	for i, e := range entries {
-		if !isBundled(e) {
+		if !isBundled(e, legacySpellings) {
 			unknown = i
 			break
 		}
@@ -69,11 +81,14 @@ func ValidateContext(ctx interface{}, approved []interface{}) error {
 }
 
 // isBundled reports whether a @context entry is the URL of a context this SDK
-// bundles.
-func isBundled(entry interface{}) bool {
+// bundles, or with legacySpellings one of legacyContextURLs.
+func isBundled(entry interface{}, legacySpellings bool) bool {
 	url, ok := entry.(string)
 	if !ok {
 		return false
+	}
+	if bundled, ok := legacyContextURLs[url]; ok && legacySpellings {
+		url = bundled
 	}
 	_, bundled := wellKnownContexts[url]
 	return bundled
