@@ -10,6 +10,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
@@ -64,6 +65,9 @@ var credentialProfile = joseenv.Profile{
 var _ Credential = (*JOSECredential)(nil)
 
 // NewJOSECredential creates a new Verifiable Credential secured with JOSE per W3C vc-jose-cose.
+//
+// The credential is expanded as JSON-LD, so a context the SDK does not bundle
+// is fetched over the network during this call.
 func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECredential, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.JOSE)
 	if err != nil {
@@ -93,6 +97,10 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// verifier. Running the whole function rather than only the part that gap
 	// needs is the point: one function, both ends.
 	if err := requireJOSECredential(CredentialData(vcMap)); err != nil {
+		return nil, err
+	}
+	// The whole credential is checked here, before any member is concealed.
+	if err := requireConformingJOSE(CredentialData(vcMap), true, processor.JSONLDLimits{}); err != nil {
 		return nil, err
 	}
 
@@ -136,8 +144,8 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// digests only carries _sd_alg and no disclosure, and is still an SD-JWT.
 	_, disclosable := vcMap["_sd_alg"]
 
-	// Without iat the verifier has no signing time to compare a soft revocation
-	// against, and would have to guess one from validFrom — a different fact.
+	// iat is the issuance time of the signature (VC-JOSE-COSE §3.1.3), a
+	// different fact from validFrom.
 	jwtutil.SetIssuedAt(vcMap, time.Now())
 
 	// RFC 9901 §4.1.2 / RFC 7800 §3.2: when the issuer supplies a holder key,
@@ -317,7 +325,8 @@ func (j *JOSECredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
 		return err
 	}
-	opts = append(opts, WithVerifyProof())
+	// The caller owns opts: append to a copy, never into its spare capacity.
+	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
 	return j.executeOptions(opts...)
 }
 
@@ -493,11 +502,18 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("credential verification failed: %w", err)
 	}
-
 	// KB-JWT verification, after the issuer JWT is verified, as RFC 9901 §7.3
 	// step 5 specifies.
 	if options.kb.Required {
 		if err := options.kb.Verify(j.tok); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
+	}
+	// The proof holds, so the document is held to its data model
+	// (verifiesConformance). For a vc+sd-jwt the document is the processed
+	// payload (VC-JOSE-COSE §5.2, RFC 9901 §7.1): what the holder disclosed.
+	if options.verifiesConformance() {
+		if err := requireConformingJOSE(j.payloadData, false, options.jsonldLimits); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}

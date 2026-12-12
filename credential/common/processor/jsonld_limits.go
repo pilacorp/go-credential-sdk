@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/pilacorp/json-gold/ld"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacyctx"
 )
 
 // JSONLDLimits bounds the JSON-LD work a document can cause when it is
@@ -13,7 +15,11 @@ import (
 // changes nothing. The processor functions that take it enforce both fields,
 // MaxValues on their input before json-gold runs and MaxScopedContextUses
 // through json-gold, except CompactJSONLD, whose expanded input MaxValues
-// does not measure.
+// does not measure, and the Legacy functions, which run piprate/json-gold
+// and enforce MaxScopedContextUses through a pre-count with pilacorp/json-gold
+// (see that field). piprate/json-gold takes time that grows with the square of
+// the values one property holds, so the Legacy functions also refuse more than
+// LegacyMaxValues values whatever MaxValues says.
 //
 // The SDK sets no default: only a consumer knows the largest credential it
 // issues, and a limit below that would stop its own credentials verifying. A
@@ -39,8 +45,39 @@ type JSONLDLimits struct {
 	// property-scoped term and once per node of a type-scoped type, so the
 	// work is about this count times the size of the context. json-gold
 	// counts as it goes and stops at the limit. One verification runs a few
-	// operations: the proof's canonicalization and the compacted-form check.
+	// operations, and each may reach the limit: the proof's canonicalization,
+	// the expansion of the conformance check and the compacted-form check. A
+	// token (vc+jwt, vc+sd-jwt, vc+cose and their presentations) has no
+	// canonicalization and runs the other two, and the JWT and SD-JWT ones
+	// first process the @context once more, with the scoped contexts of the
+	// document's types, to tell their claims from members of the document.
+	// On the legacy canonical forms (LegacyCanonicalize and
+	// LegacyCanonicalizeDocument) a set limit also needs every scoped context
+	// the document's @context defines to load, used or not.
 	MaxScopedContextUses int
+
+	// legacyContextSpellings serves the @context URLs SDK v1.15.1 and earlier
+	// bundled under other spellings (legacyContextURLs) from the bundled
+	// copies, and counts them as bundled in ValidateContext. Only
+	// LegacyContextSpellings sets it.
+	legacyContextSpellings bool
+}
+
+// LegacyContextSpellings returns l with the @context spellings SDK v1.15.1
+// and earlier bundled, and this SDK does not (credentials/v2.jsonld and
+// credentials/examples/v2.jsonld), served offline as the contexts they name
+// and counted as bundled by ValidateContext. w3.org does not serve those
+// URLs, so without it a document that names one does not verify.
+//
+// Its argument is a token only this module can make (legacyctx.New); with
+// any other, a zero one included, it returns l unchanged. So only
+// vc.WithLegacyDocuments and vp.WithLegacyDocuments turn the spellings on.
+// It is removed with those options in a later minor release.
+func (l JSONLDLimits) LegacyContextSpellings(t legacyctx.Token) JSONLDLimits {
+	if t.Valid() {
+		l.legacyContextSpellings = true
+	}
+	return l
 }
 
 // ErrTooManyValues is returned when the document holds more values than

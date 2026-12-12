@@ -19,7 +19,7 @@ func TestWithLeeway_Presentation(t *testing.T) {
 
 	build := map[string]func(t *testing.T, c vp.PresentationContents) string{
 		"vp jwt": func(t *testing.T, c vp.PresentationContents) string {
-			pres, err := vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
+			pres, err := vp.NewJWTPresentation(vp11(c), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("new jwt vp: %v", err)
 			}

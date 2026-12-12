@@ -311,7 +311,7 @@ func TestContextTerms_GoTypedContext(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for fn, entry := range termEntries() {
 				err := entry(tc.doc)
-				if fn == "CanonicalizeDocument" {
+				if fn == "CanonicalizeDocument" || fn == "LegacyCanonicalizeDocument" {
 					// The legacy path writes typed values as value objects,
 					// which json-gold refuses in a context or never reads as
 					// one.

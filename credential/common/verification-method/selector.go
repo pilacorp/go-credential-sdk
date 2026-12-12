@@ -140,7 +140,7 @@ func latestListedVM(doc *DIDDocument, purpose string, keep func(*VerificationMet
 	}
 
 	if len(purposeArr) == 0 {
-		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q", purpose, errtext.Clip(doc.ID))
+		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q: %w", purpose, errtext.Clip(doc.ID), ErrMethodNotFound)
 	}
 
 	// A method the relationship embeds stands for its id there, in place of
@@ -239,7 +239,7 @@ func latestSigningVM(doc *DIDDocument, purpose, kind string, match func(*Verific
 		return nil, err
 	}
 	if refused == nil {
-		return nil, errNoActiveVM(doc, purpose, kind)
+		return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), ErrMethodNotFound)
 	}
 	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), refused.signableAt(now))
 }
@@ -258,7 +258,8 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //
 //   - kid empty (legacy tokens) → fall back to SelectLatestActiveVMForPurpose,
 //     which applies the signing rule: it skips a key that verifying could still
-//     accept (one revoked after the signing time). When no listed key may
+//     accept (one revoked for a reason other than keyCompromise, or with a
+//     revoked time still ahead). When no listed key may
 //     sign, its error wraps the reason the latest listed key was refused:
 //     ErrKeyRevoked when that key has a revoked time or the keyCompromise
 //     reason, even one a verifier could still accept. A verifier should pass
@@ -276,7 +277,7 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 
 	vm, err := doc.MethodFor(purpose, NormalizeVerificationMethodURL(doc.ID, kid))
 	if err != nil {
-		return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(kid), errtext.Clip(doc.ID))
+		return nil, err
 	}
 	return vm, nil
 }
@@ -314,7 +315,7 @@ func EnsureVMAuthorizedForPurpose(doc *DIDDocument, vmID, purpose string) error 
 		return fmt.Errorf("unsupported purpose %q", errtext.Clip(purpose))
 	}
 	if !idInPurposeArray(vmID, doc.ID, arr) {
-		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q", errtext.Clip(vmID), purpose, errtext.Clip(doc.ID))
+		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q: %w", errtext.Clip(vmID), purpose, errtext.Clip(doc.ID), ErrMethodNotFound)
 	}
 	return nil
 }

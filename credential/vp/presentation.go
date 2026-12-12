@@ -98,10 +98,11 @@ var ErrDomainMismatch = errors.New("presentation domain does not match the expec
 //   - an entry that is not a JSON object, such as a token string, at build,
 //     signing and verification: VCDM 2.0 §4.13 allows only objects in
 //     verifiableCredential, and a Data Integrity proof cannot cover anything
-//     else. Verification does not hold a presentation secured only by
-//     JwtProof2020 to it, as that proof keeps its VCDM 1.1 reading;
+//     else. Verifying a presentation secured only by JwtProof2020 refuses it
+//     under the 2.0 context alone, with ErrNonConformingDocument beside this
+//     error, and not with WithLegacyDocuments;
 //   - a VC 1.1 JWT (*vc.JWTCredential) at build, however it was obtained:
-//     present it with NewJWTPresentation, or issue it as vc+jwt
+//     present it with NewJWTPresentation under the VC 1.1 context, or issue it as vc+jwt
 //     (NewJOSECredential) to carry it as an EnvelopedVerifiableCredential;
 //   - an EnvelopedVerifiableCredential under a presentation @context that does
 //     not start with the v2 context, at build, parse, signing and
@@ -135,8 +136,12 @@ type presentationOptions struct {
 	isValidateVC bool
 	// vcOpts is forwarded to every embedded credential's Verify when
 	// isValidateVC is set; the presentation resolver is prepended.
-	vcOpts                  []vc.CredentialOpt
-	isVerifyProof           bool
+	vcOpts        []vc.CredentialOpt
+	isVerifyProof bool
+	// legacyDocuments is WithLegacyDocuments.
+	legacyDocuments bool
+	// knownContexts are the @context values WithKnownContexts approves.
+	knownContexts           []interface{}
 	isCheckExpiration       bool
 	leeway                  time.Duration
 	didBaseURL              string
@@ -306,6 +311,19 @@ func WithVerifyProof() PresentationOpt {
 	}
 }
 
+// WithKnownContexts approves @context values beyond the contexts the SDK
+// bundles, for Verify of a presentation whose proof is over its RDF, as
+// vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6).
+// It applies to the presentation only: pass vc.WithKnownContexts through
+// WithVCValidation for the credentials it carries. Pass the @context as
+// signed, after the proof suite added its own context. Build, sign and attach
+// calls refuse it: §4.6 is a verifier's step.
+func WithKnownContexts(contexts ...interface{}) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.knownContexts = append(p.knownContexts, contexts...)
+	}
+}
+
 // WithCheckExpiration refuses a presentation outside the validity period it
 // states, at the current time widened by WithLeeway: validFrom/validUntil and
 // issuanceDate/expirationDate, each when present (VCDM 1.1 §4.10 defines no
@@ -318,21 +336,26 @@ func WithVerifyProof() PresentationOpt {
 // is the document's expirationDate (VCDM 1.1 §6.3.1); on vp+jwt, vp+sd-jwt
 // and vp+cose they bound the signature, not the document (VC-JOSE-COSE
 // §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
-// Verify reads them.
+// Verify reads them. A Data Integrity proof's expires bounds the proof too and
+// is read by Verify alone.
 func WithCheckExpiration() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isCheckExpiration = true
 	}
 }
 
-// WithLeeway tolerates clock skew between holder and verifier: every time check
-// against the current time — validFrom/validUntil, issuanceDate/expirationDate
-// and the nbf/exp of the JWT or of a JwtProof2020 proof's JWT —
-// is widened by d on both sides. It turns no check on by itself. Zero, the
-// default, compares exactly; a negative d counts as zero. With
-// WithVCValidation the same leeway reaches the embedded credentials, unless a
-// vc.WithLeeway passed there says otherwise. A large d also keeps an expired
-// presentation usable for that long, so keep it to the skew you expect.
+// WithLeeway tolerates clock skew between holder and verifier. It widens by d,
+// on both sides, these checks against the current time: validFrom/validUntil
+// and issuanceDate/expirationDate, the nbf/exp of the JWT or of a JwtProof2020
+// proof's JWT, the CWT nbf/exp of a vp+cose presentation, and the expires of a
+// Data Integrity proof. It turns no check on by itself. Zero, the default, compares exactly; a negative d counts as
+// zero. With WithVCValidation the same leeway reaches the embedded credentials,
+// unless a vc.WithLeeway passed there says otherwise. Other time checks keep
+// their own rule, for example the iat, nbf and exp of an SD-JWT key binding JWT
+// (WithKBJWTClockSkew), the dates of a status list credential (a fixed
+// one-minute skew), and the expires and revoked times of the signing key in the
+// DID document (CID 1.0 §2.2). A large d also keeps an expired presentation
+// usable for that long, so keep it to the skew you expect.
 func WithLeeway(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.leeway = max(d, 0)
@@ -464,7 +487,8 @@ func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt 
 }
 
 // WithJSONLDLimits bounds the JSON-LD work verifying the presentation can
-// cause, as vc.WithJSONLDLimits does for a credential, and is passed on to each
+// cause, that of the proof and that of the conformance check, as
+// vc.WithJSONLDLimits does for a credential, and is passed on to each
 // embedded credential when WithVCValidation is set. A document over a limit is
 // refused with processor.ErrTooManyValues or
 // processor.ErrTooManyScopedContextUses.

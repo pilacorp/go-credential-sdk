@@ -44,7 +44,7 @@ func vpHolderFixture(t *testing.T, did string) (vmpkg.ResolverProvider, signer.S
 
 func vpContentsWith(did string, custom map[string]interface{}) vp.PresentationContents {
 	return vp.PresentationContents{
-		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:      []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:           "urn:uuid:vp-opt-rules",
 		Types:        []string{"VerifiablePresentation"},
 		Holder:       did,
@@ -70,7 +70,7 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		return p
 	}
 	jwt11 := func() *vp.JWTPresentation {
-		p, err := vp.NewJWTPresentation(vpContentsWith(did, custom), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		p, err := vp.NewJWTPresentation(vp11(vpContentsWith(did, custom)), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		if err != nil {
 			t.Fatalf("NewJWTPresentation: %v", err)
 		}
@@ -108,7 +108,7 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		return err
 	}
 	newJWT := func(c vp.PresentationContents, o ...vp.PresentationOpt) error {
-		_, err := vp.NewJWTPresentation(c, o...)
+		_, err := vp.NewJWTPresentation(vp11(c), o...)
 		return err
 	}
 	newJOSE := func(c vp.PresentationContents, o ...vp.PresentationOpt) error {
@@ -124,6 +124,8 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 	ch := vp.WithChallenge("n-1")
 	sd := vp.WithSDSelectivePaths([]string{"note"})
 	kb := vp.WithKBJWT("verifier-1", "abc")
+	legacy := vp.WithLegacyDocuments()
+	known := vp.WithKnownContexts([]interface{}{"https://www.w3.org/ns/credentials/v2"})
 	for _, tc := range []struct {
 		want string // the refusal's text up to the reason
 		err  error
@@ -163,6 +165,44 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when parsing or verifying a COSE_Sign1 presentation", signedCOSE.Verify(vp.WithResolver(resolver), kb)},
 		{"WithReplaceProof cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, vp.WithReplaceProof())},
 		{"WithReplaceProof cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, vp.WithReplaceProof())},
+		{"WithLegacyDocuments cannot be used when building a JSON-LD presentation", newOn(newJSON, legacy)},
+		{"WithLegacyDocuments cannot be used when building a VCDM 1.1 JWT presentation", newOn(newJWT, legacy)},
+		{"WithLegacyDocuments cannot be used when building a VC-JOSE-COSE presentation", newOn(newJOSE, legacy)},
+		{"WithLegacyDocuments cannot be used when building a COSE_Sign1 presentation", newOn(newCOSE, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a VCDM 1.1 JWT presentation", jwt11().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a VC-JOSE-COSE presentation", jose().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a COSE_Sign1 presentation", cose().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT presentation", jwt11().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE presentation", jose().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, legacy)},
+		{"WithKnownContexts cannot be used when building a JSON-LD presentation", newOn(newJSON, known)},
+		{"WithKnownContexts cannot be used when building a VCDM 1.1 JWT presentation", newOn(newJWT, known)},
+		{"WithKnownContexts cannot be used when building a VC-JOSE-COSE presentation", newOn(newJOSE, known)},
+		{"WithKnownContexts cannot be used when building a COSE_Sign1 presentation", newOn(newCOSE, known)},
+		{"WithKnownContexts cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a VCDM 1.1 JWT presentation", jwt11().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a VC-JOSE-COSE presentation", jose().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a COSE_Sign1 presentation", cose().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT presentation", jwt11().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE presentation", jose().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, known)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when signing a VCDM 1.1 JWT presentation", jwt11().AddProofByProvider(signerSpy, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when signing a COSE_Sign1 presentation", cose().AddProofByProvider(signerSpy, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT presentation", jwt11().AddCustomProof(attached, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, sd)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a JSON-LD presentation", newOn(newJSON, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a VCDM 1.1 JWT presentation", newOn(newJWT, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a VCDM 1.1 JWT presentation", jwt11().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a COSE_Sign1 presentation", cose().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT presentation", jwt11().AddCustomProof(attached, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, kb)},
 	} {
 		if !errors.Is(tc.err, vp.ErrOptionNotApplicable) || !strings.HasPrefix(tc.err.Error(), tc.want+": ") {
 			t.Errorf("want %q, got %v", tc.want, tc.err)
@@ -241,7 +281,7 @@ func TestPresentationChallengeSignsTheBuiltPayload(t *testing.T) {
 			return vp.NewJOSEPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 		"VCDM 1.1 JWT": func(c vp.PresentationContents) (signable, error) {
-			return vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			return vp.NewJWTPresentation(vp11(c), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 	} {
 		terms := map[string]interface{}{"version": "v1"}

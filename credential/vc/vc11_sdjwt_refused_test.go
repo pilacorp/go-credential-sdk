@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil/jwtutiltest"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
@@ -151,7 +152,7 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 			contents.Subject = []vc.Subject{{ID: "did:example:subject", CustomFields: tc.custom}}
 			resolver := &countingResolver{inner: vc11FixtureResolver(t)}
 
-			_, err := vc.NewJWTCredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			_, err := vc.NewJWTCredential(vc11(contents), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if !errors.Is(err, vc.ErrSDJWTRequiresJOSE) {
 				t.Fatalf("err = %v, want ErrSDJWTRequiresJOSE", err)
 			}
@@ -162,20 +163,22 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 	}
 }
 
-// A plain VC 1.1 JWT is unchanged byte for byte against what v1.13.1 built.
-func TestVC11_PlainJWTIsUnchangedSinceV1131(t *testing.T) {
+// A plain VC 1.1 JWT is unchanged byte for byte against what v1.13.1 built,
+// except iat, which now states the build time (RFC 7519 §4.1.6) rather than
+// validFrom.
+func TestVC11_PlainJWTDiffersOnlyInIatSinceV1131(t *testing.T) {
+	buildStart := time.Now().Unix()
 	cred, err := vc.NewJWTCredential(vc11FixtureContents(t),
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(vc11FixtureResolver(t)))
 	if err != nil {
 		t.Fatalf("NewJWTCredential: %v", err)
 	}
+	buildEnd := time.Now().Unix()
 	input, err := cred.GetSigningInput()
 	if err != nil {
 		t.Fatalf("GetSigningInput: %v", err)
 	}
-	if string(input) != v1131PlainSigningInput {
-		t.Errorf("header.payload changed since v1.13.1:\n got %s\nwant %s", input, v1131PlainSigningInput)
-	}
+	jwtutiltest.SameButIAT(t, string(input), v1131PlainSigningInput, buildStart, buildEnd)
 
 	// And it still signs, round-trips and verifies.
 	prov, err := signer.NewP256Provider(vc11FixtureKey(t))

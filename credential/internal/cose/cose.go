@@ -258,8 +258,7 @@ func Placeholder(prot Protected, payload []byte) ([]byte, error) {
 // claims are not decoded: RFC 9597 §1 says recipients
 // "MUST NOT use the information in the CWT Claims header parameter beyond
 // the integrity protection or authentication afforded to" it, and the
-// unprotected bucket has none, so an unsigned iat cannot answer the
-// soft-revocation check and an unsigned exp bounds nothing.
+// unprotected bucket has none, so an unsigned iat or exp is not read.
 func Parse1(data []byte) (*Message, error) {
 	parts, err := splitSign1(data)
 	if err != nil {

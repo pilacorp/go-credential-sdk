@@ -23,7 +23,9 @@ var (
 	ErrStatusRetrieval = errors.New("STATUS_RETRIEVAL_ERROR")
 	// ErrStatusVerification: the list was fetched but did not verify (§3.5
 	// STATUS_VERIFICATION_ERROR): a proof (§3.2 step 4) or its statusPurpose
-	// (step 5), or one of this SDK's checks on its issuer and validity period.
+	// (step 5), or one of this SDK's checks on its issuer, its validity period
+	// and, wrapping processor.ErrNotCompactedForm, that its JSON says what the
+	// proof signs.
 	ErrStatusVerification = errors.New("STATUS_VERIFICATION_ERROR")
 	// ErrStatusListLength: the bitstring is shorter than the 131,072 entries
 	// §3.2 step 9 requires (STATUS_LIST_LENGTH_ERROR).

@@ -28,12 +28,14 @@ import (
 // where an HSM or an approval step signs later; a signature attached then does
 // not move iat, because moving it would change the bytes the signature covers.
 //
-// That is what the soft-revocation check compares against. Per vc-jose-cose
-// § Claims these time claims describe the signature, not the credential, and are
-// "different from the validFrom and validUntil properties" — so nothing here is
-// derived from the validity period. exp is left out because the SDK has no
-// signature expiry policy to state, and nbf because the spec calls its use NOT
-// RECOMMENDED.
+// A verifier does not judge the signing key by it: a key is judged at the time
+// of verifying (CID 1.0 §5.5.1). VC-JOSE-COSE §3.1.3 (non-normative) says iat
+// and exp describe the signature, not the credential, and are "different from
+// the validFrom and validUntil properties" — so nothing here is derived from
+// the validity period. exp is left out because the SDK has no signature expiry
+// policy to state, and nbf because §3.1.3 calls its use NOT RECOMMENDED. A
+// VC 1.1 JWT, which that document does not cover, takes its nbf and exp from
+// the validity period (VCDM 1.1 §6.3.1) and only its iat from here.
 func SetIssuedAt(payload map[string]interface{}, builtAt time.Time) {
 	payload["iat"] = builtAt.Unix()
 }
@@ -192,7 +194,7 @@ func CheckClaimTypes(claims map[string]interface{}) error {
 		}
 		doc, isObject := raw.(map[string]interface{})
 		if !isObject {
-			return fmt.Errorf("%s claim must be a JSON object, got %T: %w", name, raw, jose.ErrMalformed)
+			return fmt.Errorf("%s claim must be a JSON object, got %s: %w", name, errtext.Value(raw), jose.ErrMalformed)
 		}
 		if v, present := doc[party]; present {
 			if _, err := Party(name+"."+party, v); err != nil {
@@ -203,12 +205,35 @@ func CheckClaimTypes(claims map[string]interface{}) error {
 	return nil
 }
 
-// CheckVC11Typ enforces VC Data Model 1.1 (W3C REC 2022-03-03) §6.3.1 on the
-// header of a VC 1.1 JWT, a JwtProof2020 JWT included: "typ, if present, MUST
-// be set to JWT". The value is compared as a media type (RFC 7515 §4.1.9), so
-// "jwt" and "application/jwt" name the same type. A typ that is not a string,
-// or names another type, wraps jws.ErrUnsupportedHeader.
-func CheckVC11Typ(header map[string]interface{}) error {
+// CheckVC11Header enforces the header rules of a VC 1.1 JWT, a JwtProof2020
+// JWT included. VC Data Model 1.1 (W3C REC 2022-03-03) §6.3.1: "typ, if
+// present, MUST be set to JWT", compared as a media type (RFC 7515 §4.1.9), so
+// "jwt" and "application/jwt" name the same type. cty "JWT" marks a nested JWT
+// (RFC 7519 §5.2), which neither carries, and cty and kid, when present, are
+// strings. Another typ or a nested JWT wraps jws.ErrUnsupportedHeader, a cty
+// or kid that is not a string jose.ErrMalformed.
+func CheckVC11Header(header map[string]interface{}) error {
+	if err := checkVC11Typ(header); err != nil {
+		return err
+	}
+	if cty, present := header["cty"]; present {
+		s, ok := cty.(string)
+		if !ok {
+			return fmt.Errorf("JWT header cty must be a string: %w", jose.ErrMalformed)
+		}
+		if (jws.Header{"typ": s}).TypIs("JWT") {
+			return fmt.Errorf("JWT header cty must not be JWT: a nested JWT is not a JWT credential or presentation: %w", jws.ErrUnsupportedHeader)
+		}
+	}
+	if kid, present := header["kid"]; present {
+		if _, ok := kid.(string); !ok {
+			return fmt.Errorf("JWT header kid must be a string: %w", jose.ErrMalformed)
+		}
+	}
+	return nil
+}
+
+func checkVC11Typ(header map[string]interface{}) error {
 	typ, present := header["typ"]
 	if !present {
 		return nil
@@ -274,12 +299,13 @@ func TrimRecoveryByte(signature []byte) []byte {
 // KindClaims reports whether a JWT payload carries the vc claim and the vp
 // claim of VC Data Model 1.1 §6.3.1. A payload with both is refused: a
 // credential parser and a presentation parser would each accept it as its
-// own kind (RFC 8725 §3.12). The caller prefixes the error with what it read.
+// own kind (RFC 8725 §3.12). The refusal wraps jose.ErrMalformed, and the
+// caller prefixes it with what it read.
 func KindClaims(claims map[string]interface{}) (vc, vp bool, err error) {
 	_, vc = claims["vc"]
 	_, vp = claims["vp"]
 	if vc && vp {
-		return false, false, errors.New("carries both vc and vp claims; its kind is ambiguous")
+		return false, false, fmt.Errorf("carries both vc and vp claims; its kind is ambiguous: %w", jose.ErrMalformed)
 	}
 	return vc, vp, nil
 }
@@ -500,4 +526,38 @@ func numbers(v interface{}, exact, inPlace bool) (interface{}, error) {
 		return out, nil
 	}
 	return v, nil
+}
+
+// registeredClaims are the claims a VC-JOSE-COSE JWT payload carries beside
+// the document: those of RFC 7519 §4.1, cnf (RFC 7800 §3.1) and nonce (OpenID
+// Connect Core 1.0 §2). Another claim (azp, scope, status, ...) is a member of
+// the document when a context defines it; jsonldform.CheckToken ignores it
+// otherwise.
+var registeredClaims = []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "cnf", "nonce"}
+
+// WithoutRegisteredClaims returns the document of a vc+jwt, vc+sd-jwt, vp+jwt
+// or vp+sd-jwt payload: a shallow copy without the registered JWT claims.
+// They are claims of the token, read as their registry defines them
+// (VC-JOSE-COSE §3.1.3, a non-normative section). Reading them as JSON-LD
+// terms instead would refuse valid tokens: the 2.0 context defines iss, sub
+// and aud as identifiers, which RFC 7519 does not require them to be, and it
+// does not define jti or nonce. Leaving them out of JSON-LD processing is
+// this SDK's reading; no section states it.
+//
+// It is not for a vc+cose or vp+cose: their claims are in the CWT Claims
+// header, so a sub or a jti in the payload is a member of the document.
+func WithoutRegisteredClaims(payload map[string]interface{}) map[string]interface{} {
+	return WithoutMembers(payload, registeredClaims...)
+}
+
+// WithoutMembers returns a shallow copy of m without the named members.
+func WithoutMembers(m map[string]interface{}, names ...string) map[string]interface{} {
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	for _, name := range names {
+		delete(out, name)
+	}
+	return out
 }

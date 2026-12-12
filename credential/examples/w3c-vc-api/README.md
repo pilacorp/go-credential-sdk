@@ -49,10 +49,11 @@ The printed config tags the issuer/verifier `['ecdsa-sd-2023']`, the vcHolder
   skipped by the suite given the tags above.
 - The verifier resolves any `did:key` P-256 method id in the proof, so it
   verifies both the credentials it issued and the suite's own derived ones.
-- The server needs outbound network only if a test credential references a
-  JSON-LD context that isn't bundled in `credential/common/processor`. The
-  `credentials/v2`, `credentials/examples/v2` and `undefined-terms/v2` contexts
-  are bundled and served offline.
+- The verifier accepts only credentials whose `@context` names contexts bundled
+  in `credential/common/processor` (VC Data Integrity 1.0 §4.6); it approves no
+  other with `vc.WithKnownContexts`. The `credentials/v2`,
+  `credentials/examples/v2` and `undefined-terms/v2` contexts are bundled and
+  served offline.
 - `options.mandatoryPointers` / `options.selectivePointers` arrive as JSON
   Pointers and are passed straight through to the suite.
 

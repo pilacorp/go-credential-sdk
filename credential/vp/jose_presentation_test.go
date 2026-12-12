@@ -20,7 +20,7 @@ import (
 
 func joseVPContents(holderDID string) vp.PresentationContents {
 	return vp.PresentationContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:      "urn:uuid:jose-vp-001",
 		Types:   []string{"VerifiablePresentation"},
 		Holder:  holderDID,
@@ -246,7 +246,7 @@ func TestJOSEPresentation_WithVCValidation_EnvelopedVC(t *testing.T) {
 
 	// 1. Create and sign JOSECredential (vc+jwt)
 	cred, err := vc.NewJOSECredential(vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:jose-vc-embedded",
 		Types:     []string{"VerifiableCredential", "MembershipCredential"},
 		Issuer:    issuerDID,
@@ -265,7 +265,7 @@ func TestJOSEPresentation_WithVCValidation_EnvelopedVC(t *testing.T) {
 
 	// 2. Create JOSEPresentation embedding the credential
 	vpContents := vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:                    "urn:uuid:jose-vp-with-vc",
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
@@ -362,7 +362,7 @@ func joseVPFixture(t *testing.T, did string) (vmpkg.ResolverProvider, signer.Sig
 
 func joseVPCredentialContents(issuerDID string) vc.CredentialContents {
 	return vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
 		ValidFrom: time.Now().Add(-time.Hour),
@@ -389,7 +389,7 @@ func TestJOSEPresentation_RejectsNonEnvelopingCredential(t *testing.T) {
 		t.Fatalf("sign json cred: %v", err)
 	}
 
-	legacyCred, err := vc.NewJWTCredential(joseVPCredentialContents(did),
+	legacyCred, err := vc.NewJWTCredential(vc11(joseVPCredentialContents(did)),
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("new jwt cred: %v", err)

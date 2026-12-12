@@ -131,9 +131,8 @@ func registeredClaims(msg *cose.Message) map[string]interface{} {
 
 // protected is the protected header of a message of p (vc-jose-cose
 // §3.3.1, §3.3.2): the key's algorithm and ID, content type and typ, and the
-// signing time as iat in CWT Claims (RFC 9597 §2, VC-JOSE-COSE §3.3.3),
-// where a verifier reads it for the soft-revocation check. Seal signs the
-// payload it is given and adds no claim to it.
+// signing time as iat in CWT Claims (RFC 9597 §2, VC-JOSE-COSE §3.3.3).
+// Seal signs the payload it is given and adds no claim to it.
 func (p Profile) protected(alg int, kid string, signedAt time.Time) cose.Protected {
 	return cose.Protected{
 		Alg:         alg,

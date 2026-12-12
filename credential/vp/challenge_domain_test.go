@@ -187,7 +187,7 @@ func jwtPayloadClaims(t *testing.T, token string) map[string]interface{} {
 func TestJWTVP_ChallengeDomain_SignAndVerify(t *testing.T) {
 	resolver := testResolver(t)
 
-	pres, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithVerificationMethodKey("#key-1"),
+	pres, err := vp.NewJWTPresentation(vp11(jwtVPContents()), vp.WithVerificationMethodKey("#key-1"),
 		vp.WithResolver(resolver),
 		vp.WithChallenge("nonce-123"),
 		vp.WithDomain("verifier.example"))
@@ -254,7 +254,7 @@ func TestJWTVP_ChallengeDomain_MissingRejected(t *testing.T) {
 	resolver := testResolver(t)
 
 	// Carries aud but no nonce: only the missing nonce can fail it.
-	withAud, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver), vp.WithDomain("verifier.example"))
+	withAud, err := vp.NewJWTPresentation(vp11(jwtVPContents()), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver), vp.WithDomain("verifier.example"))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestJWTVP_ChallengeDomain_MissingRejected(t *testing.T) {
 	}
 
 	// Carries neither: a verifier that names itself refuses the missing aud.
-	bare, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver))
+	bare, err := vp.NewJWTPresentation(vp11(jwtVPContents()), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestJWTVP_ChallengeDomain_MissingRejected(t *testing.T) {
 func TestJWTVP_ChallengeDomain_TamperedAudRejected(t *testing.T) {
 	resolver := testResolver(t)
 
-	pres, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver), vp.WithDomain("verifier.example"))
+	pres, err := vp.NewJWTPresentation(vp11(jwtVPContents()), vp.WithVerificationMethodKey("#key-1"), vp.WithResolver(resolver), vp.WithDomain("verifier.example"))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
 	}
@@ -322,7 +322,7 @@ func checkErr(t *testing.T, err error, want string) {
 func TestJWTVP_P256VerificationMethod(t *testing.T) {
 	resolver := testResolver(t)
 
-	pres, err := vp.NewJWTPresentation(jwtVPContents(),
+	pres, err := vp.NewJWTPresentation(vp11(jwtVPContents()),
 		vp.WithResolver(resolver), vp.WithVerificationMethodKey("#key-2"), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
@@ -371,7 +371,7 @@ func TestJWTVP_P256VerificationMethod(t *testing.T) {
 func TestJWTVP_AddProofByProvider_IgnoresVerifyOptions(t *testing.T) {
 	resolver := testResolver(t)
 
-	pres, err := vp.NewJWTPresentation(jwtVPContents(),
+	pres, err := vp.NewJWTPresentation(vp11(jwtVPContents()),
 		vp.WithResolver(resolver), vp.WithVerificationMethodKey("#key-1"), vp.WithChallenge("nonce-123"), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jwt vp: %v", err)
@@ -398,7 +398,7 @@ func TestJWTVP_AddProofByProvider_IgnoresVerifyOptions(t *testing.T) {
 func TestJWTVP_ChallengeDomain_SetAtSignTime(t *testing.T) {
 	resolver := testResolver(t)
 
-	pres, err := vp.NewJWTPresentation(jwtVPContents(),
+	pres, err := vp.NewJWTPresentation(vp11(jwtVPContents()),
 		vp.WithResolver(resolver), vp.WithVerificationMethodKey("#key-1"),
 		vp.WithChallenge("stale"), vp.WithDomain("stale.example"))
 	if err != nil {

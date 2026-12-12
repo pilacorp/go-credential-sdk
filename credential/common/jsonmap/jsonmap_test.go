@@ -166,8 +166,6 @@ func TestJSONMap_AddECDSAProof_RoundTripsThroughSpecConformantBranch(t *testing.
 }
 
 // Proof options are now inside the signature, so editing one invalidates it.
-// proof.created matters most: strictPurposeCheck compares it to the key's
-// revocation timestamp.
 func TestJSONMap_VerifyECDSA_RejectsTamperedProofOptions(t *testing.T) {
 	sp, pub := testKeyPair(t)
 
@@ -1575,7 +1573,7 @@ func TestJSONMap_VerifyECDSA_RejectsUndefinedProofTerm(t *testing.T) {
 }
 
 // The P-256-only rule applies to spec-conformant ("z") proofs. Legacy hex
-// proofs issued by SDK <= v1.7.0 are secp256k1 and also carry cryptosuite
+// proofs issued by SDK <= v1.10.0 are secp256k1 and also carry cryptosuite
 // ecdsa-rdfc-2019, so the check must not reach them.
 func TestJSONMap_VerifyECDSA_P256OnlyAppliesToMultibaseProofs(t *testing.T) {
 	sp, _ := testKeyPair(t)
@@ -1613,6 +1611,15 @@ func TestJSONMap_HasMultibaseProof(t *testing.T) {
 		m["proof"] = map[string]interface{}{"type": DataIntegrityProof, "proofValue": pv}
 		if got := m.HasMultibaseProof(); got != want {
 			t.Errorf("proofValue %q: HasMultibaseProof = %v, want %v", pv, got, want)
+		}
+	}
+	// These sign in jws, and an @context can leave a proofValue beside it
+	// unsigned.
+	for _, suite := range []string{JsonWebSignature2020, EcdsaSecp256k1Signature2019} {
+		m := testCredential()
+		m["proof"] = map[string]interface{}{"type": suite, "jws": "a..b", "proofValue": "zzz"}
+		if m.HasMultibaseProof() {
+			t.Errorf("%s: an unsigned proofValue picks the form the credential is hashed in", suite)
 		}
 	}
 	if (&JSONMap{}).HasMultibaseProof() {

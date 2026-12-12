@@ -67,7 +67,7 @@ func presentationKinds(t *testing.T) []struct {
 	}
 	return []kind{
 		{"VC 1.1 JWT", func(t *testing.T) jwtShapedPresentation {
-			p, err := vp.NewJWTPresentation(contents, vp.WithResolver(resolver),
+			p, err := vp.NewJWTPresentation(vp11(contents), vp.WithResolver(resolver),
 				vp.WithVerificationMethodKey("key-1"), vp.WithChallenge("nonce-AAA"), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -22,6 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Purpose is the verification relationship a signature is checked under: a
@@ -124,13 +124,15 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return err
 	}
 
-	// Strict-purpose check (always on): credentials use proofPurpose =
-	// assertionMethod, presentations use authentication.
-	signedAt, err := issuedAt(s.Registered)
-	if err != nil {
+	// iat is a NumericDate (RFC 7519 §2, §4.1.6); on the vc+jwt, vc+sd-jwt,
+	// VC 1.1 JWT, vp+jwt, vp+sd-jwt and VP 1.1 JWT routes this is the only
+	// reader that refuses one of another type. The key is not judged by it.
+	if _, _, err := jwtutil.NumericClaim(s.Registered, "iat"); err != nil {
 		return err
 	}
-	return strictPurposeCheck(doc, vm, s.Purpose, signedAt)
+	// Strict-purpose check (always on): credentials use proofPurpose =
+	// assertionMethod, presentations use authentication.
+	return strictPurposeCheck(doc, vm, s.Purpose)
 }
 
 // keyFor checks the signature with the key the document lists under kid for
@@ -314,7 +316,8 @@ func RequireBound(pub *ecdsa.PublicKey) error {
 // written by whoever signs while the parsers route on the payload's own
 // vc/vp claim or type, so letting it win would let a key granted only
 // authentication sign a document every consumer then reads as a credential.
-// A declaration contradicting the payload is refused rather than ignored;
+// A declaration contradicting the payload is refused with jose.ErrMalformed
+// rather than ignored;
 // when only one of the two speaks, that one answers, and Unstated means
 // neither does. declaredBy names the declaration in the error. carried is
 // what the route's reader found in the payload: FromBody on the JWT route,
@@ -322,8 +325,8 @@ func RequireBound(pub *ecdsa.PublicKey) error {
 func Settle(declared Purpose, declaredBy string, carried Purpose) (Purpose, error) {
 	switch {
 	case carried != Unstated && declared != Unstated && carried != declared:
-		return Unstated, fmt.Errorf("%s implies proofPurpose %q but its payload is a %s",
-			declaredBy, declared, carried.Kind())
+		return Unstated, fmt.Errorf("%s implies proofPurpose %q but its payload is a %s: %w",
+			declaredBy, declared, carried.Kind(), jose.ErrMalformed)
 	case carried != Unstated:
 		return carried, nil
 	}
@@ -402,12 +405,9 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	// encoding/json matches a struct field case-insensitively, so "Holder" is
 	// absent here and still lands in a Holder string `json:"holder"` downstream.
 	// An attacker could sign with its own key, put its own DID in iss, and name
-	// the victim under a key this function never looks at. EqualFold folds the
-	// same way encoding/json does, including the ſ in "iſſuer".
-	for k := range doc {
-		if k != field && strings.EqualFold(k, field) {
-			return "", fmt.Errorf("%s carries %q, which differs from %s only by case", format, k, field)
-		}
+	// the victim under a key this function never looks at.
+	if err := vcdm.RefuseCaseVariant(format, doc, field); err != nil {
+		return "", err
 	}
 
 	// Two different questions, and conflating them opened a third door to the
@@ -433,13 +433,13 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	}
 	switch {
 	case iss != "" && claimed != "" && iss != claimed:
-		return "", fmt.Errorf("%s iss %q does not match %s %q", format, errtext.Clip(iss), field, errtext.Clip(claimed))
+		return "", fmt.Errorf("%s iss %q does not match %s %q: %w", format, errtext.Clip(iss), field, errtext.Clip(claimed), jose.ErrMalformed)
 	case iss != "":
 		return iss, nil
 	case claimed != "":
 		return claimed, nil
 	}
-	return "", fmt.Errorf("%s names no signer: both iss and %s are absent", format, field)
+	return "", fmt.Errorf("%s names no signer: both iss and %s are absent: %w", format, field, jose.ErrMalformed)
 }
 
 // ResolveKid resolves a relative kid ("#fragment") against iss, a DID with no
@@ -459,30 +459,11 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 	return iss + kid, nil
 }
 
-// issuedAt extracts iat (issued at) as UTC time when present, with its fraction
-// of a second (RFC 7519 §2), since the revocation check compares it with an
-// instant; it returns (nil, nil) when iat is absent.
-//
-// There is deliberately no fallback to validFrom. iat is when the document was
-// signed; validFrom is when the document starts being true. The only caller is
-// the soft-revocation check, "was this signed before the key was revoked", and
-// a credential may state a validFrom long after it was signed, or long before.
-// Substituting one for the other answers a different question and answers it
-// silently.
-func issuedAt(registered map[string]interface{}) (*time.Time, error) {
-	tm, ok, err := jwtutil.DateClaim(registered, "iat")
-	if err != nil || !ok {
-		return nil, err
-	}
-	return &tm, nil
-}
-
 // strictPurposeCheck runs, after the signature verifies, the key checks
-// jsonmap.VerifyProof runs for embedded proofs: the key not revoked at
-// signedAt, the iat, and not expired (RequireUsableToVerify), and listed for
-// the purpose.
-func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose Purpose, signedAt *time.Time) error {
-	if err := vm.RequireUsableToVerify(signedAt, "iat"); err != nil {
+// jsonmap.VerifyProof runs for embedded proofs: the key usable at the current
+// time (RequireUsableToVerify) and listed for the purpose.
+func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose Purpose) error {
+	if err := vm.RequireUsableToVerify(); err != nil {
 		return err
 	}
 	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose.String())

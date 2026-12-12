@@ -122,12 +122,14 @@ func TestVerify_IssMustBeANonEmptyString(t *testing.T) {
 				"vc": map[string]interface{}{
 					"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 					"type":              []interface{}{"VerifiableCredential"},
+					"issuanceDate":      "2026-01-01T00:00:00Z",
 					"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				},
 			})
 			raw, _ := json.Marshal(map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"issuer":            expiryTestDID,
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				"proof":             map[string]interface{}{"type": "JwtProof2020", "jwt": token, "verificationMethod": expiryTestDID + "#key-1"},
@@ -165,6 +167,7 @@ func TestVerify_JwtProof2020OnlyTheVerifiedProofIsHeldToAud(t *testing.T) {
 			"vc": map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 			},
 		})
@@ -184,6 +187,7 @@ func TestVerify_JwtProof2020OnlyTheVerifiedProofIsHeldToAud(t *testing.T) {
 			raw, _ := json.Marshal(map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"issuer":            expiryTestDID,
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				"proof":             []interface{}{rest, chosen},
@@ -266,6 +270,7 @@ func TestVerify_JwtProof2020DateClaimOfTheWrongTypeIsMalformed(t *testing.T) {
 			body := map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 			}
 			token, resolver := signExpiryJWT(t, map[string]interface{}{"iss": expiryTestDID, "vc": body, tc.claim: tc.value})
@@ -340,6 +345,54 @@ func TestParseJWTCredential_VCClaimMissingOrNotObjectIsMalformed(t *testing.T) {
 		token := header + "." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2ln"
 		if _, err := vc.ParseJWTCredential(token); !errors.Is(err, jose.ErrMalformed) {
 			t.Errorf("%s: ParseJWTCredential = %v, want %v", name, err, jose.ErrMalformed)
+		}
+	}
+}
+
+// A VC 1.1 JWT is read by the rules a JwtProof2020 JWT is, since both are the
+// VCDM 1.1 §6.3.1 encoding, and at parse: sub and jti are strings (RFC 7519
+// §4.1.2, §4.1.7), kid is one (RFC 7515 §4.1.4), cty JWT marks a nested JWT
+// (RFC 7519 §5.2), and one token is not both kinds (RFC 8725 §3.12).
+func TestParseJWTCredential_HeaderAndClaimTypes(t *testing.T) {
+	seg := func(v interface{}) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	for _, tc := range []struct {
+		name          string
+		header, claim string // the member set, in one or the other
+		value         interface{}
+		want          error
+	}{
+		{"as issued", "", "", nil, nil},
+		{"sub and jti strings", "", "jti", "urn:uuid:1", nil},
+		{"cty of another type", "cty", "", "json", nil},
+		{"sub a number", "", "sub", 7, jose.ErrMalformed},
+		{"sub null", "", "sub", nil, jose.ErrMalformed},
+		{"jti an array", "", "jti", []string{"urn:uuid:1"}, jose.ErrMalformed},
+		{"exp a string", "", "exp", "soon", jose.ErrMalformed},
+		{"iss an object", "", "iss", map[string]string{"id": "did:example:a"}, jose.ErrMalformed},
+		{"a vp and a vc claim", "", "vp", map[string]string{}, jose.ErrMalformed},
+		{"kid a number", "kid", "", 1, jose.ErrMalformed},
+		{"cty a number", "cty", "", 1, jose.ErrMalformed},
+		{"cty JWT", "cty", "", "jwt", jws.ErrUnsupportedHeader},
+	} {
+		header := map[string]interface{}{"typ": "JWT", "alg": "ES256", "kid": "did:example:a#key-1"}
+		claims := map[string]interface{}{"iss": "did:example:a", "sub": "did:example:b", "vc": map[string]interface{}{
+			"@context": []string{"https://www.w3.org/2018/credentials/v1"}, "type": []string{"VerifiableCredential"}, "issuer": "did:example:a",
+		}}
+		if tc.header != "" {
+			header[tc.header] = tc.value
+		}
+		if tc.claim != "" {
+			claims[tc.claim] = tc.value
+		}
+		_, err := vc.ParseJWTCredential(seg(header) + "." + seg(claims) + "." + strings.Repeat("A", 86))
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
 	}
 }

@@ -46,8 +46,9 @@ func TestJWTCredential_ChecksExpAndNbf(t *testing.T) {
 		wantErr string
 	}{
 		{
+			// nbf and exp represent the dates of the vc claim (VCDM 1.1 §6.3.1).
 			name:   "inside both windows",
-			claims: map[string]interface{}{"nbf": now.Add(-time.Hour).Unix(), "exp": now.Add(time.Hour).Unix()},
+			claims: map[string]interface{}{"nbf": now.Add(-24 * time.Hour).Unix(), "exp": now.Add(24 * time.Hour).Unix()},
 		},
 		{
 			// The case the inner pair cannot see: the credential is still valid,
@@ -144,7 +145,7 @@ func TestNewJOSECredential_RefusesWhatParseWouldRefuse(t *testing.T) {
 
 	contents := func() vc.CredentialContents {
 		return vc.CredentialContents{
-			Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			Types:     []string{"VerifiableCredential"},
 			Issuer:    did,
 			ValidFrom: time.Now().Add(-time.Hour),

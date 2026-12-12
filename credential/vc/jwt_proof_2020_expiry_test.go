@@ -12,6 +12,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
@@ -79,9 +80,9 @@ func TestJwtProof2020_ExpiredWithV2Context(t *testing.T) {
 // VC-JWT 1.1 moves no presentation date, so a VP-JWT in JSON form may show no
 // date member at all: only its exp tells it expired.
 func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
-	// "Type" too: the proof check reads the type case-insensitively
-	// (encoding/json), so the expiry check must read the same proofs.
-	for _, typeKey := range []string{"type", "Type"} {
+	// A proof whose type is written "Type" has no type, so it is refused as a
+	// proof this presentation cannot carry and its JWT is never read.
+	for typeKey, want := range map[string]error{"type": josejwt.ErrExpired, "Type": jsonmap.ErrProofPurposeMismatch} {
 		t.Run(typeKey, func(t *testing.T) {
 			exp := time.Now().Add(-time.Hour).Unix()
 			jwt, resolver := signExpiryJWT(t, map[string]interface{}{
@@ -101,8 +102,8 @@ func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("https://verifier.example")); !errors.Is(err, josejwt.ErrExpired) {
-				t.Fatalf("err = %v, want the exp claim refused with jwt.ErrExpired", err)
+			if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("https://verifier.example")); !errors.Is(err, want) {
+				t.Fatalf("err = %v, want %v", err, want)
 			}
 		})
 	}
@@ -110,7 +111,9 @@ func TestJwtProof2020_PresentationExpiredByExpClaim(t *testing.T) {
 
 // VCDM 1.1 issuanceDate and expirationDate are enforced whatever @context
 // says: a credential that lists the 1.1 context second, or not at all, does
-// not move its dates out of view.
+// not move its dates out of view. Listing both contexts redefines protected
+// terms, so that document conforms to neither data model and only a verifier
+// that accepts legacy documents reaches its dates.
 func TestJwtProof2020_ExpirationDateWithMixedContexts(t *testing.T) {
 	for _, ctx := range [][]interface{}{
 		{"https://www.w3.org/2018/credentials/v1"},
@@ -120,6 +123,7 @@ func TestJwtProof2020_ExpirationDateWithMixedContexts(t *testing.T) {
 			"@context":          ctx,
 			"type":              []interface{}{"VerifiableCredential"},
 			"credentialSubject": map[string]interface{}{"name": "Alice"},
+			"issuanceDate":      "2019-01-01T00:00:00Z",
 			"expirationDate":    "2020-01-01T00:00:00Z",
 		}
 		jwt, resolver := signExpiryJWT(t, map[string]interface{}{"iss": expiryTestDID, "vc": vcClaim})
@@ -133,10 +137,13 @@ func TestJwtProof2020_ExpirationDateWithMixedContexts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: parse: %v", ctx, err)
 		}
-		if err := c.Verify(vc.WithResolver(resolver)); err != nil {
+		if err := c.Verify(vc.WithResolver(resolver)); (len(ctx) == 2) != errors.Is(err, vc.ErrNonConformingDocument) || (len(ctx) == 1 && err != nil) {
+			t.Fatalf("%v: without WithLegacyDocuments: %v", ctx, err)
+		}
+		if err := c.Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments()); err != nil {
 			t.Fatalf("%v: proof refused, the test would prove nothing: %v", ctx, err)
 		}
-		err = c.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration())
+		err = c.Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments(), vc.WithCheckExpiration())
 		if err == nil || !strings.Contains(err.Error(), "credential is expired") {
 			t.Fatalf("%v: err = %v, want the credential expired", ctx, err)
 		}

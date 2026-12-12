@@ -1,15 +1,22 @@
 package vc
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil/jwtutiltest"
 )
 
 // fixture152Keys returns fixed keys and a resolver that publishes them under
@@ -55,9 +62,13 @@ func fixture152Contents() CredentialContents {
 }
 
 // fixture152Tokens were signed on main 6e9fde1, before VC and VP moved onto
-// module jose (#152), with the keys of fixture152Keys. Each still parses and
-// verifies, serializes to the same bytes, and keeps its Hash(), the anchor key
-// in authen-service.
+// module jose (#152), with the keys of fixture152Keys. Each still parses,
+// verifies under WithLegacyDocuments, serializes to the same bytes, and keeps
+// its Hash(), the anchor key in authen-service.
+//
+// None conforms: jwt-es256k carries a VC 2.0 credential in a vc claim
+// (VC-JOSE-COSE §1.1.2.1), and the other three use terms no context defines
+// (§5.4). A Verify without the option refuses each.
 var fixture152Tokens = []struct{ name, token, hash string }{
 	{"jwt-es256k",
 		"eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6ZXhhbXBsZTpmaXh0dXJlLTE1MiNrZXktMSIsInR5cCI6IkpXVCJ9.eyJpYXQiOjE3NjcyMjU2MDAsImlzcyI6ImRpZDpleGFtcGxlOmZpeHR1cmUtMTUyIiwianRpIjoidXJuOnV1aWQ6Zml4dHVyZS0xNTIiLCJuYmYiOjE3NjcyMjU2MDAsInN1YiI6ImRpZDpleGFtcGxlOnN1YmplY3QiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiXSwiY3JlZGVudGlhbFN1YmplY3QiOnsiZGVncmVlIjoiQlNjIiwiaWQiOiJkaWQ6ZXhhbXBsZTpzdWJqZWN0IiwibmFtZSI6Ik5ndXllbiBWYW4gQSJ9LCJpZCI6InVybjp1dWlkOmZpeHR1cmUtMTUyIiwiaXNzdWVyIjoiZGlkOmV4YW1wbGU6Zml4dHVyZS0xNTIiLCJ0eXBlIjoiVmVyaWZpYWJsZUNyZWRlbnRpYWwiLCJ2YWxpZEZyb20iOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiJ9fQ.W5fUp-HFSki7fch-iKVjl7z9v2oLR3Z86865cIs4xS0T1CwMa6UBvVavYsbazzVnOC6PUUF4v8nySZ-R-iZL0g",
@@ -77,7 +88,10 @@ func TestTokensSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 	_, _, resolver := fixture152Keys(t)
 	for _, fx := range fixture152Tokens {
 		t.Run(fx.name, func(t *testing.T) {
-			cred, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof())
+			if _, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof()); !errors.Is(err, ErrNonConformingDocument) {
+				t.Fatalf("verify without WithLegacyDocuments: err = %v, want %v", err, ErrNonConformingDocument)
+			}
+			cred, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof(), WithLegacyDocuments())
 			if err != nil {
 				t.Fatalf("parse and verify: %v", err)
 			}
@@ -99,11 +113,13 @@ func TestTokensSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 	}
 }
 
-// ES256K signing is deterministic (RFC 6979), so signing the same contents
-// with the same key gives the token main produced: issuance writes the same
-// header, payload and signature after the move. A vc+jwt carries iat set to
-// the signing time, so only the VC-JWT 1.1 token is compared byte for byte.
-func TestIssuanceAfterJoseMove_SameBytesAsBefore(t *testing.T) {
+// Issuing the same contents after the move writes main's header and payload,
+// except iat, which states the build time (RFC 7519 §4.1.6), and @context:
+// main put a VC 2.0 credential in the vc claim, which the builder now refuses
+// (VC-JOSE-COSE §1.1.2.1), so the contents are issued under the 1.1 context.
+// The signature covers that iat, so it is checked by verifying rather than by
+// its bytes.
+func TestIssuanceAfterJoseMove_SameButIat(t *testing.T) {
 	secp, _, resolver := fixture152Keys(t)
 	var want string
 	for _, fx := range fixture152Tokens {
@@ -114,10 +130,26 @@ func TestIssuanceAfterJoseMove_SameBytesAsBefore(t *testing.T) {
 	if want == "" {
 		t.Fatal("fixture jwt-es256k is missing")
 	}
-	c, err := NewJWTCredential(fixture152Contents(), WithVerificationMethodKey("key-1"), WithResolver(resolver))
+	if _, err := NewJWTCredential(fixture152Contents(), WithVerificationMethodKey("key-1"), WithResolver(resolver)); !errors.Is(err, ErrNonConformingDocument) {
+		t.Fatalf("building main's contents as they were: err = %v, want %v", err, ErrNonConformingDocument)
+	}
+	parts := strings.Split(want, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		t.Fatal(err)
 	}
+	const v2, v1 = `"https://www.w3.org/ns/credentials/v2"`, `"https://www.w3.org/2018/credentials/v1"`
+	if strings.Count(string(payload), v2) != 1 {
+		t.Fatalf("fixture payload names the 2.0 context %d times, want once: %s", strings.Count(string(payload), v2), payload)
+	}
+	want = parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(string(payload), v2, v1, 1)))
+
+	buildStart := time.Now().Unix()
+	c, err := NewJWTCredential(vc11(fixture152Contents()), WithVerificationMethodKey("key-1"), WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildEnd := time.Now().Unix()
 	if err := c.AddProofByProvider(secp, WithResolver(resolver)); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +157,109 @@ func TestIssuanceAfterJoseMove_SameBytesAsBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
-		t.Fatalf("issued token differs from main:\n got %v\nwant %s", got, want)
+	jwtutiltest.SameButIAT(t, got.(string), want, buildStart, buildEnd)
+	if _, err := ParseJWTCredential(got.(string), WithResolver(resolver), WithVerifyProof()); err != nil {
+		t.Fatalf("verify the issued token: %v", err)
+	}
+}
+
+// fixtureUntypedJWTs were signed by SDK v1.9.0 with the secp256k1 key of
+// fixture152Keys: VC 1.1 JWTs whose vc claim has type "ProductCredential"
+// alone, or no type at all, as releases up to v1.10.0 could write them.
+// v1.8.0 to v1.15.1 verify both. Each hash is the Hash() v1.9.0 gave.
+var fixtureUntypedJWTs = []struct{ name, token, hash, payloadText string }{
+	{"ProductCredential",
+		"eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6ZXhhbXBsZTpmaXh0dXJlLTE1MiNrZXktMSIsInR5cCI6IkpXVCJ9.eyJleHAiOjIwODI3NTg0MDAsImlhdCI6MTc2NzIyNTYwMCwiaXNzIjoiZGlkOmV4YW1wbGU6Zml4dHVyZS0xNTIiLCJqdGkiOiJ1cm46dXVpZDpmaXh0dXJlLXVudHlwZWQtand0IiwibmJmIjoxNzY3MjI1NjAwLCJzdWIiOiJkaWQ6ZXhhbXBsZTpzdWJqZWN0IiwidmMiOnsiQGNvbnRleHQiOlsiaHR0cHM6Ly93d3cudzMub3JnL25zL2NyZWRlbnRpYWxzL3YyIl0sImNyZWRlbnRpYWxTdWJqZWN0Ijp7Imd0aW4iOiIwMDAwMDAwMDAwMDAwIiwiaWQiOiJkaWQ6ZXhhbXBsZTpzdWJqZWN0IiwicHJvZHVjdE5hbWUiOiJUZXN0IHByb2R1Y3QifSwiaWQiOiJ1cm46dXVpZDpmaXh0dXJlLXVudHlwZWQtand0IiwiaXNzdWVyIjoiZGlkOmV4YW1wbGU6Zml4dHVyZS0xNTIiLCJ0eXBlIjoiUHJvZHVjdENyZWRlbnRpYWwiLCJ2YWxpZEZyb20iOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsInZhbGlkVW50aWwiOiIyMDM2LTAxLTAxVDAwOjAwOjAwWiJ9fQ.k_R6rfJJuUR3rpv0StD1nm_vvwKYs-pDALDmh2Nxlwwh_9UVouAHRJbx-ygtG4dvNxdqeJyTkontKsisPAS1Zg",
+		"cee39e0ceef9a1e1a9bcf9d91d23387dcff30058ea8d3b1f5cbd43ac93bbbecb", "Test product"},
+	{"no type",
+		"eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6ZXhhbXBsZTpmaXh0dXJlLTE1MiNrZXktMSIsInR5cCI6IkpXVCJ9.eyJleHAiOjIwODI3NTg0MDAsImlhdCI6MTc2NzIyNTYwMCwiaXNzIjoiZGlkOmV4YW1wbGU6Zml4dHVyZS0xNTIiLCJqdGkiOiJ1cm46dXVpZDpmaXh0dXJlLW5vdHlwZSIsIm5iZiI6MTc2NzIyNTYwMCwic3ViIjoiZGlkOmV4YW1wbGU6c3ViamVjdCIsInZjIjp7IkBjb250ZXh0IjpbImh0dHBzOi8vd3d3LnczLm9yZy9ucy9jcmVkZW50aWFscy92MiJdLCJjcmVkZW50aWFsU3ViamVjdCI6eyJndGluIjoiMDAwMDAwMDAwMDAwMCIsImlkIjoiZGlkOmV4YW1wbGU6c3ViamVjdCIsInByb2R1Y3ROYW1lIjoiVGVzdCBwcm9kdWN0In0sImlkIjoidXJuOnV1aWQ6Zml4dHVyZS1ub3R5cGUiLCJpc3N1ZXIiOiJkaWQ6ZXhhbXBsZTpmaXh0dXJlLTE1MiIsInZhbGlkRnJvbSI6IjIwMjYtMDEtMDFUMDA6MDA6MDBaIiwidmFsaWRVbnRpbCI6IjIwMzYtMDEtMDFUMDA6MDA6MDBaIn19.5tr0YP9eAdcHefbtpa7MUVNeu0Kvg9DfKtza3AXr_PkLsiURLikd_Q-z0ZB31ZA85IN5zkZ0nkfDcGw-SiYCWA",
+		"b2a3fbea2c5dc456ce2d8e7f437982385b8598281686552de49145d78eadd6b8", "Test product"},
+}
+
+func TestUntypedJWTFromOldRelease_VerifiesOnlyUnderLegacyDocuments(t *testing.T) {
+	_, _, resolver := fixture152Keys(t)
+	for _, fx := range fixtureUntypedJWTs {
+		t.Run(fx.name, func(t *testing.T) {
+			// A parse that verifies nothing still runs the type rule, and
+			// nothing else in it refuses this token, so the error names the type.
+			if _, err := ParseCredential([]byte(fx.token)); !errors.Is(err, ErrNonConformingDocument) ||
+				!strings.Contains(err.Error(), "must include VerifiableCredential") {
+				t.Fatalf("without WithLegacyDocuments: err = %v, want the type refusal", err)
+			}
+			cred, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof(), WithLegacyDocuments())
+			if err != nil {
+				t.Fatalf("with WithLegacyDocuments: %v", err)
+			}
+			if h, err := cred.Hash(); err != nil || h != fx.hash {
+				t.Fatalf("Hash() = %s, %v; want %s", h, err, fx.hash)
+			}
+
+			// The signature still covers the payload: one changed byte is refused.
+			parts := strings.Split(fx.token, ".")
+			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := bytes.Replace(payload, []byte(fx.payloadText), []byte("Fake product"), 1)
+			if bytes.Equal(changed, payload) {
+				t.Fatalf("payload lacks %q", fx.payloadText)
+			}
+			tampered := parts[0] + "." + base64.RawURLEncoding.EncodeToString(changed) + "." + parts[2]
+			if _, err := ParseCredential([]byte(tampered), WithResolver(resolver), WithVerifyProof(), WithLegacyDocuments()); err == nil {
+				t.Fatal("tampered token verified under WithLegacyDocuments")
+			}
+		})
+	}
+}
+
+// Under WithLegacyDocuments a VC 1.1 JWT with no type or an empty one verifies,
+// as on v1.15.1 and earlier, but one naming a presentation is never read as a
+// credential.
+func TestUntypedJWT_TypeUnderLegacyDocuments(t *testing.T) {
+	_, _, resolver := fixture152Keys(t)
+	priv, err := ethcrypto.HexToECDSA(testIssuerPrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		typ  interface{}
+		want string
+	}{
+		{"presentation", []interface{}{"VerifiablePresentation"}, "names a presentation"},
+		{"absent", nil, ""},
+		{"empty string", "", ""},
+		{"empty array", []interface{}{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vcClaim := map[string]interface{}{
+				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				"issuer":            fixture152DID,
+				"issuanceDate":      "2026-01-01T00:00:00Z",
+				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+			}
+			if tc.typ != nil {
+				vcClaim["type"] = tc.typ
+			}
+			header, _ := json.Marshal(map[string]interface{}{"typ": "JWT", "alg": "ES256K", "kid": fixture152DID + "#key-1"})
+			body, _ := json.Marshal(map[string]interface{}{"iss": fixture152DID, "vc": vcClaim})
+			input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(body)
+			digest := sha256.Sum256([]byte(input))
+			sig, err := ethcrypto.Sign(digest[:], priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := input + "." + base64.RawURLEncoding.EncodeToString(sig[:64])
+			_, err = ParseCredential([]byte(token), WithResolver(resolver), WithVerifyProof(), WithLegacyDocuments())
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNonConformingDocument) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

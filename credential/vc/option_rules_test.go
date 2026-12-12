@@ -43,7 +43,7 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		return c
 	}
 	jwt11 := func() *vc.JWTCredential {
-		c, err := vc.NewJWTCredential(kbContents(issuerDID), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+		c, err := vc.NewJWTCredential(vc11(kbContents(issuerDID)), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 		if err != nil {
 			t.Fatalf("NewJWTCredential: %v", err)
 		}
@@ -87,7 +87,7 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		return err
 	}
 	newJWT := func(c vc.CredentialContents, o ...vc.CredentialOpt) error {
-		_, err := vc.NewJWTCredential(c, o...)
+		_, err := vc.NewJWTCredential(vc11(c), o...)
 		return err
 	}
 	newJOSE := func(c vc.CredentialContents, o ...vc.CredentialOpt) error {
@@ -103,6 +103,8 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		return err
 	}
 
+	legacy := vc.WithLegacyDocuments()
+	known := vc.WithKnownContexts([]interface{}{"https://www.w3.org/ns/credentials/v2"})
 	for _, tc := range []struct {
 		want string // the refusal's text up to the reason
 		err  error
@@ -154,6 +156,53 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, aud)},
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, aud)},
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, aud)},
+		{"WithLegacyDocuments cannot be used when building a JSON-LD credential", build(newJSON, legacy)},
+		{"WithLegacyDocuments cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, legacy)},
+		{"WithLegacyDocuments cannot be used when building a VC-JOSE-COSE credential", build(newJOSE, legacy)},
+		{"WithLegacyDocuments cannot be used when building a COSE_Sign1 credential", build(newCOSE, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a VC-JOSE-COSE credential", jose().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, legacy)},
+		{"WithKnownContexts cannot be used when building a JSON-LD credential", build(newJSON, known)},
+		{"WithKnownContexts cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, known)},
+		{"WithKnownContexts cannot be used when building a VC-JOSE-COSE credential", build(newJOSE, known)},
+		{"WithKnownContexts cannot be used when building a COSE_Sign1 credential", build(newCOSE, known)},
+		{"WithKnownContexts cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a VC-JOSE-COSE credential", jose().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, known)},
+		{"WithSD* cannot be used when parsing or verifying a VCDM 1.1 JWT credential", signedJWT11.Verify(vc.WithResolver(resolver), sd)},
+		{"WithSD* cannot be used when parsing or verifying a VCDM 1.1 JWT credential", signedJWT11.Verify(vc.WithResolver(resolver), vc.WithSDHashAlgorithm("sha-512"))},
+		{"WithSD* cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, sd)},
+		{"WithSD* cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, sd)},
+		{"WithSD* cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, sd)},
+		{"WithSD* cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, sd)},
+		{"WithSD* cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, sd)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a JSON-LD credential", build(newJSON, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, kb)},
+		{"WithConfirmationKey cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, cnf)},
+		{"WithConfirmationKey cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, cnf)},
+		{"WithConfirmationKey cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, cnf)},
+		{"WithConfirmationKey cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, cnf)},
+		{"WithConfirmationKey cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, cnf)},
+		{"WithConfirmationKey cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, cnf)},
+		{"WithConfirmationKey cannot be used when parsing or verifying a JSON-LD credential", jsonLD().Verify(cnf)},
+		{"WithConfirmationKey cannot be used when parsing or verifying a VCDM 1.1 JWT credential", signedJWT11.Verify(vc.WithResolver(resolver), cnf)},
 	} {
 		if !errors.Is(tc.err, vc.ErrOptionNotApplicable) || !strings.HasPrefix(tc.err.Error(), tc.want+": ") {
 			t.Errorf("want %q, got %v", tc.want, tc.err)

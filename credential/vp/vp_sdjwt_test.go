@@ -34,7 +34,7 @@ func vpSDJWTFixture(t *testing.T) (token string, holderDID string, resolver vmpk
 	issuerProv, _ := signer.NewP256Provider(issuerPriv)
 
 	credContents := vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:vp-sd-cred-1",
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
@@ -68,7 +68,7 @@ func vpSDJWTFixture(t *testing.T) (token string, holderDID string, resolver vmpk
 	holderProv, _ := signer.NewP256Provider(holderPriv)
 
 	vpContents := vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:                    "urn:uuid:vp-sd-001",
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
@@ -216,7 +216,7 @@ func TestVPSDJWT_SecuredPropertiesRefused(t *testing.T) {
 	} {
 		t.Run(path, func(t *testing.T) {
 			vpContents := vp.PresentationContents{
-				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				ID:      "urn:uuid:vp-sd-refuse",
 				Types:   []string{"VerifiablePresentation"},
 				Holder:  holderDID,
@@ -289,7 +289,7 @@ func TestVPSDJWT_CustomClaimWithheld(t *testing.T) {
 	holderProv, _ := signer.NewP256Provider(holderPriv)
 
 	credContents := vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:vp-sd-toplevel-cred",
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
@@ -313,7 +313,7 @@ func TestVPSDJWT_CustomClaimWithheld(t *testing.T) {
 	// A nested custom claim made selectively disclosable: its digest goes
 	// into the _sd array of its parent object.
 	vpContents := vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:                    "urn:uuid:vp-sd-toplevel",
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
@@ -401,7 +401,7 @@ func TestVPSDJWT_RootConcealmentRefusedAtBuild(t *testing.T) {
 	resolver, _ := vpRulesHolder(t, did)
 	for _, path := range []string{"note", "note.", ".note"} {
 		_, err := vp.NewJOSEPresentation(vp.PresentationContents{
-			Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Context:      []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			Types:        []string{"VerifiablePresentation"},
 			Holder:       did,
 			CustomFields: map[string]interface{}{"note": "hello"},
@@ -413,7 +413,7 @@ func TestVPSDJWT_RootConcealmentRefusedAtBuild(t *testing.T) {
 	}
 	two := func(custom map[string]interface{}, paths ...string) error {
 		_, err := vp.NewJOSEPresentation(vp.PresentationContents{
-			Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Context:      []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			Types:        []string{"VerifiablePresentation"},
 			Holder:       did,
 			CustomFields: custom,
@@ -448,7 +448,7 @@ func TestVPSDJWT_SecuredPropertyPathRefused(t *testing.T) {
 	} {
 		t.Run(path, func(t *testing.T) {
 			vpContents := vp.PresentationContents{
-				Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				ID:      "urn:uuid:vp-sd-secured-path",
 				Types:   []string{"VerifiablePresentation"},
 				Holder:  holderDID,
@@ -492,7 +492,7 @@ func TestVPSDJWT_DisclosedSecuredPropertyRefused(t *testing.T) {
 		"kid": "did:example:holder#key-1",
 	}
 	payload := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"_sd_alg":  "sha-256",
 		"_sd":      []interface{}{dgstB64},
@@ -523,7 +523,7 @@ func TestVPSDJWT_ParserRejectsSDInsideHolder(t *testing.T) {
 		"kid": "did:example:holder#key-1",
 	}
 	payload := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"_sd_alg":  "sha-256",
 		"holder": map[string]interface{}{
@@ -562,7 +562,7 @@ func TestVPSDJWT_TamperedInnerCredentialRefused(t *testing.T) {
 	holderProv, _ := signer.NewP256Provider(holderPriv)
 
 	cred, err := vc.NewJOSECredential(vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
 		ValidFrom: time.Now().Add(-time.Hour),
@@ -590,7 +590,7 @@ func TestVPSDJWT_TamperedInnerCredentialRefused(t *testing.T) {
 	}
 
 	pres, err := vp.NewJOSEPresentation(vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
 		VerifiableCredentials: []vc.Credential{tampered},

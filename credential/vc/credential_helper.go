@@ -738,6 +738,7 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 		credentialstatus.WithResolver(options.resolver),
 		credentialstatus.WithMaxProofs(options.maxProofs),
 		credentialstatus.WithExpectedAudience(options.expectedAudience),
+		credentialstatus.WithKnownContexts(options.knownContexts...),
 	}
 	if options.acceptLegacyStatusList {
 		clientOpts = append(clientOpts, credentialstatus.WithLegacyStatusList())
