@@ -23,6 +23,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -179,7 +180,7 @@ func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
 	}
 	// The digest of nothing would be one value shared by every such document.
 	if len(canonicalDoc) == 0 {
-		return nil, fmt.Errorf("canonicalization produced no N-Quads; nothing in the document expands under its @context")
+		return nil, nquads.ErrEmpty
 	}
 
 	return processor.ComputeDigest(canonicalDoc)

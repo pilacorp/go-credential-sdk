@@ -1,9 +1,11 @@
 package vc
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -121,4 +123,20 @@ func jwtCredentialTypeRule(o *credentialOptions) func(interface{}) error {
 		return requireLegacyCredentialType
 	}
 	return vcdm.RequireCredentialType
+}
+
+// explainEmptyCanonicalForm adds to the error of a credential with nothing to
+// hash the cause it has when an older release issued it: the 1.1 and 2.0
+// credential contexts define issuer, credentialSubject and the dates only
+// under the VerifiableCredential type, so a type without it leaves nothing to
+// expand. Hash cannot give a value, and LegacyHash gives the one those
+// releases stored. Under any other first context the type is not the cause.
+func explainEmptyCanonicalForm(m CredentialData, err error) error {
+	if !errors.Is(err, nquads.ErrEmpty) || hasType(m["type"], "VerifiableCredential") {
+		return err
+	}
+	if first := vcdm.FirstContext(m["@context"]); first != vcdm.ContextV1 && first != vcdm.ContextV2 {
+		return err
+	}
+	return fmt.Errorf("%w: its type lacks VerifiableCredential, and the credential contexts define issuer, credentialSubject and the dates only under that type; have the issuer re-issue it, or use LegacyHash for a credential issued by SDK v1.15.1 or earlier", err)
 }

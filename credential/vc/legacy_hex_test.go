@@ -157,8 +157,28 @@ func TestVC_LegacyHexUntypedHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, err := cred.Hash(); err == nil {
-		t.Fatalf("Hash() = %s, want an error", h)
+	// The error names the cause and the way out.
+	h, err := cred.Hash()
+	if err == nil || !strings.Contains(err.Error(), "type lacks VerifiableCredential") || !strings.Contains(err.Error(), "LegacyHash") {
+		t.Fatalf("Hash() = %q, %v; want an error naming the missing VerifiableCredential type and LegacyHash", h, err)
+	}
+	// Under a context that defines nothing, the type is not the cause, and
+	// LegacyHash would give the hash of nothing: no hint.
+	var doc map[string]interface{}
+	if err := json.Unmarshal([]byte(legacyHexUntypedVC), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["@context"] = []interface{}{map[string]interface{}{}}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := vc.ParseCredential(raw, vc.WithLegacyDocuments())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := empty.Hash(); err == nil || !strings.Contains(err.Error(), "no N-Quads") || strings.Contains(err.Error(), "LegacyHash") {
+		t.Fatalf("Hash() under an empty context = %q, %v; want the bare empty-form error", h, err)
 	}
 	const v1140 = "6b37f1cfe95ee36cf5fc9dea097612cbbb1a2500489ad695c0e48c000a118b7c"
 	if h, err := vc.LegacyHash(cred); err != nil || h != v1140 {

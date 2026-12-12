@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/json-gold/ld"
 	legacyld "github.com/piprate/json-gold/ld"
 )
@@ -69,7 +70,7 @@ func LegacyCanonicalize(doc map[string]interface{}, limits ...JSONLDLimits) (out
 		return nil, err
 	}
 	if len(canonical) == 0 {
-		return nil, fmt.Errorf("canonicalization produced no N-Quads; the document has no @context or no JSON-LD terms")
+		return nil, nquads.ErrEmpty
 	}
 	return canonical, nil
 }

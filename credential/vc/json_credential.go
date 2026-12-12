@@ -382,14 +382,14 @@ func (e *JSONCredential) Hash() (string, error) {
 		}
 		canonical, err := processor.Canonicalize(full)
 		if err != nil {
-			return "", fmt.Errorf("failed to canonicalize credential: %w", err)
+			return "", fmt.Errorf("failed to canonicalize credential: %w", explainEmptyCanonicalForm(e.credentialData, err))
 		}
 		sum := sha256.Sum256(canonical)
 		digest = sum[:]
 	} else {
 		var err error
 		if digest, err = m.CanonicalizeFull(); err != nil {
-			return "", fmt.Errorf("failed to canonicalize credential: %w", err)
+			return "", fmt.Errorf("failed to canonicalize credential: %w", explainEmptyCanonicalForm(e.credentialData, err))
 		}
 	}
 
