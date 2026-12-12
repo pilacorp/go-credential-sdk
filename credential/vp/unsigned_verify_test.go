@@ -24,7 +24,7 @@ func TestPresentation_VerifyUnsignedSaysItIsUnsigned(t *testing.T) {
 				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 		"VP-JWT 1.1": func() (vp.Presentation, error) {
-			return vp.NewJWTPresentation(joseVPContents(did),
+			return vp.NewJWTPresentation(vp11(joseVPContents(did)),
 				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 	} {
@@ -34,7 +34,7 @@ func TestPresentation_VerifyUnsignedSaysItIsUnsigned(t *testing.T) {
 				t.Fatalf("build: %v", err)
 			}
 
-			err = pres.Verify(vp.WithResolver(resolver))
+			err = pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 			if err == nil {
 				t.Fatal("an unsigned presentation verified")
 			}

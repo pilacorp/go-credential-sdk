@@ -1,8 +1,9 @@
 package dto
 
 import (
-	"bytes"
 	"encoding/json"
+	"reflect"
+	"strings"
 )
 
 // Proof represents a Linked Data Proof for a Verifiable Credential.
@@ -68,18 +69,32 @@ func (s StringOrStrings) MarshalJSON() ([]byte, error) {
 	return json.Marshal([]string(s))
 }
 
+// proofProperties are the JSON names of Proof's typed fields.
+var proofProperties = func() map[string]bool {
+	names := map[string]bool{}
+	for t, i := reflect.TypeOf(Proof{}), 0; i < t.NumField(); i++ {
+		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "-" {
+			names[name] = true
+		}
+	}
+	return names
+}()
+
 // ProofFromMap builds a Proof from a JSON proof object. A property lands in
-// its typed field when the value fits the field's JSON tag, otherwise in Extra.
+// its typed field when its name is the field's JSON name, exactly, and the
+// value fits it; otherwise in Extra. encoding/json alone also takes a name that
+// differs by case, so "Challenge" beside "challenge" would share a field and
+// map order would pick the value, another one on each call.
 // Keys are decoded one at a time so a bad value (e.g. an object under
 // previousProof) affects only that key, not every key after it.
 func ProofFromMap(m map[string]interface{}) Proof {
 	var p Proof
 	for key, value := range m {
-		raw, _ := json.Marshal(map[string]interface{}{key: value})
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&p) == nil {
-			continue
+		if proofProperties[key] {
+			raw, _ := json.Marshal(map[string]interface{}{key: value})
+			if json.Unmarshal(raw, &p) == nil {
+				continue
+			}
 		}
 		if p.Extra == nil {
 			p.Extra = make(map[string]interface{})

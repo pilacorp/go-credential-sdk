@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	ld "github.com/pilacorp/json-gold/ld"
 )
@@ -90,10 +91,10 @@ func CanonicalizeNQuads(doc map[string]interface{}, limits ...JSONLDLimits) (nqu
 }
 
 // CanonicalizeNQuadsWithIdMap canonicalizes an N-Quads dataset (the form used
-// by the selective-disclosure label-replacement step).
-func CanonicalizeNQuadsWithIdMap(nquads []string) (canonical []string, idMap map[string]string, err error) {
+// by the selective-disclosure label-replacement step), as ToRDFNQuads writes it.
+func CanonicalizeNQuadsWithIdMap(lines []string) (canonical []string, idMap map[string]string, err error) {
 	defer finishJSONLD(&err, "canonicalize")
-	dataset, err := ld.ParseNQuads(strings.Join(nquads, ""))
+	dataset, err := nquads.Parse(strings.Join(lines, ""))
 	if err != nil {
 		return nil, nil, fmt.Errorf("canonicalize: parse nquads: %w", err)
 	}
@@ -304,12 +305,7 @@ func expandJSONLD(std map[string]interface{}, limits JSONLDLimits) (result []int
 	if err != nil {
 		return nil, fmt.Errorf("expand: %w", err)
 	}
-	// SafeMode above catches dropped properties; these catch dropped types
-	// and node identifiers.
-	if err := checkExpandedTypes(out); err != nil {
-		return nil, err
-	}
-	if err := rejectRelativeIDs(out); err != nil {
+	if err := rejectDropped(out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -379,7 +375,7 @@ func sdOptions(limits JSONLDLimits) *ld.JsonLdOptions {
 	opts := ld.NewJsonLdOptions("")
 	limits.apply(opts)
 	opts.Algorithm = ld.AlgorithmURDNA2015
-	opts.DocumentLoader = newContextBudget()
+	opts.DocumentLoader = newContextBudget(limits)
 	// Fail on undefined terms instead of silently dropping them (lossless).
 	opts.SafeMode = true
 	return opts
@@ -409,11 +405,59 @@ func splitNQuadsKeepNL(s string) []string {
 	return out
 }
 
+// rejectDropped reports what RDF conversion would drop from an expanded
+// document. SafeMode refuses a term no context defines during expansion, when
+// the term is gone from the result; this looks at what expansion keeps.
+func rejectDropped(expanded interface{}) error {
+	for _, check := range []func(interface{}) error{checkExpandedTypes, rejectRelativeIDs, rejectBlankProperties} {
+		if err := check(expanded); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rejectBlankProperties reports a property named by a blank node, such as
+// "_:vip". JSON-LD 1.1 API §8.1 leaves out its statements, and json-gold does
+// so in SafeMode too.
+func rejectBlankProperties(expanded interface{}) error {
+	if name, found := blankProperty(expanded); found {
+		return &notWellFormedError{fmt.Sprintf("json-ld: property %q is a blank node, which RDF conversion drops", errtext.Clip(name))}
+	}
+	return nil
+}
+
+// blankProperty returns the first property of an expanded document, in sorted
+// order, that a blank node names. A JSON literal's keys are data.
+func blankProperty(v interface{}) (string, bool) {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		for _, k := range ld.GetOrderedKeys(t) {
+			if k == "@value" {
+				continue
+			}
+			if strings.HasPrefix(k, "_:") {
+				return k, true
+			}
+			if name, found := blankProperty(t[k]); found {
+				return name, true
+			}
+		}
+	case []interface{}:
+		for _, e := range t {
+			if name, found := blankProperty(e); found {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
 // checkExpandedTypes reports `type` values RDF conversion would drop. json-gold's
 // SafeMode refuses them too; this check runs first so the error names the type.
 func checkExpandedTypes(expanded interface{}) error {
 	if dropped := relativeKeywordValues(expanded, "@type", nil); len(dropped) > 0 {
-		return fmt.Errorf("json-ld: type %q is not defined by @context and would be dropped, leaving it unsigned", dropped[0])
+		return &notWellFormedError{fmt.Sprintf("json-ld: type %q is not defined by @context and would be dropped, leaving it unsigned", errtext.Clip(dropped[0]))}
 	}
 	return nil
 }
@@ -426,19 +470,23 @@ func checkExpandedTypes(expanded interface{}) error {
 // the id.
 func rejectRelativeIDs(expanded interface{}) error {
 	if dropped := relativeKeywordValues(expanded, "@id", nil); len(dropped) > 0 {
-		return fmt.Errorf("json-ld: id %q is not an absolute IRI and would be dropped, leaving the node unsigned", dropped[0])
+		return &notWellFormedError{fmt.Sprintf("json-ld: id %q is not an absolute IRI and would be dropped, leaving the node unsigned", errtext.Clip(dropped[0]))}
 	}
 	return nil
 }
 
 // relativeKeywordValues collects the string values of keyword (@type or @id)
 // that RDF conversion would drop: not a keyword, blank node, or absolute IRI,
-// the same test json-gold applies before emitting a quad. It walks keys in
-// sorted order, so the callers name the same value on every run.
+// the same test json-gold applies before emitting a quad. A JSON literal's keys
+// are data. It walks keys in sorted order, so the callers name the same value
+// on every run.
 func relativeKeywordValues(v interface{}, keyword string, out []string) []string {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		for _, k := range ld.GetOrderedKeys(t) {
+			if k == "@value" {
+				continue
+			}
 			val := t[k]
 			if k != keyword {
 				out = relativeKeywordValues(val, keyword, out)

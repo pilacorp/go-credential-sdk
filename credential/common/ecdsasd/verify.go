@@ -11,6 +11,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
 )
 
@@ -117,6 +118,11 @@ func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]i
 	canonicalNQuads, err := canon()
 	if err != nil {
 		return fmt.Errorf("ecdsasd: canonicalize reveal doc: %w", err)
+	}
+	// A reveal with no statement discloses nothing, and the base signature
+	// over an empty mandatory set fits every such document.
+	if len(canonicalNQuads) == 0 {
+		return fmt.Errorf("ecdsasd: revealed document: %w", nquads.ErrEmpty)
 	}
 	relabeled := relabelBlankNodes(canonicalNQuads, dp.LabelMap)
 	sort.Strings(relabeled)

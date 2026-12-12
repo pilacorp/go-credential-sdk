@@ -37,7 +37,9 @@ func signJWTE2E(t *testing.T, privHex string, header, payload map[string]interfa
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	// RFC 8812 §3.2: an ES256K JWS carries the 64-byte R||S; go-ethereum appends a
+	// recovery id.
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig[:64])
 }
 
 func e2eHeader() map[string]interface{} {
@@ -198,60 +200,90 @@ func TestVerifyProof_ProofArrayRefusedWhenForged(t *testing.T) {
 	}
 }
 
-// Two-proof set: each proof uses its own JWT.
-
+// Two-proof set: each proof uses its own JWT, here signed by two keys of the
+// issuer named in iss.
 func TestVerifyProof_TwoProofSetUsesEachProofsOwnJWT(t *testing.T) {
 	const did1 = "did:example:issuer1"
-	const did2 = "did:example:issuer2"
 
 	priv1, _ := ethcrypto.HexToECDSA(e2ePrivHex)
 	priv2, _ := ethcrypto.HexToECDSA(e2ePrivHex2)
-	doc1 := verificationmethod.NewDIDDocument(did1, verificationmethod.NewSecp256k1VM(
-		did1, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv1.PublicKey))))
-	doc2 := verificationmethod.NewDIDDocument(did2, verificationmethod.NewSecp256k1VM(
-		did2, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv2.PublicKey))))
-	resolver := verificationmethod.NewStaticResolver(doc1, doc2)
+	doc1 := verificationmethod.NewDIDDocument(did1,
+		verificationmethod.NewSecp256k1VM(did1, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv1.PublicKey))),
+		verificationmethod.NewSecp256k1VM(did1, "key-2", hex.EncodeToString(ethcrypto.CompressPubkey(&priv2.PublicKey))))
+	resolver := verificationmethod.NewStaticResolver(doc1)
 
-	body := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"},
-		"type":     []interface{}{"VerifiableCredential"},
-		"issuer":   did1,
-		"credentialSubject": map[string]interface{}{
-			"id":   "did:example:subject",
-			"name": "Alice",
-		},
-		"issuanceDate": "2024-01-01T00:00:00Z",
-	}
-
+	body := e2eBody(did1)
 	jwt1 := signJWTE2E(t, e2ePrivHex, e2eHeader(), map[string]interface{}{
 		"vc": body, "iss": did1, "iat": float64(1704067200),
 	})
-	// did2 co-signs: the proof is not bound to the issuer, but its JWT states
-	// the issuer in iss, which VCDM 1.1 §6.3.1 makes the credential's issuer.
 	jwt2 := signJWTE2E(t, e2ePrivHex2, e2eHeader(), map[string]interface{}{
 		"vc": body, "iss": did1, "iat": float64(1704067200),
 	})
 
 	m := jsonmap.JSONMap(body)
 	m["proof"] = []interface{}{
-		map[string]interface{}{
-			"type":               "JwtProof2020",
-			"jwt":                jwt1,
-			"verificationMethod": did1 + "#key-1",
-		},
-		map[string]interface{}{
-			"type":               "JwtProof2020",
-			"jwt":                jwt2,
-			"verificationMethod": did2 + "#key-1",
-		},
+		map[string]interface{}{"type": "JwtProof2020", "jwt": jwt1, "verificationMethod": did1 + "#key-1"},
+		map[string]interface{}{"type": "JwtProof2020", "jwt": jwt2, "verificationMethod": did1 + "#key-2"},
+	}
+	ok, err := m.VerifyProof(resolver, "")
+	if err != nil || !ok {
+		t.Fatalf("ok = %v, err = %v: a two-proof set where both JWTs match was refused", ok, err)
 	}
 
-	ok, err := m.VerifyProof(resolver, "")
-	if err != nil {
-		t.Fatalf("VerifyProof error: %v", err)
+	// Swapping the methods gives each JWT the other key: both are refused.
+	m["proof"] = []interface{}{
+		map[string]interface{}{"type": "JwtProof2020", "jwt": jwt1, "verificationMethod": did1 + "#key-2"},
 	}
-	if !ok {
-		t.Fatal("a two-proof set where both JWTs match was refused")
+	if ok, err := m.VerifyProof(resolver, ""); ok || err == nil {
+		t.Fatalf("ok = %v, err = %v: a JWT verified with another key of the issuer", ok, err)
+	}
+}
+
+// RFC 8725 §3.8: the key must belong to the issuer, which a JWT states in its
+// signed iss. A key of did2 signing a JWT with iss did1 is refused whether
+// proof.verificationMethod, the header kid, or neither names did2's key.
+func TestVerifyProof_KeyOfAnotherDIDThanIssRefused(t *testing.T) {
+	const did1 = "did:example:issuer1"
+	const did2 = "did:example:issuer2"
+	priv1, _ := ethcrypto.HexToECDSA(e2ePrivHex)
+	priv2, _ := ethcrypto.HexToECDSA(e2ePrivHex2)
+	resolver := verificationmethod.NewStaticResolver(
+		verificationmethod.NewDIDDocument(did1, verificationmethod.NewSecp256k1VM(
+			did1, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv1.PublicKey)))),
+		verificationmethod.NewDIDDocument(did2, verificationmethod.NewSecp256k1VM(
+			did2, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv2.PublicKey)))))
+	body := e2eBody(did1)
+	claims := map[string]interface{}{"vc": body, "iss": did1, "iat": float64(1704067200)}
+	for name, c := range map[string]struct {
+		header map[string]interface{}
+		vm     string
+	}{
+		"verificationMethod names did2": {e2eHeader(), did2 + "#key-1"},
+		"kid names did2":                {e2eHeaderWithKid(did2 + "#key-1"), ""},
+		"neither names a key":           {e2eHeader(), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := jsonmap.JSONMap(body)
+			proof := map[string]interface{}{"type": "JwtProof2020", "jwt": signJWTE2E(t, e2ePrivHex2, c.header, claims)}
+			if c.vm != "" {
+				proof["verificationMethod"] = c.vm
+			}
+			m["proof"] = proof
+			if ok, err := m.VerifyProof(resolver, ""); ok || err == nil {
+				t.Fatalf("ok = %v, err = %v: did2's key verified a JWT issued by did1", ok, err)
+			}
+		})
+	}
+}
+
+// e2eBody is a VC 1.1 body issued by issuer.
+func e2eBody(issuer string) map[string]interface{} {
+	return map[string]interface{}{
+		"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
+		"type":              []interface{}{"VerifiableCredential"},
+		"issuer":            issuer,
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject", "name": "Alice"},
+		"issuanceDate":      "2024-01-01T00:00:00Z",
 	}
 }
 
@@ -281,64 +313,11 @@ func TestVerifyProof_JwtIssDiffersFromBodyIssuer(t *testing.T) {
 	}
 }
 
-// --- Finding 2: soft-revoked key with signed time ---
+// --- Finding 2: a revoked key is judged at the time of verifying ---
 
-func TestVerifyProof_SoftRevokedKey_IatAfterRevocationRefused(t *testing.T) {
-	const did = "did:example:issuer"
-	priv, _ := ethcrypto.HexToECDSA(e2ePrivHex)
-	doc := verificationmethod.NewDIDDocument(did, verificationmethod.NewSecp256k1VM(
-		did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey))))
-
-	// Revoke the key (soft) on 2024-06-01.
-	revoked, _ := time.Parse(time.RFC3339, "2024-06-01T00:00:00Z")
-	doc.VerificationMethod[0].Revoked = &revoked
-	doc.VerificationMethod[0].RevocationReason = verificationmethod.ReasonSuperseded
-	resolver := verificationmethod.NewStaticResolver(doc)
-
-	body := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"},
-		"type":     []interface{}{"VerifiableCredential"},
-		"issuer":   did,
-		"credentialSubject": map[string]interface{}{
-			"id":   "did:example:subject",
-			"name": "Alice",
-		},
-		"issuanceDate": "2024-01-01T00:00:00Z",
-	}
-
-	// JWT iat is 2024-07-01, AFTER revocation.
-	jwtPayload := map[string]interface{}{
-		"vc":  body,
-		"iss": did,
-		"iat": float64(1719792000), // 2024-07-01T00:00:00Z
-	}
-	token := signJWTE2E(t, e2ePrivHex, e2eHeader(), jwtPayload)
-
-	m := jsonmap.JSONMap(body)
-	m["proof"] = map[string]interface{}{
-		"type":               "JwtProof2020",
-		"jwt":                token,
-		"verificationMethod": did + "#key-1",
-		// proof.created is BEFORE revocation — an attacker forges this.
-		"created": "2024-01-01T00:00:00Z",
-	}
-
-	ok, err := m.VerifyProof(resolver, "")
-	if ok {
-		t.Fatal("a proof with iat after revocation was accepted despite proof.created being before")
-	}
-	if err == nil {
-		t.Fatal("expected an error for iat-after-revocation")
-	}
-	// The error should come from the proof.created != iat check or the
-	// purpose check using the signed iat.
-	if !strings.Contains(err.Error(), "differs from JWT signed time") &&
-		!strings.Contains(err.Error(), "is not earlier") {
-		t.Fatalf("err = %v, want one about created mismatch or revocation", err)
-	}
-}
-
-func TestVerifyProof_SoftRevokedKey_CreatedAbsentUsesIat(t *testing.T) {
+// A key revoked for a reason other than compromise is judged at the time of
+// verifying (CID 1.0 §5.5.1) and still verifies.
+func TestVerifyProof_SoftRevokedKey_Accepted(t *testing.T) {
 	const did = "did:example:issuer"
 	priv, _ := ethcrypto.HexToECDSA(e2ePrivHex)
 	doc := verificationmethod.NewDIDDocument(did, verificationmethod.NewSecp256k1VM(
@@ -374,7 +353,7 @@ func TestVerifyProof_SoftRevokedKey_CreatedAbsentUsesIat(t *testing.T) {
 		"type":               "JwtProof2020",
 		"jwt":                token,
 		"verificationMethod": did + "#key-1",
-		// No created field — the signed iat (before revocation) is used.
+		// No created field.
 	}
 
 	ok, err := m.VerifyProof(resolver, "")
@@ -382,88 +361,69 @@ func TestVerifyProof_SoftRevokedKey_CreatedAbsentUsesIat(t *testing.T) {
 		t.Fatalf("VerifyProof error: %v", err)
 	}
 	if !ok {
-		t.Fatal("a proof with iat before revocation and no created was refused")
+		t.Fatal("a proof by a soft-revoked key was refused")
 	}
 }
 
-// proof.created != iat → refused
+// proof.created sits outside the JWT, no standard defines it for JwtProof2020,
+// and no check reads it: iat is the signing time. A created that differs from
+// iat, is not a date-time, or has no iat or nbf beside it is ignored.
+func TestVerifyProof_JwtProofCreatedIsNotRead(t *testing.T) {
+	const did = "did:example:issuer"
+	resolver := e2eResolverAndDoc(t, did, "key-1", e2ePrivHex)
+	withIat := map[string]interface{}{"vc": e2eBody(did), "iss": did, "iat": float64(1704067200)} // 2024-01-01T00:00:00Z
+	noTime := map[string]interface{}{"vc": e2eBody(did), "iss": did}
+	for name, c := range map[string]struct {
+		claims  map[string]interface{}
+		created interface{}
+	}{
+		"differs from iat":  {withIat, "2024-06-01T00:00:00Z"},
+		"comma fraction":    {withIat, "2024-01-01T00:00:00,0Z"},
+		"not a date":        {withIat, "yesterday"},
+		"no iat and no nbf": {noTime, "2024-01-01T00:00:00Z"},
+		"a number":          {withIat, float64(1704067200)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := jsonmap.JSONMap(e2eBody(did))
+			m["proof"] = map[string]interface{}{
+				"type": "JwtProof2020", "jwt": signJWTE2E(t, e2ePrivHex, e2eHeader(), c.claims),
+				"verificationMethod": did + "#key-1", "created": c.created,
+			}
+			if ok, err := m.VerifyProof(resolver, ""); !ok || err != nil {
+				t.Fatalf("ok = %v, err = %v", ok, err)
+			}
+		})
+	}
+}
 
-func TestVerifyProof_CreatedDiffersFromIat(t *testing.T) {
+// An iat that is not a NumericDate makes the JWT malformed, whatever the
+// unsigned proof.created says.
+func TestVerifyProof_CreatedWithMalformedIat(t *testing.T) {
 	const did = "did:example:issuer"
 	resolver := e2eResolverAndDoc(t, did, "key-1", e2ePrivHex)
 
-	body := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"},
-		"type":     []interface{}{"VerifiableCredential"},
-		"issuer":   did,
-		"credentialSubject": map[string]interface{}{
-			"id":   "did:example:subject",
-			"name": "Alice",
-		},
-		"issuanceDate": "2024-01-01T00:00:00Z",
-	}
-
-	jwtPayload := map[string]interface{}{
-		"vc":  body,
+	body := e2eBody(did)
+	token := signJWTE2E(t, e2ePrivHex, e2eHeader(), map[string]interface{}{
+		"vc":  e2eBody(did),
 		"iss": did,
-		"iat": float64(1704067200), // 2024-01-01T00:00:00Z
-	}
-	token := signJWTE2E(t, e2ePrivHex, e2eHeader(), jwtPayload)
+		"iat": "2024-06-01",
+		"nbf": float64(1704067200), // 2024-01-01T00:00:00Z
+	})
 
 	m := jsonmap.JSONMap(body)
 	m["proof"] = map[string]interface{}{
 		"type":               "JwtProof2020",
 		"jwt":                token,
 		"verificationMethod": did + "#key-1",
-		"created":            "2024-06-01T00:00:00Z", // differs from iat
+		"created":            "2024-06-01T00:00:00Z",
 	}
 
 	ok, err := m.VerifyProof(resolver, "")
-	if ok {
-		t.Fatal("a proof with created != iat was accepted")
+	if ok || err == nil {
+		t.Fatal("a proof whose iat is not a NumericDate was accepted")
 	}
-	if err == nil {
-		t.Fatal("expected an error for created != iat")
-	}
-	if !strings.Contains(err.Error(), "differs from JWT signed time") {
-		t.Fatalf("err = %v, want one about created mismatch", err)
-	}
-}
-
-// proof.created is read as every other proof's created (a dateTimeStamp):
-// T24:00:00 of the day before is the same instant as iat, and a comma before
-// the fraction is not a date-time.
-func TestVerifyProof_JwtProofCreatedReadAsDateTimeStamp(t *testing.T) {
-	const did = "did:example:issuer"
-	resolver := e2eResolverAndDoc(t, did, "key-1", e2ePrivHex)
-	for _, c := range []struct {
-		created string
-		accept  bool
-	}{
-		{"2023-12-31T24:00:00Z", true},
-		{"2024-01-01T00:00:00,0Z", false},
-	} {
-		body := map[string]interface{}{
-			"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
-			"type":              []interface{}{"VerifiableCredential"},
-			"issuer":            did,
-			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "name": "Alice"},
-			"issuanceDate":      "2024-01-01T00:00:00Z",
-		}
-		token := signJWTE2E(t, e2ePrivHex, e2eHeader(), map[string]interface{}{
-			"vc": body, "iss": did, "iat": float64(1704067200),
-		})
-		m := jsonmap.JSONMap(body)
-		m["proof"] = map[string]interface{}{
-			"type": "JwtProof2020", "jwt": token, "verificationMethod": did + "#key-1", "created": c.created,
-		}
-		ok, err := m.VerifyProof(resolver, "")
-		if c.accept && !ok {
-			t.Fatalf("created %s refused: %v", c.created, err)
-		}
-		if !c.accept && (ok || err == nil || !strings.Contains(err.Error(), "invalid proof.created")) {
-			t.Fatalf("created %s: ok = %v, err = %v, want an invalid proof.created error", c.created, ok, err)
-		}
+	if errors.Is(err, pilacrpto.ErrJwtProofBinding) || !strings.Contains(err.Error(), "iat") {
+		t.Fatalf("err = %v, want one naming the malformed iat, not a binding failure", err)
 	}
 }
 

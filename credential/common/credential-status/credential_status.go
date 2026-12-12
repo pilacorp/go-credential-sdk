@@ -14,11 +14,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 const (
@@ -54,9 +61,11 @@ type Client struct {
 	resolver         verificationmethod.ResolverProvider
 	acceptLegacyList bool
 	maxProofs        int
+	audience         string
 	// acceptedListIssuers maps a credential issuer to the list issuers trusted
 	// for its credentials besides itself.
 	acceptedListIssuers map[string]map[string]bool
+	knownContexts       []interface{}
 }
 
 type Option func(*Client)
@@ -100,12 +109,29 @@ func WithLegacyStatusList() Option {
 	return func(c *Client) { c.acceptLegacyList = true }
 }
 
+// WithKnownContexts approves @context values beyond the contexts the SDK
+// bundles for a status list whose proof is over its RDF, as
+// vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6);
+// vc Verify passes its own approved values here. Without it a list must
+// name bundled contexts only. Repeated calls add values.
+func WithKnownContexts(contexts ...interface{}) Option {
+	return func(c *Client) { c.knownContexts = append(c.knownContexts, contexts...) }
+}
+
 // WithMaxProofs makes VerifyStatusList refuse a status list credential that
 // carries more than n proofs, with an error wrapping jsonmap.ErrTooManyProofs,
 // before any DID is resolved. n <= 0 leaves the proof set unbounded, which is
 // the default.
 func WithMaxProofs(n int) Option {
 	return func(c *Client) { c.maxProofs = n }
+}
+
+// WithExpectedAudience names this verifier to VerifyStatusList. A status list
+// whose JwtProof2020 JWT carries aud is accepted only when that aud lists
+// audience (RFC 7519 §4.1.3); without this option no aud can name the reader,
+// so any aud is refused. A list without aud is not affected.
+func WithExpectedAudience(audience string) Option {
+	return func(c *Client) { c.audience = audience }
 }
 
 // WithAcceptedListIssuers makes VerifyStatusList accept, for credentials
@@ -385,6 +411,9 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err := c.verifyListProofs(vcMap); err != nil {
 		return nil, err
 	}
+	if err := c.checkListForm(vcMap); err != nil {
+		return nil, withKind(ErrStatusVerification, err)
+	}
 
 	bits, msbFirst, err := decodeBitstring(sl.subject.EncodedList)
 	if err != nil {
@@ -427,7 +456,10 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 		return sl, withKind(ErrStatusVerification, fmt.Errorf("failed to parse status list credential proofs: %w", err))
 	}
 	for i, p := range proofs {
-		proofDID := didFromVM(p.VerificationMethod)
+		proofDID, err := listProofSigner(p)
+		if err != nil {
+			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d: %w", i, err))
+		}
 		if proofDID == "" {
 			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d has no DID in verificationMethod %q", i, errtext.Clip(p.VerificationMethod)))
 		}
@@ -439,9 +471,16 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	// which stamps validFrom when it serves the list, and this verifier: with
 	// no leeway a verifier a second behind refused a fresh list.
 	if err := vcdm.CheckValidity("status list credential", vcMap, statusListClockSkew); err != nil {
-		return sl, withKind(ErrStatusVerification, err)
+		return sl, withKind(ErrStatusVerification, listDateError(err))
 	}
-	if err := vcMap.CheckJwtProofTimes(statusListClockSkew); err != nil {
+	// A Data Integrity proof's expires, with the same drift.
+	if err := diproof.CheckExpires(proofs, statusListClockSkew); err != nil {
+		return sl, withKind(ErrStatusVerification, listDateError(err))
+	}
+	// A JwtProof2020 JWT's exp and nbf, with the same drift, and its aud,
+	// which must list this reader when present (RFC 7519 §4.1.3,
+	// WithExpectedAudience).
+	if err := jwtproof.CheckClaims(proofs, statusListClockSkew, c.audience); err != nil {
 		return sl, withKind(ErrStatusVerification, err)
 	}
 	// Refuse legacy lists unless the caller opted in.
@@ -451,17 +490,68 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	return sl, nil
 }
 
+// listDateError returns the error of a check that read a date of the list or
+// of its proof. vcdm.ErrUnsupportedYear speaks of the credential the caller
+// handed in, as the type error does in readStatusList, so a year of the list
+// keeps only its text; any other error is returned as it is.
+func listDateError(err error) error {
+	if errors.Is(err, vcdm.ErrUnsupportedYear) {
+		return errors.New(err.Error())
+	}
+	return err
+}
+
 // verifyListProofs verifies every proof of the list (§3.2 step 4); a failure
 // is a STATUS_VERIFICATION_ERROR.
 func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap) error {
 	// The purpose vc.Verify expects of a credential's proof; Data Integrity
 	// 1.0 §4.4 refuses a proof that names another purpose.
-	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithMaxProofs(c.maxProofs))
+	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(c.maxProofs))
 	if err != nil {
-		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", err))
+		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", listDateError(err)))
 	}
 	if !ok {
 		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof is invalid"))
+	}
+	return nil
+}
+
+// listForm lists the properties checkListFields and readStatusList take from a
+// list by name.
+var listForm = compactform.Rules{
+	Single:         []string{"issuer", "validFrom", "validUntil", "issuanceDate", "expirationDate"},
+	Nodes:          []string{"issuer", "credentialSubject"},
+	NamedVCDMTerms: true,
+}
+
+// checkListForm refuses a list whose JSON does not say what its proof signs,
+// for a property in listForm. The proof covers the list's RDF, and whoever
+// serves the list writes its @context, so they could keep the signed
+// encodedList under another name and put one of their own in its place
+// (VC Data Integrity 1.0 §2.4.1, §4.6). vc and vp Verify hold a document to the
+// same rule. A list names bundled contexts or a @context approved with
+// WithKnownContexts.
+//
+// Its errors keep ErrUnknownContext and ErrNotCompactedForm: they name a fault
+// of the document that failed, and the remedy for a list is the one for a
+// credential. The vcdm sentinels, which speak of the credential the caller
+// handed in, are not passed on (readStatusList, listDateError). The kinds in
+// errors.go say which document failed.
+func (c *Client) checkListForm(vcMap jsonmap.JSONMap) error {
+	canonical, err := vcMap.SignsCanonicalForm()
+	if err != nil || !canonical {
+		return err
+	}
+	body, err := vcMap.ToMap()
+	if err != nil {
+		return fmt.Errorf("status list credential: %w", err)
+	}
+	err = compactform.CheckReceived(body, listForm, c.knownContexts, processor.JSONLDLimits{})
+	if errors.Is(err, processor.ErrUnknownContext) {
+		return fmt.Errorf("status list credential: %w; if you trust what it defines, pass the list's @context as signed to vc.WithKnownContexts (credentialstatus.WithKnownContexts when calling credentialstatus directly)", err)
+	}
+	if err != nil {
+		return fmt.Errorf("status list credential: %w", err)
 	}
 	return nil
 }
@@ -498,9 +588,15 @@ type statusListView struct {
 func readStatusList(m jsonmap.JSONMap, entryPurpose string) (statusListView, error) {
 	var sl statusListView
 
-	// Check credential type (§2.1: MUST include BitstringStatusListCredential).
+	// A status list is a credential, so its type names one (VC Data Model 1.1
+	// §4.3, 2.0 §4.5), and BitstringStatusListCredential beside it (§2.1).
+	// Not vcdm.RequireCredentialType: its sentinel speaks of the credential the
+	// caller handed in, and this document came from the status host.
+	if isCredential, _, err := vcdm.TypeKind(m["type"]); err != nil || !isCredential {
+		return sl, fmt.Errorf("status list credential type must include VerifiableCredential and not VerifiablePresentation, got %s: %w", errtext.Value(m["type"]), jose.ErrMalformed)
+	}
 	if !vcdm.HasType(m["type"], "BitstringStatusListCredential") {
-		return sl, fmt.Errorf("status list credential type must include BitstringStatusListCredential")
+		return sl, fmt.Errorf("status list credential type must include BitstringStatusListCredential, got %s: %w", errtext.Value(m["type"]), jose.ErrMalformed)
 	}
 
 	sl.issuerDID, _ = jsonmap.DIDFromField(m["issuer"])
@@ -643,6 +739,23 @@ func (l *StatusList) IsSet(position int) (bool, error) {
 // "revocation" and returns a statusPurpose mismatch error for any other purpose.
 func IsRevoked(position int, subject StatusListCredentialSubject) (bool, error) {
 	return CheckBitStatus(position, subject, "revocation")
+}
+
+// listProofSigner is the DID a proof of the list says signed it, read where
+// VerifyProof reads it: a JwtProof2020 proof names it in its signed JWT (iss,
+// else vc.issuer; signerkey.SignerOf) and may carry no verificationMethod, as
+// did-jwt-vc writes it; every other suite names it in verificationMethod. ""
+// when a verificationMethod is not a DID URL.
+func listProofSigner(p dto.Proof) (string, error) {
+	if p.Type != jwtproof.ProofType {
+		return didFromVM(p.VerificationMethod), nil
+	}
+	jwtStr, _ := p.Extra["jwt"].(string)
+	tok, err := jwtproof.Parse(jwtStr)
+	if err != nil {
+		return "", err
+	}
+	return signerkey.SignerOf(jwtproof.ProofType, tok.Claims, tok.Claims, signerkey.AssertionMethod)
 }
 
 // didFromVM extracts the DID prefix from a verification method URL

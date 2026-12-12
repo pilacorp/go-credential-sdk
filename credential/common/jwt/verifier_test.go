@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 func encodePayload(t *testing.T, payload map[string]interface{}) string {
@@ -31,6 +32,7 @@ func TestJWTProofPurpose(t *testing.T) {
 		payload     map[string]interface{}
 		wantPurpose string
 		wantErr     string
+		wantIs      error
 	}{
 		{
 			name:        "vc+jwt header",
@@ -79,6 +81,14 @@ func TestJWTProofPurpose(t *testing.T) {
 			header:  map[string]interface{}{"typ": "JWT"},
 			payload: map[string]interface{}{"foo": "bar"},
 			wantErr: "cannot determine proofPurpose",
+			wantIs:  jose.ErrMalformed,
+		},
+		{
+			name:    "type names neither kind",
+			header:  map[string]interface{}{},
+			payload: map[string]interface{}{"type": []interface{}{"Other"}},
+			wantErr: "cannot determine proofPurpose",
+			wantIs:  jose.ErrMalformed,
 		},
 		// The header is written by the signer while the parsers route on the
 		// payload, so a typ that contradicts the payload is refused: honouring
@@ -171,6 +181,9 @@ func TestJWTProofPurpose(t *testing.T) {
 			if tc.wantErr != "" {
 				if err == nil {
 					t.Fatalf("expected error, got purpose %q", purpose)
+				}
+				if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+					t.Fatalf("err = %v, want one wrapping %v", err, tc.wantIs)
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("error = %v, want containing %q", err, tc.wantErr)

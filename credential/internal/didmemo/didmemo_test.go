@@ -57,3 +57,23 @@ func TestWrappingNoResolverIsNoResolver(t *testing.T) {
 		t.Fatal("New(nil) is not nil")
 	}
 }
+
+// A proof set verified inside a presentation keeps the presentation's Table,
+// so what one credential learns (documents, the key that verified a signature
+// naming no kid) serves the next; a plain resolver gets a Table of its own.
+func TestNewKeepsTheTableItIsGiven(t *testing.T) {
+	inner := &counting{asked: map[string]int{}}
+	shared := &Table{}
+	shared.RememberKey("did:x:a", "assertionMethod", "#key-2")
+
+	r := New(shared.Wrap(inner))
+	if Of(r) != shared || Of(r).Key("did:x:a", "assertionMethod") != "#key-2" {
+		t.Fatalf("New dropped the Table it was given")
+	}
+	if fresh := Of(New(inner)); fresh == nil || fresh == shared || fresh.Key("did:x:a", "assertionMethod") != "" {
+		t.Fatalf("New(plain resolver) = %p, want a new empty Table", fresh)
+	}
+	if Of(inner) != nil || Of(nil) != nil {
+		t.Fatalf("Of of a resolver that is not a Table's is not nil")
+	}
+}

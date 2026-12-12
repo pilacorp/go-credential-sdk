@@ -9,6 +9,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
@@ -38,6 +39,9 @@ func NewJWTVerifier(
 // jose/jws.Verify, which applies the stricter parsing the jose module
 // enforces: strict base64url (no pad-bit aliases), UTF-8 header, crit
 // rejection, and a header size bound.
+//
+// It checks the signature and the signer only: aud, exp and nbf (RFC 7519
+// §4.1.3-§4.1.5) are left to the caller. vc and vp Verify check them.
 func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	// Read the header before the crypto check to get kid and determine
 	// purpose and signer. jws.UnverifiedHeader applies the same structural
@@ -112,7 +116,7 @@ func jwtProofPurpose(header map[string]interface{}, body map[string]interface{})
 		return signerkey.Unstated, err
 	}
 	if purpose == signerkey.Unstated {
-		return signerkey.Unstated, fmt.Errorf("JWT has neither vc/vp claims nor vc+jwt/vp+jwt typ; cannot determine proofPurpose")
+		return signerkey.Unstated, fmt.Errorf("JWT has neither vc/vp claims nor vc+jwt/vp+jwt typ; cannot determine proofPurpose: %w", jose.ErrMalformed)
 	}
 	return purpose, nil
 }

@@ -1,6 +1,7 @@
-package crypto
+package jwtbind
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -31,25 +32,33 @@ import (
 // shown marks a member the body must show when its claim is signed (Check
 // 5): one of them per claim. A move that is not shown is compared when both
 // are there but not required: §6.3.1 decoding moves no exp of a presentation.
+// iss is shown: §6.3.1 decoding says it "MUST be used to set" the issuer of
+// a credential and the holder of a presentation.
+//
+// decoded marks a member Decode sets from its claim: the ones VCDM 1.1
+// defines and §6.3.1 decoding names for that document.
 type movedMember struct {
-	member, claim string
-	shown         bool
+	member, claim  string
+	shown, decoded bool
 }
 
 // credentialMoves and presentationMoves are the one table of those moves, read
-// by the mapping check and by checkRegisteredClaims.
+// by the mapping check, by checkRegisteredClaims and by Decode.
 var (
 	credentialMoves = []movedMember{
-		{"issuer", "iss", false}, {"id", "jti", true}, {"credentialSubject.id", "sub", false},
-		{vcdm.IssuanceDate, "nbf", true}, {vcdm.ValidFrom, "nbf", true},
-		{vcdm.ExpirationDate, "exp", true}, {vcdm.ValidUntil, "exp", true},
+		{"issuer", "iss", true, true}, {"id", "jti", true, true}, {subjectID, "sub", false, true},
+		{vcdm.IssuanceDate, "nbf", true, true}, {vcdm.ValidFrom, "nbf", true, false},
+		{vcdm.ExpirationDate, "exp", true, true}, {vcdm.ValidUntil, "exp", true, false},
 	}
 	presentationMoves = []movedMember{
-		{"holder", "iss", false}, {"id", "jti", true},
-		{vcdm.IssuanceDate, "nbf", true}, {vcdm.ValidFrom, "nbf", true},
-		{vcdm.ExpirationDate, "exp", false}, {vcdm.ValidUntil, "exp", false},
+		{"holder", "iss", true, true}, {"id", "jti", true, true},
+		{vcdm.IssuanceDate, "nbf", true, false}, {vcdm.ValidFrom, "nbf", true, false},
+		{vcdm.ExpirationDate, "exp", false, false}, {vcdm.ValidUntil, "exp", false, false},
 	}
 )
+
+// subjectID names the id of the subject sub stands for, as memberAt reads it.
+const subjectID = "credentialSubject.id"
 
 func movesFor(isVP bool) []movedMember {
 	if isVP {
@@ -83,13 +92,16 @@ func shownMembersFor(moves []movedMember, claim string) []string {
 // checkMappedBody is the VCDM 1.1 §6.3.1 mapping check: each body member is in the
 // vc/vp claim or moved to its registered claim, and nothing signed is dropped.
 func checkMappedBody(body, container, claims map[string]interface{}, isVP bool) error {
-	// Check 2: every body member (except proof) must be covered.
-	for k, bodyVal := range body {
+	// Check 2: every body member (except proof) must be covered. Members are
+	// taken in sorted order, so the one an error names does not change from
+	// run to run.
+	for _, k := range sortedKeys(body) {
 		if k == "proof" {
 			continue
 		}
+		bodyVal := body[k]
 		if cVal, inContainer := container[k]; inContainer {
-			if jsonDeepEqual(bodyVal, cVal) {
+			if sameAsSigned(k, bodyVal, cVal) {
 				continue
 			}
 			// credentialSubject may differ only by the id field, which
@@ -102,15 +114,18 @@ func checkMappedBody(body, container, claims map[string]interface{}, isVP bool) 
 			}
 			return memberErr(k)
 		}
-		// Not in the container claim: check if it is a moved field.
-		if err := checkMovedField(k, bodyVal, claims, movesFor(isVP)); err != nil {
-			return err
+		// Not in the container claim: it must be a moved member whose
+		// registered claim is signed and says the same.
+		claim, moved := claimFor(movesFor(isVP), k)
+		signed, present := claims[claim]
+		if !moved || !present || !sameAsClaim(k, bodyVal, signed) {
+			return memberErr(k)
 		}
 	}
 
 	// Check 4: a container member that the body lacks, or a proof member
 	// inside the container, makes the proof fail.
-	for k := range container {
+	for _, k := range sortedKeys(container) {
 		if k == "proof" {
 			return memberErr(k)
 		}
@@ -120,11 +135,11 @@ func checkMappedBody(body, container, claims map[string]interface{}, isVP bool) 
 	}
 
 	// Check 5: each moved claim the JWT signs must have a corresponding
-	// member in the body. Without this, a body that silently drops e.g.
-	// expirationDate still verifies, and WithCheckExpiration (which reads
-	// only the body) lets an expired credential through.
+	// member in the body. Without this, a body that drops e.g.
+	// expirationDate still verifies, and a reader that takes the dates from
+	// the body sees a credential that never expires.
 	moves := movesFor(isVP)
-	for _, claim := range []string{"jti", "nbf", "exp"} {
+	for _, claim := range []string{"iss", "jti", "nbf", "exp"} {
 		members := shownMembersFor(moves, claim)
 		if _, signed := claims[claim]; !signed || len(members) == 0 {
 			continue
@@ -135,69 +150,6 @@ func checkMappedBody(body, container, claims map[string]interface{}, isVP bool) 
 	}
 	if _, signed := claims["sub"]; signed && !isVP && !subjectHasID(body["credentialSubject"]) {
 		return memberErr("credentialSubject")
-	}
-	return nil
-}
-
-// checkMovedField checks a body member absent from the vc or vp claim against
-// the registered claim the moves table sends it to.
-func checkMovedField(key string, bodyVal interface{}, claims map[string]interface{}, moves []movedMember) error {
-	claim, moved := claimFor(moves, key)
-	if !moved {
-		return memberErr(key)
-	}
-	switch key {
-	case "issuer":
-		return checkMovedIssuer(bodyVal, claims)
-	case "holder":
-		return checkMovedHolder(bodyVal, claims)
-	case "id":
-		return checkStringClaim(key, bodyVal, claims, claim)
-	default:
-		if !memberMatchesClaim(key, bodyVal, claims[claim]) {
-			return memberErr(key)
-		}
-		return nil
-	}
-}
-
-// checkMovedIssuer validates the issuer field against iss.
-// A string issuer must equal iss. An object issuer must have only "id"
-// equal to iss; additional members like "name" are unsigned.
-func checkMovedIssuer(bodyVal interface{}, claims map[string]interface{}) error {
-	iss, _ := claims["iss"].(string)
-	if iss == "" {
-		return memberErr("issuer")
-	}
-	switch v := bodyVal.(type) {
-	case string:
-		if v != iss {
-			return memberErr("issuer")
-		}
-		return nil
-	case map[string]interface{}:
-		if len(v) != 1 {
-			return memberErr("issuer")
-		}
-		id, _ := v["id"].(string)
-		if id != iss {
-			return memberErr("issuer")
-		}
-		return nil
-	default:
-		return memberErr("issuer")
-	}
-}
-
-// checkMovedHolder validates the VP holder field against iss.
-func checkMovedHolder(bodyVal interface{}, claims map[string]interface{}) error {
-	iss, _ := claims["iss"].(string)
-	if iss == "" {
-		return memberErr("holder")
-	}
-	s, ok := bodyVal.(string)
-	if !ok || s != iss {
-		return memberErr("holder")
 	}
 	return nil
 }
@@ -278,19 +230,6 @@ func checkSingleSubjectID(bodySubject, vcSubject map[string]interface{}, sub str
 	return nil
 }
 
-// checkStringClaim checks a string body member against a string JWT claim.
-func checkStringClaim(key string, bodyVal interface{}, claims map[string]interface{}, claimKey string) error {
-	bodyStr, ok := bodyVal.(string)
-	if !ok {
-		return memberErr(key)
-	}
-	claimVal, _ := claims[claimKey].(string)
-	if bodyStr != claimVal {
-		return memberErr(key)
-	}
-	return nil
-}
-
 // bodyHasAny returns true when the body contains at least one of the given keys.
 func bodyHasAny(body map[string]interface{}, keys []string) bool {
 	for _, k := range keys {
@@ -326,12 +265,20 @@ func subjectHasID(raw interface{}) bool {
 
 // checkRegisteredClaims checks that each registered claim and the member it
 // carries say the same when both are there (VCDM 1.1 §6.3.1 decoding: the
-// claim "MUST be used to set" the member), for the moves of one table.
+// claim "MUST be used to set" the member), for the moves of one table. iss
+// carries the id of an issuer or holder object; its other members are in the
+// vc or vp claim.
 func checkRegisteredClaims(claims, body map[string]interface{}, moves []movedMember) error {
 	for _, m := range moves {
 		claim, signed := claims[m.claim]
 		member, present := memberAt(body, m.member)
-		if signed && present && !memberMatchesClaim(m.member, member, claim) {
+		if !signed || !present {
+			continue
+		}
+		if isParty(m.member) {
+			member = partyID(member)
+		}
+		if !sameAsClaim(m.member, member, claim) {
 			return disagreeErr(m.member)
 		}
 	}
@@ -355,32 +302,70 @@ func memberAt(body map[string]interface{}, member string) (interface{}, bool) {
 	return v, present
 }
 
-// sameMembers reports whether two member values of key say the same: for a
-// date member, two dates (vcdm.ParseDateTime) at the same instant, since
-// readers compare them to the nanosecond; otherwise equal JSON, or for issuer
-// or holder an id string and an object with that id.
-func sameMembers(key string, a, b interface{}) bool {
-	if vcdm.IsDateMember(key) {
-		ta, okA := memberTime(a)
-		tb, okB := memberTime(b)
-		return okA && okB && ta.Equal(tb)
+// sameAsSigned is the one rule for whether a body member says what a signed
+// copy of it says, where that copy is a member value: of the vc or vp claim,
+// or one the did-jwt-vc decoder left nested. Two dates say the same at the
+// same instant, since readers compare them to the nanosecond. An issuer or
+// holder is read as an object, a string being its id, and must be equal.
+// Anything else is equal JSON. sameAsClaim applies it to a registered claim.
+func sameAsSigned(member string, bodyVal, signed interface{}) bool {
+	switch {
+	case vcdm.IsDateMember(member):
+		tb, okB := memberTime(bodyVal)
+		ts, okS := memberTime(signed)
+		return okB && okS && tb.Equal(ts)
+	case isParty(member):
+		b, okB := partyObject(bodyVal)
+		s, okS := partyObject(signed)
+		return okB && okS && jsonDeepEqual(b, s)
+	default:
+		return jsonDeepEqual(bodyVal, signed)
 	}
-	return jsonDeepEqual(a, b) || ((key == "issuer" || key == "holder") && (idOf(a, b) || idOf(b, a)))
 }
 
-// memberMatchesClaim reports whether a member value of key says the same as
-// the registered claim that carries it: for a date member, a date and a
-// NumericDate at the same second, the precision of the claim, its fraction
-// dropped as the JWT path does (jwtutil.NumericDate); otherwise as
-// sameMembers. A member that is not a date, or a claim that is not a
-// NumericDate, never matches, even when the two are equal.
-func memberMatchesClaim(key string, member, claim interface{}) bool {
-	if vcdm.IsDateMember(key) {
-		tm, okM := memberTime(member)
-		sc, errC := jwtutil.NumericDate(claim)
-		return okM && errC == nil && tm.Unix() == sc
+// sameAsClaim is sameAsSigned against the registered claim a member moves
+// to. A date and a NumericDate say the same at the same second, the
+// precision this SDK reads the claim at (jwtutil.NumericDate drops the
+// fraction; VCDM 1.1 §6.3.1 sets none), so exp 0 matches 1970-01-01T00:00:00Z;
+// a claim that is not a NumericDate (RFC 7519 §2) never matches. iss stands for an issuer or holder that is
+// only its id.
+func sameAsClaim(member string, bodyVal, claim interface{}) bool {
+	switch {
+	case vcdm.IsDateMember(member):
+		tb, okB := memberTime(bodyVal)
+		sec, err := jwtutil.NumericDate(claim)
+		return okB && err == nil && tb.Unix() == sec
+	case isParty(member):
+		id, ok := claim.(string)
+		return ok && sameAsSigned(member, bodyVal, id)
+	default:
+		return sameAsSigned(member, bodyVal, claim)
 	}
-	return sameMembers(key, member, claim)
+}
+
+// isParty reports whether member is issuer or holder, whose id iss carries.
+func isParty(member string) bool {
+	return member == "issuer" || member == "holder"
+}
+
+// partyObject reads an issuer or holder as an object: a string is its id.
+func partyObject(v interface{}) (map[string]interface{}, bool) {
+	switch t := v.(type) {
+	case string:
+		return map[string]interface{}{"id": t}, true
+	case map[string]interface{}:
+		return t, true
+	}
+	return nil, false
+}
+
+// partyID is the id of an issuer or holder, a string or an object's id; nil
+// when it has none.
+func partyID(v interface{}) interface{} {
+	if m, ok := v.(map[string]interface{}); ok {
+		return m["id"]
+	}
+	return v
 }
 
 // memberTime reads a date member, a string.
@@ -393,9 +378,11 @@ func memberTime(v interface{}) (time.Time, bool) {
 	return t, err == nil
 }
 
-// idOf reports whether s is a string and obj an object with id s.
-func idOf(s, obj interface{}) bool {
-	id, ok := s.(string)
-	m, _ := obj.(map[string]interface{})
-	return ok && m["id"] == id
+func sortedKeys(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

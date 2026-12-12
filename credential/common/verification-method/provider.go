@@ -21,6 +21,14 @@ import (
 // transport failure using errors.Is.
 var ErrDIDNotFound = errors.New("verificationmethod: DID not found or deactivated")
 
+// ErrMethodNotFound is returned when the DID document does not list the key
+// asked for, to sign or to verify: the key named is not in it or not under the
+// verification relationship used (assertionMethod for a credential,
+// authentication for a presentation), or no key is named and the relationship
+// lists none. A listed key that may not be used is another error, as
+// ErrKeyRevoked. Use errors.Is to test.
+var ErrMethodNotFound = errors.New("verificationmethod: no such verification method")
+
 // ErrDIDNotSupported is returned by a ResolverProvider when the DID resolver
 // refuses the DID or its method: HTTP 400 or 501, or an error of a type DID
 // Resolution §9.1 gives one of those statuses (INVALID_DID, INVALID_DID_URL,
@@ -35,6 +43,19 @@ var ErrDIDNotSupported = errors.New("verificationmethod: the DID resolver does n
 // @context). Callers can distinguish this from a
 // transport failure.
 var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
+
+// ErrKeyRevoked is returned when a verification method is revoked: on signing,
+// when the key to sign with was revoked at any time or carries a hard reason
+// (with no key pinned: the only key, or the latest listed key when no listed
+// key may sign; see SelectDefaultSigningVM); on picking a key to sign with
+// by the same rule, when no listed key may sign (SelectLatestActiveVMForPurpose,
+// SelectLatestActiveVMForKey, and SelectVMForPurpose with no kid, so there it
+// can name a key a verifier would still accept); on verifying, when the key
+// was revoked at or before the time of verifying with no reason or as
+// keyCompromise (a key revoked for another reason verifies until it expires;
+// the time a proof states it was signed is not read).
+// Use errors.Is to test.
+var ErrKeyRevoked = errors.New("verificationmethod: key revoked")
 
 // ResolverProvider resolves a DID Document by DID.
 //

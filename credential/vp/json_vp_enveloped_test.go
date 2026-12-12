@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
@@ -188,12 +189,15 @@ func TestJSONPresentation_SigningAnEnvelopeNeedsV2First(t *testing.T) {
 			}
 			pres.ExtractField("@context").([]interface{})[0] = "https://www.w3.org/2018/credentials/v1"
 
-			if _, err := pres.GetSigningInput(); !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("GetSigningInput err = %v, want ErrCredentialNotObject", err)
+			if _, err := pres.GetSigningInput(); !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("GetSigningInput err = %v, want ErrCredentialNotCarried", err)
 			}
 			err = pres.AddProofByProvider(prov, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
-			if !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("AddProofByProvider err = %v, want ErrCredentialNotObject", err)
+			if !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("AddProofByProvider err = %v, want ErrCredentialNotCarried", err)
+			}
+			if err := pres.AddCustomProof(&dto.Proof{Type: "DataIntegrityProof", Cryptosuite: "ecdsa-rdfc-2019", ProofValue: "z1"}); !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("AddCustomProof err = %v, want ErrCredentialNotCarried", err)
 			}
 		})
 	}
@@ -232,8 +236,8 @@ func TestJSONPresentation_EnvelopeNeedsV2Context(t *testing.T) {
 			contents := envelopedVPContents(cred)
 			contents.Context = context
 			_, err := vp.NewJSONPresentation(contents)
-			if !errors.Is(err, vp.ErrCredentialNotObject) || !strings.Contains(err.Error(), "credentials/v2") {
-				t.Fatalf("err = %v, want ErrCredentialNotObject naming the v2 context", err)
+			if !errors.Is(err, vp.ErrCredentialNotCarried) || !strings.Contains(err.Error(), "credentials/v2") {
+				t.Fatalf("err = %v, want ErrCredentialNotCarried naming the v2 context", err)
 			}
 		})
 	}
@@ -419,8 +423,8 @@ func TestJSONPresentation_ReadingAnEnvelopeNeedsV2First(t *testing.T) {
 				"verifiableCredential": []interface{}{envelope},
 			}
 			_, err := vp.ParseJSONPresentation(mustMarshal(t, doc), vp.WithResolver(resolver))
-			if !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+			if !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("err = %v, want ErrCredentialNotCarried", err)
 			}
 		})
 	}
@@ -436,8 +440,8 @@ func (stringCredential) Serialize() (interface{}, error) { return "a.b.c", nil }
 // for a credential type the SDK does not envelope.
 func TestJSONPresentation_RefusesAStringCredentialAtBuild(t *testing.T) {
 	_, err := vp.NewJSONPresentation(envelopedVPContents(stringCredential{}))
-	if !errors.Is(err, vp.ErrCredentialNotObject) || !strings.Contains(err.Error(), "not an object") {
-		t.Fatalf("err = %v, want ErrCredentialNotObject saying it is not an object", err)
+	if !errors.Is(err, vp.ErrCredentialNotCarried) || !strings.Contains(err.Error(), "not an object") {
+		t.Fatalf("err = %v, want ErrCredentialNotCarried saying it is not an object", err)
 	}
 }
 
@@ -460,8 +464,8 @@ func TestJSONPresentation_RefusesACallersEnvelopeUnderV1(t *testing.T) {
 	contents := envelopedVPContents(envelopeCredential{})
 	contents.Context = []interface{}{"https://www.w3.org/2018/credentials/v1"}
 	_, err := vp.NewJSONPresentation(contents)
-	if !errors.Is(err, vp.ErrCredentialNotObject) || !strings.Contains(err.Error(), "credentials/v2") {
-		t.Fatalf("err = %v, want ErrCredentialNotObject naming the v2 context", err)
+	if !errors.Is(err, vp.ErrCredentialNotCarried) || !strings.Contains(err.Error(), "credentials/v2") {
+		t.Fatalf("err = %v, want ErrCredentialNotCarried naming the v2 context", err)
 	}
 }
 
@@ -507,8 +511,8 @@ func TestJSONPresentation_ReadingChecksTheContextFirst(t *testing.T) {
 				"verifiableCredential": vcs,
 			}
 			_, err := vp.ParseJSONPresentation(mustMarshal(t, doc))
-			if !errors.Is(err, vp.ErrCredentialNotObject) {
-				t.Fatalf("err = %v, want ErrCredentialNotObject", err)
+			if !errors.Is(err, vp.ErrCredentialNotCarried) {
+				t.Fatalf("err = %v, want ErrCredentialNotCarried", err)
 			}
 		})
 	}

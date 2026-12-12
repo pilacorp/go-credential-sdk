@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
@@ -93,7 +94,7 @@ func TestEveryBuilderSignsOnlyWhatItParses(t *testing.T) {
 		"vc+sd-jwt sha-384 decoys": jose(vc.WithSDSelectivePaths([]string{"credentialSubject.name"}),
 			vc.WithSDHashAlgorithm("sha-384"), vc.WithSDDecoyDigests([]vc.Decoy{{Path: "credentialSubject", Count: 2}})),
 		"VC-JWT 1.1": func(c vc.CredentialContents) (vc.Credential, error) {
-			cred, err := vc.NewJWTCredential(c, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			cred, err := vc.NewJWTCredential(vc11(c), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if err != nil {
 				return nil, err
 			}
@@ -133,5 +134,39 @@ func TestEveryBuilderSignsOnlyWhatItParses(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An integer past 2^53 is signed with its digits; a float64 on the way
+// would round it to 9007199254740992.
+func TestNewJWTCredential_SignsLargeIntegersExactly(t *testing.T) {
+	did, priv, resolver := joseSetup(t)
+	prov, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := joseContents(did)
+	c.Subject[0].CustomFields["n"] = int64(1)<<53 + 1
+	cred, err := vc.NewJWTCredential(vc11(c), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(prov, vc.WithResolver(resolver)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := cred.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := s.(string)
+	if _, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver), vc.WithVerifyProof()); err != nil {
+		t.Fatalf("signed, then refused: %v", err)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"n":9007199254740993`) {
+		t.Fatalf("payload %s does not hold 9007199254740993", payload)
 	}
 }

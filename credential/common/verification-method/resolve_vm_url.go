@@ -9,9 +9,13 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
-// ResolveVerificationMethodURLForKey is like ResolveVerificationMethodURL but
-// picks the latest active VM whose key matches kind, so the resolved VM is
-// compatible with the signer's cryptosuite.
+// ResolveVerificationMethodURLForKey resolves did and returns the URL of the
+// verification method to sign with for a key of the given kind: the latest VM
+// listed for purpose whose key matches kind, so it suits the signer's
+// cryptosuite, and that may sign now (see SelectDefaultSigningVM). When no
+// matching key may sign, the error reads "no active" and wraps the latest
+// matching key's, so it wraps ErrKeyRevoked when that key was revoked or
+// carries a hard reason.
 func ResolveVerificationMethodURLForKey(ctx context.Context, did, purpose string, kind KeyKind, resolver ResolverProvider) (string, error) {
 	if resolver == nil {
 		return "", fmt.Errorf("document resolver is not configured")
@@ -32,7 +36,7 @@ func ResolveVerificationMethodURLForKey(ctx context.Context, did, purpose string
 
 // ResolveSigningVM resolves the DID document and returns the verification method
 // to sign with: the pinned kid when given, otherwise SelectDefaultSigningVM
-// (the only VM, or the latest active one for purpose). The returned entry lets
+// (the only VM, or the latest one listed for purpose that may sign now). The returned entry lets
 // the caller read the key type and pick the cryptosuite. Its key material is
 // not parsed here: read it with ECPubFromVM before signing, as the SDK's
 // signing entries do, so a key the verifier refuses is not signed with.
@@ -70,12 +74,8 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	if err := RequireController(doc, vm); err != nil {
 		return nil, "", err
 	}
-	if err := vm.RequireNotExpiredAt(time.Now()); err != nil {
+	if err := vm.signableAt(time.Now()); err != nil {
 		return nil, "", err
-	}
-	if vm.Revoked != nil {
-		return nil, "", fmt.Errorf("verification method %q was revoked at %s",
-			errtext.Clip(vm.ID), vm.Revoked.UTC().Format(time.RFC3339))
 	}
 	if err := EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose); err != nil {
 		return nil, "", err

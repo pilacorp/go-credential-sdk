@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 // An issuer whose clock runs ahead of the verifier's writes a validFrom (and,
@@ -39,7 +41,7 @@ func TestWithLeeway_Credential(t *testing.T) {
 	}{
 		"vc jwt": {
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (signable, error) {
-				return vc.NewJWTCredential(c, o...)
+				return vc.NewJWTCredential(vc11(c), o...)
 			},
 			parse: func(s string, o ...vc.CredentialOpt) (vc.Credential, error) { return vc.ParseJWTCredential(s, o...) },
 		},
@@ -94,7 +96,10 @@ func TestWithLeeway_Credential(t *testing.T) {
 					}
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				// A VC 1.1 JWT carries nbf from ValidFrom, and the proof check
+				// refuses it before the document's own dates are read.
+				nbfRefused := tc.wantErr == "not valid yet" && errors.Is(err, josejwt.ErrNotYetValid)
+				if err == nil || !(strings.Contains(err.Error(), tc.wantErr) || nbfRefused) {
 					t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
 				}
 			})

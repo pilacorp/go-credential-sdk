@@ -20,7 +20,7 @@ import (
 
 func joseContents(issuerDID string) vc.CredentialContents {
 	return vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:jose-test-001",
 		Types:     []string{"VerifiableCredential", "AlumniCredential"},
 		Issuer:    issuerDID,
@@ -377,9 +377,9 @@ func TestParseCredential_EnvelopeRequiresEnvelopedType(t *testing.T) {
 	}
 }
 
-// iat must be when the token was signed. The soft-revocation check asks "was
-// this signed before the key was revoked", and a credential may state a
-// validFrom years away from its signing moment in either direction.
+// iat must be when the token was signed (VC-JOSE-COSE §3.3.3: the issuance
+// time of the signature), and a credential may state a validFrom years away
+// from its signing moment in either direction.
 func TestJOSECredential_EmitsIatAsSigningTime(t *testing.T) {
 	const did = "did:example:jose-time"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -481,7 +481,7 @@ func TestJOSECredential_ExpiredByExpClaimAlone(t *testing.T) {
 	// No WithCheckExpiration: an expired signature is a proof problem, so the
 	// bound holds on a plain Verify.
 	err = parsed.Verify(vc.WithResolver(resolver))
-	if err == nil || !strings.Contains(err.Error(), "signature expired at") {
+	if err == nil || !strings.Contains(err.Error(), "jwt: expired") {
 		t.Fatalf("error = %v, want the exp claim to be enforced", err)
 	}
 }

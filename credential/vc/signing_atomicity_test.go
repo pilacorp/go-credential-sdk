@@ -153,7 +153,7 @@ func TestSigning_RefusesToReplaceASignature(t *testing.T) {
 		build func(t *testing.T) jwtShapedCredential
 	}{
 		{"VC 1.1 JWT", func(t *testing.T) jwtShapedCredential {
-			c, err := vc.NewJWTCredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			c, err := vc.NewJWTCredential(vc11(contents), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("NewJWTCredential: %v", err)
 			}

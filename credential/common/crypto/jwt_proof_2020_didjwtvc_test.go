@@ -2,9 +2,11 @@ package crypto
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // The accepted bodies below are what did-jwt-vc 5.0.2 (normalizeCredential and
@@ -61,11 +63,19 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
 	}
+	// A body whose type names neither kind is refused before the JWT is
+	// read, so its error is the type error, not a binding failure.
+	const neither = "the document's type names neither"
 	cases := []struct {
 		name    string
 		payload map[string]interface{}
 		body    map[string]interface{}
 		accept  bool
+		wantErr string
+		// malformed: a claim of the wrong type (RFC 7519 §2), or an issuer
+		// under vc that is not a non-empty string or an object whose id is
+		// one (jwtutil.Party), is refused before the body is compared with it.
+		malformed bool
 	}{
 		{
 			name:    "iat and nbf: iat stays in the body",
@@ -167,6 +177,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"vc": withMember(didJwtVcClaim(), "type", []interface{}{"AuthToken"})},
 			body: withMember(didJwtVcBody(map[string]interface{}{"iat": 1700000100.0, "issuanceDate": "2023-11-14T22:13:20.000Z"}),
 				"type", []interface{}{"AuthToken"}),
+			wantErr: neither,
 		},
 		{
 			name: "@context without the VCDM 1.1 context",
@@ -216,6 +227,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"issuer": "did:example:issuer", "vc": withMember(didJwtVcClaim(), "issuer", "")},
 			body: didJwtVcBody(map[string]interface{}{"iss": "did:example:issuer", "issuer": "did:example:issuer",
 				"issuanceDate": "2023-11-14T22:13:20.000Z", "vc": map[string]interface{}{"issuer": ""}}),
+			malformed: true,
 		},
 		{
 			name: "nbf that is not a number beside epoch dates",
@@ -223,6 +235,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"issuanceDate": "1970-01-01T00:00:00Z", "validFrom": "1970-01-01T00:00:00Z", "vc": didJwtVcClaim()},
 			body: didJwtVcBody(map[string]interface{}{"iat": 1700000100.0, "nbf": "2099-01-01",
 				"issuanceDate": "1970-01-01T00:00:00Z", "validFrom": "1970-01-01T00:00:00Z"}),
+			malformed: true,
 		},
 		{
 			name: "top-level issuer string differs from iss",
@@ -237,6 +250,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"vc": withMember(didJwtVcClaim(), "issuer", "")},
 			body: didJwtVcBody(map[string]interface{}{"issuer": map[string]interface{}{},
 				"issuanceDate": "2023-11-14T22:13:20.000Z", "vc": map[string]interface{}{"issuer": ""}}),
+			malformed: true,
 		},
 		{
 			// did-jwt-vc ignores a falsy sub, but it is still a signed claim
@@ -423,9 +437,10 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 			body:    didJwtVcBody(map[string]interface{}{"issuanceDate": 1700000000.0}),
 		},
 		{
-			name:    "moved issuanceDate a date string equal to a string nbf",
-			payload: map[string]interface{}{"nbf": "2023-11-14T22:13:20Z", "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
-			body:    didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20Z"}),
+			name:      "moved issuanceDate a date string equal to a string nbf",
+			payload:   map[string]interface{}{"nbf": "2023-11-14T22:13:20Z", "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
+			body:      didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20Z"}),
+			malformed: true,
 		},
 		{
 			name: "validUntil not a date, the same in vc and at the top level",
@@ -435,9 +450,10 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"validUntil": "never", "vc": map[string]interface{}{"validUntil": "never"}}),
 		},
 		{
-			name:    "moved issuanceDate a bool equal to nbf",
-			payload: map[string]interface{}{"nbf": true, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
-			body:    didJwtVcBody(map[string]interface{}{"issuanceDate": true}),
+			name:      "moved issuanceDate a bool equal to nbf",
+			payload:   map[string]interface{}{"nbf": true, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim()},
+			body:      didJwtVcBody(map[string]interface{}{"issuanceDate": true}),
+			malformed: true,
 		},
 		{
 			// Mapping form: the body moves issuanceDate to nbf.
@@ -478,6 +494,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 				"vc": withMember(didJwtVcClaim(), "validUntil", "2024-01-01T00:00:00Z")},
 			body: didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20.000Z",
 				"vc": map[string]interface{}{"validUntil": "2024-01-01T00:00:00Z"}}),
+			wantErr: `member "validUntil" is signed only under the JWT's vc or vp claim`,
 		},
 		{
 			name:    "JWT with no vc claim",
@@ -485,6 +502,7 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 			body: map[string]interface{}{"@context": []interface{}{}, "type": []interface{}{},
 				"issuer": map[string]interface{}{"id": "did:example:issuer"}, "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				"aud": "did:example:verifier", "nonce": "n-1", "issuanceDate": "2023-11-14T22:13:20.000Z"},
+			wantErr: neither,
 		},
 		{
 			name:    "member the JWT does not carry",
@@ -494,9 +512,21 @@ func TestVerifyJwtProof_DidJwtVcCredential(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := VerifyJwtProofToken(c.body, signJWT(t, testSecp256k1PrivHex, jwtHeader(), c.payload), &priv.PublicKey)
+			err := verifyToken(c.body, signJWT(t, testSecp256k1PrivHex, jwtHeader(), c.payload), &priv.PublicKey)
 			if c.accept && err != nil {
 				t.Fatalf("did-jwt-vc credential refused: %v", err)
+			}
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("err = %v, want %q", err, c.wantErr)
+				}
+				return
+			}
+			if c.malformed {
+				if !errors.Is(err, jose.ErrMalformed) {
+					t.Fatalf("err = %v, want one wrapping %v", err, jose.ErrMalformed)
+				}
+				return
 			}
 			if !c.accept && !errors.Is(err, ErrJwtProofBinding) {
 				t.Fatalf("err = %v, want one wrapping ErrJwtProofBinding", err)
@@ -703,12 +733,38 @@ func TestVerifyJwtProof_DidJwtVcPresentation(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := VerifyJwtProofToken(c.body, c.jwt, &priv.PublicKey)
+			err := verifyToken(c.body, c.jwt, &priv.PublicKey)
 			if c.accept && err != nil {
 				t.Fatalf("did-jwt-vc presentation refused: %v", err)
 			}
 			if !c.accept && !errors.Is(err, ErrJwtProofBinding) {
 				t.Fatalf("err = %v, want one wrapping ErrJwtProofBinding", err)
+			}
+		})
+	}
+}
+
+// A body whose type names neither kind, or both, is not a credential or a
+// presentation this proof can be checked against: it wraps jose.ErrMalformed,
+// not ErrJwtProofBinding, since no JWT has been compared with it yet.
+func TestVerifyJwtProof_TypeOfNoOneKindIsMalformed(t *testing.T) {
+	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
+	if err != nil {
+		t.Fatalf("parse key: %v", err)
+	}
+	jwt := signJWT(t, testSecp256k1PrivHex, jwtHeader(), map[string]interface{}{
+		"nbf": 1700000000.0, "iss": "did:example:issuer", "sub": "did:example:subject", "vc": didJwtVcClaim(),
+	})
+	for name, typ := range map[string]interface{}{
+		"neither": []interface{}{"Thing"},
+		"both":    []interface{}{"VerifiableCredential", "VerifiablePresentation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := didJwtVcBody(map[string]interface{}{"issuanceDate": "2023-11-14T22:13:20.000Z"})
+			body["type"] = typ
+			err := verifyToken(body, jwt, &priv.PublicKey)
+			if !errors.Is(err, jose.ErrMalformed) || errors.Is(err, ErrJwtProofBinding) {
+				t.Fatalf("err = %v, want one wrapping jose.ErrMalformed and not ErrJwtProofBinding", err)
 			}
 		})
 	}

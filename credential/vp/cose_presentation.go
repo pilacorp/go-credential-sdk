@@ -12,6 +12,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
@@ -19,6 +20,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/jose"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 // COSEPresentation implements W3C VC 2.0 Securing Verifiable Presentations
@@ -61,6 +63,9 @@ const (
 // in the CWT registry is a byte string (key 10, RFC 9711 §4.1, 8 to 64 bytes)
 // and WithChallenge is a text string; aud stays beside it so a verifier reads
 // challenge and domain from one place on both envelopes.
+//
+// The presentation is expanded as JSON-LD, so a context the SDK does not bundle
+// is fetched over the network during this call.
 func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*COSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -85,6 +90,10 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
+	}
+
+	if err := requireConformingCOSE(payloadData, true, processor.JSONLDLimits{}); err != nil {
+		return nil, err
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))
@@ -139,7 +148,7 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 	if err := requireV2Presentation(PresentationData(payloadMap), TypeVPCOSE); err != nil {
 		return nil, err
 	}
-	if err := refuseEmptyCredentialList(PresentationData(payloadMap)); err != nil {
+	if err := checkCredentialMember(PresentationData(payloadMap)); err != nil {
 		return nil, err
 	}
 	if err := requireEnvelopedCredentials(PresentationData(payloadMap), TypeVPCOSE); err != nil {
@@ -295,6 +304,9 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	// each credential costs a DID resolution and a proof check, so a
 	// presentation the holder's own proof refuses costs none.
 	if options.isVerifyProof {
+		if err := requireVerifier(options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
 		if err := p.env.Verify(options.resolver); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
@@ -304,8 +316,17 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := p.env.CheckSignatureTime(options.leeway); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
-		if err := checkChallengeAndDomain(doc, options); err != nil {
+		if err := checkChallenge(doc, options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		if err := checkCOSEAudience(p.env.Registered(), doc, options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		// VC-JOSE-COSE §5.4, after the signature, as on vp+jwt.
+		if options.verifiesConformance() {
+			if err := requireConformingCOSE(doc, false, options.jsonldLimits); err != nil {
+				return fmt.Errorf("presentation verification failed: %w", err)
+			}
 		}
 	}
 
@@ -321,5 +342,31 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 	}
 
+	return nil
+}
+
+// checkCOSEAudience checks the two places a vp+cose presentation can carry its
+// audience: the aud of the CWT Claims header (VC-JOSE-COSE §3.3.3, RFC 8392
+// §3.1.3) and the payload's aud, where WithDomain writes it. Each one present
+// is held to checkAudience, and a verifier that names itself needs one of
+// them, so a holder whose COSE library writes aud only in the header is
+// accepted. Taking either place is the SDK's own rule, not a standard's. The
+// header aud is typed when the message is parsed; the payload aud is typed
+// here before either rule runs, so a malformed one is refused as malformed
+// whatever the options, as checkAudience promises.
+func checkCOSEAudience(header, payload map[string]interface{}, options *presentationOptions) error {
+	if err := josejwt.CheckAud(payload, ""); errors.Is(err, jose.ErrMalformed) {
+		return err
+	}
+	_, inHeader := header["aud"]
+	_, inPayload := payload["aud"]
+	if inHeader {
+		if err := checkAudience(header, options); err != nil {
+			return fmt.Errorf("CWT Claims header: %w", err)
+		}
+	}
+	if inPayload || !inHeader {
+		return checkAudience(payload, options)
+	}
 	return nil
 }

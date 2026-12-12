@@ -30,7 +30,7 @@ func TestPresentationBuilders_RefuseNilCredentials(t *testing.T) {
 			return vp.NewJSONPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 		"VP-JWT 1.1": func(c vp.PresentationContents) (vp.Presentation, error) {
-			return vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			return vp.NewJWTPresentation(vp11(c), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 	}
 

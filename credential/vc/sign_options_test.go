@@ -25,7 +25,7 @@ type signPath struct {
 func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 	return []signPath{
 		{"JWT AddProofByProvider", func(t *testing.T, c vc.CredentialContents, s signer.SignerProvider, opts ...vc.CredentialOpt) (func() error, func() bool, error) {
-			cred, err := vc.NewJWTCredential(c, vc.WithResolver(resolver))
+			cred, err := vc.NewJWTCredential(vc11(c), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("new jwt credential: %v", err)
 			}
@@ -34,7 +34,7 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 				func() bool { _, herr := cred.Hash(); return herr == nil }, err
 		}},
 		{"JWT AddCustomProof", func(t *testing.T, c vc.CredentialContents, s signer.SignerProvider, opts ...vc.CredentialOpt) (func() error, func() bool, error) {
-			cred, err := vc.NewJWTCredential(c, vc.WithResolver(resolver))
+			cred, err := vc.NewJWTCredential(vc11(c), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("new jwt credential: %v", err)
 			}
@@ -69,7 +69,9 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 			if err != nil {
 				t.Fatalf("new ecdsa-sd credential: %v", err)
 			}
-			err = cred.AddProofByProvider(s, nil, append([]vc.CredentialOpt{vc.WithResolver(resolver)}, opts...)...)
+			// issuer is mandatory: a derived credential without it does not
+			// conform (VCDM 2.0 §4.7) and Verify refuses it.
+			err = cred.AddProofByProvider(s, []string{"/issuer"}, append([]vc.CredentialOpt{vc.WithResolver(resolver)}, opts...)...)
 			attached := func() bool { _, derr := cred.Derive([]string{"credentialSubject.name"}); return derr == nil }
 			verify := func() error {
 				derived, derr := cred.Derive([]string{"credentialSubject.name"})

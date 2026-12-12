@@ -3,15 +3,19 @@ package signerkey
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // claimsOf is payload as a verifier reads it: encoded, then decoded by the
@@ -149,7 +153,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"issuer": []interface{}{"did:example:victim"},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			name:    "issuer as an object without an id",
@@ -158,7 +162,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"issuer": map[string]interface{}{"name": "did:example:victim"},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			name:    "issuer as an object whose id is not a string",
@@ -167,7 +171,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"issuer": map[string]interface{}{"id": 123},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			name:    "holder as an array on a presentation",
@@ -176,7 +180,7 @@ func TestSignerOf(t *testing.T) {
 				"iss":    "did:example:attacker",
 				"holder": []interface{}{"did:example:victim"},
 			},
-			wantErr: "holder must be a string or an object with a string id",
+			wantErr: "holder must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			// The VC 1.1 shape: the document lives under vc, so that is the map
@@ -187,7 +191,7 @@ func TestSignerOf(t *testing.T) {
 				"iss": "did:example:attacker",
 				"vc":  map[string]interface{}{"issuer": []interface{}{"did:example:victim"}},
 			},
-			wantErr: "issuer must be a string or an object with a string id",
+			wantErr: "issuer must be a non-empty string or an object whose id is a non-empty string",
 		},
 		{
 			// Absent is still fine: iss alone names the signer.
@@ -257,13 +261,19 @@ func TestSignerOf(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := claimsOf(t, tc.payload)
-			signer, err := signerOf("JWT", claims, claims, tc.purpose)
+			signer, err := SignerOf("JWT", claims, claims, tc.purpose)
 			if tc.wantErr != "" {
 				if err == nil {
 					t.Fatalf("expected error, got signer %q", signer)
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
+				}
+				// A member that is not a non-empty string or an object whose id
+				// is one (jwtutil.Party) is a malformed token, on every route
+				// that reads the signer here.
+				if strings.Contains(tc.wantErr, "must be a non-empty string or an object") && !errors.Is(err, jose.ErrMalformed) {
+					t.Fatalf("error = %v, want one wrapping jose.ErrMalformed", err)
 				}
 				return
 			}
@@ -277,36 +287,45 @@ func TestSignerOf(t *testing.T) {
 	}
 }
 
-func TestIssuedAt(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-
-	// Test with iat integer
-	p1 := map[string]interface{}{"iat": now.Unix()}
-	tm1, err := issuedAt(claimsOf(t, p1))
-	if err != nil || tm1 == nil || tm1.Unix() != now.Unix() {
-		t.Fatalf("iat failed: got %v, err %v", tm1, err)
+// Verify refuses a token whose iat is not a NumericDate (RFC 7519 §2,
+// §4.1.6), and does not judge the key by iat: a superseded key verifies past
+// its revoked time whatever iat says, a key revoked with no reason is refused
+// at or after its revoked time even when iat is earlier (W3C CID 1.0 §5.5.1).
+func TestVerify_IatIsCheckedButDoesNotJudgeTheKey(t *testing.T) {
+	const did = "did:example:iat"
+	signer, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// validFrom is when the document starts being true, not when it was
-	// signed, so it must not stand in for iat: the soft-revocation check
-	// would then answer a different question without saying so.
-	p2 := map[string]interface{}{"validFrom": now.Format(time.RFC3339)}
-	tm2, err := issuedAt(claimsOf(t, p2))
-	if err != nil || tm2 != nil {
-		t.Fatalf("validFrom must not stand in for iat: got %v, err %v", tm2, err)
-	}
-
-	// A malformed iat is an error, not a silently absent signing time.
-	p2b := map[string]interface{}{"iat": "yesterday"}
-	if _, err := issuedAt(claimsOf(t, p2b)); err == nil {
-		t.Fatal("expected an error for a non-numeric iat")
-	}
-
-	// Test when absent
-	p3 := map[string]interface{}{"id": "urn:uuid:1"}
-	tm3, err := issuedAt(claimsOf(t, p3))
-	if err != nil || tm3 != nil {
-		t.Fatalf("absent failed: got %v, err %v", tm3, err)
+	revoked := time.Now().Add(-time.Hour)
+	before := float64(revoked.Add(-time.Hour).Unix())
+	after := float64(revoked.Add(time.Minute).Unix())
+	check := func(*ecdsa.PublicKey, string) error { return nil }
+	for _, tc := range []struct {
+		name    string
+		reason  string
+		iat     interface{}
+		wantErr func(error) bool
+	}{
+		{"a string iat is malformed", verificationmethod.ReasonSuperseded, "yesterday", func(err error) bool { return err != nil && strings.Contains(err.Error(), "iat") }},
+		{"superseded, iat after revoked: accepted", verificationmethod.ReasonSuperseded, after, func(err error) bool { return err == nil }},
+		{"superseded, no iat: accepted", verificationmethod.ReasonSuperseded, nil, func(err error) bool { return err == nil }},
+		{"no reason, iat before revoked: refused", "", before, func(err error) bool { return errors.Is(err, verificationmethod.ErrKeyRevoked) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := verificationmethod.NewSecp256k1VM(did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&signer.PublicKey)))
+			vm.Revoked, vm.RevocationReason = &revoked, tc.reason
+			doc := verificationmethod.NewDIDDocument(did, vm)
+			claims := map[string]interface{}{"iss": did, "vc": map[string]interface{}{"issuer": did}}
+			if tc.iat != nil {
+				claims["iat"] = tc.iat
+			}
+			signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod, Kid: did + "#key-1"}
+			err := Verify(context.Background(), verificationmethod.NewStaticResolver(doc), signed, check)
+			if !tc.wantErr(err) {
+				t.Fatalf("err = %v", err)
+			}
+		})
 	}
 }
 
@@ -315,7 +334,6 @@ func TestIssuedAt(t *testing.T) {
 func TestStrictPurposeCheckExpiredVM(t *testing.T) {
 	did := "did:example:purpose"
 	vmID := did + "#key-1"
-	iat := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
 		name    string
@@ -341,7 +359,7 @@ func TestStrictPurposeCheckExpiredVM(t *testing.T) {
 				VerificationMethod: []verificationmethod.VerificationMethodEntry{vm},
 				AssertionMethod:    []string{"#key-1"},
 			}
-			err = strictPurposeCheck(doc, &vm, AssertionMethod, &iat)
+			err = strictPurposeCheck(doc, &vm, AssertionMethod)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("accepted proof was refused: %v", err)

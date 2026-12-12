@@ -169,7 +169,7 @@ func TestWithJSONLDLimits_VC_ScopedContextUses(t *testing.T) {
 	if !errors.Is(err, processor.ErrTooManyScopedContextUses) {
 		t.Fatalf("err = %v, want ErrTooManyScopedContextUses", err)
 	}
-	if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
+	if err := cred.Verify(vc.WithResolver(resolver), vc.WithKnownContexts(doc["@context"])); err != nil {
 		t.Fatalf("no limit: %v", err)
 	}
 }
@@ -195,9 +195,67 @@ func TestWithJSONLDLimits_VC_ScopedContextUsesInCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = rewritten.Verify(vc.WithResolver(resolver), vc.WithJSONLDLimits(processor.JSONLDLimits{MaxScopedContextUses: 20}))
+	err = rewritten.Verify(vc.WithResolver(resolver), vc.WithKnownContexts(doc["@context"]), vc.WithJSONLDLimits(processor.JSONLDLimits{MaxScopedContextUses: 20}))
 	if !errors.Is(err, processor.ErrTooManyScopedContextUses) {
 		t.Fatalf("err = %v, want ErrTooManyScopedContextUses", err)
+	}
+}
+
+// On a vc+jwt, a vc+cose and a JwtProof2020 the only expansion is the data
+// model's, and it takes the verifier's limits. Reaching one is no verdict on
+// the document.
+func TestWithJSONLDLimits_VC_TheDataModelCheck(t *testing.T) {
+	did, priv, resolver := joseSetup(t)
+	prov, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := func(issuer string) map[string]interface{} {
+		items := make([]interface{}, 30)
+		for i := range items {
+			items[i] = map[string]interface{}{"q": "v"}
+		}
+		return map[string]interface{}{
+			"@context": []interface{}{contextV2, map[string]interface{}{"p": map[string]interface{}{
+				"@id": "https://example.org/#p", "@context": map[string]interface{}{"q": "https://example.org/#q"}}}},
+			"type": []interface{}{"VerifiableCredential"}, "issuer": issuer,
+			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "p": items},
+		}
+	}
+	for name, verify := range map[string]func(opt vc.CredentialOpt) error{
+		"vc+jwt": func(opt vc.CredentialOpt) error {
+			_, err := vc.ParseJOSECredential(signJOSEByHand(t, prov, "vc+jwt", did+"#key-1", doc(did)), vc.WithVerifyProof(), vc.WithResolver(resolver), opt)
+			return err
+		},
+		"vc+cose": func(opt vc.CredentialOpt) error {
+			_, err := vc.ParseCOSECredential(signedCOSEPayload(t, did, priv, doc(did)), vc.WithVerifyProof(), vc.WithResolver(resolver), opt)
+			return err
+		},
+		"JwtProof2020": func(opt vc.CredentialOpt) error {
+			signed := doc(expiryTestDID)
+			token, resolver := signExpiryJWT(t, map[string]interface{}{"iss": expiryTestDID, "vc": signed})
+			signed["proof"] = map[string]interface{}{"type": "JwtProof2020", "jwt": token}
+			raw, err := json.Marshal(signed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = vc.ParseJSONCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver), opt)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := verify(vc.WithJSONLDLimits(processor.JSONLDLimits{})); err != nil {
+				t.Fatalf("no limit: %v", err)
+			}
+			for limit, want := range map[processor.JSONLDLimits]error{
+				{MaxScopedContextUses: 20}: processor.ErrTooManyScopedContextUses,
+				{MaxValues: 20}:            processor.ErrTooManyValues,
+			} {
+				if err := verify(vc.WithJSONLDLimits(limit)); !errors.Is(err, want) || errors.Is(err, vc.ErrNonConformingDocument) {
+					t.Errorf("%+v: err = %v, want %v alone", limit, err, want)
+				}
+			}
+		})
 	}
 }
 

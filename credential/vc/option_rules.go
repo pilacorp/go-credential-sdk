@@ -118,6 +118,24 @@ var credentialRules = optrules.Table[*credentialOptions]{
 			Formats: []optrules.Format{optrules.JSONLD},
 			Why:     "proofs are appended to the proof set, not replaced; build a new credential without the proof to re-sign",
 		},
+		{
+			Options: []string{"WithExpectedAudience"},
+			Set:     (*credentialOptions).hasExpectedAudience,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it names the verifier a received credential is checked for and writes no aud; pass it to Verify or a Parse function",
+		},
+		{
+			Options: []string{"WithLegacyDocuments"},
+			Set:     (*credentialOptions).acceptsLegacyDocuments,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it lets Verify accept documents older releases signed, and the SDK signs conforming documents only; pass it to Verify or a Parse function",
+		},
+		{
+			Options: []string{"WithKnownContexts"},
+			Set:     (*credentialOptions).approvesContexts,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it approves contexts for Verify, and a build or a sign validates none (VC Data Integrity 1.0 §4.6 is the verifier's step); pass it to Verify or a Parse function",
+		},
 	},
 }
 
@@ -140,6 +158,10 @@ func (o *credentialOptions) hasKBBoundsOnly() bool { return o.kb.BoundsOnly() }
 func (o *credentialOptions) bindsHolder() bool { return o.bindHolder }
 
 func (o *credentialOptions) replacesProof() bool { return o.replaceProof }
+
+func (o *credentialOptions) hasExpectedAudience() bool { return o.expectedAudience != "" }
+
+func (o *credentialOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
 // checkOptions parses opts and refuses one that does not apply at this entry
 // and format. Every public entry calls it first, before any DID is resolved

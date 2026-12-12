@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Config holds package configuration.
@@ -70,36 +71,49 @@ type PresentationContents struct {
 	CustomFields map[string]interface{} `json:"customFields,omitempty"`
 }
 
-// ErrAudienceUnbound is returned by Verify when WithRequireAudience is set
-// without WithExpectedDomain.
+// ErrAudienceUnbound is returned by Verify when the presentation's binding to
+// its verifier must be checked and WithExpectedDomain does not say who the
+// verifier is: when WithRequireAudience is set, on any presentation, and
+// when a presentation secured as a JWT or CWT (vp+jwt, vp+sd-jwt, VC 1.1 JWT,
+// vp+cose, a JwtProof2020 proof) carries an aud, which must name the
+// verifier (RFC 7519 §4.1.3); that refusal also wraps jwt.ErrAudience.
 //
-// The option asks for the presentation to be bound to this verifier, which
-// takes both halves: the claim in the presentation, and the identity of
-// whoever is reading it. Checking only that some audience exists checks
-// nothing worth having, because a presentation minted for a different verifier
-// carries one too. Both data models are held to it — aud on the JWT paths,
-// proof.domain on JSON-LD.
-var ErrAudienceUnbound = errors.New("WithRequireAudience needs WithExpectedDomain")
+// Checking only that some audience exists checks nothing worth having,
+// because a presentation minted for a different verifier carries one too.
+var ErrAudienceUnbound = errors.New("the presentation's audience cannot be checked: pass WithExpectedDomain with this verifier's identity")
 
-// ErrCredentialNotObject is returned when a JSON presentation is given a
+// ErrChallengeMismatch is returned by Verify when WithExpectedChallenge is
+// set and the presentation's signed challenge differs: the nonce claim on the
+// JWT paths, a JwtProof2020 proof included, the payload's nonce on vp+cose,
+// proof.challenge on JSON-LD. Use errors.Is to test.
+var ErrChallengeMismatch = errors.New("presentation challenge does not match the expected challenge")
+
+// ErrDomainMismatch is returned by Verify when WithExpectedDomain is set and
+// the presentation is not bound to it: aud on the JWT paths, a JwtProof2020
+// proof included, and on vp+cose; proof.domain on JSON-LD. Use errors.Is to test.
+var ErrDomainMismatch = errors.New("presentation domain does not match the expected domain")
+
+// ErrCredentialNotCarried is returned when a JSON presentation is given a
 // credential it cannot carry:
 //   - an entry that is not a JSON object, such as a token string, at build,
 //     signing and verification: VCDM 2.0 §4.13 allows only objects in
 //     verifiableCredential, and a Data Integrity proof cannot cover anything
-//     else. Verification does not hold a presentation secured only by
-//     JwtProof2020 to it, as that proof keeps its VCDM 1.1 reading;
+//     else. Verifying a presentation secured only by JwtProof2020 refuses it
+//     under the 2.0 context alone, with ErrNonConformingDocument beside this
+//     error, and not with WithLegacyDocuments;
 //   - a VC 1.1 JWT (*vc.JWTCredential) at build, however it was obtained:
-//     present it with NewJWTPresentation, or issue it as vc+jwt
+//     present it with NewJWTPresentation under the VC 1.1 context, or issue it as vc+jwt
 //     (NewJOSECredential) to carry it as an EnvelopedVerifiableCredential;
 //   - an EnvelopedVerifiableCredential under a presentation @context that does
 //     not start with the v2 context, at build, parse, signing and
-//     verification. SDK policy: beside a v1 context the envelope's v2 context
-//     redefines protected terms when the proof canonicalizes, so no proof can
-//     be made.
+//     verification: an envelope makes it a VCDM 2.0 presentation, whose
+//     @context MUST start with the v2 context (VCDM 2.0 §4.3). Beside a v1
+//     context the envelope's v2 context also redefines protected terms when
+//     the proof canonicalizes, so no proof could be made.
 //
 // A vc+jwt, vc+sd-jwt or vc+cose credential is not refused: NewJSONPresentation
 // carries it as an EnvelopedVerifiableCredential, which is an object.
-var ErrCredentialNotObject = errors.New("credential cannot go in a JSON presentation")
+var ErrCredentialNotCarried = errors.New("credential cannot go in a JSON presentation")
 
 // PresentationOpt configures presentation processing options.
 //
@@ -122,8 +136,12 @@ type presentationOptions struct {
 	isValidateVC bool
 	// vcOpts is forwarded to every embedded credential's Verify when
 	// isValidateVC is set; the presentation resolver is prepended.
-	vcOpts                  []vc.CredentialOpt
-	isVerifyProof           bool
+	vcOpts        []vc.CredentialOpt
+	isVerifyProof bool
+	// legacyDocuments is WithLegacyDocuments.
+	legacyDocuments bool
+	// knownContexts are the @context values WithKnownContexts approves.
+	knownContexts           []interface{}
 	isCheckExpiration       bool
 	leeway                  time.Duration
 	didBaseURL              string
@@ -138,8 +156,8 @@ type presentationOptions struct {
 	// Verifying: every checked proof must carry exactly these values.
 	expectedChallenge string
 	expectedDomain    string
-	// requireAudience turns the aud claim from "checked only when the caller
-	// names itself" into "must be checked", per RFC 7519 §4.1.3.
+	// requireAudience makes verifying any presentation without
+	// WithExpectedDomain an error rather than a pass with aud and domain unchecked.
 	requireAudience bool
 	// Signing: allow a signing call to replace a signature already present.
 	replaceProof bool
@@ -158,8 +176,10 @@ type presentationOptions struct {
 }
 
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
-// authentication. Data Integrity 1.0 §4.4 requires the comparison. An empty
-// purpose leaves the default in place.
+// authentication. Data Integrity 1.0 §4.4 requires the comparison. A
+// JwtProof2020 proof has no proofPurpose: its JWT must carry the vp claim,
+// which only authentication accepts. An empty purpose leaves the default in
+// place.
 func WithExpectedProofPurpose(purpose string) PresentationOpt {
 	return func(p *presentationOptions) {
 		if purpose == "" {
@@ -191,7 +211,9 @@ func WithProofVerificationMethod(vm string) PresentationOpt {
 // DID is resolved. Embedded credentials are verified under their own options:
 // pass vc.WithMaxProofs through WithVCValidation to cap their proofs. A JWT
 // presentation holds one signature, so the option does not change it.
-// n <= 0 leaves the proof set unbounded, which is the default.
+// JwtProof2020 proofs whose JWT names no kid try at most 16 keys in all across
+// the presentation's proof set, whatever this cap. n <= 0 leaves the proof set
+// unbounded, which is the default.
 func WithMaxProofs(n int) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.maxProofs = n
@@ -208,7 +230,9 @@ var ErrTooManyCredentials = errors.New("too many credentials in the presentation
 // only where the enclosed credentials are verified: Verify unless
 // WithSkipVCValidation is passed, and ParsePresentation or a constructor with
 // WithVCValidation. VCDM 2.0 sets no limit, so n <= 0 leaves the count
-// unbounded, which is the default.
+// unbounded, which is the default. Each enclosed credential whose JwtProof2020
+// proof names no kid may cost up to 16 signature checks of its own, so set n
+// when verifying presentations from presenters you do not trust.
 func WithMaxCredentials(n int) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.maxCredentials = n
@@ -255,8 +279,9 @@ func WithBaseURL(baseURL string) PresentationOpt {
 
 // WithVerificationMethodKey sets the verification method fragment used when
 // signing — e.g. "key-2". When omitted, the SDK resolves the holder DID and
-// picks its only VM, or the latest active VM in the authentication
-// relationship array.
+// picks its only VM, or the latest VM in the authentication relationship
+// array that may sign now: no revoked time, a future one included, not
+// expired, and no hard reason (keyCompromise).
 //
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds
 // keys of DIFFERENT types, you MUST pin the VM here, otherwise the selected
@@ -286,27 +311,51 @@ func WithVerifyProof() PresentationOpt {
 	}
 }
 
+// WithKnownContexts approves @context values beyond the contexts the SDK
+// bundles, for Verify of a presentation whose proof is over its RDF, as
+// vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6).
+// It applies to the presentation only: pass vc.WithKnownContexts through
+// WithVCValidation for the credentials it carries. Pass the @context as
+// signed, after the proof suite added its own context. Build, sign and attach
+// calls refuse it: §4.6 is a verifier's step.
+func WithKnownContexts(contexts ...interface{}) PresentationOpt {
+	return func(p *presentationOptions) {
+		p.knownContexts = append(p.knownContexts, contexts...)
+	}
+}
+
 // WithCheckExpiration refuses a presentation outside the validity period it
 // states, at the current time widened by WithLeeway: validFrom/validUntil and
 // issuanceDate/expirationDate, each when present (VCDM 1.1 §4.10 defines no
 // date for a presentation; did-jwt-vc writes the second pair). A date member
 // that is there but is not a date-time string is an error; one without a time
-// zone is read as UTC. For a JWT presentation, and for the JWT of a
-// JwtProof2020 proof, it also enforces nbf and exp (RFC 7519 §4.1.4, §4.1.5).
+// zone is read as UTC. A JWT's or CWT's nbf and exp (RFC 7519 §4.1.4,
+// §4.1.5), the JWT of a JwtProof2020 proof included, are checked on every
+// Verify, with or without this option. On a parse without a proof check this
+// option reads them only on a VC 1.1 JWT and a JwtProof2020 proof, where exp
+// is the document's expirationDate (VCDM 1.1 §6.3.1); on vp+jwt, vp+sd-jwt
+// and vp+cose they bound the signature, not the document (VC-JOSE-COSE
+// §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
+// Verify reads them. A Data Integrity proof's expires bounds the proof too and
+// is read by Verify alone.
 func WithCheckExpiration() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isCheckExpiration = true
 	}
 }
 
-// WithLeeway tolerates clock skew between holder and verifier: every time check
-// against the current time — validFrom/validUntil, issuanceDate/expirationDate
-// and the nbf/exp of the JWT or of a JwtProof2020 proof's JWT —
-// is widened by d on both sides. It turns no check on by itself. Zero, the
-// default, compares exactly; a negative d counts as zero. With
-// WithVCValidation the same leeway reaches the embedded credentials, unless a
-// vc.WithLeeway passed there says otherwise. A large d also keeps an expired
-// presentation usable for that long, so keep it to the skew you expect.
+// WithLeeway tolerates clock skew between holder and verifier. It widens by d,
+// on both sides, these checks against the current time: validFrom/validUntil
+// and issuanceDate/expirationDate, the nbf/exp of the JWT or of a JwtProof2020
+// proof's JWT, the CWT nbf/exp of a vp+cose presentation, and the expires of a
+// Data Integrity proof. It turns no check on by itself. Zero, the default, compares exactly; a negative d counts as
+// zero. With WithVCValidation the same leeway reaches the embedded credentials,
+// unless a vc.WithLeeway passed there says otherwise. Other time checks keep
+// their own rule, for example the iat, nbf and exp of an SD-JWT key binding JWT
+// (WithKBJWTClockSkew), the dates of a status list credential (a fixed
+// one-minute skew), and the expires and revoked times of the signing key in the
+// DID document (CID 1.0 §2.2). A large d also keeps an expired presentation
+// usable for that long, so keep it to the skew you expect.
 func WithLeeway(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.leeway = max(d, 0)
@@ -330,6 +379,12 @@ func WithChallenge(challenge string) PresentationOpt {
 // WithDomain (signing) binds the presentation proof to the relying party it is
 // intended for. Signed alongside challenge; JWT: aud claim, same placement rule,
 // and refused where WithChallenge is. To check it pass WithExpectedDomain.
+// A JWT or CWT presentation signed without it has no aud, and a verifier
+// that names itself with WithExpectedDomain refuses it. Given in the same
+// call as WithVCValidation, it
+// is the audience the carried credentials are checked for: one whose aud is
+// present must list it, as it must for the verifier (RFC 7519 §4.1.3). A
+// domain given in an earlier call is not read back.
 func WithDomain(domain string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.domain = domain
@@ -378,10 +433,20 @@ func WithExpectedChallenge(challenge string) PresentationOpt {
 	}
 }
 
-// WithExpectedDomain (verifying) requires every verified proof to carry this
-// domain; a missing or different value fails verification. Implies
-// WithVerifyProof, since the domain is only trustworthy on a verified proof.
-// Signing calls ignore it, as every verify-only option; use WithDomain there.
+// WithExpectedDomain (verifying) names this verifier, and requires every
+// verified proof to carry it; a missing or different value fails verification
+// with ErrDomainMismatch: the aud of a presentation secured as a JWT or CWT
+// (vp+jwt, vp+sd-jwt, VC 1.1 JWT, vp+cose, a JwtProof2020 proof), the
+// proof.domain of a Data Integrity one (Data Integrity 1.0 §4.4). aud is
+// optional (RFC 7519 §4.1.3); naming the verifier is how it asks for the
+// binding RFC 8725 §3.9 describes. Without this option a presentation that
+// carries aud fails with ErrAudienceUnbound, since that aud must name a
+// verifier that has not said who it is. It is also passed to every embedded
+// credential as vc.WithExpectedAudience, unless WithVCValidation sets one.
+//
+// Implies WithVerifyProof, since the domain is only trustworthy on a verified
+// proof. Signing calls ignore it, as every verify-only option; use WithDomain
+// there.
 func WithExpectedDomain(domain string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.expectedDomain = domain
@@ -389,34 +454,29 @@ func WithExpectedDomain(domain string) PresentationOpt {
 	}
 }
 
-// WithRequireAudience (verifying) requires the presentation to be bound to this
-// verifier, and must be paired with WithExpectedDomain to say who that is.
-// Passing it alone is a configuration error: verification fails with
-// "WithRequireAudience needs WithExpectedDomain" on both the JWT and the JSON-LD
-// path, rather than appearing to enforce something.
-//
-// Why it cannot stand alone: checking only that an audience exists checks
-// nothing worth having. A presentation minted for a different verifier carries
-// an audience too, so it would pass. Binding needs both halves — the claim in
-// the presentation, and the identity of whoever is reading it.
-//
-// RFC 7519 §4.1.3 states the rule this enforces — "If the principal processing
-// the claim does not identify itself with a value in the aud claim when this
-// claim is present, then the JWT MUST be rejected" — but enforcing it by default
-// would break every verifier that does not name itself today, so it is opt-in.
-//
-// Without it, a presentation minted for one verifier still verifies at another,
-// which is the replay the aud claim exists to prevent.
-//
-// The two data models carry the binding in different places: a JWT or vp+jwt
-// presentation in the aud claim, a JSON-LD one in proof.domain. WithExpectedDomain
-// is checked against whichever applies, so pairing the two options works on
-// either path.
+// WithRequireAudience (verifying) requires a presentation to be bound to this
+// verifier, and must be paired with WithExpectedDomain to say who that is;
+// alone it fails with ErrAudienceUnbound, before any DID is resolved, rather
+// than appearing to enforce something. The binding itself comes from
+// WithExpectedDomain, which refuses a presentation with no aud or
+// proof.domain; this option makes forgetting it an error, since without it
+// such a verifier accepts a presentation that names no verifier.
 func WithRequireAudience() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.requireAudience = true
 		p.isVerifyProof = true
 	}
+}
+
+// requireVerifier refuses WithRequireAudience without WithExpectedDomain: the
+// caller asked for a presentation bound to it without saying who it is. It
+// reads only the options, so every route calls it before resolving a DID or
+// checking a signature.
+func requireVerifier(options *presentationOptions) error {
+	if options.requireAudience && options.expectedDomain == "" {
+		return ErrAudienceUnbound
+	}
+	return nil
 }
 
 // WithResolver sets the document resolver for presentation signing/verification.
@@ -427,7 +487,8 @@ func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt 
 }
 
 // WithJSONLDLimits bounds the JSON-LD work verifying the presentation can
-// cause, as vc.WithJSONLDLimits does for a credential, and is passed on to each
+// cause, that of the proof and that of the conformance check, as
+// vc.WithJSONLDLimits does for a credential, and is passed on to each
 // embedded credential when WithVCValidation is set. A document over a limit is
 // refused with processor.ErrTooManyValues or
 // processor.ErrTooManyScopedContextUses.
@@ -444,7 +505,9 @@ func WithJSONLDLimits(limits processor.JSONLDLimits) PresentationOpt {
 // disclosable in a vp+sd-jwt presentation. A path to, or into, a claim a
 // verifier decides on is refused: @context, type, credentialStatus,
 // credentialSchema, relatedResource, iss, aud, exp, nbf, cnf, holder,
-// verifiableCredential, nonce, iat, validFrom and validUntil. Only
+// verifiableCredential, nonce, iat, validFrom and validUntil. So is a
+// top-level path: the builder writes no exp or nbf, and Verify refuses a
+// presentation lacking them once a top-level digest is withheld. Only
 // NewJOSEPresentation takes it; other calls refuse it with
 // ErrOptionNotApplicable.
 func WithSDSelectivePaths(paths []string) PresentationOpt {
@@ -513,11 +576,17 @@ func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
 // there is no signature to verify before signing, and the signing paths check
 // the fresh signature against the verification method's key. The other
 // options (expiration, embedded VC validation) check the content, so they run
-// before the signer is called. Verify-only options (WithExpected*) imply
-// verification, so clearing the flag leaves them without effect here. The three-index slice makes append allocate,
-// so the caller's slice is never written to.
+// before the signer is called. The verify-only WithExpectedChallenge and
+// WithExpectedDomain are cleared too: the embedded credentials are checked for
+// the domain this call signs for, not for one a verifier would expect. The
+// three-index slice makes append allocate, so the caller's slice is never
+// written to.
 func signingOptions(opts []PresentationOpt) []PresentationOpt {
-	return append(opts[:len(opts):len(opts)], func(p *presentationOptions) { p.isVerifyProof = false })
+	return append(opts[:len(opts):len(opts)], func(p *presentationOptions) {
+		p.isVerifyProof = false
+		p.expectedChallenge = ""
+		p.expectedDomain = ""
+	})
 }
 
 // verifyOptions prepends WithVCValidation() so that inner credentials are
@@ -599,10 +668,13 @@ func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 		return p, nil
 	}
 
-	return nil, fmt.Errorf("failed to parse presentation: not a valid JSON, JWT, or COSE presentation")
+	return nil, fmt.Errorf("failed to parse presentation: not a valid JSON, JWT, or COSE presentation: %w", jose.ErrMalformed)
 }
 
 // ParsePresentationWithValidation parses a presentation into a Presentation with validation.
+// It names no verifier, so a presentation secured as a JWT or CWT that
+// carries aud fails with ErrAudienceUnbound; parse one with ParsePresentation
+// and WithExpectedDomain.
 func ParsePresentationWithValidation(rawPresentation []byte) (Presentation, error) {
 	return ParsePresentation(rawPresentation, WithVCValidation(), WithVerifyProof())
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // COSE header labels (RFC 9052 §3.1, IANA COSE Header Parameters).
@@ -33,6 +34,7 @@ const (
 // Claim keys of a CWT Claims header (RFC 8392 §3.1) the SDK reads.
 const (
 	ClaimIss = 1
+	ClaimAud = 3
 	ClaimExp = 4
 	ClaimNbf = 5
 	ClaimIat = 6
@@ -57,12 +59,15 @@ type Protected struct {
 }
 
 // CWTClaims are the claims of a CWT Claims header parameter (label 15,
-// RFC 9597 §2) the SDK reads: iss (1), exp (4), nbf (5) and iat (6) of
-// RFC 8392 §3.1. A time is a NumericDate, zero when absent. Other claims are
-// not understood and are ignored (RFC 8392 §3).
+// RFC 9597 §2) the SDK reads: iss (1), aud (3), exp (4), nbf (5) and iat (6)
+// of RFC 8392 §3.1. A time is a NumericDate, zero when absent; aud is its
+// values, one for a single string. Other claims are not understood and are
+// ignored (RFC 8392 §3).
 type CWTClaims struct {
 	Iss           string
 	HasIss        bool
+	Aud           []string
+	HasAud        bool
 	Exp, Nbf, Iat NumericDate
 }
 
@@ -106,9 +111,19 @@ func (d NumericDate) Value() interface{} {
 
 // encode returns the claims as the CBOR map of label 15.
 func (c *CWTClaims) encode() map[int]interface{} {
-	m := make(map[int]interface{}, 4)
+	m := make(map[int]interface{}, 5)
 	if c.HasIss {
 		m[ClaimIss] = c.Iss
+	}
+	if c.HasAud {
+		// No SDK signer sets aud yet; tests build audience-bound CWTs here.
+		// A nil slice would encode as CBOR null, which no CWT reader takes
+		// as an aud (RFC 8392 §3.1.3); an empty aud is an empty array.
+		aud := c.Aud
+		if aud == nil {
+			aud = []string{}
+		}
+		m[ClaimAud] = aud
 	}
 	for key, d := range map[int]NumericDate{ClaimExp: c.Exp, ClaimNbf: c.Nbf, ClaimIat: c.Iat} {
 		if d.Present() {
@@ -243,8 +258,7 @@ func Placeholder(prot Protected, payload []byte) ([]byte, error) {
 // claims are not decoded: RFC 9597 §1 says recipients
 // "MUST NOT use the information in the CWT Claims header parameter beyond
 // the integrity protection or authentication afforded to" it, and the
-// unprotected bucket has none, so an unsigned iat cannot answer the
-// soft-revocation check and an unsigned exp bounds nothing.
+// unprotected bucket has none, so an unsigned iat or exp is not read.
 func Parse1(data []byte) (*Message, error) {
 	parts, err := splitSign1(data)
 	if err != nil {
@@ -259,7 +273,7 @@ func Parse1(data []byte) (*Message, error) {
 		return nil, err
 	}
 	if unprot.hasCWTClaims && m.Protected.Claims != nil {
-		return nil, fmt.Errorf("CWT Claims (label 15) is in both header buckets; RFC 9597 §2 allows it in one")
+		return nil, fmt.Errorf("CWT Claims (label 15) is in both header buckets; RFC 9597 §2 allows it in one: %w", jose.ErrMalformed)
 	}
 	m.UnprotectedKid = unprot.kid
 	return m, nil

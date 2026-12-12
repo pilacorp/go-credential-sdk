@@ -212,7 +212,7 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 	if !vm.ExpiredAt(t) {
 		return nil
 	}
-	return fmt.Errorf("verification method %q expired at %s", errtext.Clip(vm.ID), vm.Expires.UTC().Format(time.RFC3339))
+	return fmt.Errorf("verification method %q expired at %s", errtext.Clip(vm.ID), vm.Expires.UTC().Format(time.RFC3339Nano))
 }
 
 // DIDDocument represents the structure of a resolved DID Document. Only

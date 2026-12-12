@@ -19,7 +19,7 @@ func TestWithLeeway_Presentation(t *testing.T) {
 
 	build := map[string]func(t *testing.T, c vp.PresentationContents) string{
 		"vp jwt": func(t *testing.T, c vp.PresentationContents) string {
-			pres, err := vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			pres, err := vp.NewJWTPresentation(vp11(c), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("new jwt vp: %v", err)
 			}
@@ -29,7 +29,7 @@ func TestWithLeeway_Presentation(t *testing.T) {
 			return mustSerializeString(t, pres)
 		},
 		"vp+jwt": func(t *testing.T, c vp.PresentationContents) string {
-			pres, err := vp.NewJOSEPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			pres, err := vp.NewJOSEPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("new jose vp: %v", err)
 			}
@@ -65,7 +65,7 @@ func TestWithLeeway_Presentation(t *testing.T) {
 				token := buildToken(t, c)
 
 				_, err := vp.ParsePresentation([]byte(token),
-					vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithCheckExpiration(), vp.WithLeeway(tc.leeway))
+					vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithCheckExpiration(), vp.WithLeeway(tc.leeway), vp.WithExpectedDomain(testVerifierAudience))
 				assertErrContains(t, err, tc.wantErr)
 			})
 		}
@@ -92,7 +92,7 @@ func TestWithLeeway_ReachesEmbeddedCredentials(t *testing.T) {
 	c := joseVPContents(did)
 	c.ValidFrom = time.Now().Add(-time.Hour)
 	c.VerifiableCredentials = []vc.Credential{cred}
-	pres, err := vp.NewJOSEPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	pres, err := vp.NewJOSEPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jose vp: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestWithLeeway_ReachesEmbeddedCredentials(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := pres.Verify(append([]vp.PresentationOpt{vp.WithResolver(resolver)}, tc.opts...)...)
+			err := pres.Verify(append([]vp.PresentationOpt{vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)}, tc.opts...)...)
 			assertErrContains(t, err, tc.wantErr)
 		})
 	}

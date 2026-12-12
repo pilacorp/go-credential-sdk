@@ -731,7 +731,7 @@ func TestJOSE_RelativeKid_WithoutIss_Rejected(t *testing.T) {
 		"kid": "#key-1", // relative
 	}
 	payload := map[string]interface{}{
-		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":              []interface{}{"VerifiableCredential"},
 		"issuer":            did,
 		"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
@@ -879,10 +879,10 @@ func TestJOSEStrict_NestingLimitsMatchTheReaders(t *testing.T) {
 	if _, err := vc.ParseCredential([]byte(s.(string)), vc.WithResolver(resolver), vc.WithVerifyProof()); err != nil {
 		t.Fatalf("parse depth 40: %v", err)
 	}
-	if _, err := vc.NewJWTCredential(nested(60), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)); err != nil {
+	if _, err := vc.NewJWTCredential(vc11(nested(60)), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)); err != nil {
 		t.Fatalf("VC-JWT 1.1 at depth 60: %v", err)
 	}
-	if _, err := vc.NewJWTCredential(nested(70), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "nesting deeper than 64") {
+	if _, err := vc.NewJWTCredential(vc11(nested(70)), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "nesting deeper than 64") {
 		t.Fatalf("VC-JWT 1.1 at depth 70: err = %v, want it refused at build", err)
 	}
 }
@@ -935,14 +935,14 @@ func TestJOSEStrict_PlainVCJWTKeepsSDNamedClaims(t *testing.T) {
 	// Outside the subject too, at the root and inside another property.
 	digest := "X9yH0Ajrdm1Oij4tWso9UzzKJvPoDxwmuEcO3XAdRC0"
 	tok := signJOSEByHand(t, prov, vc.TypeVCJWT, did+"#key-1", map[string]interface{}{
-		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":              []interface{}{"VerifiableCredential"},
 		"issuer":            did,
 		"validFrom":         "2026-01-01T00:00:00Z",
 		"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 		"_sd":               []interface{}{digest},
 		"_sd_alg":           "sha-256",
-		"evidence":          []interface{}{map[string]interface{}{"_sd": []interface{}{digest}}},
+		"evidence":          []interface{}{map[string]interface{}{"type": "DocumentVerification", "_sd": []interface{}{digest}}},
 	})
 	parsed, err := vc.ParseJOSECredential(tok, vc.WithResolver(resolver))
 	if err != nil {
@@ -1172,7 +1172,8 @@ func TestJOSEStrict_BadSDConfigRefusedBeforeResolving(t *testing.T) {
 }
 
 // A verification method whose id would put the header over 64 KiB is refused
-// at build, before any signer runs.
+// at build, before any signer runs. The caller passes only the fragment, so
+// the header that is too large is the one built after the DID is resolved.
 func TestJOSEStrict_OversizedKidRefusedAtBuild(t *testing.T) {
 	did := "did:example:" + strings.Repeat("a", 70<<10)
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1180,8 +1181,14 @@ func TestJOSEStrict_OversizedKidRefusedAtBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &priv.PublicKey)))
-	if _, err := vc.NewJOSECredential(joseContents(did), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)); !errors.Is(err, jose.ErrInvalidArgument) || !strings.Contains(err.Error(), "header is over") {
-		t.Fatalf("err = %v, want the oversized header refused at build", err)
+	opts := []vc.CredentialOpt{vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver)}
+	for name, build := range map[string]func() error{
+		"vc+jwt":     func() error { _, err := vc.NewJOSECredential(joseContents(did), opts...); return err },
+		"VC-JWT 1.1": func() error { _, err := vc.NewJWTCredential(vc11(joseContents(did)), opts...); return err },
+	} {
+		if err := build(); !errors.Is(err, jose.ErrInvalidArgument) || !strings.Contains(err.Error(), "header is over") {
+			t.Fatalf("%s: err = %v, want the oversized header refused at build", name, err)
+		}
 	}
 }
 
@@ -1284,7 +1291,7 @@ func TestJOSEStrict_VerificationMethodControllerChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := map[string]interface{}{
-		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":              []interface{}{"VerifiableCredential"},
 		"issuer":            did,
 		"validFrom":         "2026-01-01T00:00:00Z",
@@ -1315,13 +1322,17 @@ func TestJOSEStrict_VerificationMethodControllerChecked(t *testing.T) {
 // withheld, or with root decoys alone.
 func TestJOSEStrict_RootConcealmentRefusedAtBuild(t *testing.T) {
 	did, _, resolver := joseSetup(t)
-	for name, opt := range map[string]vc.CredentialOpt{
-		"path":  vc.WithSDSelectivePaths([]string{"id"}),
-		"decoy": vc.WithSDDecoyDigests([]vc.Decoy{{Path: "", Count: 2}}),
+	for _, tc := range []struct {
+		name, cause string
+		opt         vc.CredentialOpt
+	}{
+		{"path", `the top-level claim "id" is concealed,`, vc.WithSDSelectivePaths([]string{"id"})},
+		{"path with a trailing dot", `the top-level claim "id" is concealed,`, vc.WithSDSelectivePaths([]string{"id."})},
+		{"decoy", "2 top-level digest(s) have no disclosure,", vc.WithSDDecoyDigests([]vc.Decoy{{Path: "", Count: 2}})},
 	} {
-		_, err := vc.NewJOSECredential(joseContents(did), opt, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
-		if err == nil || !strings.Contains(err.Error(), "fails Verify") {
-			t.Errorf("%s: err = %v, want the root concealment refused", name, err)
+		_, err := vc.NewJOSECredential(joseContents(did), tc.opt, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+		if err == nil || !strings.Contains(err.Error(), tc.cause) || !strings.Contains(err.Error(), "the credential fails Verify") {
+			t.Errorf("%s: err = %v, want the root concealment refused naming %q", tc.name, err, tc.cause)
 		}
 	}
 }

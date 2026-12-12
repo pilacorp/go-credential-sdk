@@ -11,6 +11,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
@@ -44,6 +45,9 @@ var presentationProfile = joseenv.Profile{
 var _ Presentation = (*JOSEPresentation)(nil)
 
 // NewJOSEPresentation creates a new Verifiable Presentation secured with JOSE per W3C vc-jose-cose.
+//
+// The presentation is expanded as JSON-LD, so a context the SDK does not bundle
+// is fetched over the network during this call.
 func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.JOSE)
 	if err != nil {
@@ -78,16 +82,22 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
 
+	// The whole presentation is checked here, before any member is concealed.
+	if err := requireConformingJOSE(payloadData, true, processor.JSONLDLimits{}); err != nil {
+		return nil, err
+	}
+
 	maps.Copy(payloadData, challengeDomainClaims(options))
 
-	// Without iat the verifier has no signing time to compare a soft revocation
-	// against, and would have to guess one from validFrom — a different fact.
+	// iat is the issuance time of the signature (VC-JOSE-COSE §3.1.3), a
+	// different fact from validFrom.
 	jwtutil.SetIssuedAt(payloadData, time.Now())
 
 	// Selective disclosure (vp+sd-jwt): the named fields become digests and
 	// their values disclosures. The holder signs a vp+sd-jwt, so Seal checks
 	// the signer's duty not to make vpSecuredClaims disclosable, after the
-	// parser's own rules.
+	// parser's own rules, and refuses top-level concealment as the credential
+	// builder does (joseenv.RequireNoRootDigests).
 	var disclosures []string
 	disclosable := len(options.sdSelectivePaths) > 0
 	if disclosable {
@@ -118,8 +128,10 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 			if !disclosable {
 				return nil
 			}
-			_, err := presentationProfile.Reconstruct(payloadData, disclosures, vpSecuredClaims)
-			return err
+			if _, err := presentationProfile.Reconstruct(payloadData, disclosures, vpSecuredClaims); err != nil {
+				return err
+			}
+			return joseenv.RequireNoRootDigests("presentation", payloadData, disclosures)
 		},
 		func() (jwt.SigningKey, error) {
 			return jwt.ResolveSigningKey(context.Background(), vpc.Holder,
@@ -136,8 +148,11 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 // A vp+sd-jwt is checked on its payload once the disclosures are put back
 // (RFC 9901 §7.1), so a claim made disclosable is absent when its disclosure
 // is not sent, which anyone forwarding the token can do unless WithKBJWT is
-// checked. A caller that needs exp, nbf, validFrom or validUntil checks it is
-// present (RFC 9901 §9.7), with ExtractField.
+// checked. While a root digest is undisclosed, WithVerifyProof refuses a
+// presentation lacking exp, nbf or aud, and WithCheckExpiration one lacking any
+// of validFrom, validUntil, issuanceDate and expirationDate, whatever its
+// @context (RFC 9901 §9.7); a claim the token never had otherwise reads
+// as absent, and a caller that needs it checks with ExtractField.
 func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
 		return nil, err
@@ -153,7 +168,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	if err := requireV2Presentation(vpMap, TypeVPJWT); err != nil {
 		return nil, err
 	}
-	if err := refuseEmptyCredentialList(vpMap); err != nil {
+	if err := checkCredentialMember(vpMap); err != nil {
 		return nil, err
 	}
 	if err := requireEnvelopedCredentials(vpMap, TypeVPJWT); err != nil {
@@ -176,9 +191,9 @@ const TypeVPSDJWT = "vp+sd-jwt"
 
 // vpSecuredClaims are the presentation properties NewJOSEPresentation
 // refuses to make selectively disclosable: the ones vc-jose-cose §3.2.2 and
-// RFC 9901 §9.7 name, and the ones this SDK's checks read, holder,
-// verifiableCredential, nonce (the challenge), the validity window and iat
-// (the signing time a key revocation is compared against); §9.7 lets the
+// RFC 9901 §9.7 name; the ones this SDK's checks read, holder,
+// verifiableCredential, nonce (the challenge) and the validity window; and
+// iat, the issuance time of the signature (VC-JOSE-COSE §3.1.3). §9.7 lets the
 // list hold claims beyond its own. Both sources ask this of the signer,
 // which for a vp+sd-jwt is the holder.
 var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.SecurityCriticalClaims, []string{
@@ -193,21 +208,18 @@ var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.Security
 // §7.1 reconstructs any disclosed claim, and §9.7 and vc-jose-cose §3.2.2
 // bind the signer. The other vpSecuredClaims are read after
 // reconstruction, as §7.1 step 6 does: a disclosed one is checked like a
-// signed one, and a withheld one is absent, which each check handles (a
-// missing nonce fails an expected challenge, a missing aud an expected
-// domain). iat is the exception: the revocation check reads it from the
-// signed payload, so a disclosed iat counts as missing there, which can
-// only refuse a presentation, never admit one.
+// signed one. A withheld one is absent: a missing nonce fails an expected
+// challenge and a missing aud an expected domain, and the claims a check
+// passes without (exp, nbf, aud, the validity pairs) are refused while a root
+// digest is undisclosed (requireClaimsNotWithheld). A signed iat is only
+// checked to be a NumericDate and compared with no time: the key is judged at
+// the time of verifying.
 var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
 
 // TypeJOSE is what GetType reports for a presentation secured with
 // vc-jose-cose. Exported for the same reason as its credential counterpart:
 // consumers branch on the value.
 const TypeJOSE = "JOSE"
-
-// typeVerifiablePresentation is the type every presentation names, whatever else
-// it adds alongside.
-const typeVerifiablePresentation = "VerifiablePresentation"
 
 // isJOSEPresentationTyp reports whether typ names a presentation secured the
 // way vc-jose-cose defines: the routers ask the same Profile that Open checks.
@@ -231,14 +243,10 @@ func isJOSEPresentationTyp(typ string) bool {
 // counterpart.
 func requireV2Presentation(m PresentationData, presentationType string) error {
 	if !vcdm.StartsWithV2(m["@context"]) {
-		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
-			presentationType, vcdm.ContextV2, vcdm.FirstContext(m["@context"]))
+		return fmt.Errorf("%s payload must name %q first in @context, got %.64q: %w",
+			presentationType, vcdm.ContextV2, vcdm.FirstContext(m["@context"]), ErrNonConformingDocument)
 	}
-	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
-		return fmt.Errorf("%s payload must have type %s", presentationType, typeVerifiablePresentation)
-	}
-
-	return nil
+	return vcdm.RequirePresentationType(m["type"])
 }
 
 // requireEnvelopedCredentials holds the credentials inside a vp+jwt or a
@@ -273,8 +281,8 @@ func requireEnvelopedCredentials(m PresentationData, presentationType string) er
 		entry, ok := item.(map[string]interface{})
 		if !ok || !vcdm.HasType(entry["type"], vc.TypeEnvelopedVC) {
 			return fmt.Errorf(
-				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
-				i, vc.TypeEnvelopedVC, presentationType)
+				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare: %w",
+				i, vc.TypeEnvelopedVC, presentationType, vcdm.ErrNonConformingDocument)
 		}
 		if _, _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)
@@ -477,9 +485,15 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := options.kb.Admit(j.tok.KBJWT); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
+		if err := requireVerifier(options); err != nil {
+			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
 	}
 
 	if err := checkCredentialCount(j.payloadData, options); err != nil {
+		return fmt.Errorf("presentation verification failed: %w", err)
+	}
+	if err := j.requireClaimsNotWithheld(options); err != nil {
 		return fmt.Errorf("presentation verification failed: %w", err)
 	}
 
@@ -518,6 +532,14 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 	}
+	// The proof holds, so the document is held to its data model
+	// (verifiesConformance). For a vp+sd-jwt the document is the processed
+	// payload (RFC 9901 §7.1).
+	if options.verifiesConformance() {
+		if err := requireConformingJOSE(j.payloadData, false, options.jsonldLimits); err != nil {
+			return fmt.Errorf("presentation verification failed: %w", err)
+		}
+	}
 
 	if options.isValidateVC {
 		if err := verifyCredentials(j.payloadData, options); err != nil {
@@ -532,6 +554,29 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	}
 
 	return nil
+}
+
+// requireClaimsNotWithheld lists the claims the checks about to run read
+// from a vp+sd-jwt that pass when absent, and refuses one that may be
+// withheld (joseenv.Token.RequireNotWithheld): the proof check reads exp and
+// nbf, and aud when the verifier names no domain, WithCheckExpiration both
+// validity pairs (vcdm.ValidityPairs). A withheld nonce needs no entry: an
+// expected challenge already fails when it is missing, and so does aud under
+// WithExpectedDomain.
+func (j *JOSEPresentation) requireClaimsNotWithheld(o *presentationOptions) error {
+	var read []string
+	if o.isVerifyProof {
+		read = append(read, "exp", "nbf")
+		if o.expectedDomain == "" {
+			read = append(read, "aud")
+		}
+	}
+	if o.isCheckExpiration {
+		for _, pair := range vcdm.ValidityPairs {
+			read = append(read, pair[0], pair[1])
+		}
+	}
+	return j.tok.RequireNotWithheld("presentation", j.payloadData, read)
 }
 
 // pendingChallengeDomain returns the payload and signing input that this call's
