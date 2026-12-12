@@ -103,6 +103,8 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		return err
 	}
 
+	legacy := vc.WithLegacyDocuments()
+	known := vc.WithKnownContexts([]interface{}{"https://www.w3.org/ns/credentials/v2"})
 	for _, tc := range []struct {
 		want string // the refusal's text up to the reason
 		err  error
@@ -154,6 +156,30 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, aud)},
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, aud)},
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, aud)},
+		{"WithLegacyDocuments cannot be used when building a JSON-LD credential", build(newJSON, legacy)},
+		{"WithLegacyDocuments cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, legacy)},
+		{"WithLegacyDocuments cannot be used when building a VC-JOSE-COSE credential", build(newJOSE, legacy)},
+		{"WithLegacyDocuments cannot be used when building a COSE_Sign1 credential", build(newCOSE, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a VC-JOSE-COSE credential", jose().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, legacy)},
+		{"WithLegacyDocuments cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, legacy)},
+		{"WithKnownContexts cannot be used when building a JSON-LD credential", build(newJSON, known)},
+		{"WithKnownContexts cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, known)},
+		{"WithKnownContexts cannot be used when building a VC-JOSE-COSE credential", build(newJOSE, known)},
+		{"WithKnownContexts cannot be used when building a COSE_Sign1 credential", build(newCOSE, known)},
+		{"WithKnownContexts cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a VC-JOSE-COSE credential", jose().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, known)},
+		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, known)},
 	} {
 		if !errors.Is(tc.err, vc.ErrOptionNotApplicable) || !strings.HasPrefix(tc.err.Error(), tc.want+": ") {
 			t.Errorf("want %q, got %v", tc.want, tc.err)

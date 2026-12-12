@@ -541,6 +541,9 @@ func TestJSONCredential_ALegacyHexProofLeavesNoTermUndefined(t *testing.T) {
 		"verificationMethod": did + "#key-2", "jws": "a..b",
 	}
 	unsigned(signed(t, undefined, unchecked).Verify(vc.WithResolver(resolver), vc.WithProofVerificationMethod(did+"#key-1")))
+	// WithLegacyDocuments lifts the hex proof only when every proof is hex: a
+	// holder could add the unchecked one, so the term stays refused.
+	unsigned(signed(t, undefined, unchecked).Verify(vc.WithResolver(resolver), vc.WithProofVerificationMethod(did+"#key-1"), vc.WithLegacyDocuments()))
 }
 
 // A document that cannot be signed is refused before the options of the call

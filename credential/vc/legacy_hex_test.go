@@ -316,6 +316,12 @@ func TestVP_CarriedLegacyHexUntypedCredential(t *testing.T) {
 	if !errors.Is(err, vc.ErrNonConformingDocument) || !strings.Contains(err.Error(), "failed to parse credential at index 0") {
 		t.Fatalf("without WithLegacyDocuments: err = %v, want a parse refusal", err)
 	}
+	// vc.WithLegacyDocuments through WithVCValidation reaches Verify, not the
+	// parse of the carried credentials, which is the presentation's own step.
+	_, err = vp.ParsePresentation(raw, vp.WithVCValidation(append(carried, vc.WithLegacyDocuments())...))
+	if !errors.Is(err, vc.ErrNonConformingDocument) || !strings.Contains(err.Error(), "failed to parse credential at index 0") {
+		t.Fatalf("vc.WithLegacyDocuments through WithVCValidation: err = %v, want a parse refusal", err)
+	}
 	if _, err := vp.ParsePresentation(raw, vp.WithLegacyDocuments(), vp.WithVCValidation(carried...)); err != nil {
 		t.Fatalf("vp.WithLegacyDocuments: %v", err)
 	}
