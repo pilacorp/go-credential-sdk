@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules/optrulestest"
 )
 
@@ -30,6 +32,8 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithConfirmationKey":       getOptions(WithConfirmationKey(&holder.PublicKey)),
 		"WithReplaceProof":          getOptions(WithReplaceProof()),
 		"WithExpectedAudience":      getOptions(WithExpectedAudience("did:example:verifier")),
+		"WithLegacyDocuments":       getOptions(WithLegacyDocuments()),
+		"WithKnownContexts":         getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
 	}
 	const (
 		verifying = "a verifier's check or limit; building and signing never read it, and it was accepted there before the option table"
@@ -54,4 +58,47 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithJSONLDLimits":            verifying,
 	}
 	optrulestest.Covered(t, credentialRules, "CredentialOpt", samples, unrestricted)
+}
+
+// Verify leaves the caller's options as they are, also when the slice has
+// room for the option Verify adds: two calls may share one slice.
+func TestVerify_LeavesTheCallersOptions(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := vmpkg.NewP256VM("did:example:issuer", "key-1", &key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := WithResolver(vmpkg.NewStaticResolver(vmpkg.NewDIDDocument("did:example:issuer", vm)))
+	// Verify refuses an unsigned COSE credential before it reads its options.
+	signedCOSE, err := NewCOSECredential(CredentialContents{
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Types:   []string{"VerifiableCredential"},
+		Issuer:  "did:example:issuer",
+		Subject: []Subject{{ID: "did:example:holder"}},
+	}, WithVerificationMethodKey("key-1"), resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := signedCOSE.AddProofByProvider(provider, resolver); err != nil {
+		t.Fatal(err)
+	}
+	for name, cred := range map[string]Credential{
+		"JSON": &JSONCredential{}, "JWT": &JWTCredential{}, "JOSE": &JOSECredential{}, "COSE": signedCOSE,
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := make([]CredentialOpt, 2)
+			opts[0] = resolver
+			_ = cred.Verify(opts[:1]...) // the empty ones are refused, after reading the options
+			if opts[1] != nil {
+				t.Fatal("Verify wrote into the caller's slice")
+			}
+		})
+	}
 }

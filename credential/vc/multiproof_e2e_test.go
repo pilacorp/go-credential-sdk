@@ -52,7 +52,7 @@ func mpDIDDoc(t *testing.T, p256Pub *ecdsa.PublicKey, rsaPub *rsa.PublicKey) *ve
 
 func mpCredentialJSON() []byte {
 	return []byte(fmt.Sprintf(`{
-      "@context": ["https://www.w3.org/ns/credentials/v2", {"@vocab": "https://example.org/vocab#"}],
+      "@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
       "id": "urn:uuid:mp-001",
       "type": ["VerifiableCredential", "IdentityCredential"],
       "issuer": %q,
@@ -209,7 +209,7 @@ func TestMultiProof_OneWrongKeyRejected(t *testing.T) {
 
 func mp2CredJSON(issuerDID string) []byte {
 	return []byte(fmt.Sprintf(`{
-      "@context": ["https://www.w3.org/ns/credentials/v2", {"@vocab": "https://example.org/vocab#"}],
+      "@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
       "id": "urn:uuid:mp2-001",
       "type": ["VerifiableCredential", "IdentityCredential"],
       "issuer": %q,

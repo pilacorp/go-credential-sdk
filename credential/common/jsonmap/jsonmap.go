@@ -18,12 +18,13 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -75,16 +76,19 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 	return data, nil
 }
 
-// LegacyHexCanonicalize returns the digest hex proofs from SDK <= v1.7.0 signed:
+// LegacyHexCanonicalize returns the digest hex proofs from SDK <= v1.10.0 signed:
 // SHA-256 of the canonicalized body with the proof removed. It does not cover
 // any proof option (challenge, domain, created, ...), so it must only be used
 // to verify those proofs, never to issue new ones — ecdsaHashData is the Data
 // Integrity replacement.
+// Undefined terms are an error: they were never signed.
 func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
-	return m.legacyHexCanonicalize(processor.JSONLDLimits{})
+	return m.legacyHexCanonicalize(processor.JSONLDLimits{}, false)
 }
 
-func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits) ([]byte, error) {
+// legacyHexCanonicalize is LegacyHexCanonicalize; lossy picks the canonical
+// form SDK v1.15.1 and earlier hashed (WithLossyLegacyHex).
+func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits, lossy bool) ([]byte, error) {
 	mCopy := make(JSONMap)
 	for k, v := range *m {
 		if k != proofField {
@@ -102,9 +106,18 @@ func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits) ([]byte, 
 		return nil, fmt.Errorf("failed to unmarshal JSONMap copy: %w", err)
 	}
 
-	canonicalDoc, err := processor.CanonicalizeDocument(doc, limits)
+	canonicalize := processor.CanonicalizeDocumentLossless
+	if lossy {
+		canonicalize = processor.LegacyCanonicalizeDocument
+	}
+	canonicalDoc, err := canonicalize(doc, limits)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
+	}
+	// The digest of nothing would be one value every such document shares, so
+	// one signature would fit them all.
+	if len(canonicalDoc) == 0 {
+		return nil, nquads.ErrEmpty
 	}
 
 	return processor.ComputeDigest(canonicalDoc)
@@ -112,19 +125,52 @@ func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits) ([]byte, 
 
 // HasMultibaseProof reports whether the first proof carries a multibase
 // proofValue (base58btc "z" or base64url "u"), i.e. a Data Integrity proof
-// rather than a legacy hex one.
+// rather than a legacy hex one. A suite that signs in jws has no proofValue,
+// and an @context can leave one beside it unsigned, so there it says nothing.
 func (m *JSONMap) HasMultibaseProof() bool {
 	proof, ok := m.getFirstProof().(map[string]interface{})
 	if !ok {
+		return false
+	}
+	if proofType, _ := proof["type"].(string); signatureField(proofType) != "proofValue" {
 		return false
 	}
 	pv, _ := proof["proofValue"].(string)
 	return strings.HasPrefix(pv, MultibaseBase58BTCPrefix) || strings.HasPrefix(pv, "u")
 }
 
+// OnlyLegacyHexProofs reports whether the document has a proof and every
+// proof is the legacy hex form SDK v1.10.0 and earlier issued: a
+// DataIntegrityProof with cryptosuite ecdsa-rdfc-2019 whose proofValue is not
+// multibase (verifyECDSA's legacy path).
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
+func (m *JSONMap) OnlyLegacyHexProofs() bool {
+	proofs := m.rawProofList()
+	if len(proofs) == 0 {
+		return false
+	}
+	for _, raw := range proofs {
+		p, ok := raw.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		typ, _ := p["type"].(string)
+		suite, _ := p["cryptosuite"].(string)
+		pv, _ := p["proofValue"].(string)
+		if typ != DataIntegrityProof || suite != ECDSARDFC2019 || pv == "" ||
+			strings.HasPrefix(pv, MultibaseBase58BTCPrefix) || strings.HasPrefix(pv, "u") {
+			return false
+		}
+	}
+	return true
+}
+
 // CanonicalizeFull canonicalizes the full JSONMap, including the proof field,
 // with the legacy canonicalizer and returns its SHA-256 digest. Unlike
-// LegacyHexCanonicalize, nothing is excluded.
+// LegacyHexCanonicalize, nothing is excluded. A document that yields no
+// N-Quads is an error.
 func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
 	encoded, err := json.Marshal(m)
 	if err != nil {
@@ -140,7 +186,42 @@ func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
+	// The digest of nothing would be one value shared by every such document.
+	if len(canonicalDoc) == 0 {
+		return nil, nquads.ErrEmpty
+	}
 
+	return processor.ComputeDigest(canonicalDoc)
+}
+
+// LegacyDigest returns the SHA-256 digest SDK v1.15.1 and earlier gave the full
+// JSONMap, proof included. They picked the canonicalizer by the first proof's
+// proofValue alone, so this does not use HasMultibaseProof, which reads the
+// proof type too. limits is LegacyCanonicalizeDocument's.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
+func (m *JSONMap) LegacyDigest(limits ...processor.JSONLDLimits) ([]byte, error) {
+	doc, err := m.ToMap()
+	if err != nil {
+		return nil, err
+	}
+	canonicalize := processor.LegacyCanonicalizeDocument
+	if proof, ok := m.getFirstProof().(map[string]interface{}); ok {
+		pv, _ := proof["proofValue"].(string)
+		if strings.HasPrefix(pv, MultibaseBase58BTCPrefix) || strings.HasPrefix(pv, "u") {
+			canonicalize = processor.LegacyCanonicalize
+		}
+	}
+	canonicalDoc, err := canonicalize(doc, limits...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
+	}
+	// Those releases hashed an empty form too; the value is shared by every
+	// such credential, so it finds no one record.
+	if len(canonicalDoc) == 0 {
+		return nil, nquads.ErrEmpty
+	}
 	return processor.ComputeDigest(canonicalDoc)
 }
 
@@ -317,6 +398,9 @@ func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 // attached proof — so checking them here would compare against bytes nobody
 // signed. Those are refused rather than checked wrongly.
 //
+// Like VerifyProof, it does not check proof.expires; vc and vp AddCustomProof
+// do, with the caller's leeway.
+//
 // The document is not modified, whatever the outcome.
 func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, opts ...ProofVerifyOpt) error {
 	if m == nil {
@@ -328,7 +412,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	if resolver == nil {
 		return fmt.Errorf("jsonmap: document resolver is required")
 	}
-	if err := rejectPreviousProof(proof.ToMap()); err != nil {
+	if err := checkRawProof(proof.Type, proof.ToMap()); err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
 
@@ -343,7 +427,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	}
 
 	cfg := proofVerifyConfigFrom(opts)
-	ok, err := m.verifyOneProof(resolver, proof, cfg, &digestCache{limits: cfg.jsonldLimits}, nil)
+	ok, err := m.verifyOneProof(resolver, proof, cfg, &digestCache{limits: cfg.jsonldLimits, lossyLegacyHex: cfg.lossyLegacyHex, legacyForm: cfg.legacyForm}, nil)
 	if err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
@@ -374,10 +458,12 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // resolver is required; callers must construct it (e.g. via
 // verificationmethod.NewHTTPResolver(baseURL)) before invoking VerifyProof.
 //
-// A JwtProof2020 JWT's exp, nbf and aud are not checked here, since what aud
-// must name depends on the document kind and the verifier: vc Verify and the
-// status list check them through jwtproof.CheckClaims, vp Verify per proof of
-// VerifiedProofs.
+// A Data Integrity proof's expires and a JwtProof2020 JWT's exp, nbf and aud
+// are not checked here, since they depend on the verifier's leeway and
+// identity and on the document kind: vc Verify, vp Verify and the status list
+// check them. A direct caller checks them itself. A proof over the RDF does
+// not cover @context either: a direct caller runs the context validation of
+// VC Data Integrity 1.0 §4.6 (processor.ValidateContext), as they do.
 func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targetVM string, opts ...ProofVerifyOpt) (bool, error) {
 	if m == nil {
 		return false, fmt.Errorf("JSONMap is nil")
@@ -398,7 +484,7 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		return false, fmt.Errorf("credential has no proof")
 	}
 	raw := m.rawProofList()
-	cache := &digestCache{limits: cfg.jsonldLimits}
+	cache := &digestCache{limits: cfg.jsonldLimits, lossyLegacyHex: cfg.lossyLegacyHex, legacyForm: cfg.legacyForm}
 
 	// Verify a single, caller-selected proof.
 	if targetVM != "" {
@@ -406,7 +492,7 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		if !found {
 			return false, fmt.Errorf("no proof found for verification method %q", targetVM)
 		}
-		if err := rejectPreviousProof(raw[i]); err != nil {
+		if err := checkRawProof(proofs[i].Type, raw[i]); err != nil {
 			return false, fmt.Errorf("proof (%q): %w", errtext.Clip(targetVM), err)
 		}
 		ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, signerkey.NewKeyBudget())
@@ -426,6 +512,13 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 // cache for canonicalization and resolving each DID once. Tests call this
 // directly with their own cache so they can inspect cache.misses in parallel.
 func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, proofs []dto.Proof, cfg proofVerifyConfig, raw []interface{}, cache *digestCache) (bool, error) {
+	// Every proof's own members before any DID is resolved, so a malformed last
+	// proof costs no request for the ones before it.
+	for i := range proofs {
+		if err := checkRawProof(proofs[i].Type, raw[i]); err != nil {
+			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
+		}
+	}
 	// One answer per DID for the proof set (didmemo; the presentation's Table
 	// when the set is verified inside one), and one budget of unnamed-key
 	// tries: JwtProof2020 proofs without kid signed by different keys of one
@@ -433,9 +526,6 @@ func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, p
 	resolver = didmemo.New(resolver)
 	keys := signerkey.NewKeyBudget()
 	for i := range proofs {
-		if err := rejectPreviousProof(raw[i]); err != nil {
-			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
-		}
 		ok, err := m.verifyOneProof(resolver, &proofs[i], cfg, cache, keys)
 		if err != nil {
 			return false, fmt.Errorf("proof %d (%q): %w", i, errtext.Clip(proofs[i].VerificationMethod), err)
@@ -464,12 +554,6 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	if proof.Type == JwtProof2020 {
 		return m.verifyJWTProof(resolver, proof, cfg, keys)
 	}
-	// A non-string created (number, object, array) lands in proof.Extra as the
-	// decoder's fallback, leaving proof.Created == "". Refuse it before
-	// resolving so the caller sees the right error.
-	if _, ok := proof.Extra["created"]; ok {
-		return false, fmt.Errorf("invalid proof.created: it must be a date-time string, such as 2026-01-01T00:00:00Z")
-	}
 	signerDID, err := m.didForProof(proof)
 	if err != nil {
 		return false, err
@@ -494,16 +578,22 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	// it moved onto this SDK; those documents are rejected now, deliberately,
 	// because a key taken from the proof cannot tell them apart from a forgery.
 	case proof.Type == EcdsaSecp256k1Signature2019:
-		return m.verifyEcdsaSecp256k1Proof(doc, proof, cache)
+		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyEcdsaSecp256k1Proof(doc, proof, c) })
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSARDFC2019:
-		return m.verifyDataIntegrityProof(doc, proof, cache)
+		// A hex proofValue has its own old form (WithLossyLegacyHex).
+		if !strings.HasPrefix(proof.ProofValue, MultibaseBase58BTCPrefix) {
+			return m.verifyDataIntegrityProof(doc, proof, cache)
+		}
+		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyDataIntegrityProof(doc, proof, c) })
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSASD2023:
 		return m.verifyECDSASDProof(doc, proof, cache)
 
 	case proof.Type == JsonWebSignature2020:
-		return m.verifyJWSProof(doc, proof, cache)
+		return cache.orLegacy(
+			func(c *digestCache) (bool, error) { return m.verifyJWSProof(doc, proof, c) },
+			func(c *digestCache) (bool, error) { return m.verifyLegacyJWSProof(doc, proof, c) })
 
 	default:
 		return false, fmt.Errorf("unsupported proof type: %q", errtext.Clip(proof.Type))
@@ -544,7 +634,7 @@ func didFromVMURL(vm string) string {
 
 // verifyECDSA verifies an ECDSA-signed JSONMap. A "z" prefix selects the
 // spec-conformant path, anything else the legacy hex path (secp256k1 proofs
-// issued by SDK <= v1.7.0, which also carry cryptosuite ecdsa-rdfc-2019).
+// issued by SDK <= v1.10.0, which also carry cryptosuite ecdsa-rdfc-2019).
 func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache) (bool, error) {
 	if strings.HasPrefix(proof.ProofValue, MultibaseBase58BTCPrefix) {
 		// Only the P-256 profile of ecdsa-rdfc-2019 is implemented; reject
@@ -558,16 +648,30 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *dig
 		return m.verifyECDSASpecConformant(pub, proof, cache)
 	}
 
-	// Legacy hex proofs (SDK <= v1.7.0) sign the body only, so challenge and
+	// Legacy hex proofs (SDK <= v1.10.0) sign the body only, so challenge and
 	// domain are not covered by the signature; verifiers must prevent replay
 	// themselves. TODO(after the 14-day grace period): reject hex proofs that
 	// carry challenge or domain.
 
-	doc, err := cache.legacyHexCanonicalize(m)
+	// Under WithLossyLegacyHex a proof that does not verify over the standard
+	// form is checked again over the lossy one. The standard form goes first:
+	// the lossy one refuses documents the standard one takes
+	// (processor.LegacyMaxValues), and the option only adds a way to pass.
+	ok, err := m.verifyLegacyHex(pub, proof, cache, false)
+	if ok || !cache.checksLossyHex() {
+		return ok, err
+	}
+	lok, lerr := m.verifyLegacyHex(pub, proof, cache, true)
+	return eitherCheck(ok, err, lok, lerr)
+}
+
+// verifyLegacyHex checks a legacy hex proof against the digest of the standard
+// canonical form, or of the lossy one when lossy is set.
+func (m *JSONMap) verifyLegacyHex(pub *ecdsa.PublicKey, proof *dto.Proof, cache *digestCache, lossy bool) (bool, error) {
+	doc, err := cache.legacyHexDigest(m, lossy)
 	if err != nil {
 		return false, fmt.Errorf("failed to canonicalize JSONMap: %w", err)
 	}
-
 	return crypto.ECDSAVerifySignature(pub, proof.ProofValue, doc)
 }
 
@@ -644,7 +748,28 @@ func (m *JSONMap) ecdsaHashData(proof *dto.Proof, cache *digestCache) ([]byte, e
 	if err != nil {
 		return nil, fmt.Errorf("failed to hash document: %w", err)
 	}
+	if cache != nil && cache.oldForm {
+		return m.legacyProofHashData(docHash, proof, cache.limits)
+	}
 	return m.proofHashData(docHash, proof, cache.jsonldLimits())
+}
+
+// legacyProofHashData is proofHashData over the proof configuration's
+// canonical form of SDK v1.11.0 to v1.15.1 (diproof.LegacyCanonicalConfig),
+// with the same members check. It only checks proofs those releases signed;
+// nothing signs with it.
+func (m *JSONMap) legacyProofHashData(docHash []byte, proof *dto.Proof, limits processor.JSONLDLimits) ([]byte, error) {
+	cfg, err := m.ecdsaProofConfig(proof)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build proof configuration: %w", err)
+	}
+	cfgCanonical, err := diproof.LegacyCanonicalConfig(cfg, limits)
+	if err != nil {
+		return nil, fmt.Errorf("failed to canonicalize proof configuration: %w", err)
+	}
+	var docHash32 [sha256.Size]byte
+	copy(docHash32[:], docHash)
+	return concatHashData(sha256.Sum256(cfgCanonical), docHash32), nil
 }
 
 // ecdsaRDFCMaxSignature is the longest ecdsa-rdfc-2019 signature, r||s on
@@ -789,7 +914,7 @@ func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, 
 	if err != nil || !ok {
 		return ok, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -886,6 +1011,26 @@ func (m *JSONMap) SignsCanonicalForm() (bool, error) {
 	return false, nil
 }
 
+// RefusesUndefinedTerms reports whether making or checking one of proofs
+// refuses a document with a term its contexts do not define. The suites that
+// canonicalize in safe mode do, the hex proofValue of SDK v1.10.0 and earlier
+// included (LegacyHexCanonicalize). A JwtProof2020 signs a JWT. A suite this
+// list does not name reports false, so the caller expands the document once
+// more and leaves no term unchecked.
+func RefusesUndefinedTerms(proofs ...dto.Proof) bool {
+	for i := range proofs {
+		switch proofs[i].Type {
+		case EcdsaSecp256k1Signature2019, JsonWebSignature2020:
+			return true
+		case DataIntegrityProof:
+			if proofs[i].Cryptosuite == ECDSASD2023 || proofs[i].Cryptosuite == ECDSARDFC2019 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // rawProofList normalizes the proof field into a slice of raw proof entries,
 // accepting a single object, []interface{}, or []map[string]interface{}.
 func (m *JSONMap) rawProofList() []interface{} {
@@ -950,6 +1095,44 @@ func DIDFromField(v interface{}) (string, bool) {
 	return "", false
 }
 
+// WithLossyLegacyHex, when on, checks a legacy hex proof that does not verify
+// over the standard canonical form once more over the lossy canonical form
+// that SDK v1.15.1 and earlier hashed
+// (processor.LegacyCanonicalizeDocument): a term,
+// type or relative id the form cannot expand is dropped, not refused. The
+// signature then does not cover such a member, so anyone holding the document
+// can add or change it. It is for credentials and presentations issued before
+// the refusal, under vc.WithLegacyDocuments and vp.WithLegacyDocuments; a Data
+// Integrity proof with a multibase proofValue
+// is not affected.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
+func WithLossyLegacyHex(on bool) ProofVerifyOpt {
+	return func(c *proofVerifyConfig) { c.lossyLegacyHex = on }
+}
+
+// WithLegacyCanonicalForm, when on, checks an EcdsaSecp256k1Signature2019 or
+// multibase ecdsa-rdfc-2019 proof that does not verify over the standard
+// canonical form once more over the form SDK v1.11.0 to v1.15.1 signed
+// (processor.LegacyCanonicalize, piprate/json-gold v0.7.0). That form refuses
+// an undefined term, as the standard form does, but writes an error text in
+// place of an @json array, null or string (except a string holding a JSON
+// object or array that JCS accepts, which is signed in that form), and drops an
+// http(s) IRI of 2,083 characters or more and a value whose language tag is not
+// well-formed. The signature does not cover such a value: anyone holding the
+// document can add, change or remove it. A JsonWebSignature2020 proof that
+// does not verify is checked once more as v1.8.0 to v1.15.1 made it (the lossy
+// form of WithLossyLegacyHex, no proof options, RS and PS algorithms, any PSS
+// salt). It is for credentials and presentations issued by those releases,
+// under vc.WithLegacyDocuments and vp.WithLegacyDocuments.
+//
+// It serves only documents and records of SDK v1.15.1 and earlier, and is
+// removed together with vc.WithLegacyDocuments in a later minor release.
+func WithLegacyCanonicalForm(on bool) ProofVerifyOpt {
+	return func(c *proofVerifyConfig) { c.legacyForm = on }
+}
+
 // ProofVerifyOpt configures VerifyProof and VerifyDetachedProof.
 type ProofVerifyOpt func(*proofVerifyConfig)
 
@@ -964,6 +1147,11 @@ type proofVerifyConfig struct {
 	maxProofs int
 	// jsonldLimits bounds the JSON-LD work of canonicalizing the document.
 	jsonldLimits processor.JSONLDLimits
+	// lossyLegacyHex checks a legacy hex proof over the lossy canonical form
+	// too (WithLossyLegacyHex).
+	lossyLegacyHex bool
+	// legacyForm is WithLegacyCanonicalForm.
+	legacyForm bool
 }
 
 func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
@@ -978,11 +1166,10 @@ func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
 
 // WithExpectedProofPurpose is the expectedProofPurpose of Data Integrity 1.0
 // §4.4. When set, a Data Integrity proof whose proofPurpose differs is
-// refused before any DID is resolved. A JwtProof2020 proof carries no
+// refused with ErrProofPurposeMismatch before any DID is resolved. A JwtProof2020 proof carries no
 // proofPurpose: it is checked under assertionMethod on a credential and
 // authentication on a presentation (WithDocumentKind), and any other expected
-// purpose is refused with ErrProofPurposeMismatch, also before any DID is
-// resolved. The purpose never chooses the kind.
+// purpose is refused the same way, also before any DID is resolved. The purpose never chooses the kind.
 func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		if purpose == "" {
@@ -1044,8 +1231,9 @@ var ErrTooManyKeyTries = signerkey.ErrTooManyKeyTries
 var ErrTooManyProofs = errors.New("too many proofs")
 
 // ErrProofPurposeMismatch is returned, wrapped, when WithExpectedProofPurpose
-// names a purpose other than the one a JwtProof2020 proof is checked under on
-// this kind of document. Use errors.Is to test.
+// names a purpose other than the proofPurpose of a Data Integrity proof, or
+// than the one a JwtProof2020 proof is checked under on this kind of document.
+// Use errors.Is to test.
 var ErrProofPurposeMismatch = errors.New("proof purpose does not match the expected proof purpose")
 
 // WithMaxProofs refuses a document that carries more than n proofs, before any
@@ -1075,10 +1263,21 @@ func WithJSONLDLimits(limits processor.JSONLDLimits) ProofVerifyOpt {
 	}
 }
 
+// checkRawProof applies the rules that read the proof as received, before any
+// DID is resolved: the decoder drops or renames the members they are about.
+func checkRawProof(proofType string, raw interface{}) error {
+	if err := rejectPreviousProof(raw); err != nil {
+		return err
+	}
+	m, _ := raw.(map[string]interface{})
+	return diproof.CheckDates(proofType, m)
+}
+
 // rejectPreviousProof refuses a proof chain. Data Integrity 1.0 §4.5 needs
 // the referenced proofs inside the signed input, which this SDK does not
-// build. It reads the raw proof: the decoder drops "previousProof": null and
-// matches the key in any case.
+// build. It reads the raw proof: the decoder drops "previousProof": null. A
+// name that differs only by case is refused too, since a reader on
+// encoding/json takes it for previousProof.
 func rejectPreviousProof(raw interface{}) error {
 	m, _ := raw.(map[string]interface{})
 	for k := range m {
@@ -1100,35 +1299,15 @@ func proofPurposeDisagrees(proof *dto.Proof, expected string) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"proof.proofPurpose %q does not match the proof purpose %q this verifier expects",
-		errtext.Clip(proof.ProofPurpose), expected)
+		"proof.proofPurpose %q does not match the proof purpose %q this verifier expects: %w",
+		errtext.Clip(proof.ProofPurpose), errtext.Clip(expected), ErrProofPurposeMismatch)
 }
 
-// parseCreated reads proof.created, a dateTimeStamp.
-func parseCreated(s string) (time.Time, error) {
-	t, err := vcdm.ParseDateTimeStamp(s)
-	if err != nil {
-		shown := s
-		if len(shown) > 64 {
-			shown = shown[:64] + "..."
-		}
-		return time.Time{}, fmt.Errorf("invalid proof.created timestamp %q: %w", shown, err)
-	}
-	return t, nil
-}
-
-// strictPurposeCheck runs the key checks after the signature verifies: a
-// non-empty proof.created a dateTimeStamp (DI 1.0 §2.1; the decoder drops null
-// and "" from the proof, and they are not refused), the key usable at the
-// current time (RequireUsableToVerify), and the key listed for proofPurpose.
-// The key is not judged by proof.created, which the signer writes.
-func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose, proofCreated string) error {
-	if proofCreated != "" {
-		// parseCreated's error already names the field and the value.
-		if _, err := parseCreated(proofCreated); err != nil {
-			return err
-		}
-	}
+// strictPurposeCheck runs the key checks after the signature verifies: the key
+// usable at the current time (RequireUsableToVerify), and the key listed for
+// proofPurpose. The key is not judged by proof.created, which the signer
+// writes.
+func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose string) error {
 	if err := vm.RequireUsableToVerify(); err != nil {
 		return err
 	}
@@ -1167,7 +1346,7 @@ func (m *JSONMap) proofHashData(docHash []byte, proof *dto.Proof, limits process
 	if err != nil {
 		return nil, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
-	cfgCanonical, err := processor.Canonicalize(cfg, limits)
+	cfgCanonical, err := diproof.CanonicalConfig(cfg, limits)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize proof configuration: %w", err)
 	}

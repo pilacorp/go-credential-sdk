@@ -32,13 +32,12 @@ func TestJWTCredential_IatIsBuildTimeNotValidFrom(t *testing.T) {
 	}{
 		{"validFrom in the past", now.Add(-2 * time.Hour)},
 		{"validFrom in the future", now.Add(2 * time.Hour)},
-		{"no validFrom", time.Time{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := jwtMultikeyContents(did)
 			c.ValidFrom = tc.validFrom
 			buildStart := time.Now().Unix()
-			cred, err := vc.NewJWTCredential(c, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			cred, err := vc.NewJWTCredential(vc11(c), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}
@@ -61,10 +60,7 @@ func TestJWTCredential_IatIsBuildTimeNotValidFrom(t *testing.T) {
 			if claims.IAT == nil || *claims.IAT < buildStart || *claims.IAT > buildEnd {
 				t.Errorf("iat = %v, want the build time in [%d, %d]", claims.IAT, buildStart, buildEnd)
 			}
-			switch {
-			case tc.validFrom.IsZero() && claims.NBF != nil:
-				t.Errorf("nbf = %d, want none without validFrom", *claims.NBF)
-			case !tc.validFrom.IsZero() && (claims.NBF == nil || *claims.NBF != tc.validFrom.Unix()):
+			if claims.NBF == nil || *claims.NBF != tc.validFrom.Unix() {
 				t.Errorf("nbf = %v, want validFrom %d", claims.NBF, tc.validFrom.Unix())
 			}
 		})

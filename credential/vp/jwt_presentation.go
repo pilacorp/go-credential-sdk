@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
@@ -60,6 +61,9 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 	}
 	if vpc.ID != "" {
 		otherClaims["jti"] = vpc.ID
+	}
+	if err := requireConformingJWT11(payloadData, otherClaims, true); err != nil {
+		return nil, fmt.Errorf("NewJWTPresentation: %w", err)
 	}
 
 	// Build payload with vp claim and other claims
@@ -139,7 +143,7 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	if err != nil {
 		return nil, fmt.Errorf("invalid JWT header: %w", err)
 	}
-	if err := jwtutil.CheckVC11Typ(header); err != nil {
+	if err := jwtutil.CheckVC11Header(header); err != nil {
 		return nil, err
 	}
 	signature := ""
@@ -157,6 +161,12 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
+	if _, _, err := jwtutil.KindClaims(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
+	}
+	if err := jwtutil.CheckClaimTypes(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
+	}
 
 	// Store the vp claim in payload as payloadData
 	vpData, ok := payloadMap["vp"]
@@ -168,7 +178,10 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	if !ok {
 		return nil, fmt.Errorf("vp claim is not a valid JSON object: %w", jose.ErrMalformed)
 	}
-	if err := refuseEmptyCredentialList(PresentationData(vpMap)); err != nil {
+	if err := vcdm.RequirePresentationType(vpMap["type"]); err != nil {
+		return nil, err
+	}
+	if err := checkCredentialMember(PresentationData(vpMap)); err != nil {
 		return nil, err
 	}
 	if err := openEnvelopedEntries(PresentationData(vpMap)); err != nil {
@@ -345,6 +358,13 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 		if err := checkChallengeAndDomain(j.jwtClaims, options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+		// The proof holds, so the document is held to its data model
+		// (verifiesConformance).
+		if options.verifiesConformance() {
+			if err := requireConformingJWT11(PresentationData(j.payloadData), j.jwtClaims, false); err != nil {
+				return fmt.Errorf("failed to verify presentation: %w", err)
+			}
 		}
 	}
 

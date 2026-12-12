@@ -150,7 +150,7 @@ func vpTokenWithEnvelopedVC(t *testing.T, priv *ecdsa.PrivateKey, did string, en
 		"kid": did + "#key-1",
 	}
 	payload := map[string]interface{}{
-		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":                 []interface{}{"VerifiablePresentation"},
 		"holder":               did,
 		"aud":                  testVerifierAudience,
@@ -271,11 +271,12 @@ func TestVPJOSEStrict_UppercaseEnvelopeParsesCredential(t *testing.T) {
 }
 
 // The envelope's @context must include the v2 context, not start with it.
-// ["https://example.org/ctx", v2] is a valid envelope.
+// [examples/v2, v2] is a valid envelope. The first context is one the SDK
+// holds: Verify expands the payload (VC-JOSE-COSE §5.4), which loads it.
 func TestVPJOSEStrict_EnvelopeContextIncludesV2(t *testing.T) {
 	did, priv, resolver := vpJoseSetup(t)
 	entry := map[string]interface{}{
-		"@context": []interface{}{"https://example.org/ctx", "https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{examplesV2, "https://www.w3.org/ns/credentials/v2"},
 		"type":     "EnvelopedVerifiableCredential",
 		"id":       "data:application/vc+jwt,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
 	}
@@ -374,7 +375,7 @@ func TestVPJOSEStrict_OversizedKidRefusedAtBuild(t *testing.T) {
 			return err
 		},
 		"VP-JWT 1.1": func() error {
-			_, err := vp.NewJWTPresentation(jwtContents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
+			_, err := vp.NewJWTPresentation(vp11(jwtContents), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			return err
 		},
 	} {
@@ -505,7 +506,7 @@ func TestParsePresentation_HoldsEnvelopesToOneRule(t *testing.T) {
 		}, "type must be EnvelopedVerifiableCredential"},
 	} {
 		vpDoc := map[string]interface{}{
-			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":                 []interface{}{"VerifiablePresentation"},
 			"verifiableCredential": []interface{}{tc.entry},
 		}

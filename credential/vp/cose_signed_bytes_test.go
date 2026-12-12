@@ -129,7 +129,7 @@ func signedCOSEPresentation(t *testing.T) (*vp.COSEPresentation, []vp.Presentati
 	}
 
 	cred, err := vc.NewCOSECredential(vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:     []string{"VerifiableCredential", "MembershipCredential"},
 		Issuer:    issuerDID,
 		ValidFrom: time.Now().Add(-time.Hour),

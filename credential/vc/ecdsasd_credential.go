@@ -1,13 +1,16 @@
 package vc
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // ECDSASDCredential is a JSON-LD credential signed with the ecdsa-sd-2023
@@ -57,8 +60,15 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
 		return err
 	}
+	if err := requireConformingToSign(e.base.credentialData); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
+	}
 	if err := e.base.executeOptions(signingOptions(opts)...); err != nil {
 		return err
+	}
+	// The derived credential would be refused for it at Verify.
+	if err := e.base.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
 	}
 	vm, vmURL, err := e.base.resolveSigningVMEntry(opts...)
 	if err != nil {
@@ -87,16 +97,39 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 
 // Derive returns a new credential revealing the mandatory claims plus
 // selectivePaths (JSON Pointers or dot paths, as for AddProofByProvider); the
-// rest are removed. The receiver is unchanged. The result is a plain
+// rest are removed. Leaving out a member the data model requires (issuanceDate
+// under VC 1.1, credentialSubject) is refused with ErrNonConformingDocument:
+// Verify would refuse the result. The receiver is unchanged. The result is a plain
 // *JSONCredential — a derived SD credential cannot be derived again.
 func (e *ECDSASDCredential) Derive(selectivePaths []string) (*JSONCredential, error) {
 	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(dotPathsToPointers(selectivePaths))
 	if err != nil {
 		return nil, fmt.Errorf("failed to derive selective disclosure: %w", err)
 	}
+	if err := checkDerived(e.base.credentialData, CredentialData(derived)); err != nil {
+		return nil, err
+	}
 	return &JSONCredential{
 		credentialData: CredentialData(derived),
 	}, nil
+}
+
+// checkDerived refuses a derived credential that misses a member the data model
+// requires. A base credential that did not conform itself, as earlier versions
+// could issue, still derives: WithLegacyDocuments reads the result.
+func checkDerived(base, derived CredentialData) error {
+	byName := func(m CredentialData) error {
+		doc, err := wireForm(m)
+		if err != nil {
+			return err
+		}
+		return vcdm.CheckCredential(doc, vcdm.Options{})
+	}
+	err := byName(derived)
+	if !errors.Is(err, ErrNonConformingDocument) || errors.Is(byName(base), ErrNonConformingDocument) {
+		return nil
+	}
+	return fmt.Errorf("the paths revealed leave a credential Verify would refuse, reveal the member it misses as well: %w", err)
 }
 
 // --- consumer surface: forwarded to the wrapped JSONCredential ---

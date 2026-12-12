@@ -213,6 +213,7 @@ func TestVerify_JwtProof2020CredentialAudience(t *testing.T) {
 				"vc": map[string]interface{}{
 					"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 					"type":              []interface{}{"VerifiableCredential"},
+					"issuanceDate":      "2026-01-01T00:00:00Z",
 					"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				},
 			}
@@ -223,6 +224,7 @@ func TestVerify_JwtProof2020CredentialAudience(t *testing.T) {
 			raw, _ := json.Marshal(map[string]interface{}{
 				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
 				"type":              []interface{}{"VerifiableCredential"},
+				"issuanceDate":      "2026-01-01T00:00:00Z",
 				"issuer":            expiryTestDID,
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 				"proof":             map[string]interface{}{"type": "JwtProof2020", "jwt": token, "verificationMethod": expiryTestDID + "#key-1"},

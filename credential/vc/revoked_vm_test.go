@@ -71,7 +71,7 @@ func TestVC_RevokedVMRejectedAtSigning(t *testing.T) {
 			sign: func(t *testing.T, opts ...vc.CredentialOpt) (vc.Credential, error) {
 				// NewJWTCredential resolves the VM to pick alg and kid, so the
 				// revocation is caught before any signing happens.
-				cred, err := vc.NewJWTCredential(jwtMultikeyContents(did), opts...)
+				cred, err := vc.NewJWTCredential(vc11(jwtMultikeyContents(did)), opts...)
 				if err != nil {
 					return nil, err
 				}

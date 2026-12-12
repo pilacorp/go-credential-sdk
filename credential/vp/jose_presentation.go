@@ -11,6 +11,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
@@ -44,6 +45,9 @@ var presentationProfile = joseenv.Profile{
 var _ Presentation = (*JOSEPresentation)(nil)
 
 // NewJOSEPresentation creates a new Verifiable Presentation secured with JOSE per W3C vc-jose-cose.
+//
+// The presentation is expanded as JSON-LD, so a context the SDK does not bundle
+// is fetched over the network during this call.
 func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.JOSE)
 	if err != nil {
@@ -76,6 +80,11 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
+	}
+
+	// The whole presentation is checked here, before any member is concealed.
+	if err := requireConformingJOSE(payloadData, true, processor.JSONLDLimits{}); err != nil {
+		return nil, err
 	}
 
 	maps.Copy(payloadData, challengeDomainClaims(options))
@@ -159,7 +168,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	if err := requireV2Presentation(vpMap, TypeVPJWT); err != nil {
 		return nil, err
 	}
-	if err := refuseEmptyCredentialList(vpMap); err != nil {
+	if err := checkCredentialMember(vpMap); err != nil {
 		return nil, err
 	}
 	if err := requireEnvelopedCredentials(vpMap, TypeVPJWT); err != nil {
@@ -212,10 +221,6 @@ var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
 // consumers branch on the value.
 const TypeJOSE = "JOSE"
 
-// typeVerifiablePresentation is the type every presentation names, whatever else
-// it adds alongside.
-const typeVerifiablePresentation = "VerifiablePresentation"
-
 // isJOSEPresentationTyp reports whether typ names a presentation secured the
 // way vc-jose-cose defines: the routers ask the same Profile that Open checks.
 //
@@ -238,14 +243,10 @@ func isJOSEPresentationTyp(typ string) bool {
 // counterpart.
 func requireV2Presentation(m PresentationData, presentationType string) error {
 	if !vcdm.StartsWithV2(m["@context"]) {
-		return fmt.Errorf("%s payload must name %q first in @context, got %.64q",
-			presentationType, vcdm.ContextV2, vcdm.FirstContext(m["@context"]))
+		return fmt.Errorf("%s payload must name %q first in @context, got %.64q: %w",
+			presentationType, vcdm.ContextV2, vcdm.FirstContext(m["@context"]), ErrNonConformingDocument)
 	}
-	if !vcdm.HasType(m["type"], typeVerifiablePresentation) {
-		return fmt.Errorf("%s payload must have type %s", presentationType, typeVerifiablePresentation)
-	}
-
-	return nil
+	return vcdm.RequirePresentationType(m["type"])
 }
 
 // requireEnvelopedCredentials holds the credentials inside a vp+jwt or a
@@ -280,8 +281,8 @@ func requireEnvelopedCredentials(m PresentationData, presentationType string) er
 		entry, ok := item.(map[string]interface{})
 		if !ok || !vcdm.HasType(entry["type"], vc.TypeEnvelopedVC) {
 			return fmt.Errorf(
-				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare",
-				i, vc.TypeEnvelopedVC, presentationType)
+				"credential at index %d must be an %s; a %s carries credentials enveloped, not bare: %w",
+				i, vc.TypeEnvelopedVC, presentationType, vcdm.ErrNonConformingDocument)
 		}
 		if _, _, err := vcdm.OpenEnvelope(entry); err != nil {
 			return fmt.Errorf("credential at index %d: %w", i, err)
@@ -528,6 +529,14 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	// 9901 §7.3 step 5 specifies.
 	if options.kb.Required {
 		if err := options.kb.Verify(j.tok); err != nil {
+			return fmt.Errorf("presentation verification failed: %w", err)
+		}
+	}
+	// The proof holds, so the document is held to its data model
+	// (verifiesConformance). For a vp+sd-jwt the document is the processed
+	// payload (RFC 9901 §7.1).
+	if options.verifiesConformance() {
+		if err := requireConformingJOSE(j.payloadData, false, options.jsonldLimits); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 	}

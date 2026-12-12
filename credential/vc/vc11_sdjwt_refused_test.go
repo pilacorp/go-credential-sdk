@@ -152,7 +152,7 @@ func TestVC11_NewJWTCredentialRefusesContentsCarryingDigests(t *testing.T) {
 			contents.Subject = []vc.Subject{{ID: "did:example:subject", CustomFields: tc.custom}}
 			resolver := &countingResolver{inner: vc11FixtureResolver(t)}
 
-			_, err := vc.NewJWTCredential(contents, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+			_, err := vc.NewJWTCredential(vc11(contents), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 			if !errors.Is(err, vc.ErrSDJWTRequiresJOSE) {
 				t.Fatalf("err = %v, want ErrSDJWTRequiresJOSE", err)
 			}

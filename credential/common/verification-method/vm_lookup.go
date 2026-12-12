@@ -54,7 +54,7 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 			return doc.listedMethod(i), nil
 		}
 	}
-	return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID))
+	return nil, fmt.Errorf("verification method %q not found in DID %q document: %w", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID), ErrMethodNotFound)
 }
 
 // RequireDocumentOf checks that doc, which a ResolverProvider returned for

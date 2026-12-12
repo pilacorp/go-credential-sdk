@@ -95,7 +95,8 @@ func envelopeCredentials(creds []vc.Credential, presentationType string) ([]inte
 		}
 		if !ok {
 			return nil, fmt.Errorf("credential at index %d is %T: a %s presentation carries only "+
-				"*vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose)", i, cred, presentationType)
+				"*vc.JOSECredential (vc+jwt, vc+sd-jwt) and *vc.COSECredential (vc+cose); a VC 1.1 JWT "+
+				"(*vc.JWTCredential) goes in NewJWTPresentation under the VC 1.1 context", i, cred, presentationType)
 		}
 		enveloped[i] = envelope
 	}
@@ -158,11 +159,11 @@ func envelopeCredential(i int, cred vc.Credential) (envelope map[string]interfac
 // §4.13 requires "one or more verifiable credential … objects" when the
 // property exists.
 func verifyCredentials(jsonPresentation PresentationData, options *presentationOptions) error {
-	if err := refuseEmptyCredentialList(jsonPresentation); err != nil {
+	if err := checkCredentialMember(jsonPresentation); err != nil {
 		return err
 	}
 
-	contents, err := parsePresentationContents(jsonPresentation)
+	contents, err := parsePresentationContents(jsonPresentation, options.acceptsLegacyDocuments())
 	if err != nil {
 		return fmt.Errorf("failed to parse presentation contents: %w", err)
 	}
@@ -172,6 +173,9 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
 	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
+	if options.acceptsLegacyDocuments() {
+		vcOpts = append(vcOpts, vc.WithLegacyDocuments())
+	}
 	// The verifier of the presentation is the verifier of what it carries: the
 	// one a verifier names, or, for a holder checking what it carries while it
 	// builds, the one it signs the presentation for.
@@ -198,21 +202,27 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	return nil
 }
 
-// refuseEmptyCredentialList refuses a verifiableCredential that is present
-// but null or an empty array. Both data models let the property be absent and,
+// checkCredentialMember refuses a member whose name differs from
+// verifiableCredential only by case, which WithVCValidation would never
+// verify and a consumer's struct would still read, and a verifiableCredential
+// that is present but null or an empty array. Both data models let the property be absent and,
 // when present, say its value MUST be one or more credentials (VCDM 1.1 §4.10,
 // VCDM 2.0 §4.13); VCDM 1.1 §1.4 has a conforming processor produce an error
 // for such a document. Every parse route and verifyCredentials call it, so the
 // rule does not depend on an option. A holder with nothing to present leaves
-// the property out.
-func refuseEmptyCredentialList(m PresentationData) error {
+// the property out. Both refusals wrap jose.ErrMalformed, the second by way of
+// ErrNonConformingDocument.
+func checkCredentialMember(m PresentationData) error {
+	if err := vcdm.RefuseCaseVariant("presentation", m, "verifiableCredential"); err != nil {
+		return err
+	}
 	v, present := m["verifiableCredential"]
 	if !present {
 		return nil
 	}
 	if arr, ok := v.([]interface{}); v == nil || ok && len(arr) == 0 {
-		return fmt.Errorf("verifiableCredential is present but null or empty: " +
-			"send at least one credential or leave the property out")
+		return fmt.Errorf("verifiableCredential is present but null or empty: "+
+			"send at least one credential or leave the property out: %w", vcdm.ErrNonConformingDocument)
 	}
 	return nil
 }
@@ -253,6 +263,9 @@ func credentialCount(m PresentationData) int {
 func serializePresentationContents(vpc *PresentationContents, carry credentialCarrier) (PresentationData, error) {
 	vpJSON, err := serializePresentationFields(vpc)
 	if err != nil {
+		return nil, err
+	}
+	if err := vcdm.RequirePresentationType(vpJSON["type"]); err != nil {
 		return nil, err
 	}
 	if err := carryCredentials(vpJSON, vpc.VerifiableCredentials, carry); err != nil {
@@ -349,7 +362,7 @@ func carryForJSON(creds []vc.Credential) ([]interface{}, error) {
 	for i, cred := range creds {
 		if _, isJWT := cred.(*vc.JWTCredential); isJWT {
 			return nil, fmt.Errorf("%w: credential at index %d is a VC 1.1 JWT (*vc.JWTCredential), which a JSON "+
-				"presentation cannot carry: present it with NewJWTPresentation, or issue it as vc+jwt "+
+				"presentation cannot carry: present it with NewJWTPresentation under the VC 1.1 context, or issue it as vc+jwt "+
 				"(NewJOSECredential) to carry it here as an EnvelopedVerifiableCredential", ErrCredentialNotCarried, i)
 		}
 		envelope, enveloped, err := envelopeCredential(i, cred)
@@ -537,8 +550,11 @@ func parseDates(vp PresentationData, contents *PresentationContents) error {
 	return nil
 }
 
-// parseVerifiableCredentials extracts the verifiableCredential field from a Presentation.
-func parseVerifiableCredentials(vp PresentationData, contents *PresentationContents) error {
+// parseVerifiableCredentials extracts the verifiableCredential field from a
+// Presentation. legacy is vp.WithLegacyDocuments: the credentials are then
+// parsed with vc.WithLegacyDocuments, and verifyCredentials verifies them
+// under it.
+func parseVerifiableCredentials(vp PresentationData, contents *PresentationContents, legacy bool) error {
 	// Same shape rule as requireEnvelopedCredentials: a single value is valid
 	// VCDM 2.0. Reading only the array form left a one-credential presentation
 	// looking empty, and verifyCredentials then reported "credential input is
@@ -553,22 +569,26 @@ func parseVerifiableCredentials(vp PresentationData, contents *PresentationConte
 		vcs = []interface{}{v}
 	}
 
+	var parseCarried []vc.CredentialOpt
+	if legacy {
+		parseCarried = append(parseCarried, vc.WithLegacyDocuments())
+	}
 	for i, vcItem := range vcs {
 		if vcItem == nil {
-			return fmt.Errorf("credential at index %d is nil", i)
+			return fmt.Errorf("credential at index %d is null: %w", i, vcdm.ErrNonConformingDocument)
 		}
 
 		var credential vc.Credential
 		var err error
 
 		if vcStr, isString := vcItem.(string); isString {
-			credential, err = vc.ParseCredential([]byte(vcStr))
+			credential, err = vc.ParseCredential([]byte(vcStr), parseCarried...)
 		} else {
 			vcItemBytes, marshalErr := json.Marshal(vcItem)
 			if marshalErr != nil {
 				return fmt.Errorf("failed to marshal credential at index %d: %w", i, marshalErr)
 			}
-			credential, err = vc.ParseCredential(vcItemBytes)
+			credential, err = vc.ParseCredential(vcItemBytes, parseCarried...)
 		}
 
 		if err != nil {
@@ -590,7 +610,7 @@ func parseProofs(vp PresentationData, contents *PresentationContents) error {
 }
 
 // parsePresentationContents parses the Presentation into structured contents.
-func parsePresentationContents(vp PresentationData) (PresentationContents, error) {
+func parsePresentationContents(vp PresentationData, legacy bool) (PresentationContents, error) {
 	var contents PresentationContents
 	parsers := []func(PresentationData, *PresentationContents) error{
 		parseContext,
@@ -598,7 +618,9 @@ func parsePresentationContents(vp PresentationData) (PresentationContents, error
 		parseTypes,
 		parseHolder,
 		parseDates,
-		parseVerifiableCredentials,
+		func(vp PresentationData, c *PresentationContents) error {
+			return parseVerifiableCredentials(vp, c, legacy)
+		},
 		parseProofs,
 	}
 

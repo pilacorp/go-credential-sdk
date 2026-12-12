@@ -87,7 +87,7 @@ func TestVerify_HolderProofBeforeCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	pres, err := NewJWTPresentation(PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/2018/credentials/v1"},
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holder,
 		VerifiableCredentials: []vc.Credential{cred},
@@ -221,7 +221,7 @@ func TestVerify_MaxCredentials(t *testing.T) {
 	if err := ld.AddProofByProvider(holderProv, WithResolver(docs)); err != nil {
 		t.Fatal(err)
 	}
-	jwt11, err := NewJWTPresentation(contents(ldCreds), WithResolver(docs), WithDomain(testVerifierAudience))
+	jwt11, err := NewJWTPresentation(vp11(contents(ldCreds)), WithResolver(docs), WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatal(err)
 	}

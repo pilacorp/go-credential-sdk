@@ -1,8 +1,10 @@
 package vp_test
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +54,9 @@ const (
 )
 
 // Each presentation signed before the move parses, verifies and serializes to
-// the same bytes, and the vp+jwt keeps its Hash().
+// the same bytes, and the vp+jwt keeps its Hash(). The VP-JWT 1.1 carries a VC
+// 2.0 presentation in a vp claim (VC-JOSE-COSE §1.1.2.1), so Verify takes it
+// under WithLegacyDocuments only.
 func TestPresentationsSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 	_, resolver := fixture152VP(t)
 	for name, token := range map[string]string{"vp+jwt": fixture152VPJOSE, "VP-JWT 1.1": fixture152VPJWT} {
@@ -61,12 +65,19 @@ func TestPresentationsSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
+			opts := []vp.PresentationOpt{vp.WithResolver(resolver)}
+			if name == "VP-JWT 1.1" {
+				if err := p.Verify(opts...); !errors.Is(err, vp.ErrNonConformingDocument) {
+					t.Fatalf("verify without WithLegacyDocuments: err = %v, want %v", err, vp.ErrNonConformingDocument)
+				}
+				opts = append(opts, vp.WithLegacyDocuments())
+			}
 			// The fixture carries no aud: a verifier that names nobody reads it,
 			// and one that names itself refuses it.
-			if err := p.Verify(vp.WithResolver(resolver)); err != nil {
+			if err := p.Verify(opts...); err != nil {
 				t.Fatalf("verify without an expected domain: %v", err)
 			}
-			if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); !errors.Is(err, vp.ErrDomainMismatch) {
+			if err := p.Verify(append(opts, vp.WithExpectedDomain(testVerifierAudience))...); !errors.Is(err, vp.ErrDomainMismatch) {
 				t.Fatalf("verify with an expected domain: err = %v, want ErrDomainMismatch", err)
 			}
 			s, err := p.Serialize()
@@ -86,12 +97,28 @@ func TestPresentationsSignedBeforeJoseMove_KeepBytesAndHash(t *testing.T) {
 }
 
 // Issuing the same contents after the move writes main's header and payload,
-// plus iat, which states the build time (RFC 7519 §4.1.6). The signature
-// covers that iat, so it is checked by verifying rather than by its bytes.
+// plus iat, which states the build time (RFC 7519 §4.1.6), and under the 1.1
+// context: main put a VC 2.0 presentation in the vp claim, which the builder
+// now refuses (VC-JOSE-COSE §1.1.2.1). The signature covers that iat, so it
+// is checked by verifying rather than by its bytes.
 func TestPresentationIssuanceAfterJoseMove_SameButIat(t *testing.T) {
 	prov, resolver := fixture152VP(t)
+	if _, err := vp.NewJWTPresentation(fixture152VPContents(), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver)); !errors.Is(err, vp.ErrNonConformingDocument) {
+		t.Fatalf("building main's contents as they were: err = %v, want %v", err, vp.ErrNonConformingDocument)
+	}
+	parts := strings.Split(fixture152VPJWT, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const v2, v1 = `"https://www.w3.org/ns/credentials/v2"`, `"https://www.w3.org/2018/credentials/v1"`
+	if strings.Count(string(payload), v2) != 1 {
+		t.Fatalf("fixture payload names the 2.0 context %d times, want once: %s", strings.Count(string(payload), v2), payload)
+	}
+	want := parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(string(payload), v2, v1, 1)))
+
 	buildStart := time.Now().Unix()
-	p, err := vp.NewJWTPresentation(fixture152VPContents(), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	p, err := vp.NewJWTPresentation(vp11(fixture152VPContents()), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +130,7 @@ func TestPresentationIssuanceAfterJoseMove_SameButIat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwtutiltest.SameButIAT(t, got.(string), fixture152VPJWT, buildStart, buildEnd)
+	jwtutiltest.SameButIAT(t, got.(string), want, buildStart, buildEnd)
 	if err := p.Verify(vp.WithResolver(resolver)); err != nil {
 		t.Fatalf("verify the issued token: %v", err)
 	}

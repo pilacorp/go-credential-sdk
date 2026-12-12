@@ -126,6 +126,7 @@ func TestOpenEnvelope(t *testing.T) {
 		{"no @context", entry(nil, "data:application/vc+jwt,"+jwtTok), "@context must include"},
 		{"v1 @context", entry(ContextV1, "data:application/vc+jwt,"+jwtTok), "@context must include"},
 		{"not a data: URL", entry(ContextV2, "https://example.com/vc/1"), "must be a data: URL"},
+		{"a second id under another case", map[string]interface{}{"@context": ContextV2, "type": TypeEnvelopedVC, "id": "data:application/vc+jwt," + jwtTok, "Id": "data:application/vc+jwt,forged"}, "differs from id only by case"},
 		{"no token", entry(ContextV2, "data:application/vc+jwt,"), "no token"},
 		{"vc+jwt token under vc+sd-jwt", entry(ContextV2, "data:application/vc+sd-jwt,"+jwtTok), "typ is not application/vc+sd-jwt"},
 		{"vc+sd-jwt token under vc+jwt", entry(ContextV2, "data:application/vc+jwt,"+sdTok), "typ is not application/vc+jwt"},

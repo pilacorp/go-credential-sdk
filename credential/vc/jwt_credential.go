@@ -79,6 +79,10 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 		otherClaims["jti"] = vcc.ID
 	}
 
+	if err := requireConformingJWT11(payloadData, otherClaims, true); err != nil {
+		return nil, fmt.Errorf("NewJWTCredential (ID is written as jti, Issuer as iss, the first subject's ID as sub, ValidFrom as nbf, ValidUntil as exp): %w", err)
+	}
+
 	payload := map[string]interface{}{"vc": payloadData}
 	for key, value := range otherClaims {
 		payload[key] = value
@@ -139,7 +143,8 @@ func encodeJWTHeader(key jwt.SigningKey) (string, error) {
 }
 
 func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JWT11)
+	if err != nil {
 		return nil, err
 	}
 	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
@@ -163,7 +168,7 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	if err != nil {
 		return nil, fmt.Errorf("invalid JWT header: %w", err)
 	}
-	if err := jwtutil.CheckVC11Typ(header); err != nil {
+	if err := jwtutil.CheckVC11Header(header); err != nil {
 		return nil, err
 	}
 	signature := ""
@@ -179,6 +184,12 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	payloadMap, err := jwtutil.DecodeJSONObject(payloadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %w", err)
+	}
+	if _, _, err := jwtutil.KindClaims(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
+	}
+	if err := jwtutil.CheckClaimTypes(payloadMap); err != nil {
+		return nil, fmt.Errorf("JWT %w", err)
 	}
 
 	// Digests in the signed payload make it an SD-JWT whether or not any
@@ -196,6 +207,10 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	vcMap, ok := vcData.(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("vc claim is not a valid JSON object: %w", jose.ErrMalformed)
+	}
+
+	if err := jwtCredentialTypeRule(options)(vcMap["type"]); err != nil {
+		return nil, err
 	}
 
 	signingInput := headerEncoded + "." + payloadEncoded
@@ -307,7 +322,8 @@ func (j *JWTCredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
 		return err
 	}
-	opts = append(opts, WithVerifyProof())
+	// The caller owns opts: append to a copy, never into its spare capacity.
+	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
 	return j.executeOptions(opts...)
 }
 
@@ -421,6 +437,11 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("credential verification failed: %w", err)
+	}
+	if options.verifiesConformance() {
+		if err := requireConformingJWT11(j.payloadData, j.jwtClaims, false); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
 	}
 
 	// Revocation check runs after the proof is verified: an unsigned or

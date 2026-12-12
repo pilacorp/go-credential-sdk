@@ -399,3 +399,19 @@ func TestAudText_Bounded(t *testing.T) {
 		t.Fatalf("AudText = %s, want (absent)", got)
 	}
 }
+
+// The registered claims (RFC 7519 §4.1, RFC 7800 cnf, OpenID Connect nonce) leave; the document and the caller's map stay.
+func TestWithoutRegisteredClaims(t *testing.T) {
+	payload := map[string]interface{}{
+		"@context": "https://www.w3.org/ns/credentials/v2", "issuer": "did:example:issuer", "_sd_alg": "sha-256",
+		"iss": "did:example:issuer", "sub": "did:example:subject", "aud": "verifier", "exp": 2.0, "nbf": 1.0,
+		"iat": 1.0, "jti": "urn:uuid:a", "cnf": map[string]interface{}{}, "nonce": "n",
+	}
+	got := WithoutRegisteredClaims(payload)
+	if len(got) != 3 || got["@context"] == nil || got["issuer"] == nil || got["_sd_alg"] == nil {
+		t.Errorf("document = %v, want @context, issuer and _sd_alg only", got)
+	}
+	if len(payload) != 12 {
+		t.Errorf("the caller's payload changed: %v", payload)
+	}
+}

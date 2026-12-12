@@ -18,11 +18,12 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 func coseVPContents(holderDID string) vp.PresentationContents {
 	return vp.PresentationContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:      "urn:uuid:cose-vp-001",
 		Types:   []string{"VerifiablePresentation"},
 		Holder:  holderDID,
@@ -184,7 +185,7 @@ func TestCOSEPresentation_EnvelopedCOSEVC(t *testing.T) {
 
 	// 1. Create and sign a COSECredential (vc+cose)
 	cred, err := vc.NewCOSECredential(vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:cose-vc-in-vp",
 		Types:     []string{"VerifiableCredential", "MembershipCredential"},
 		Issuer:    issuerDID,
@@ -203,7 +204,7 @@ func TestCOSEPresentation_EnvelopedCOSEVC(t *testing.T) {
 
 	// 2. Create COSEPresentation embedding the COSE credential
 	vpContents := vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:                    "urn:uuid:cose-vp-with-vc",
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
@@ -562,7 +563,7 @@ func TestCOSEPresentation_WithVCValidation_TamperedInnerVC(t *testing.T) {
 
 	// Create and sign a COSE VC.
 	cred, err := vc.NewCOSECredential(vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:cose-b2-vc",
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
@@ -578,7 +579,7 @@ func TestCOSEPresentation_WithVCValidation_TamperedInnerVC(t *testing.T) {
 
 	// Create VP with the good credential.
 	vpWithVC := vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:                    "urn:uuid:cose-b2-vp-good",
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,
@@ -751,9 +752,8 @@ func TestCOSEPresentation_TypeNamingBothKindsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
 	payload, err := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation", "VerifiableCredential"},
 		"holder":   did,
 	})
@@ -764,12 +764,8 @@ func TestCOSEPresentation_TypeNamingBothKindsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := vp.ParseCOSEPresentation(msg)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
-		t.Fatalf("Verify = %v, want the ambiguous type refused", err)
+	if _, err := vp.ParseCOSEPresentation(msg); err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
+		t.Fatalf("parse = %v, want the ambiguous type refused", err)
 	}
 }
 
@@ -784,7 +780,7 @@ func TestCOSEPresentation_RelativeKid_NoIss_Rejected(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 
 	payloadJSON, _ := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-kid-noiss-001",
 		"holder":   did,
@@ -826,7 +822,7 @@ func TestCOSEPresentation_RelativeKid_MatchingIss_Accepted(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 
 	payloadJSON, _ := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-kid-iss-001",
 		"holder":   did,
@@ -864,7 +860,7 @@ func TestCOSEPresentation_AbsoluteKid_NoIss_Accepted(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 
 	payloadJSON, _ := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-abs-kid-001",
 		"holder":   did,
@@ -910,7 +906,7 @@ func TestCOSEPresentation_RelativeKid_IssNotHolder_Rejected(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 
 	payloadJSON, _ := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-kid-iss-mismatch-001",
 		"holder":   did,
@@ -952,7 +948,7 @@ func TestCOSEPresentation_ExpiredExp_RejectedByVerify(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 
 	payloadJSON, _ := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:cose-vp-exp-001",
 		"holder":   did,
@@ -996,7 +992,7 @@ func TestCOSEPresentation_ValidUntilPassed_CheckExpiration(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 
 	payloadJSON, _ := json.Marshal(map[string]interface{}{
-		"@context":   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":       []interface{}{"VerifiablePresentation"},
 		"id":         "urn:uuid:cose-vp-validuntil-001",
 		"holder":     did,
@@ -1115,7 +1111,7 @@ func TestCOSEPresentation_MixedCaseEnvelope_WithVCValidation(t *testing.T) {
 	}
 	// Create and sign a COSE credential.
 	vcCred, err := vc.NewCOSECredential(vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:cose-vc-mc-001",
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
@@ -1141,14 +1137,14 @@ func TestCOSEPresentation_MixedCaseEnvelope_WithVCValidation(t *testing.T) {
 
 	// Build a VP payload with a MIXED-CASE envelope id.
 	vpPayload := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:cose-vp-mc-001",
 		"holder":   holderDID,
 		"aud":      testVerifierAudience,
 		"verifiableCredential": []interface{}{
 			map[string]interface{}{
-				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":     []interface{}{"EnvelopedVerifiableCredential"},
 				"id":       "DATA:Application/VC+COSE;BASE64," + b64,
 			},
@@ -1250,7 +1246,7 @@ func TestCOSEPresentation_AbsoluteKid_IssNotHolder_Rejected(t *testing.T) {
 	vm := mustP256VM(t, did, "key-1", &p256Key.PublicKey)
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
 	payloadJSON, _ := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"id":       "urn:uuid:vp-abs-kid-iss-001",
 		"holder":   did,
@@ -1274,7 +1270,7 @@ func TestCOSEPresentation_AbsoluteKid_IssNotHolder_Rejected(t *testing.T) {
 func cosePresentedBy(t *testing.T, holder, kid string, key *ecdsa.PrivateKey) []byte {
 	t.Helper()
 	payload, err := json.Marshal(map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"holder":   holder,
 		"aud":      testVerifierAudience,
@@ -1344,7 +1340,7 @@ func TestCOSEPresentation_EmptyCredentialListRefused(t *testing.T) {
 	}
 	for name, value := range map[string]interface{}{"null": nil, "empty array": []interface{}{}} {
 		payload, err := json.Marshal(map[string]interface{}{
-			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":                 []interface{}{"VerifiablePresentation"},
 			"holder":               "did:example:empty-list",
 			"verifiableCredential": value,
@@ -1560,7 +1556,7 @@ func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 		t.Fatal(err)
 	}
 	cred, err := vc.NewCOSECredential(vc.CredentialContents{
-		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:   []string{"VerifiableCredential"},
 		Issuer:  issuerDID,
 		Subject: []vc.Subject{{ID: "did:example:subject"}},
@@ -1574,7 +1570,7 @@ func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 
 	builders := map[string]func(vp.PresentationContents) error{
 		"NewJWTPresentation": func(c vp.PresentationContents) error {
-			_, err := vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
+			_, err := vp.NewJWTPresentation(vp11(c), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			return err
 		},
 		"NewJSONPresentation": func(c vp.PresentationContents) error {
@@ -1616,7 +1612,7 @@ func TestCOSECredential_RefusedByValueCarryingBuilders(t *testing.T) {
 	// The enveloping builders pick the data: URL by Go type: a wrapper is
 	// refused with the types they accept named.
 	_, err = vp.NewCOSEPresentation(vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                issuerDID,
 		VerifiableCredentials: []vc.Credential{wrappedCredential{cred}},
@@ -1834,7 +1830,7 @@ func TestNewJSONPresentation_RefusalIsErrCredentialNotCarried(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := vp.NewJSONPresentation(vp.PresentationContents{
-				Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				Types:                 []string{"VerifiablePresentation"},
 				Holder:                holderDID,
 				VerifiableCredentials: []vc.Credential{c},
@@ -1896,7 +1892,7 @@ func TestEnvelopingBuilders_CheckPresentationTypeFirst(t *testing.T) {
 	const holderDID = "did:example:type-first-holder"
 	resolver := vmpkg.NewStaticResolver()
 	contents := vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		Types:                 []string{"NotAPresentation"},
 		Holder:                holderDID,
 		VerifiableCredentials: []vc.Credential{wrappedCredential{}},
@@ -1912,7 +1908,7 @@ func TestEnvelopingBuilders_CheckPresentationTypeFirst(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := build(); err == nil || !strings.Contains(err.Error(), "payload must have type VerifiablePresentation") {
+			if err := build(); err == nil || !strings.Contains(err.Error(), "presentation type must include VerifiablePresentation") {
 				t.Fatalf("err = %v, want the presentation-type refusal", err)
 			}
 		})
@@ -1929,7 +1925,7 @@ func TestCOSEPresentation_BareCredentialRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	bare := map[string]interface{}{
-		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":              []interface{}{"VerifiableCredential"},
 		"issuer":            "did:example:issuer",
 		"credentialSubject": map[string]interface{}{"id": "did:example:bare-holder"},
@@ -1940,7 +1936,7 @@ func TestCOSEPresentation_BareCredentialRefused(t *testing.T) {
 		"token string":    "eyJhbGciOiJFUzI1NiJ9.e30.c2ln",
 	} {
 		payload, err := json.Marshal(map[string]interface{}{
-			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":                 []interface{}{"VerifiablePresentation"},
 			"holder":               "did:example:bare-holder",
 			"verifiableCredential": value,
@@ -1954,7 +1950,7 @@ func TestCOSEPresentation_BareCredentialRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		const want = "credential at index 0 must be an EnvelopedVerifiableCredential; a vp+cose carries credentials enveloped, not bare"
-		if _, err := vp.ParseCOSEPresentation(msg); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := vp.ParseCOSEPresentation(msg); !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", name, err, want)
 		}
 	}

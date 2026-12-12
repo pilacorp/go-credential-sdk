@@ -9,7 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
@@ -68,8 +68,8 @@ func TestJSONPresentationRefusesToSignEnvelopingCredential(t *testing.T) {
 
 // A received JSON presentation that carries a JWT is refused under the same
 // rule as building one, whatever Data Integrity proof it carries and before
-// that proof is checked. The legacy proof here verifies: its canonical form
-// drops the string, so it covers no credential.
+// that proof is checked. The legacy proof here is over the bytes SDK v1.10.0
+// and earlier signed, which drop the string, so it covers no credential.
 func TestVerifyJSONPresentationRefusesEnvelopingCredential(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	if err != nil {
@@ -87,8 +87,11 @@ func TestVerifyJSONPresentationRefusesEnvelopingCredential(t *testing.T) {
 			"verifiableCredential": []interface{}{"eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJBIn0.c2lnQQ"},
 		}
 	}
-	m := jsonmap.JSONMap(body())
-	digest, err := m.LegacyHexCanonicalize()
+	canonical, err := processor.CanonicalizeDocument(body())
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := processor.ComputeDigest(canonical)
 	if err != nil {
 		t.Fatal(err)
 	}

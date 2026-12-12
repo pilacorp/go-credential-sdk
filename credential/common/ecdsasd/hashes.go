@@ -6,16 +6,18 @@ import (
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 )
 
 // hashProofConfig returns SHA-256 of the canonical N-Quads of proofConfig.
 // The caller supplies a complete proof configuration — the proof options
 // without proofValue, plus the securing document's @context — so both
 // cryptosuites build that configuration from one place and only the hashing
-// differs. Canonicalize rejects a configuration whose terms no context
-// defines, rather than hashing an empty N-Quads set.
+// differs. CanonicalConfig rejects a configuration whose terms no context
+// defines, rather than hashing an empty N-Quads set, and one whose members do
+// not say what is hashed.
 func hashProofConfig(proofConfig map[string]interface{}, limits ...processor.JSONLDLimits) ([]byte, error) {
-	nquads, err := processor.Canonicalize(proofConfig, limits...)
+	nquads, err := diproof.CanonicalConfig(proofConfig, limits...)
 	if err != nil {
 		return nil, fmt.Errorf("ecdsasd: hash proof config: %w", err)
 	}

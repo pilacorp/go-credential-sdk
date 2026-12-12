@@ -9,11 +9,13 @@
 package vcdm
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -23,6 +25,25 @@ const ContextV2 = "https://www.w3.org/ns/credentials/v2"
 
 // ContextV1 is the VC 1.1 base context. Recognised, never written.
 const ContextV1 = "https://www.w3.org/2018/credentials/v1"
+
+// ContextUndefinedTermsV2 is the context VC Data Model 2.0 §5.2 requires as
+// the last value of @context when the others do not define every term.
+const ContextUndefinedTermsV2 = "https://www.w3.org/ns/credentials/undefined-terms/v2"
+
+// RefuseCaseVariant refuses a document with a member whose name differs from
+// name only by case. Members are looked up here by their exact name, while
+// encoding/json matches a struct field in any case, so a consumer would read
+// as name a value no check looked at. EqualFold folds as encoding/json does,
+// including the ſ in "iſſuer". what names the document in the error,
+// which wraps jose.ErrMalformed.
+func RefuseCaseVariant(what string, doc map[string]interface{}, name string) error {
+	for k := range doc {
+		if k != name && strings.EqualFold(k, name) {
+			return fmt.Errorf("%s carries %q, which differs from %s only by case: %w", what, k, name, jose.ErrMalformed)
+		}
+	}
+	return nil
+}
 
 // HasType reports whether a type property names want. The data model defines the
 // property as an array, but a single type is commonly written as a bare string,
@@ -48,18 +69,43 @@ func HasType(v interface{}, want string) bool {
 	return false
 }
 
+// RequireCredentialType refuses a document whose type property does not name a
+// credential. VC Data Model 1.1 §4.3 and 2.0 §4.5 require VerifiableCredential
+// there; without it a document signed as something else would be read as a
+// credential. The refusal wraps ErrNonConformingDocument.
+func RequireCredentialType(typ interface{}) error {
+	return requireType("credential", typ, "VerifiableCredential")
+}
+
+// RequirePresentationType is RequireCredentialType for a presentation and
+// VerifiablePresentation (1.1 §4.3, 2.0 §4.13).
+func RequirePresentationType(typ interface{}) error {
+	return requireType("presentation", typ, "VerifiablePresentation")
+}
+
+// requireType asks TypeKind first: a type naming both kinds is neither.
+func requireType(what string, typ interface{}, want string) error {
+	if _, _, err := TypeKind(typ); err != nil {
+		return err
+	}
+	if HasType(typ, want) {
+		return nil
+	}
+	return fmt.Errorf("%s type must include %s, got %s: %w", what, want, errtext.Value(typ), ErrNonConformingDocument)
+}
+
 // TypeKind reports whether a type property names a credential
 // (VerifiableCredential) or a presentation (VerifiablePresentation). Every
 // entry has to agree, so a type naming both is refused: returning the first
 // match would let the order of the array pick the kind, and with it whether
 // the signer is compared with issuer or with holder. A type naming neither
 // returns false, false. It reads the shapes HasType reads. The refusal wraps
-// jose.ErrMalformed: no document is both.
+// ErrNonConformingDocument: no document is both.
 func TypeKind(typ interface{}) (vc, vp bool, err error) {
 	vc = HasType(typ, "VerifiableCredential")
 	vp = HasType(typ, "VerifiablePresentation")
 	if vc && vp {
-		return false, false, fmt.Errorf("type names both a credential and a presentation; its kind is ambiguous: %w", jose.ErrMalformed)
+		return false, false, fmt.Errorf("type names both a credential and a presentation; its kind is ambiguous: %w", ErrNonConformingDocument)
 	}
 	return vc, vp, nil
 }
@@ -97,11 +143,14 @@ func FirstContext(v interface{}) string {
 // (§3.3.7.2). The zone group is optional there and required in dateTimeStamp
 // (§3.4.28). Years outside 0000-9999 match but cannot be read as time.Time.
 var dateTimePattern = regexp.MustCompile(
-	`^-?([1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
+	`^-?(?P<year>[1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
 		`T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|24:00:00(\.0+)?)` +
 		`(?P<zone>Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))?$`)
 
-var zoneGroup = dateTimePattern.SubexpIndex("zone")
+var (
+	yearGroup = dateTimePattern.SubexpIndex("year")
+	zoneGroup = dateTimePattern.SubexpIndex("zone")
+)
 
 // ParseDateTimeStamp reads a date-time with a time zone, as a Data Integrity
 // proof's created (DI 1.0 §2.1, a dateTimeStamp). DI 1.0 lets a processor
@@ -140,6 +189,12 @@ func IsDateMember(name string) bool {
 	return false
 }
 
+// ErrUnsupportedYear is wrapped by the error for a date-time whose year lies
+// outside 0000 to 9999: a value XML Schema allows (dateTime §3.3.7.2) and
+// time.Time does not hold. XML Schema 1.1 Part 2 §5.4 lets a processor limit
+// the years it supports, and says the value "must not be treated as invalid".
+var ErrUnsupportedYear = errors.New("unsupported year")
+
 func parseDateTime(s string, zoneRequired bool) (time.Time, error) {
 	m := dateTimePattern.FindStringSubmatch(s)
 	if m == nil || (zoneRequired && m[zoneGroup] == "") {
@@ -147,6 +202,9 @@ func parseDateTime(s string, zoneRequired bool) (time.Time, error) {
 			return time.Time{}, fmt.Errorf("want a date-time with a time zone, such as 2026-01-01T00:00:00Z")
 		}
 		return time.Time{}, fmt.Errorf("want a date-time, such as 2026-01-01T00:00:00Z")
+	}
+	if strings.HasPrefix(s, "-") || len(m[yearGroup]) > 4 {
+		return time.Time{}, fmt.Errorf("want a year from 0000 to 9999, the years this SDK reads: %w", ErrUnsupportedYear)
 	}
 	if m[zoneGroup] == "" {
 		s += "Z"
@@ -157,10 +215,8 @@ func parseDateTime(s string, zoneRequired bool) (time.Time, error) {
 	}
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
-		// The pattern takes dates the calendar does not have (February 30)
-		// and years outside 0000-9999, which XML Schema allows and
-		// time.Time does not hold.
-		return time.Time{}, fmt.Errorf("want a year from 0000 to 9999 and a date the calendar has, such as 2026-01-01T00:00:00Z")
+		// The pattern takes dates the calendar does not have (February 30).
+		return time.Time{}, fmt.Errorf("want a date the calendar has, such as 2026-01-01T00:00:00Z")
 	}
 	if endOfDay {
 		t = t.AddDate(0, 0, 1)

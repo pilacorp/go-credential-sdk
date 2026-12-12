@@ -144,7 +144,8 @@ func TestVerifyJwtProof_RefusesAmbiguousKindAndNilKey(t *testing.T) {
 	payload := sdkPayload(body)
 	payload["vp"] = map[string]interface{}{"type": []interface{}{"VerifiablePresentation"}}
 	token := signJWTWithHeader(t, map[string]interface{}{"typ": "JWT", "alg": "ES256K"}, payload, false)
-	if err := verifyToken(body, token, &priv.PublicKey); err == nil || !strings.Contains(err.Error(), "both vc and vp") {
+	if err := verifyToken(body, token, &priv.PublicKey); err == nil || !strings.Contains(err.Error(), "both vc and vp") ||
+		!errors.Is(err, ErrJwtProofBinding) || !errors.Is(err, jose.ErrMalformed) {
 		t.Fatalf("err = %v, want both claims refused", err)
 	}
 	if err := verifyToken(body, signJWTWithHeader(t, map[string]interface{}{"alg": "ES256K"}, sdkPayload(body), false), nil); err == nil || !strings.Contains(err.Error(), "public key is nil") {

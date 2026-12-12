@@ -20,8 +20,7 @@ func TestExternalSigningFlow_VC(t *testing.T) {
 
 	credentialData := vc.CredentialContents{
 		Context: []interface{}{
-			"https://www.w3.org/2018/credentials/v1",
-			"https://w3id.org/security/data-integrity/v2",
+			"https://www.w3.org/ns/credentials/v2",
 		},
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    "did:example:issuer",

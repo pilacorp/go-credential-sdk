@@ -50,7 +50,7 @@ func vpKBJWTFixture(t *testing.T, audience, nonce string) (token string, resolve
 
 	// Issue a plain vc+jwt for the holder.
 	credContents := vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:vp-kb-cred-1",
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
@@ -74,7 +74,7 @@ func vpKBJWTFixture(t *testing.T, audience, nonce string) (token string, resolve
 	// Build a vp+sd-jwt with a custom disclosable claim and cnf.jwk for KB-JWT.
 	cnfJWK := testECPublicKeyToJWK(t, &holderPriv.PublicKey)
 	vpContents := vp.PresentationContents{
-		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:               []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:                    "urn:uuid:vp-kb-001",
 		Types:                 []string{"VerifiablePresentation"},
 		Holder:                holderDID,

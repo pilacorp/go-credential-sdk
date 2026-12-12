@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -266,7 +267,7 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 		return false, fmt.Errorf("%s signature verification failed", EcdsaSecp256k1Signature2019)
 	}
 
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -405,7 +406,7 @@ func (m *JSONMap) addSuiteContextWithoutChangingMeaning(sc suiteContext) error {
 // undefinedTermsV2Context is the @vocab catch-all VCDM 2.0 §5.2 says MUST be
 // the last value of @context. When it is the trailing entry a suite context is
 // inserted before it, not appended after.
-const undefinedTermsV2Context = "https://www.w3.org/ns/credentials/undefined-terms/v2"
+const undefinedTermsV2Context = vcdm.ContextUndefinedTermsV2
 
 // ensureSuiteContext makes the document's @context define the suite, adding
 // the suite's narrow context when it does not.
