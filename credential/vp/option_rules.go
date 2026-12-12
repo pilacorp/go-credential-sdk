@@ -156,8 +156,6 @@ func (o *presentationOptions) hasKBBoundsOnly() bool { return o.kb.BoundsOnly() 
 
 func (o *presentationOptions) replacesProof() bool { return o.replaceProof }
 
-func (o *presentationOptions) acceptsLegacyDocuments() bool { return o.legacyDocuments }
-
 func (o *presentationOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
 // checkOptions parses opts and refuses one that does not apply at this entry

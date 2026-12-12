@@ -311,40 +311,6 @@ func WithVerifyProof() PresentationOpt {
 	}
 }
 
-// WithLegacyDocuments makes Verify accept the presentations and credentials
-// SDK releases before the conformance check signed: a document that breaks a
-// MUST of its data model (VC Data Model 2.0 §4 to §6, VC Data Model 1.1 §4 to
-// §6), such as a VC 1.1 JWT under the 2.0 context or an id that is no URL.
-// Without it Verify refuses such a document with ErrNonConformingDocument, as
-// VC Data Model 2.0 §1.3 and 1.1 §1.4 require. The signature, the dates and every other
-// check run either way.
-//
-// It covers the presentation and every credential Verify verifies inside it,
-// as vc.WithLegacyDocuments does for one credential, whose godoc says which
-// members of an old hex credential are then unsigned, such as, for one whose
-// type lacks VerifiableCredential, its subject, issuer and dates. It applies to Verify and
-// the Parse functions. A build or a sign refuses it: the SDK signs conforming
-// documents only; a holder that checks old credentials while it signs passes
-// WithVCValidation(vc.WithLegacyDocuments()), which still refuses a carried
-// credential whose type lacks VerifiableCredential: only this option lets
-// that one past parsing.
-//
-// It also checks the presentation's own proof as vc.WithLegacyDocuments checks
-// a credential's: one whose every proof has the hex proofValue of SDK v1.10.0
-// and earlier is checked over the lossy canonical form too, without
-// ErrNotCompactedForm, and an EcdsaSecp256k1Signature2019, multibase
-// ecdsa-rdfc-2019 or JsonWebSignature2020 proof over the form v1.8.0 to
-// v1.15.1 signed, once the @context is bundled or approved (WithKnownContexts).
-// What those forms drop is then unsigned. A hex proof, and a
-// JsonWebSignature2020 proof checked that way, do not sign challenge and
-// domain either: anyone holding such a presentation can present it again
-// under a new challenge, and the verifier cannot tell.
-func WithLegacyDocuments() PresentationOpt {
-	return func(p *presentationOptions) {
-		p.legacyDocuments = true
-	}
-}
-
 // WithKnownContexts approves @context values beyond the contexts the SDK
 // bundles, for Verify of a presentation whose proof is over its RDF, as
 // vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6).

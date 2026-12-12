@@ -420,8 +420,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// credential's (vc.WithLegacyDocuments): a presentation whose every proof
 	// is a legacy hex one is checked over the lossy form too, and any other
 	// proof over the form an older SDK signed, once the @context is known.
-	legacyHex := options.acceptsLegacyDocuments() &&
-		(*jsonmap.JSONMap)(&e.presentationData).OnlyLegacyHexProofs()
+	legacyHex := liftsLegacyHex(options, e.presentationData)
 
 	// The lossy form runs the old processor on whatever context it is given,
 	// so the context is held to the bundled and approved ones before it runs

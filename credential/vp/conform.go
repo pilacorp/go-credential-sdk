@@ -40,7 +40,7 @@ var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
 // document nobody signed away from JSON-LD processing, which may fetch a
 // context.
 func (o *presentationOptions) verifiesConformance() bool {
-	return o.isVerifyProof && !o.legacyDocuments
+	return o.isVerifyProof && !o.acceptsLegacyDocuments()
 }
 
 // wireForm returns m as it reads on the wire. A built presentation holds Go

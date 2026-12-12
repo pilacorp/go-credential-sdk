@@ -163,7 +163,7 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 		return err
 	}
 
-	contents, err := parsePresentationContents(jsonPresentation, options.legacyDocuments)
+	contents, err := parsePresentationContents(jsonPresentation, options.acceptsLegacyDocuments())
 	if err != nil {
 		return fmt.Errorf("failed to parse presentation contents: %w", err)
 	}
@@ -173,7 +173,7 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
 	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
-	if options.legacyDocuments {
+	if options.acceptsLegacyDocuments() {
 		vcOpts = append(vcOpts, vc.WithLegacyDocuments())
 	}
 	// The verifier of the presentation is the verifier of what it carries: the
