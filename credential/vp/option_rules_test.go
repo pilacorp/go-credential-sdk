@@ -189,6 +189,20 @@ func TestPresentationOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT presentation", jwt11().AddCustomProof(attached, known)},
 		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE presentation", jose().AddCustomProof(attached, known)},
 		{"WithKnownContexts cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, known)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when signing a VCDM 1.1 JWT presentation", jwt11().AddProofByProvider(signerSpy, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when signing a COSE_Sign1 presentation", cose().AddProofByProvider(signerSpy, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT presentation", jwt11().AddCustomProof(attached, sd)},
+		{"WithSDSelectivePaths or WithSDHashAlgorithm cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, sd)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a JSON-LD presentation", newOn(newJSON, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when building a VCDM 1.1 JWT presentation", newOn(newJWT, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a JSON-LD presentation", jsonLD().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a VCDM 1.1 JWT presentation", jwt11().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when signing a COSE_Sign1 presentation", cose().AddProofByProvider(signerSpy, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a JSON-LD presentation", jsonLD().AddCustomProof(attached, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT presentation", jwt11().AddCustomProof(attached, kb)},
+		{"WithKBJWT, WithKBJWTMaxAge or WithKBJWTClockSkew cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 presentation", cose().AddCustomProof(attached, kb)},
 	} {
 		if !errors.Is(tc.err, vp.ErrOptionNotApplicable) || !strings.HasPrefix(tc.err.Error(), tc.want+": ") {
 			t.Errorf("want %q, got %v", tc.want, tc.err)
