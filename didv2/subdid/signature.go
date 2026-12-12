@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
 	"regexp"
 	"strings"
 
@@ -19,8 +18,7 @@ import (
 const rootConsentPrefix = "Sub-DID "
 
 const (
-	rootConsentKey  = "rootConsent"
-	signatureLength = 65
+	rootConsentKey = "rootConsent"
 )
 
 var storedSignaturePattern = regexp.MustCompile(`^0x[0-9a-f]{130}$`)
@@ -32,25 +30,23 @@ var (
 	ErrPossessionInvalid = errors.New("subdid: sub-DID signature invalid")
 )
 
-// normalizeSignature returns a copy of the 65-byte r ‖ s ‖ v signature with v
-// in {27, 28}. It refuses another length, a v outside {0, 1, 27, 28} and a high s.
+// normalizeSignature reads a signature someone else gave: signer.CheckSignature,
+// which refuses a high s rather than folding it.
 func normalizeSignature(sig []byte) ([]byte, error) {
-	if len(sig) != signatureLength {
-		return nil, fmt.Errorf("subdid: signature is %d bytes, want %d", len(sig), signatureLength)
+	out, err := signer.CheckSignature(sig)
+	if err != nil {
+		return nil, fmt.Errorf("subdid: %w", err)
 	}
 
-	out := append([]byte(nil), sig...)
-	switch v := out[64]; v {
-	case 0, 1:
-		out[64] = v + 27
-	case 27, 28:
-	default:
-		return nil, fmt.Errorf("subdid: signature v = %d, want 0, 1, 27 or 28", v)
-	}
+	return out, nil
+}
 
-	halfN := new(big.Int).Rsh(crypto.S256().Params().N, 1)
-	if new(big.Int).SetBytes(out[32:64]).Cmp(halfN) > 0 {
-		return nil, errors.New("subdid: signature s is above n/2")
+// ownSignature reads a signature this package's own signer just produced:
+// signer.NormalizeSignature, which folds a high s from an HSM or KMS signer.
+func ownSignature(sig []byte) ([]byte, error) {
+	out, err := signer.NormalizeSignature(sig)
+	if err != nil {
+		return nil, fmt.Errorf("subdid: %w", err)
 	}
 
 	return out, nil
@@ -78,7 +74,7 @@ func signRootConsent(subDID string, root signer.SignerProvider) ([]byte, error) 
 		return nil, fmt.Errorf("subdid: sign root consent: %w", err)
 	}
 
-	sig, err = normalizeSignature(sig)
+	sig, err = ownSignature(sig)
 	if err != nil {
 		return nil, fmt.Errorf("subdid: root signer: %w", err)
 	}
@@ -182,7 +178,7 @@ func signDocument(doc *did.DIDDocument, sub signer.SignerProvider) ([]byte, erro
 		return nil, fmt.Errorf("subdid: sign document: %w", err)
 	}
 
-	sig, err = normalizeSignature(sig)
+	sig, err = ownSignature(sig)
 	if err != nil {
 		return nil, fmt.Errorf("subdid: Sub-DID signer: %w", err)
 	}
