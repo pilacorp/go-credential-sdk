@@ -1,6 +1,7 @@
 package vc_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -10,6 +11,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"slices"
@@ -23,6 +26,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
@@ -316,6 +320,43 @@ func TestVC_LegacyDocumentsChecksTheContextBeforeTheProof(t *testing.T) {
 	}
 }
 
+// A gate refusal of a nested @context tells the caller which option approves
+// it, as the standard path's refusal does.
+func TestVC_LegacyDocumentsGateRefusalNamesTheOption(t *testing.T) {
+	var doc map[string]interface{}
+	if err := json.Unmarshal([]byte(legacyHexUntypedVC), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["evidence"] = map[string]interface{}{"@context": "https://attacker.example/ctx", "name": "x"}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(vmpkg.NewStaticResolver()), vc.WithLegacyDocuments())
+	if !errors.Is(err, vc.ErrUnknownContext) || !strings.Contains(err.Error(), "vc.WithKnownContexts") {
+		t.Fatalf("err = %v, want ErrUnknownContext naming vc.WithKnownContexts", err)
+	}
+}
+
+// An approved value JSON cannot encode is the caller's error, not a refused
+// @context: it gets no hint to approve one.
+func TestVC_LegacyDocumentsGateBadApprovedValueGetsNoHint(t *testing.T) {
+	var doc map[string]interface{}
+	if err := json.Unmarshal([]byte(legacyHexUntypedVC), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["evidence"] = map[string]interface{}{"@context": "https://attacker.example/ctx", "name": "x"}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(vmpkg.NewStaticResolver()), vc.WithLegacyDocuments(), vc.WithKnownContexts(func() {}))
+	if err == nil || errors.Is(err, vc.ErrUnknownContext) || !strings.Contains(err.Error(), "approved context: json: unsupported type") ||
+		strings.Contains(err.Error(), "if you trust what it defines") {
+		t.Fatalf("err = %v, want the unsupported approved value and no hint", err)
+	}
+}
+
 // A presentation carrying a legacy credential verifies it under
 // vp.WithLegacyDocuments, and refuses it otherwise.
 func TestVP_CarriedLegacyHexUntypedCredential(t *testing.T) {
@@ -449,6 +490,12 @@ func TestVC_LegacyDocumentsVerifiesALegacyJWS2020Proof(t *testing.T) {
 // document's canonical form (equal to the lossy one for a clean document).
 func signedHexVC(t *testing.T, did string, doc map[string]interface{}) ([]byte, vmpkg.ResolverProvider) {
 	t.Helper()
+	return signedHex(t, did, "assertionMethod", doc)
+}
+
+// signedHex is signedHexVC for the proof purpose given.
+func signedHex(t *testing.T, did, purpose string, doc map[string]interface{}) ([]byte, vmpkg.ResolverProvider) {
+	t.Helper()
 	key, err := gcrypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +513,7 @@ func signedHexVC(t *testing.T, did string, doc map[string]interface{}) ([]byte, 
 		t.Fatal(err)
 	}
 	doc["proof"] = map[string]interface{}{
-		"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": "assertionMethod",
+		"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": purpose,
 		"created": "2025-01-01T00:00:00Z", "verificationMethod": did + "#key-1", "proofValue": hex.EncodeToString(sig),
 	}
 	raw, err := json.Marshal(doc)
@@ -658,8 +705,12 @@ func TestVC_EmptySignedFormRefused(t *testing.T) {
 			if err == nil {
 				t.Errorf("%s, WithLegacyDocuments %v: verified a signature over the empty form", ctx, legacy)
 			}
-			// Under the jws-2020 context alone the type passes and the form
-			// is empty; the others are refused before the form is made.
+			// Without the option every context is refused on the type. With
+			// it the standard form is refused in safe mode, or gives a false
+			// result under examples and undefined-terms; the form an older SDK
+			// made is empty under jws-2020 alone, hence ErrEmptyCanonicalForm
+			// there, and elsewhere is not empty and does not match the
+			// signature.
 			if legacy && ctx == "https://w3id.org/security/suites/jws-2020/v1" && !errors.Is(err, vc.ErrEmptyCanonicalForm) {
 				t.Errorf("%s: err = %v, want ErrEmptyCanonicalForm", ctx, err)
 			}
@@ -926,6 +977,277 @@ func TestVP_LegacyDocumentsRefusesAnUnknownContextInACarriedProof(t *testing.T) 
 			if !errors.Is(err, vc.ErrUnknownContext) {
 				t.Errorf("%s, carried credentials validated %v: err = %v, want ErrUnknownContext before the DID is resolved", name, validated, err)
 			}
+		}
+	}
+}
+
+const carriedContext = "https://issuer-ctx.example/v1"
+
+// servesCarriedContext serves carriedContext and counts every request.
+type servesCarriedContext struct{ requests *int }
+
+func (s servesCarriedContext) RoundTrip(r *http.Request) (*http.Response, error) {
+	*s.requests++
+	if r.URL.String() != carriedContext {
+		return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/ld+json"}},
+		Body: io.NopCloser(strings.NewReader(`{"@context":{"issuerTerm":"https://issuer-ctx.example/issuerTerm"}}`)), Request: r}, nil
+}
+
+// carriedHexPresentation returns a presentation with a hex proof carrying one
+// hex-signed credential whose @context is [v2, carriedContext], and a resolver
+// for both signers. sign changes the credential before its issuer signs it,
+// proof its proof after: a hex proof does not sign its own members.
+func carriedHexPresentation(t *testing.T, sign, proof func(credential map[string]interface{}), asObject bool) ([]byte, vmpkg.ResolverProvider) {
+	t.Helper()
+	const issuer, holder = "did:example:carried-issuer", "did:example:carried-holder"
+	unsigned := map[string]interface{}{
+		"@context": []interface{}{contextV2, carriedContext}, "type": []interface{}{"VerifiableCredential"}, "issuer": issuer,
+		"validFrom": "2025-01-01T00:00:00Z", "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	}
+	if sign != nil {
+		sign(unsigned)
+	}
+	raw, issuerKeys := signedHexVC(t, issuer, unsigned)
+	var credential map[string]interface{}
+	if err := json.Unmarshal(raw, &credential); err != nil {
+		t.Fatal(err)
+	}
+	if proof != nil {
+		proof(credential)
+	}
+	var carried interface{} = []interface{}{credential}
+	if asObject {
+		carried = credential
+	}
+	signed, holderKeys := signedHex(t, holder, "authentication", map[string]interface{}{
+		"@context": []interface{}{contextV2}, "type": []interface{}{"VerifiablePresentation"}, "holder": holder,
+		"verifiableCredential": carried,
+	})
+	return signed, vmpkg.NewStaticResolver(append(resolvedDocs(t, issuerKeys, issuer), resolvedDocs(t, holderKeys, holder)...)...)
+}
+
+func resolvedDocs(t *testing.T, r vmpkg.ResolverProvider, did string) []*vmpkg.DIDDocument {
+	t.Helper()
+	d, err := r.ResolveDocument(context.Background(), did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []*vmpkg.DIDDocument{d}
+}
+
+// AC-14c. A credential a presentation carries meets the contexts the caller
+// approved for credentials, vc.WithKnownContexts through vp.WithVCValidation,
+// under vp.WithLegacyDocuments as without it: in its root, its body and its
+// proof's members, as a list or as one object.
+func TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList(t *testing.T) {
+	requests := 0
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesCarriedContext{&requests}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	approved := vc.WithKnownContexts([]interface{}{contextV2, carriedContext}, carriedContext)
+	for name, tc := range map[string]struct {
+		sign, proof func(map[string]interface{})
+		asObject    bool
+	}{
+		"credential root": {},
+		"one object":      {asObject: true},
+		"credential body": {sign: func(c map[string]interface{}) {
+			c["credentialSubject"].(map[string]interface{})["https://ex.example/p"] = map[string]interface{}{"@context": carriedContext, "@id": "urn:y"}
+		}},
+		"credential proof member": {proof: func(c map[string]interface{}) {
+			c["proof"].(map[string]interface{})["@included"] = []interface{}{map[string]interface{}{"@context": carriedContext, "@id": "urn:x", "issuerTerm": "v"}}
+		}},
+	} {
+		raw, resolver := carriedHexPresentation(t, tc.sign, tc.proof, tc.asObject)
+		p, err := vp.ParsePresentation(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		err = p.Verify(vp.WithResolver(resolver), vp.WithVCValidation(approved))
+		if name == "credential body" {
+			// Without the option a @context in the body is not in compacted
+			// form; the option lifts that check for a hex credential only.
+			if !errors.Is(err, processor.ErrNotCompactedForm) {
+				t.Errorf("%s without the option: err = %v, want ErrNotCompactedForm", name, err)
+			}
+		} else if err != nil {
+			t.Errorf("%s without the option: %v", name, err)
+		}
+		if err := p.Verify(vp.WithResolver(resolver), vp.WithVCValidation(approved), vp.WithLegacyDocuments()); err != nil {
+			t.Errorf("%s with the option: %v, want accepted", name, err)
+		}
+		// AC-14d. When the carried credentials are not verified, no credential
+		// option is in force: the list approves nothing, and nothing is fetched.
+		// A fresh loader, so a fetch of the context is counted.
+		processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesCarriedContext{&requests}})
+		requests = 0
+		err = p.Verify(vp.WithResolver(resolver), vp.WithVCValidation(approved), vp.WithSkipVCValidation(), vp.WithLegacyDocuments())
+		if !errors.Is(err, vc.ErrUnknownContext) || requests != 0 {
+			t.Errorf("%s, WithSkipVCValidation: err = %v after %d requests, want ErrUnknownContext and none", name, err, requests)
+		}
+	}
+}
+
+// A presentation proof an older SDK made over its old canonical form, not hex,
+// is checked over that form only once every @context in the presentation
+// passed the gate (REQ-06). A carried credential's context approved for
+// credentials passes it, so such a presentation verifies; approved nowhere,
+// the old form is not tried and the presentation's proof fails.
+func TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext(t *testing.T) {
+	requests := 0
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesCarriedContext{&requests}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	const issuer, holder = "did:example:old-form-issuer", "did:example:old-form-holder"
+	raw, issuerKeys := signedHexVC(t, issuer, map[string]interface{}{
+		"@context": []interface{}{contextV2, carriedContext}, "type": []interface{}{"VerifiableCredential"}, "issuer": issuer,
+		"validFrom": "2025-01-01T00:00:00Z", "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	})
+	var credential map[string]interface{}
+	if err := json.Unmarshal(raw, &credential); err != nil {
+		t.Fatal(err)
+	}
+	// An @json array: the old processor wrote it as an error text, so the
+	// proof holds over the old form only.
+	rootContext := []interface{}{contextV2, map[string]interface{}{"claims": map[string]interface{}{"@id": "https://auth.example/claims", "@type": "@json"}}}
+	presentation := map[string]interface{}{
+		"@context": rootContext, "type": []interface{}{"VerifiablePresentation"}, "holder": holder,
+		"claims": []interface{}{"role", "user"}, "verifiableCredential": []interface{}{credential},
+	}
+	holderKey := signOldFormMultibase(t, presentation, holder+"#key-2")
+	holderVM, err := vmpkg.NewP256VM(holder, "key-2", &holderKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := vmpkg.NewStaticResolver(append(resolvedDocs(t, issuerKeys, issuer), vmpkg.NewDIDDocument(holder, holderVM))...)
+	signed, err := json.Marshal(presentation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := []vp.PresentationOpt{vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithKnownContexts(rootContext), vp.WithLegacyDocuments()}
+
+	approved := vc.WithKnownContexts([]interface{}{contextV2, carriedContext})
+	if _, err := vp.ParsePresentation(signed, append(verify, vp.WithVCValidation(approved))...); err != nil {
+		t.Errorf("carried context approved for credentials: %v, want accepted", err)
+	}
+	// Approved nowhere: the gate refuses, the old form is not tried, and the
+	// presentation's own proof fails over the standard form.
+	_, err = vp.ParsePresentation(signed, append(verify, vp.WithVCValidation())...)
+	if err == nil || errors.Is(err, vc.ErrUnknownContext) {
+		t.Errorf("carried context approved nowhere: err = %v, want the presentation's proof refused", err)
+	}
+}
+
+// signOldFormMultibase adds to doc an ecdsa-rdfc-2019 proof with a multibase
+// proofValue, made as SDK v1.11.0 to v1.15.1 made it: over their canonical
+// form of the document and of the proof configuration, with a P-256 key it
+// returns.
+func signOldFormMultibase(t *testing.T, doc map[string]interface{}, vm string) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := map[string]interface{}{
+		"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": "authentication",
+		"created": "2025-01-01T00:00:00Z", "verificationMethod": vm,
+	}
+	config := map[string]interface{}{"@context": doc["@context"]}
+	for k, v := range proof {
+		config[k] = v
+	}
+	configForm, err := diproof.LegacyCanonicalConfig(config, processor.JSONLDLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docForm, err := processor.LegacyCanonicalize(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configHash, docHash := sha256.Sum256(configForm), sha256.Sum256(docForm)
+	digest := sha256.Sum256(append(configHash[:], docHash[:]...))
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	proof["proofValue"] = vmpkg.EncodeMultibaseKey(sig)
+	doc["proof"] = proof
+	return key
+}
+
+// A nested @context that approving cannot help, empty or with an entry that
+// is not a context, is refused with no hint to approve it.
+func TestVC_LegacyDocumentsGateRefusalWithNothingToApproveGetsNoHint(t *testing.T) {
+	for _, tc := range []struct {
+		ctx  interface{}
+		want error
+	}{
+		{[]interface{}{}, vc.ErrEmptyContext},
+		{[]interface{}{contextV2, 42}, vc.ErrInvalidContextEntry},
+	} {
+		var doc map[string]interface{}
+		if err := json.Unmarshal([]byte(legacyHexUntypedVC), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc["evidence"] = map[string]interface{}{"@context": tc.ctx, "name": "x"}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(vmpkg.NewStaticResolver()), vc.WithLegacyDocuments())
+		if !errors.Is(err, tc.want) || !errors.Is(err, vc.ErrUnknownContext) || strings.Contains(err.Error(), "if you trust what it defines") {
+			t.Fatalf("%v: err = %v, want %v with no hint", tc.ctx, err, tc.want)
+		}
+	}
+}
+
+// Inside a @json value a @context key is data no JSON-LD processor reads, so
+// an approved value there verifies as before, whatever its entries; not
+// approved, a number entry is ErrInvalidContextEntry.
+func TestVC_LegacyDocumentsApprovedContextInsideJSONValueVerifies(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	const did = "did:example:json-value"
+	ctx := []interface{}{contextV2, map[string]interface{}{"data": map[string]interface{}{"@id": "https://ex.example/data", "@type": "@json"}}}
+	inner := []interface{}{contextV2, 42.0}
+	raw, resolver := signedHexVC(t, did, map[string]interface{}{
+		"@context": ctx, "type": []interface{}{"VerifiableCredential"}, "issuer": did,
+		"validFrom":         "2025-01-01T00:00:00Z",
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject", "data": map[string]interface{}{"@context": inner, "a": 1.0}},
+	})
+	if _, err := vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLegacyDocuments(), vc.WithKnownContexts(ctx, inner)); err != nil {
+		t.Fatalf("approved: err = %v, want nil", err)
+	}
+	_, err := vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLegacyDocuments(), vc.WithKnownContexts(ctx))
+	if !errors.Is(err, vc.ErrInvalidContextEntry) {
+		t.Fatalf("not approved: err = %v, want ErrInvalidContextEntry", err)
+	}
+}
+
+// An empty @context inside a @json value is refused under the option even
+// when the verifier approves it, with no hint: the check cannot tell a @json
+// value from a node, and an approved empty @context would approve a context
+// reset at every node. Without the option the same credential verifies.
+func TestVC_LegacyDocumentsEmptyContextInsideJSONValueIsRefused(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	const did = "did:example:json-empty"
+	ctx := []interface{}{contextV2, map[string]interface{}{"data": map[string]interface{}{"@id": "https://ex.example/data", "@type": "@json"}}}
+	for _, inner := range []interface{}{nil, []interface{}{}} {
+		raw, resolver := signedHexVC(t, did, map[string]interface{}{
+			"@context": ctx, "type": []interface{}{"VerifiableCredential"}, "issuer": did,
+			"validFrom":         "2025-01-01T00:00:00Z",
+			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "data": map[string]interface{}{"@context": inner, "a": 1.0}},
+		})
+		if _, err := vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithKnownContexts(ctx)); err != nil {
+			t.Fatalf("%v without the option: err = %v, want nil", inner, err)
+		}
+		_, err := vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLegacyDocuments(), vc.WithKnownContexts(ctx, inner))
+		if !errors.Is(err, vc.ErrEmptyContext) || strings.Contains(err.Error(), "WithKnownContexts") {
+			t.Fatalf("%v approved: err = %v, want ErrEmptyContext with no hint", inner, err)
 		}
 	}
 }
