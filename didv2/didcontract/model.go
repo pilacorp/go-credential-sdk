@@ -289,15 +289,15 @@ func validateHex32(field, value string, want int) error {
 	return nil
 }
 
-// validateSignatureRange holds V, R and S to what the tx can carry: the builder
-// writes V as one byte and R, S as 32 bytes, so anything wider is cut silently
-// and recovers to another signer. S must also be low, as the contract requires.
+// validateSignatureRange holds V, R and S to what the contract recovers: V is
+// 27 or 28, R and S are in [1, n-1] (anything from n up fits the 32 bytes the
+// builder writes but recovers to no one), and S is low, as the contract requires.
 func validateSignatureRange(which string, sig *issuer.Signature) error {
 	if v := sig.V; !v.IsUint64() || (v.Uint64() != 27 && v.Uint64() != 28) {
 		return fmt.Errorf("%s V must be 27 or 28, got %s", which, sig.V)
 	}
-	if sig.R.Sign() <= 0 || sig.R.BitLen() > 256 || sig.S.Sign() <= 0 || sig.S.BitLen() > 256 {
-		return fmt.Errorf("%s R and S must be 1 to 32 bytes", which)
+	if !signer.InScalarRange(sig.R) || !signer.InScalarRange(sig.S) {
+		return fmt.Errorf("%s R and S must be in [1, n-1]", which)
 	}
 	// The contract recovers with OpenZeppelin's ECDSA.recover, which reverts
 	// on an s above n/2, with the nonce spent.

@@ -39,9 +39,27 @@ func TestRequestsRefuseAnOutOfRangeSignature(t *testing.T) {
 	} {
 		err := (&SetAttributeRequest{IssuerAddress: addr, Name: "key/1", Value: []byte("v"),
 			DocHash: hash, CapID: hash, CapabilitySig: sig}).Validate()
-		if err == nil || !strings.Contains(err.Error(), "1 to 32 bytes") {
+		if err == nil || !strings.Contains(err.Error(), "in [1, n-1]") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+
+	// R from n up fits 32 bytes but is no secp256k1 scalar: the contract
+	// recovers no one and reverts with the nonce spent. n-1 is accepted.
+	n, _ := new(big.Int).SetString("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
+	for name, r := range map[string]*big.Int{
+		"R = n":       n,
+		"R = 2^256-1": new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)),
+	} {
+		err := (&SetAttributeRequest{IssuerAddress: addr, Name: "key/1", Value: []byte("v"),
+			DocHash: hash, CapID: hash, CapabilitySig: &issuer.Signature{V: big.NewInt(27), R: r, S: big.NewInt(1)}}).Validate()
+		if err == nil || !strings.Contains(err.Error(), "in [1, n-1]") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := (&SetAttributeRequest{IssuerAddress: addr, Name: "key/1", Value: []byte("v"), DocHash: hash, CapID: hash,
+		CapabilitySig: &issuer.Signature{V: big.NewInt(27), R: new(big.Int).Sub(n, big.NewInt(1)), S: big.NewInt(1)}}).Validate(); err != nil {
+		t.Errorf("R = n-1 refused: %v", err)
 	}
 
 	// R or S zero or negative.
@@ -52,7 +70,7 @@ func TestRequestsRefuseAnOutOfRangeSignature(t *testing.T) {
 	} {
 		err := (&SetAttributeRequest{IssuerAddress: addr, Name: "key/1", Value: []byte("v"),
 			DocHash: hash, CapID: hash, CapabilitySig: sig}).Validate()
-		if err == nil || !strings.Contains(err.Error(), "1 to 32 bytes") {
+		if err == nil || !strings.Contains(err.Error(), "in [1, n-1]") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

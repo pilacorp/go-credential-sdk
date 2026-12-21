@@ -23,6 +23,12 @@ func IsLowS(s *big.Int) bool {
 	return s.Cmp(secp256k1HalfN) <= 0
 }
 
+// InScalarRange reports whether x is in [1, n-1], the only r or s a
+// secp256k1 signature can carry.
+func InScalarRange(x *big.Int) bool {
+	return x != nil && x.Sign() > 0 && x.Cmp(secp256k1N) < 0
+}
+
 // CheckSignature reads a 65-byte r ‖ s ‖ v signature someone else produced and
 // returns a copy with v as 27 or 28. It refuses another length, a v outside
 // {0, 1, 27, 28}, an r or s outside [1, n-1], and an s above n/2. It does not
@@ -45,7 +51,7 @@ func CheckSignature(sig []byte) ([]byte, error) {
 	r := new(big.Int).SetBytes(out[:32])
 	s := new(big.Int).SetBytes(out[32:64])
 
-	if r.Sign() == 0 || r.Cmp(secp256k1N) >= 0 || s.Sign() == 0 || s.Cmp(secp256k1N) >= 0 {
+	if !InScalarRange(r) || !InScalarRange(s) {
 		return nil, errors.New("signature r and s must be in [1, n-1]")
 	}
 
