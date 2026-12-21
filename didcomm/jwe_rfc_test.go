@@ -117,6 +117,12 @@ func TestDecryptJWE_ProtectedHeaderIsAuthenticated(t *testing.T) {
 		_, err := DecryptJWE(marshal(t, m), testKey())
 		wantErr(t, err, "decryption failed")
 	}
+
+	// A message sealed with the valid header but without it as AAD passes
+	// every header check, so only the AAD in gcm.Open refuses it.
+	protected := b64([]byte(`{"alg":"dir","enc":"A256GCM"}`))
+	_, err = DecryptJWE(marshal(t, sealWith(t, testKey(), protected, "hi", nil)), testKey())
+	wantErr(t, err, "decryption failed")
 }
 
 // RFC 7516 §5.2 steps 2-5: the header is decoded and checked before any
