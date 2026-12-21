@@ -11,9 +11,14 @@ import (
 )
 
 // ProcessorOpt represents an option for JSON-LD processing.
+//
+// Deprecated: no function in this package takes a ProcessorOpt, so these
+// options have no effect. They will be removed.
 type ProcessorOpt func(*ProcessorOptions)
 
 // ProcessorOptions holds configuration for JSON-LD processing.
+//
+// Deprecated: nothing reads it; see ProcessorOpt.
 type ProcessorOptions struct {
 	documentLoader   ld.DocumentLoader
 	algorithm        string
@@ -22,6 +27,9 @@ type ProcessorOptions struct {
 }
 
 // WithDocumentLoader sets the document loader for JSON-LD processing.
+//
+// Deprecated: it has no effect; see ProcessorOpt. To change how contexts are
+// fetched, use SetDocumentLoaderHTTPClient.
 func WithDocumentLoader(loader ld.DocumentLoader) ProcessorOpt {
 	return func(p *ProcessorOptions) {
 		p.documentLoader = loader
@@ -29,6 +37,8 @@ func WithDocumentLoader(loader ld.DocumentLoader) ProcessorOpt {
 }
 
 // WithAlgorithm sets the canonicalization algorithm.
+//
+// Deprecated: it has no effect; see ProcessorOpt.
 func WithAlgorithm(alg string) ProcessorOpt {
 	return func(p *ProcessorOptions) {
 		p.algorithm = alg
@@ -36,6 +46,8 @@ func WithAlgorithm(alg string) ProcessorOpt {
 }
 
 // WithRemoveAllInvalidRDF enables removal of invalid RDF during processing.
+//
+// Deprecated: it has no effect; see ProcessorOpt.
 func WithRemoveAllInvalidRDF() ProcessorOpt {
 	return func(p *ProcessorOptions) {
 		p.removeInvalidRDF = true
@@ -169,9 +181,22 @@ func finishJSONLD(err *error, op string) {
 	*err = markScopedContextOverflow(markContextOverflow(*err))
 }
 
-// CanonicalizeDocument canonicalizes a document using JSON-LD processing.
+// CanonicalizeDocument drops what has no RDF form silently (an undefined term, a relative id), so it must not sign or
+// verify. A digest SDK v1.15.1 or earlier anchored can need LegacyCanonicalizeDocument.
 // limits, when given, bounds the work (JSONLDLimits).
-func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) (out []byte, err error) {
+func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
+	return canonicalizeDocument(doc, false, limits)
+}
+
+// CanonicalizeDocumentLossless errors on a term or type no context defines, a relative id, a blank
+// node property, and an IRI or language tag that is not well-formed; otherwise same bytes as
+// CanonicalizeDocument. What else has no RDF form, such as @index, CompactedForms lets a caller see.
+// limits, when given, bounds the work (JSONLDLimits).
+func CanonicalizeDocumentLossless(doc map[string]interface{}, limits ...JSONLDLimits) ([]byte, error) {
+	return canonicalizeDocument(doc, true, limits)
+}
+
+func canonicalizeDocument(doc map[string]interface{}, safeMode bool, limits []JSONLDLimits) (out []byte, err error) {
 	if doc == nil {
 		return nil, fmt.Errorf("failed to canonicalize document: document is nil")
 	}
@@ -181,11 +206,11 @@ func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) (o
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
 	processor := ld.NewJsonLdProcessor()
-	// The two steps of processor.Normalize, which cannot stop between them to
-	// check the cost. SafeMode stays off, as legacy signatures were made that
-	// way: see TestCanonicalizeDocument_SilentlyDropsUndefinedTerm.
+	// The steps of processor.Normalize, which cannot stop between them to
+	// check the cost, and which drops SafeMode.
 	jsonldOptions := ld.NewJsonLdOptions("")
-	jsonldOptions.DocumentLoader = newContextBudget()
+	jsonldOptions.DocumentLoader = newContextBudget(l)
+	jsonldOptions.SafeMode = safeMode
 	l.apply(jsonldOptions)
 
 	standardizedDoc, err := standardizeToJSONLD(doc)
@@ -196,12 +221,22 @@ func CanonicalizeDocument(doc map[string]interface{}, limits ...JSONLDLimits) (o
 		return nil, fmt.Errorf("failed to normalize document: %w", err)
 	}
 
-	dataset, err := processor.ToRDF(standardizedDoc, jsonldOptions)
+	// processor.ToRDF in its two steps, to check what expansion kept.
+	expanded, err := processor.Expand(standardizedDoc, jsonldOptions)
+	if err != nil {
+		return nil, fmt.Errorf("failed to normalize document: %w", err)
+	}
+	if safeMode {
+		if err := rejectDropped(expanded); err != nil {
+			return nil, fmt.Errorf("failed to normalize document: %w", err)
+		}
+	}
+	dataset, err := ld.NewJsonLdApi().ToRDF(expanded, jsonldOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to normalize document: %w", err)
 	}
 
-	canonicalized, err := normalizeDataset(dataset.(*ld.RDFDataset))
+	canonicalized, err := normalizeDataset(dataset)
 	if err != nil {
 		return nil, fmt.Errorf("failed to normalize document: %w", err)
 	}
@@ -218,13 +253,16 @@ func ComputeDigest(data []byte) ([]byte, error) {
 	return hash[:], nil
 }
 
-// standardizeForCanonicalization deep-copies a JSON document while preserving
-// native JSON types (numbers stay numeric, booleans stay boolean). It lets
-// json-gold assign the correct XSD datatypes per the JSON-LD 1.1 number rules
-// (no fractional part -> xsd:integer, otherwise xsd:double) so canonical
-// N-Quads match other conformant processors (e.g. digitalbazaar/rdf-canonize).
+// standardizeForCanonicalization returns the document as the JSON json-gold
+// reads it (asJSONData), so the inline-context limits checked on the result read what
+// json-gold processes. Native JSON types are kept (numbers stay numeric,
+// booleans stay boolean), so json-gold assigns the XSD datatypes of the
+// JSON-LD 1.1 number rules (no fractional part -> xsd:integer, otherwise
+// xsd:double) and canonical N-Quads match other conformant processors (e.g.
+// digitalbazaar/rdf-canonize). The result is a deep copy, so nothing done to
+// the processed tree reaches the caller's document.
 //
-// The W3C-conformant ecdsa-sd-2023 path uses this. The legacy
+// The W3C-conformant multibase paths use this. The legacy
 // CanonicalizeDocument keeps standardizeToJSONLD (which coerces numbers to
 // xsd:string) unchanged, so already-issued ecdsa-rdfc-2019 / secp256k1
 // credentials verify exactly as before.
@@ -232,10 +270,16 @@ func standardizeForCanonicalization(input map[string]interface{}) (map[string]in
 	if input == nil {
 		return nil, fmt.Errorf("failed to standardize to JSON-LD: input is nil")
 	}
-	out, _ := preserveNativeTypes(input).(map[string]interface{})
+	data, err := asJSONData(input)
+	if err != nil {
+		return nil, err
+	}
+	out, _ := preserveNativeTypes(data).(map[string]interface{})
 	return out, nil
 }
 
+// preserveNativeTypes deep-copies the maps and slices of a JSON tree and
+// keeps every other value as it is.
 func preserveNativeTypes(value interface{}) interface{} {
 	switch v := value.(type) {
 	case map[string]interface{}:

@@ -43,7 +43,7 @@ func signedJOSEPresentation(t *testing.T, did string, priv *ecdsa.PrivateKey, re
 		t.Fatalf("p256 provider: %v", err)
 	}
 	pres, err := vp.NewJOSEPresentation(joseVPContents(did),
-		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("new jose presentation: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestVPJOSEStrict_CritHeaderRejected(t *testing.T) {
 		}
 		t.Fatalf("parse failed for a reason other than crit: %v", err)
 	}
-	err = pres.Verify(vp.WithResolver(resolver))
+	err = pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	if err == nil {
 		t.Fatal("accepted a VP with crit in header; want rejection")
 	}
@@ -103,7 +103,7 @@ func TestVPJOSEStrict_PadBitAliasRejected(t *testing.T) {
 
 	pres, err := vp.ParsePresentation([]byte(tampered), vp.WithResolver(resolver))
 	if err == nil {
-		err = pres.Verify(vp.WithResolver(resolver))
+		err = pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
 	}
 	if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), "base64url") {
 		t.Fatalf("err = %v, want the signature segment refused as malformed base64url", err)
@@ -150,9 +150,10 @@ func vpTokenWithEnvelopedVC(t *testing.T, priv *ecdsa.PrivateKey, did string, en
 		"kid": did + "#key-1",
 	}
 	payload := map[string]interface{}{
-		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":                 []interface{}{"VerifiablePresentation"},
 		"holder":               did,
+		"aud":                  testVerifierAudience,
 		"iss":                  did,
 		"verifiableCredential": []interface{}{entry},
 	}
@@ -215,7 +216,9 @@ func TestVPJOSEStrict_EnvelopedCredentialValidDataURL(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParsePresentation with valid enveloped credential: %v", err)
 			}
-			if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+			// The enveloped VC tokens are dummy (not real VCs), so skip VC
+			// validation — this test checks the VP envelope structure, not inner VCs.
+			if err := pres.Verify(vp.WithResolver(resolver), vp.WithSkipVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
 		})
@@ -261,18 +264,19 @@ func TestVPJOSEStrict_UppercaseEnvelopeParsesCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePresentation: %v", err)
 	}
-	if err := pres.Verify(vp.WithResolver(resolver),
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience),
 		vp.WithVCValidation(vc.WithResolver(resolver))); err != nil {
 		t.Fatalf("Verify with WithVCValidation: %v", err)
 	}
 }
 
 // The envelope's @context must include the v2 context, not start with it.
-// ["https://example.org/ctx", v2] is a valid envelope.
+// [examples/v2, v2] is a valid envelope. The first context is one the SDK
+// holds: Verify expands the payload (VC-JOSE-COSE §5.4), which loads it.
 func TestVPJOSEStrict_EnvelopeContextIncludesV2(t *testing.T) {
 	did, priv, resolver := vpJoseSetup(t)
 	entry := map[string]interface{}{
-		"@context": []interface{}{"https://example.org/ctx", "https://www.w3.org/ns/credentials/v2"},
+		"@context": []interface{}{examplesV2, "https://www.w3.org/ns/credentials/v2"},
 		"type":     "EnvelopedVerifiableCredential",
 		"id":       "data:application/vc+jwt,eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9.eyJpc3MiOiJ0ZXN0In0.c2ln",
 	}
@@ -281,7 +285,10 @@ func TestVPJOSEStrict_EnvelopeContextIncludesV2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePresentation refused a valid envelope @context: %v", err)
 	}
-	if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+	// The envelope carries a placeholder token: this test checks the envelope's
+	// @context and the VP proof, not the enclosed credential, which Verify now
+	// checks by default.
+	if err := pres.Verify(vp.WithResolver(resolver), vp.WithSkipVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 }
@@ -364,11 +371,11 @@ func TestVPJOSEStrict_OversizedKidRefusedAtBuild(t *testing.T) {
 	jwtContents.Holder = did
 	for name, build := range map[string]func() error{
 		"vp+jwt": func() error {
-			_, err := vp.NewJOSEPresentation(joseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			_, err := vp.NewJOSEPresentation(joseVPContents(did), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			return err
 		},
 		"VP-JWT 1.1": func() error {
-			_, err := vp.NewJWTPresentation(jwtContents, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			_, err := vp.NewJWTPresentation(vp11(jwtContents), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			return err
 		},
 	} {
@@ -499,7 +506,7 @@ func TestParsePresentation_HoldsEnvelopesToOneRule(t *testing.T) {
 		}, "type must be EnvelopedVerifiableCredential"},
 	} {
 		vpDoc := map[string]interface{}{
-			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":                 []interface{}{"VerifiablePresentation"},
 			"verifiableCredential": []interface{}{tc.entry},
 		}
@@ -514,5 +521,44 @@ func TestParsePresentation_HoldsEnvelopesToOneRule(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A presentation built but never signed has no holder signature to carry,
+// so Present refuses it.
+func TestJOSEStrict_PresentRefusesAnUnsignedPresentation(t *testing.T) {
+	did, _, resolver := vpJoseSetup(t)
+	contents := joseVPContents(did)
+	contents.CustomFields = map[string]interface{}{"note": map[string]interface{}{"text": "n"}}
+	pres, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"),
+		vp.WithResolver(resolver), vp.WithSDSelectivePaths([]string{"note.text"}), vp.WithDomain(testVerifierAudience))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pres.Present(nil); err == nil || !strings.Contains(err.Error(), "cannot present an unsigned presentation") {
+		t.Fatalf("Present on an unsigned presentation: err = %v, want it refused as unsigned", err)
+	}
+	// The zero value was never built, and its errors still name what it is.
+	var zero vp.JOSEPresentation
+	if _, err := zero.Present(nil); err == nil || !strings.Contains(err.Error(), "cannot present an unsigned presentation") {
+		t.Fatalf("Present on a zero vp.JOSEPresentation: err = %v, want it refused as an unsigned presentation", err)
+	}
+	if _, err := zero.Hash(); err == nil || !strings.Contains(err.Error(), "presentation must be signed before hashing") {
+		t.Fatalf("Hash on a zero vp.JOSEPresentation: err = %v, want it refused as an unsigned presentation", err)
+	}
+}
+
+// The SDK must not sign a vp+sd-jwt its own parser refuses: jose/sdjwt.Split
+// caps a token at 1 MiB, so a larger one is refused at build, before the
+// holder's DID is resolved. The resolver here knows no DID, so a refusal
+// that came after resolving would name the DID instead.
+func TestJOSEStrict_RefusesToSignAPresentationItCannotParse(t *testing.T) {
+	did, _, _ := vpJoseSetup(t)
+	contents := joseVPContents(did)
+	contents.CustomFields = map[string]interface{}{"note": strings.Repeat("a", 1<<20)}
+	_, err := vp.NewJOSEPresentation(contents, vp.WithVerificationMethodKey("key-1"),
+		vp.WithResolver(vmpkg.NewStaticResolver()), vp.WithSDSelectivePaths([]string{"note"}), vp.WithDomain(testVerifierAudience))
+	if err == nil || !strings.Contains(err.Error(), "cannot parse back this presentation") {
+		t.Fatalf("over 1 MiB: err = %v, want it refused at build as unparsable", err)
 	}
 }

@@ -92,10 +92,10 @@ func renderMethodError(err error) error {
 // one object or an array, and returns the entries this SDK can render, in
 // document order. That order is not the issuer's preference: the VC context does
 // not declare renderMethod as @list, so a Data Integrity proof does not cover it.
-// Call it after Verify and after the context validation of VC Data Integrity
-// 1.0 §4.6 (@context deeply equals a known value, no subtree contains @context,
-// and every context URL resolves to a known file or hash): it checks neither
-// the proof nor the contexts.
+// Call it after Verify, which runs the context validation of VC Data Integrity
+// 1.0 §4.6 for a Data Integrity proof (see WithKnownContexts); pinning what an
+// approved context URL serves is the caller's. It checks neither the proof
+// nor the contexts.
 //
 // An entry without a type, or a SuiteRenderMethod without a string
 // renderSuite, does not conform (WD-20261013 §2.1, §2.2) and is an error.

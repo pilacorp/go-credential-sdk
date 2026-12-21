@@ -26,6 +26,15 @@ func NewP256Provider(priv *ecdsa.PrivateKey) (*P256Provider, error) {
 	if priv == nil {
 		return nil, fmt.Errorf("p256 private key is nil")
 	}
+	// ecdsa.Sign dereferences the scalar and the public point. The point is
+	// checked before the curve, so a key that has a scalar and is not a point
+	// gets ErrNotPoint whatever its curve.
+	if priv.D == nil {
+		return nil, fmt.Errorf("p256 private key has no scalar")
+	}
+	if !eckey.IsPoint(&priv.PublicKey) {
+		return nil, fmt.Errorf("p256 private key: %w", eckey.ErrNotPoint)
+	}
 	if priv.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("private key is not P-256")
 	}

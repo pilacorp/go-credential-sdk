@@ -30,10 +30,11 @@ func TestParseEntry_Section21(t *testing.T) {
 		"list URL authority too long": {func(m map[string]interface{}) {
 			m["statusListCredential"] = "https://" + strings.Repeat("@", 300) + "h.example/l"
 		}, "byte authority"},
-		"id is the list URL":      {func(m map[string]interface{}) { m["id"] = list }, "must not be the statusListCredential URL"},
-		"id not a URL":            {func(m map[string]interface{}) { m["id"] = "not a url" }, "must be a URL"},
-		"statusSize zero":         {func(m map[string]interface{}) { m["statusSize"] = float64(0) }, "greater than zero"},
-		"size 2 without messages": {func(m map[string]interface{}) { m["statusSize"] = float64(2) }, "statusMessage is required"},
+		"id is the list URL":           {func(m map[string]interface{}) { m["id"] = list }, "must not be the statusListCredential URL"},
+		"id not a URL":                 {func(m map[string]interface{}) { m["id"] = "not a url" }, "must be a URL"},
+		"statusSize zero":              {func(m map[string]interface{}) { m["statusSize"] = float64(0) }, "greater than zero"},
+		"statusSize with a line break": {func(m map[string]interface{}) { m["statusSize"] = "1\nlevel=info" }, `statusSize "1\nlevel=info" must be`},
+		"size 2 without messages":      {func(m map[string]interface{}) { m["statusSize"] = float64(2) }, "statusMessage is required"},
 		"messages of wrong length": {func(m map[string]interface{}) {
 			m["statusMessage"] = []interface{}{map[string]interface{}{"status": "0x0", "message": "a"}}
 		}, "needs 2^1"},

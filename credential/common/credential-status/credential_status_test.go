@@ -19,11 +19,15 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -471,10 +475,44 @@ func TestVerifyAndCheckStatus_ExpiredCredential_Refused(t *testing.T) {
 	assert.Contains(t, err.Error(), "expired")
 }
 
-// A status list whose VCDM 1.1 expirationDate has passed is refused like one
-// past validUntil. It is a JwtProof2020 list: a Data Integrity proof cannot
-// carry 1.1 dates under the 2.0 context these lists use.
-func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
+// A list whose Data Integrity proof is past its expires (VC Data Integrity 1.0
+// §2.1) is refused while its validUntil is still ahead.
+func TestVerifyAndCheckStatus_ExpiredProof_Refused(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	sp, err := signer.NewP256Provider(priv)
+	require.NoError(t, err)
+	check := func(expires time.Time) error {
+		list := jsonmap.JSONMap(signStatusListCredential(t, priv, testIssuerDID, "revocation", buildLegacyEncodedList(t, 128, nil)))
+		delete(list, "proof")
+		proof := &dto.Proof{
+			Type: "DataIntegrityProof", Cryptosuite: "ecdsa-rdfc-2019", ProofPurpose: "assertionMethod",
+			VerificationMethod: testVMID, Expires: expires.UTC().Format(time.RFC3339),
+		}
+		docHash, err := list.DocumentDigest()
+		require.NoError(t, err)
+		hashData, err := list.ProofHashData(docHash, proof)
+		require.NoError(t, err)
+		digest := sha256.Sum256(hashData)
+		sig, err := sp.Sign(digest[:])
+		require.NoError(t, err)
+		proof.ProofValue = verificationmethod.EncodeMultibaseKey(sig[:64])
+		require.NoError(t, list.AddCustomProof(proof))
+		server := serveStatusList(t, list)
+		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+		return client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+	}
+	require.NoError(t, check(time.Now().Add(time.Hour)))
+	require.NoError(t, check(time.Now().Add(-statusListClockSkew/2)), "expired within the clock skew")
+	err = check(time.Now().Add(-time.Hour))
+	assert.ErrorIs(t, err, josejwt.ErrExpired)
+	assert.ErrorIs(t, err, ErrStatusVerification)
+}
+
+// jwtProofStatusList returns a VCDM 1.1 status list secured by a
+// JwtProof2020 proof, with extra claims added to the JWT, and a resolver for
+// its key.
+func jwtProofStatusList(t *testing.T, expirationDate time.Time, extra map[string]interface{}) (map[string]interface{}, verificationmethod.ResolverProvider) {
+	t.Helper()
 	priv, err := ethcrypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
 	require.NoError(t, err)
 	vm := verificationmethod.NewSecp256k1VM(testIssuerDID, "jwt-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey)))
@@ -485,14 +523,18 @@ func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
 		"type":           []interface{}{"VerifiableCredential", "BitstringStatusListCredential"},
 		"issuer":         testIssuerDID,
 		"issuanceDate":   time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339),
-		"expirationDate": time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339),
+		"expirationDate": expirationDate.UTC().Format(time.RFC3339),
 		"credentialSubject": map[string]interface{}{
 			"type": "BitstringStatusList", "statusPurpose": "revocation",
 			"encodedList": buildLegacyEncodedList(t, 128, []int{}),
 		},
 	}
+	claims := map[string]interface{}{"iss": testIssuerDID, "vc": list}
+	for k, v := range extra {
+		claims[k] = v
+	}
 	header, _ := json.Marshal(map[string]interface{}{"typ": "JWT", "alg": "ES256K", "kid": testIssuerDID + "#jwt-1"})
-	payload, _ := json.Marshal(map[string]interface{}{"iss": testIssuerDID, "vc": list})
+	payload, _ := json.Marshal(claims)
 	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
 	digest := sha256.Sum256([]byte(input))
 	sig, err := ethcrypto.Sign(digest[:], priv)
@@ -503,12 +545,82 @@ func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
 	}
 	body["proof"] = map[string]interface{}{"type": "JwtProof2020", "jwt": input + "." + base64.RawURLEncoding.EncodeToString(sig[:64]),
 		"verificationMethod": testIssuerDID + "#jwt-1"}
+	return body, resolver
+}
 
+// A status list whose VCDM 1.1 expirationDate has passed is refused like one
+// past validUntil. It is a JwtProof2020 list: a Data Integrity proof cannot
+// carry 1.1 dates under the 2.0 context these lists use.
+func TestVerifyAndCheckStatus_ExpiredByExpirationDate_Refused(t *testing.T) {
+	body, resolver := jwtProofStatusList(t, time.Now().Add(-time.Hour), nil)
 	server := serveStatusList(t, body)
 	client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
-	err = client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+	err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "expired")
+}
+
+// A list JWT naming an audience is read only by a reader that names itself
+// with WithExpectedAudience and is listed (RFC 7519 §4.1.3). A list without
+// aud is read by any reader.
+func TestVerifyAndCheckStatus_JwtProofAudience(t *testing.T) {
+	const verifier = "https://verifier.example"
+	for _, tc := range []struct {
+		name     string
+		extra    map[string]interface{}
+		audience string
+		want     error
+	}{
+		{"no aud", nil, "", nil},
+		{"no aud, reader names itself", nil, verifier, nil},
+		{"aud, reader names nobody", map[string]interface{}{"aud": verifier}, "", josejwt.ErrAudience},
+		{"aud names the reader", map[string]interface{}{"aud": verifier}, verifier, nil},
+		{"aud lists the reader", map[string]interface{}{"aud": []interface{}{"https://other.example", verifier}}, verifier, nil},
+		{"aud names another reader", map[string]interface{}{"aud": "https://other.example"}, verifier, josejwt.ErrAudience},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, resolver := jwtProofStatusList(t, time.Now().Add(time.Hour), tc.extra)
+			server := serveStatusList(t, body)
+			client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList(), WithExpectedAudience(tc.audience))
+			err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorIs(t, err, ErrStatusVerification)
+			require.Contains(t, err.Error(), "WithExpectedAudience")
+		})
+	}
+}
+
+// A JwtProof2020 proof names its signer in its signed JWT, and did-jwt-vc
+// writes it with no verificationMethod: such a list from the credential's
+// issuer is read. A JWT whose iss names another DID than the list's issuer is
+// still refused before that DID is resolved.
+func TestVerifyAndCheckStatus_JwtProofSignerFromJWT(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra map[string]interface{}
+		ok    bool
+	}{
+		{"issuer signs", nil, true},
+		{"another DID signs", map[string]interface{}{"iss": "did:example:other"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, resolver := jwtProofStatusList(t, time.Now().Add(time.Hour), tc.extra)
+			delete(body["proof"].(map[string]interface{}), "verificationMethod")
+			server := serveStatusList(t, body)
+			client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+			err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrStatusVerification)
+			assert.Contains(t, err.Error(), "did:example:other")
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1159,28 @@ func TestVerifyAndCheckStatus_MissingBitstringStatusListCredentialType(t *testin
 	assert.Contains(t, err.Error(), "BitstringStatusListCredential")
 }
 
+// The list comes from the status host, so what is wrong with it is no verdict
+// on the credential whose status is asked for: vcdm.ErrNonConformingDocument,
+// which vc exports, speaks of that credential.
+func TestVerifyAndCheckStatus_AListOfAnotherTypeIsNotTheCredentialsFault(t *testing.T) {
+	_, resolver := testKeyPair(t)
+	for _, typ := range []interface{}{
+		"BitstringStatusListCredential", []interface{}{}, nil,
+		[]interface{}{"VerifiableCredential", "VerifiablePresentation", "BitstringStatusListCredential"},
+	} {
+		server := serveStatusList(t, map[string]interface{}{
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"}, "type": typ, "issuer": testIssuerDID,
+			"credentialSubject": map[string]interface{}{"type": "BitstringStatusList", "statusPurpose": "revocation", "encodedList": "u"},
+		})
+		err := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver)).
+			VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+		assert.ErrorIs(t, err, ErrMalformedValue, "type %v", typ)
+		assert.NotErrorIs(t, err, vcdm.ErrNonConformingDocument, "type %v", typ)
+		assert.ErrorIs(t, err, jose.ErrMalformed, "type %v", typ)
+		assert.ErrorContains(t, err, "status list credential type", "type %v", typ)
+	}
+}
+
 func TestReadStatusList_WrongSubjectType(t *testing.T) {
 	// readStatusList must refuse a credentialSubject.type that is not
 	// "BitstringStatusList" (§2.2).
@@ -1083,6 +1217,53 @@ func TestReadStatusList_MissingCredentialType(t *testing.T) {
 	_, err := readStatusList(m, "revocation")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "BitstringStatusListCredential")
+	assert.ErrorIs(t, err, jose.ErrMalformed)
+}
+
+// vc.ErrUnsupportedYear is documented as speaking of the credential the caller
+// verifies. A list with such a date comes from the status host, so its refusal
+// does not carry that error.
+func TestVerifyAndCheckStatus_AYearOfTheListIsNotTheCredentials(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	vc := jsonmap.JSONMap{
+		"@context":   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":       []interface{}{"VerifiableCredential", "BitstringStatusListCredential"},
+		"id":         testIssuerDID + "/status/0",
+		"issuer":     testIssuerDID,
+		"validUntil": "10000-01-01T00:00:00Z",
+		"credentialSubject": map[string]interface{}{
+			"type": "BitstringStatusList", "statusPurpose": "revocation", "encodedList": buildW3CEncodedList(t, nil),
+		},
+	}
+	sp, err := signer.NewP256Provider(priv)
+	require.NoError(t, err)
+	require.NoError(t, vc.AddECDSAProof(sp, testVMID, "assertionMethod"))
+	server := serveStatusList(t, map[string]interface{}(vc))
+
+	err = NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver)).
+		VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+	require.ErrorIs(t, err, ErrStatusVerification)
+	assert.Contains(t, err.Error(), "validUntil")
+	assert.NotErrorIs(t, err, vcdm.ErrUnsupportedYear)
+}
+
+// The same holds for the dates of the list's proof.
+func TestVerifyAndCheckStatus_AYearOfTheListsProofIsNotTheCredentials(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	for _, name := range []string{"created", "expires"} {
+		t.Run(name, func(t *testing.T) {
+			list := signStatusListCredential(t, priv, testIssuerDID, "revocation", buildW3CEncodedList(t, nil))
+			list["proof"].(map[string]interface{})[name] = "10000-01-01T00:00:00Z"
+			server := serveStatusList(t, list)
+
+			err := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver)).
+				VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+			require.ErrorIs(t, err, ErrStatusVerification)
+			assert.Contains(t, err.Error(), name)
+			assert.Contains(t, err.Error(), "want a year from 0000 to 9999")
+			assert.NotErrorIs(t, err, vcdm.ErrUnsupportedYear)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1294,4 +1475,22 @@ func TestCheckBitStatus_PurposeMismatch_TextBounded(t *testing.T) {
 	_, err := CheckBitStatus(0, StatusListCredentialSubject{StatusPurpose: long, EncodedList: "u"}, "revocation")
 	assert.Error(t, err)
 	assert.Less(t, len(err.Error()), 1024)
+}
+
+// A status list is a credential (Bitstring Status List 1.0 §2.1), so its type
+// names one, as on every other credential the SDK reads.
+func TestVerifyAndCheckStatus_ListThatIsNoCredential_Refused(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	for _, types := range [][]interface{}{
+		{"BitstringStatusListCredential"},
+		{"VerifiablePresentation", "VerifiableCredential", "BitstringStatusListCredential"},
+	} {
+		list := signStatusListCredential(t, priv, testIssuerDID, "revocation", buildLegacyEncodedList(t, 128, nil))
+		list["type"] = types
+		server := serveStatusList(t, list)
+		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+		err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
+		require.ErrorIs(t, err, ErrMalformedValue)
+		require.ErrorIs(t, err, jose.ErrMalformed)
+	}
 }

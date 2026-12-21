@@ -1,6 +1,7 @@
 package vc
 
 import (
+	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,12 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ErrSDJWTRequiresJOSE is returned when selective disclosure is asked of the VC
@@ -54,14 +59,19 @@ func Init(baseURL string) {
 // and selective disclosure live on the concrete credential types.
 type Credential interface {
 	Verify(opts ...CredentialOpt) error
-	// Serialize returns the JWT string (JWT) or the JSON object with proof (JSON).
+	// Serialize returns the signed credential in its native format: the token
+	// string (JWT, JOSE), the JSON object with proof (JSON), or the COSE_Sign1
+	// bytes as a []byte (COSE). GetType names the format.
 	Serialize() (any, error)
 
 	// Hash returns the SHA-256 hash (hex-encoded) of the full credential,
-	// including proof/signature. Hash identifies these exact token bytes.
+	// including proof/signature. Hash identifies these exact token bytes; for
+	// a vc+sd-jwt that is the SD-JWT it carries, without a KB-JWT, so adding
+	// one leaves the hash unchanged.
 	// ECDSA lets anyone holding the token derive a second valid signature,
 	// so a verifier must not treat Hash() as a unique identifier for a
 	// credential it did not issue.
+	// LegacyHash returns the value SDK v1.15.1 and earlier gave.
 	Hash() (string, error)
 
 	GetContents() ([]byte, error)
@@ -134,26 +144,30 @@ type SchemaLoaderFunc func(schemaID string) ([]byte, error)
 
 // CredentialOpt configures credential processing options.
 //
-// TODO(opts): one option type is reused across constructors, Parse, signing
-// and verification, so some options are meaningless in some call sites and
-// are silently ignored there (e.g. WithVerificationMethodKey on
-// NewJSONCredential, which only signing reads). Splitting into per-operation
-// option sets is planned; until then each option documents where it applies.
-// On the signing calls a verify-only option is ignored. JWT signing refuses the
-// options only the constructors apply: kid (NewJWTCredential,
-// NewJOSECredential) and SD-JWT (NewJOSECredential); AddCustomProof refuses
-// the ones already inside the signed proof. JSON-LD AddProofByProvider applies
-// the kid.
+// One option type serves constructors, Parse, signing and verification. Where
+// an option cannot take effect and dropping it would give the caller something
+// other than what they asked for, the call refuses it with
+// ErrOptionNotApplicable before doing any work: the kid and the SD-JWT options
+// once the token is built, the KB-JWT options outside verification of a
+// vc+sd-jwt, WithConfirmationKey outside NewJOSECredential, WithReplaceProof on
+// JSON-LD. Other options are still ignored where they do not apply (e.g.
+// WithVerificationMethodKey on NewJSONCredential, which only signing reads);
+// refusing them now could break running callers.
+//
+// TODO(opts): split into per-operation option sets.
 type CredentialOpt func(*credentialOptions)
 
 // credentialOptions holds configuration for credential processing.
 type credentialOptions struct {
-	isValidateSchema        bool
-	isVerifyProof           bool
-	isCheckExpiration       bool
-	leeway                  time.Duration
-	isCheckRevocation       bool
-	acceptLegacyStatusList  bool
+	isValidateSchema       bool
+	isVerifyProof          bool
+	isCheckExpiration      bool
+	leeway                 time.Duration
+	isCheckRevocation      bool
+	acceptLegacyStatusList bool
+	legacyDocuments        bool
+	// knownContexts are the @context values WithKnownContexts approves.
+	knownContexts           []interface{}
 	didBaseURL              string
 	verificationMethodKey   string
 	sdDisclosures           []string
@@ -164,9 +178,22 @@ type credentialOptions struct {
 	loadedSchemaLoader      SchemaLoaderFunc
 	resolver                verificationmethod.ResolverProvider
 	proofVerificationMethod string
+	replaceProof            bool
+	// kb is the KB-JWT policy WithKBJWT and its companions set (RFC 9901 §7.3).
+	kb kbjwt.Policy
+	// confirmationKey (issuing): the holder's public key to put in cnf.jwk
+	// (RFC 9901 §4.1.2, RFC 7800 §3.2), binding the credential to the holder
+	// for KB-JWT. Set by WithConfirmationKey.
+	confirmationKey crypto.PublicKey
+	// bindHolder records that WithConfirmationKey was passed, so a nil key is
+	// refused instead of issuing a bearer credential.
+	bindHolder bool
 	// expectedProofPurpose overrides the assertionMethod a VC verifier expects.
 	expectedProofPurpose string
-	replaceProof         bool
+	// expectedAudience is this verifier's identity, compared with the aud of
+	// a credential secured as a JWT or CWT and of a JwtProof2020 status list.
+	// Set by WithExpectedAudience.
+	expectedAudience string
 	// maxProofs caps the proofs a JSON-LD credential may carry; 0 means no cap.
 	maxProofs int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
@@ -178,6 +205,15 @@ type credentialOptions struct {
 	statusListIssuers map[string][]string
 	// statusListHTTPClient fetches status lists; nil means the package default.
 	statusListHTTPClient *http.Client
+	// didTable, when set, wraps the resolver the options end with, so the
+	// credentials of one presentation resolve each DID once (didmemo).
+	didTable *didmemo.Table
+}
+
+func init() {
+	didmemo.CredentialOption = func(t *didmemo.Table) any {
+		return CredentialOpt(func(c *credentialOptions) { c.didTable = t })
+	}
 }
 
 // WithReplaceProof (signing) lets a signing call replace a signature the
@@ -214,29 +250,12 @@ func refuseOverwrite(current string, options *credentialOptions) error {
 		"credential is already signed; signing again would replace that signature — pass WithReplaceProof to do so deliberately")
 }
 
-// refuseReplaceOnJSONLD stops WithReplaceProof from reaching a JSON-LD signing
-// call. Those calls append to the proof set, so honouring the option would mean
-// silently appending when the caller asked to replace. Refused rather than
-// ignored: with several proofs in a set, "replace" has no settled meaning yet,
-// and refusing now leaves room to define one later without breaking anyone.
-func refuseReplaceOnJSONLD(options *credentialOptions) error {
-	if !options.replaceProof {
-		return nil
-	}
-	return fmt.Errorf(
-		"WithReplaceProof does not apply to JSON-LD: proofs are appended to the proof set, not replaced; build a new credential without the proof to re-sign")
-}
-
-// hasSDOptions reports whether any SD-JWT option was set. Kept beside the
-// fields so a new sd* field is added here too.
-func (o *credentialOptions) hasSDOptions() bool {
-	return len(o.sdDisclosures) > 0 || len(o.sdSelectivePaths) > 0 || o.sdAlg != "" || o.sdShuffle || len(o.sdDecoys) > 0
-}
-
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
 // assertionMethod. Data Integrity 1.0 §4.4 requires the comparison: a proof
 // that names another purpose is refused even when the key is granted that
-// other purpose. An empty purpose leaves the default in place.
+// other purpose. A JwtProof2020 proof has no proofPurpose: its JWT must carry
+// the vc claim, which only assertionMethod accepts. An empty purpose leaves
+// the default in place.
 func WithExpectedProofPurpose(purpose string) CredentialOpt {
 	return func(c *credentialOptions) {
 		if purpose == "" {
@@ -252,6 +271,25 @@ func (o *credentialOptions) diProofPurpose() string {
 		return o.expectedProofPurpose
 	}
 	return "assertionMethod"
+}
+
+// WithExpectedAudience (verifying) names this verifier, for a credential
+// secured as a JWT or CWT (vc+jwt, vc+sd-jwt, VC 1.1 JWT, vc+cose, a
+// JwtProof2020 proof). RFC 7519 §4.1.3 makes a verifier refuse a token whose
+// aud does not name it, so a credential that carries aud is refused unless
+// aud lists this value, compared byte for byte; without the option, any aud
+// is refused. A credential without aud is not affected. Refusals wrap
+// jwt.ErrAudience (jose/jwt). Implies WithVerifyProof, since aud is only
+// trustworthy on a verified proof. The status lists the credential points to
+// get the same rule: one secured by a JwtProof2020 proof whose aud does not
+// list this value is refused. vp.WithExpectedDomain passes its value here for
+// every embedded credential. It writes no aud: a constructor, a signing call
+// or AddCustomProof refuses it with ErrOptionNotApplicable.
+func WithExpectedAudience(audience string) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.expectedAudience = audience
+		c.isVerifyProof = true
+	}
 }
 
 // WithProofVerificationMethod restricts proof verification to the single proof
@@ -270,8 +308,9 @@ func WithProofVerificationMethod(vm string) CredentialOpt {
 // whole credential, also with WithProofVerificationMethod. The same cap
 // applies to each status list credential that Verify fetches with
 // WithCheckRevocation. n <= 0 leaves the proof sets unbounded, which is the
-// default. A JWT credential holds one signature, so the cap applies to it only
-// through its status lists.
+// default. JwtProof2020 proofs whose JWT names no kid try at most 16 keys in
+// all across the credential's proof set, whatever this cap. A JWT credential
+// holds one signature, so the cap applies to it only through its status lists.
 func WithMaxProofs(n int) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.maxProofs = n
@@ -287,8 +326,9 @@ func WithBaseURL(baseURL string) CredentialOpt {
 
 // WithVerificationMethodKey sets the verification method fragment used when
 // signing — e.g. "key-2". When omitted, the SDK resolves the issuer DID and
-// picks its only VM, or the latest active VM listed in the assertionMethod
-// relationship array (authentication for VPs).
+// picks its only VM, or the latest VM listed in the assertionMethod
+// relationship array (authentication for VPs) that may sign now: no revoked
+// time, a future one included, not expired, and no hard reason (keyCompromise).
 //
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds
 // keys of DIFFERENT types (e.g. secp256k1 and RSA), you MUST pin the VM here:
@@ -330,23 +370,32 @@ func WithVerifyProof() CredentialOpt {
 // (VCDM 2.0 §4.9) and issuanceDate/expirationDate (VCDM 1.1 §4.6, §4.8), each
 // when present and whatever @context says. A date member that is there but is
 // not a date-time string, empty included, is an error; one without a time
-// zone is read as UTC. For a JWT credential, and for the JWT of a
-// JwtProof2020 proof, it also enforces nbf and exp (RFC 7519 §4.1.4,
-// §4.1.5).
+// zone is read as UTC. A JWT's or CWT's nbf and exp (RFC 7519 §4.1.4,
+// §4.1.5), the JWT of a JwtProof2020 proof included, are checked on every
+// Verify, with or without this option. On a parse without a proof check this
+// option reads them only on a VC 1.1 JWT and a JwtProof2020 proof, where exp
+// is the document's expirationDate (VCDM 1.1 §6.3.1); on vc+jwt, vc+sd-jwt
+// and vc+cose they bound the signature, not the document (VC-JOSE-COSE
+// §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
+// Verify reads them. A Data Integrity proof's expires bounds the proof too and
+// is read by Verify alone.
 func WithCheckExpiration() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckExpiration = true
 	}
 }
 
-// WithLeeway tolerates clock skew between issuer and verifier: every time check
-// against the current time — validFrom/validUntil, issuanceDate/expirationDate
-// and the JWT nbf/exp claims —
-// is widened by d on both sides. It turns no check on by itself. Zero, the
-// default, compares exactly; a negative d counts as zero. It does not touch the
-// revocation check, which compares iat with the time a key was revoked, not
-// with the current time. A large d also keeps an expired credential usable for
-// that long, so keep it to the skew you expect, usually seconds.
+// WithLeeway tolerates clock skew between issuer and verifier. It widens by d,
+// on both sides, these checks against the current time: validFrom/validUntil
+// and issuanceDate/expirationDate, the nbf/exp of the JWT or of a JwtProof2020
+// proof's JWT, the CWT nbf/exp of a vc+cose credential, and the expires of a
+// Data Integrity proof. It turns no check on by itself. Zero, the default, compares exactly; a negative d counts as
+// zero. Other time checks keep their own rule, for example the iat, nbf and exp
+// of an SD-JWT key binding JWT (WithKBJWTClockSkew), the dates of a status list
+// credential (a fixed one-minute skew), and the expires and revoked times of
+// the signing key in the DID document (CID 1.0 §2.2). A large d also keeps an
+// expired credential usable for that long, so keep it to the skew you expect,
+// usually seconds.
 func WithLeeway(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.leeway = max(d, 0)
@@ -375,6 +424,28 @@ func WithCheckRevocation() CredentialOpt {
 func WithLegacyStatusList() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.acceptLegacyStatusList = true
+	}
+}
+
+// WithKnownContexts approves @context values beyond the contexts the SDK
+// bundles, for Verify of a credential whose proof is over its RDF (Data
+// Integrity, the legacy hex proofValue). Such a proof does not cover
+// @context, so Verify runs the context validation of VC Data Integrity 1.0
+// §4.6: a credential whose @context names anything but bundled contexts must
+// name exactly one of these values, compared as JSON, or Verify refuses it
+// with ErrUnknownContext. Pass a value only if you trust what it defines; a
+// URL in it is fetched like any other context. Repeated calls add values.
+// Pass the @context as signed: a proof suite may add its own context when it
+// signs, so read it from the signed credential, not from the contents built.
+// With WithCheckRevocation the values are approved for the status lists the
+// credential names too. Build, sign and attach calls refuse it: §4.6 is a
+// verifier's step.
+// A proof over the JSON (JOSE, COSE, SD-JWT, JwtProof2020) covers @context,
+// so this does not gate such a credential itself; its status lists still use
+// these values.
+func WithKnownContexts(contexts ...interface{}) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.knownContexts = append(c.knownContexts, contexts...)
 	}
 }
 
@@ -446,8 +517,9 @@ func WithStatusListHTTPClient(client *http.Client) CredentialOpt {
 // ParseJOSECredential reads the disclosures from the string. To reveal a subset
 // of a credential already issued, use JOSECredential.Present.
 //
-// Applies to NewJOSECredential only; NewJWTCredential refuses it with
-// ErrSDJWTRequiresJOSE.
+// Applies to NewJOSECredential only. NewJWTCredential and the JSON-LD calls
+// refuse it with ErrSDJWTRequiresJOSE, the other VC-JOSE-COSE calls with
+// ErrOptionNotApplicable.
 func WithSDDisclosures(disclosures []string) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.sdDisclosures = disclosures
@@ -462,8 +534,9 @@ func WithSDDisclosures(disclosures []string) CredentialOpt {
 // cose (W3C REC 2026-10-13) §3.2.1, RFC 9901 §9.7), and so is a top-level
 // path; see WithSDDecoyDigests for the list and the reason.
 //
-// Applies to NewJOSECredential only; NewJWTCredential refuses it with
-// ErrSDJWTRequiresJOSE.
+// Applies to NewJOSECredential only. NewJWTCredential and the JSON-LD calls
+// refuse it with ErrSDJWTRequiresJOSE, the other VC-JOSE-COSE calls with
+// ErrOptionNotApplicable.
 func WithSDSelectivePaths(paths []string) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.sdSelectivePaths = paths
@@ -472,9 +545,13 @@ func WithSDSelectivePaths(paths []string) CredentialOpt {
 
 // WithSDHashAlgorithm sets the hash algorithm for SD-JWT.
 // Supported: sha-256, sha-384, sha-512. Empty string defaults to sha-256.
+// It needs WithSDSelectivePaths, WithSDDecoyDigests, WithSDDisclosures or
+// WithConfirmationKey, which make the credential a vc+sd-jwt; on its own it
+// is refused with ErrOptionNotApplicable.
 //
-// Applies to NewJOSECredential only; NewJWTCredential refuses it with
-// ErrSDJWTRequiresJOSE.
+// Applies to NewJOSECredential only. NewJWTCredential and the JSON-LD calls
+// refuse it with ErrSDJWTRequiresJOSE, the other VC-JOSE-COSE calls with
+// ErrOptionNotApplicable.
 func WithSDHashAlgorithm(alg string) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.sdAlg = alg
@@ -487,8 +564,9 @@ func WithSDHashAlgorithm(alg string) CredentialOpt {
 //
 // Deprecated: drop the option; it will be removed in a future release.
 //
-// Applies to NewJOSECredential only; NewJWTCredential refuses it with
-// ErrSDJWTRequiresJOSE.
+// Applies to NewJOSECredential only. NewJWTCredential and the JSON-LD calls
+// refuse it with ErrSDJWTRequiresJOSE, the other VC-JOSE-COSE calls with
+// ErrOptionNotApplicable.
 func WithSDShuffle(enabled bool) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.sdShuffle = enabled
@@ -513,8 +591,9 @@ func WithSDShuffle(enabled bool) CredentialOpt {
 //
 // Example: WithSDDecoyDigests([]vc.Decoy{{Path: "credentialSubject", Count: 3}})
 //
-// Applies to NewJOSECredential only; NewJWTCredential refuses it with
-// ErrSDJWTRequiresJOSE.
+// Applies to NewJOSECredential only. NewJWTCredential and the JSON-LD calls
+// refuse it with ErrSDJWTRequiresJOSE, the other VC-JOSE-COSE calls with
+// ErrOptionNotApplicable.
 func WithSDDecoyDigests(decoys []Decoy) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.sdDecoys = decoys
@@ -540,12 +619,75 @@ func WithResolver(resolver verificationmethod.ResolverProvider) CredentialOpt {
 	}
 }
 
+// ErrKeyBinding is wrapped by the error Verify returns when the credential's
+// key binding is refused: WithKBJWT was given and the KB-JWT is missing or
+// does not verify (RFC 9901 §7.3 steps 2 and 5).
+var ErrKeyBinding = kbjwt.ErrKeyBinding
+
+// WithKBJWT (verifying) requires a Key Binding JWT (RFC 9901 §7.3) on a
+// vc+sd-jwt credential. The audience is this verifier's identifier, the nonce
+// was given to the holder for this transaction. Pass it to Verify, or to
+// ParseJOSECredential with the token. Whether Key Binding is required is the
+// verifier's choice, never the token's (§7.3 step 1): without WithKBJWT a
+// KB-JWT the token carries is not checked and is no reason to refuse it.
+// With it, a missing KB-JWT or one that does not verify is refused with an
+// error wrapping ErrKeyBinding.
+//
+// Implies WithVerifyProof. A constructor, a signing call, a JSON-LD or a
+// VCDM 1.1 JWT credential refuses it with ErrOptionNotApplicable. A vc+jwt
+// carries no KB-JWT, so verifying one with it fails with ErrKeyBinding.
+func WithKBJWT(audience, nonce string) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.kb.Required = true
+		c.kb.Audience = audience
+		c.kb.Nonce = nonce
+		c.isVerifyProof = true
+	}
+}
+
+// WithKBJWTMaxAge sets the maximum age of the iat claim in the KB-JWT. The
+// default is 5 minutes; a negative age is refused. It goes with WithKBJWT:
+// a non-zero age without it is refused with ErrOptionNotApplicable, and zero
+// means the default.
+func WithKBJWTMaxAge(d time.Duration) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.kb.MaxAge = d
+	}
+}
+
+// WithKBJWTClockSkew sets the clock skew tolerance for KB-JWT time checks (iat,
+// exp, nbf). The default is zero; a negative skew is refused. It goes with
+// WithKBJWT: a non-zero skew without it is refused with
+// ErrOptionNotApplicable.
+func WithKBJWTClockSkew(d time.Duration) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.kb.ClockSkew = d
+	}
+}
+
+// WithConfirmationKey (issuing) puts the holder's public key in the cnf.jwk
+// claim (RFC 9901 §4.1.2, RFC 7800 §3.2), binding the SD-JWT credential to
+// the holder so a verifier can require a Key Binding JWT signed by this key.
+// Only ECDSA P-256 and secp256k1 keys are supported. The credential is issued
+// as vc+sd-jwt even with nothing disclosable, since a KB-JWT rides only on an
+// SD-JWT. Signing, verifying and other formats refuse the option with
+// ErrOptionNotApplicable.
+func WithConfirmationKey(pub crypto.PublicKey) CredentialOpt {
+	return func(c *credentialOptions) {
+		c.confirmationKey = pub
+		c.bindHolder = true
+	}
+}
+
 // WithJSONLDLimits bounds the JSON-LD work verifying a document can cause
 // (processor.JSONLDLimits). MaxValues is checked on the JSON before any
 // JSON-LD processing; MaxScopedContextUses is enforced by json-gold in the
-// proof's canonicalization and the compacted-form check. A document over a
-// limit is refused with processor.ErrTooManyValues or
-// processor.ErrTooManyScopedContextUses.
+// proof's canonicalization, the compacted-form check, the expansion that
+// checks the document conforms to VC Data Model 2.0 and, on a vc+jwt, the pass
+// over its contexts that tells its claims from its terms. Each step counts
+// from zero. A document over a limit
+// is refused with processor.ErrTooManyValues or
+// processor.ErrTooManyScopedContextUses, never as non-conforming.
 //
 // No limit is set by default. Applies to Verify and to Parse with
 // WithVerifyProof; signing calls ignore it.
@@ -584,6 +726,10 @@ func getOptions(opts ...CredentialOpt) *credentialOptions {
 	if options.resolver == nil {
 		options.resolver = verificationmethod.NewHTTPResolver(options.didBaseURL)
 	}
+	// After every option: the caller's vc.WithResolver is wrapped too.
+	if options.didTable != nil {
+		options.resolver = options.didTable.Wrap(options.resolver)
+	}
 
 	return options
 }
@@ -604,6 +750,11 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		return nil, fmt.Errorf("JSON string is empty")
 	}
 
+	// COSE_Sign1 input is routed by its tag-18 head; the COSE parser judges the rest.
+	if coseinternal.IsCOSESign1(rawCredential) {
+		return ParseCOSECredential(rawCredential, opts...)
+	}
+
 	if isJSONCredential(rawCredential) {
 		// Check for EnvelopedVerifiableCredential data URI per W3C VC 2.0 / vc-jose-cose.
 		//
@@ -614,14 +765,21 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		var peek map[string]interface{}
 		if err := json.Unmarshal(rawCredential, &peek); err == nil {
 			if vcdm.IsEnvelope(peek) {
-				token, err := vcdm.OpenEnvelope(peek)
+				mediaType, token, err := vcdm.OpenEnvelope(peek)
 				if err != nil {
 					return nil, err
 				}
 				// Parse the token as vc-jose-cose rather than recursing through
-				// ParseCredential: the envelope is defined to hold a vc+jwt, so
-				// this refuses a VC 1.1 JWT hidden inside a v2 envelope, and
-				// keeps the nesting to one level.
+				// ParseCredential: the envelope is defined to hold a vc+jwt,
+				// vc+sd-jwt or vc+cose, so this refuses a VC 1.1 JWT hidden
+				// inside a v2 envelope, and keeps the nesting to one level.
+				if mediaType == vcdm.MediaTypeVCCOSE {
+					coseBytes, err := vcdm.DecodeCOSEToken(token)
+					if err != nil {
+						return nil, err
+					}
+					return ParseCOSECredential(coseBytes, opts...)
+				}
 				return ParseJOSECredential(token, opts...)
 			}
 		}
@@ -663,10 +821,12 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		return ParseJWTCredential(valStr, opts...)
 	}
 
-	return nil, fmt.Errorf("failed to parse credential: not a valid JSON, SD-JWT, or JWT credential")
+	return nil, fmt.Errorf("failed to parse credential: not a valid JSON, SD-JWT, JWT, or COSE credential: %w", jose.ErrMalformed)
 }
 
 // ParseCredentialWithValidation parses a credential from various formats into a Credential with validation.
+// It names no verifier, so a credential secured as a JWT or CWT that carries
+// aud is refused; parse one with ParseCredential and WithExpectedAudience.
 func ParseCredentialWithValidation(rawCredential []byte) (Credential, error) {
 	return ParseCredential(rawCredential, WithSchemaValidation(), WithVerifyProof())
 }

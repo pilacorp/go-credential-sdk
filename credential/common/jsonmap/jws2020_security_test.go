@@ -64,7 +64,7 @@ func TestJWS2020_Rejections(t *testing.T) {
 		t.Fatal(err)
 	}
 	m = signed(t)
-	if _, err := m.VerifyProof(verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(did, withD)), ""); err == nil || !strings.Contains(err.Error(), "private key member d") {
+	if _, err := m.VerifyProof(verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(did, withD)), ""); err == nil || !strings.Contains(err.Error(), "private key members") {
 		t.Errorf("JWK with d: err = %v", err)
 	}
 

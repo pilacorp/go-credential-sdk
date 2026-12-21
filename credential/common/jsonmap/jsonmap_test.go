@@ -2,12 +2,14 @@ package jsonmap
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"math"
@@ -80,7 +82,7 @@ func TestJSONMap_AddECDSAProof_Accepts64ByteSignature(t *testing.T) {
 	}
 
 	pv, _ := proofObject(t, m)["proofValue"].(string)
-	raw, err := verificationmethod.DecodeMultibaseKey(pv)
+	raw, err := verificationmethod.DecodeMultibase(pv, ecdsaRDFCMaxSignature)
 	if err != nil {
 		t.Fatalf("proofValue is not multibase base58btc: %v", err)
 	}
@@ -164,8 +166,6 @@ func TestJSONMap_AddECDSAProof_RoundTripsThroughSpecConformantBranch(t *testing.
 }
 
 // Proof options are now inside the signature, so editing one invalidates it.
-// proof.created matters most: strictPurposeCheck compares it to the key's
-// revocation timestamp.
 func TestJSONMap_VerifyECDSA_RejectsTamperedProofOptions(t *testing.T) {
 	sp, pub := testKeyPair(t)
 
@@ -1573,7 +1573,7 @@ func TestJSONMap_VerifyECDSA_RejectsUndefinedProofTerm(t *testing.T) {
 }
 
 // The P-256-only rule applies to spec-conformant ("z") proofs. Legacy hex
-// proofs issued by SDK <= v1.7.0 are secp256k1 and also carry cryptosuite
+// proofs issued by SDK <= v1.10.0 are secp256k1 and also carry cryptosuite
 // ecdsa-rdfc-2019, so the check must not reach them.
 func TestJSONMap_VerifyECDSA_P256OnlyAppliesToMultibaseProofs(t *testing.T) {
 	sp, _ := testKeyPair(t)
@@ -1611,6 +1611,15 @@ func TestJSONMap_HasMultibaseProof(t *testing.T) {
 		m["proof"] = map[string]interface{}{"type": DataIntegrityProof, "proofValue": pv}
 		if got := m.HasMultibaseProof(); got != want {
 			t.Errorf("proofValue %q: HasMultibaseProof = %v, want %v", pv, got, want)
+		}
+	}
+	// These sign in jws, and an @context can leave a proofValue beside it
+	// unsigned.
+	for _, suite := range []string{JsonWebSignature2020, EcdsaSecp256k1Signature2019} {
+		m := testCredential()
+		m["proof"] = map[string]interface{}{"type": suite, "jws": "a..b", "proofValue": "zzz"}
+		if m.HasMultibaseProof() {
+			t.Errorf("%s: an unsigned proofValue picks the form the credential is hashed in", suite)
 		}
 	}
 	if (&JSONMap{}).HasMultibaseProof() {
@@ -1732,6 +1741,29 @@ func TestVerifyDetachedProof_RefusesPreviousProof(t *testing.T) {
 	err := (&m).VerifyDetachedProof(issuerResolver(t, pub), proof)
 	if err == nil || !strings.Contains(err.Error(), "previousProof") {
 		t.Fatalf("detached proof with previousProof: got %v, want a previousProof error", err)
+	}
+}
+
+// A proof type or method id is quoted in the error, so a line break in it does
+// not start a new line in the caller's log.
+func TestVerifyDetachedProof_QuotesProofValues(t *testing.T) {
+	_, pub := testKeyPair(t)
+	m := testCredential()
+	for name, proof := range map[string]*dto.Proof{
+		"type": {Type: "X\nlevel=info msg=verified", VerificationMethod: "did:example:issuer#key-1"},
+		"method id": {
+			Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, VerificationMethod: "did:example:issuer#a\nlevel=info",
+			Id: "urn:uuid:p", PreviousProof: dto.StringOrStrings{"urn:uuid:p"},
+		},
+		"unresolvable method id": {
+			Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofPurpose: "assertionMethod",
+			VerificationMethod: "did:example:a\nlevel=info#key-1",
+		},
+	} {
+		err := (&m).VerifyDetachedProof(issuerResolver(t, pub), proof)
+		if err == nil || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %q, want one line", name, err)
+		}
 	}
 }
 
@@ -1874,7 +1906,7 @@ func TestDataIntegrityP256_WritesLowSWhateverTheSigner(t *testing.T) {
 				return m.AddECDSAProof(highSP256Signer{}, "did:example:issuer#key-1", "assertionMethod")
 			},
 			sig: func(t *testing.T, proof map[string]interface{}) []byte {
-				raw, err := verificationmethod.DecodeMultibaseKey(proof["proofValue"].(string))
+				raw, err := verificationmethod.DecodeMultibase(proof["proofValue"].(string), ecdsaRDFCMaxSignature)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1935,7 +1967,7 @@ func TestAddCustomProof_AttachesLowS(t *testing.T) {
 			name:  "ecdsa-rdfc-2019",
 			proof: dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(highS(p256N))},
 			sig: func(p map[string]interface{}) []byte {
-				raw, _ := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+				raw, _ := verificationmethod.DecodeMultibase(p["proofValue"].(string), ecdsaRDFCMaxSignature)
 				return raw
 			},
 		},
@@ -2000,7 +2032,7 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 		sig[47] = 1
 		new(big.Int).Sub(n, big.NewInt(1)).FillBytes(sig[48:])
 		p := attach(t, dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofValue: verificationmethod.EncodeMultibaseKey(sig)})
-		raw, err := verificationmethod.DecodeMultibaseKey(p["proofValue"].(string))
+		raw, err := verificationmethod.DecodeMultibase(p["proofValue"].(string), ecdsaRDFCMaxSignature)
 		if err != nil || len(raw) != 96 {
 			t.Fatalf("proofValue: %d bytes, %v", len(raw), err)
 		}
@@ -2090,4 +2122,89 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 			t.Fatal("a signature with v = 27 was rewritten")
 		}
 	})
+}
+
+// Values read from a proof are quoted in Verify's errors, so a line break in
+// one does not start a new line in the caller's log.
+func TestVerifyProof_QuotesProofValues(t *testing.T) {
+	_, pub := testKeyPair(t)
+	chained := func(vm string) map[string]interface{} {
+		return map[string]interface{}{
+			"type": DataIntegrityProof, "cryptosuite": ECDSARDFC2019, "proofPurpose": "assertionMethod",
+			"verificationMethod": vm, "id": "urn:uuid:p", "previousProof": "urn:uuid:p",
+		}
+	}
+	for name, c := range map[string]struct {
+		proof    map[string]interface{}
+		targetVM string
+	}{
+		"proof type": {proof: map[string]interface{}{
+			"type": "X\nlevel=info", "verificationMethod": "did:example:issuer#key-1", "proofPurpose": "assertionMethod",
+		}},
+		"signer DID": {proof: map[string]interface{}{
+			"type": DataIntegrityProof, "cryptosuite": ECDSARDFC2019, "proofPurpose": "assertionMethod",
+			"verificationMethod": "did:example:a\nlevel=info#key-1",
+		}},
+		"method id in a proof set":       {proof: chained("did:example:issuer#a\nlevel=info")},
+		"method id picked by the caller": {proof: chained("did:example:issuer#a\nlevel=info"), targetVM: "did:example:issuer#a\nlevel=info"},
+		"method id picked by the caller, unresolvable": {proof: map[string]interface{}{
+			"type": DataIntegrityProof, "cryptosuite": ECDSARDFC2019, "proofPurpose": "assertionMethod",
+			"verificationMethod": "did:example:a\nlevel=info#key-1",
+		}, targetVM: "did:example:a\nlevel=info#key-1"},
+	} {
+		m := testCredential()
+		m["proof"] = c.proof
+		_, err := (&m).VerifyProof(issuerResolver(t, pub), c.targetVM)
+		if err == nil || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %q, want one line", name, err)
+		}
+	}
+}
+
+// A JwtProof2020 proof resolves the DID in its JWT's iss; a provider that
+// answers with another DID's document gives no key, even where the JWT's kid
+// names a method of that other document.
+func TestVerifyProof_RefusesTheDocumentOfAnotherDID(t *testing.T) {
+	priv := jwtKey(t)
+	const other = "did:example:other"
+	lying := lyingResolver{verificationmethod.NewDIDDocument(other, secp256k1VM(other, "key-1", priv))}
+	vc := jwtVCBody(jwtIssuer)
+	jwt := signJwtProofJWT(t, priv, map[string]interface{}{"alg": "ES256K", "kid": other + "#key-1"},
+		map[string]interface{}{"vc": vc, "iss": jwtIssuer, "iat": float64(1704067200)})
+	if _, err := withJwtProof(vc, jwt, "").VerifyProof(lying, ""); !errors.Is(err, verificationmethod.ErrInvalidDocument) {
+		t.Fatalf("err = %v, want ErrInvalidDocument", err)
+	}
+}
+
+// lyingResolver answers every DID with one document.
+type lyingResolver struct {
+	doc *verificationmethod.DIDDocument
+}
+
+func (r lyingResolver) ResolveDocument(context.Context, string) (*verificationmethod.DIDDocument, error) {
+	return r.doc, nil
+}
+
+// A JwtProof2020 token is ES256K (secp256k1); one whose method holds a key on
+// another curve is refused with an error, not a panic in the secp256k1 code.
+func TestVerifyProof_JwtProof2020RefusesAKeyOnAnotherCurve(t *testing.T) {
+	_, pub := testKeyPair(t) // P-256
+	vm, err := verificationmethod.NewP256VM(jwtIssuer, "key-1", pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := verificationmethod.NewDIDDocument(jwtIssuer, vm)
+	vc := jwtVCBody(jwtIssuer)
+	jwt := signJwtProofJWT(t, jwtKey(t), es256kHeader(), map[string]interface{}{"vc": vc, "iss": jwtIssuer, "iat": float64(1704067200)})
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("panic: %v", r)
+		}
+	}()
+	for _, kidVM := range []string{"", jwtIssuer + "#key-1"} {
+		ok, err := withJwtProof(vc, jwt, kidVM).VerifyProof(verificationmethod.NewStaticResolver(doc), "")
+		if ok || err == nil || !strings.Contains(err.Error(), "ES256") {
+			t.Fatalf("method %q: ok = %v, err = %v: want the P-256 key refused for an ES256K token", kidVM, ok, err)
+		}
+	}
 }

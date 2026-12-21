@@ -2,9 +2,12 @@ package ecdsasd
 
 import (
 	"crypto/ecdsa"
+	"errors"
+	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 )
 
 // Cryptosuite is the W3C Data Integrity cryptosuite identifier implemented here.
@@ -27,8 +30,18 @@ func CreateBaseProof(document map[string]interface{}, proofConfig map[string]int
 	if len(issuerPub) > 0 {
 		pub = issuerPub[0]
 	}
+	if pub != nil && !eckey.IsPoint(pub) {
+		return "", errIssuerKeyNotPoint
+	}
 	return createBaseProof(document, proofConfig, mandatoryPointers, issuerSigner, pub)
 }
+
+// errIssuerKeyNotPoint refuses an issuer key that is not a point on its
+// curve, so a broken key is not reported as a bad signature.
+var errIssuerKeyNotPoint = fmt.Errorf("ecdsasd: issuer key: %w", eckey.ErrNotPoint)
+
+// errIssuerKeyNil refuses a verification without an issuer key.
+var errIssuerKeyNil = errors.New("ecdsasd: issuer public key is nil")
 
 // DeriveProof produces a revealed document plus a derived (disclosure) proof
 // value, revealing the mandatory statements plus those addressed by

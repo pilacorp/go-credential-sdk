@@ -50,7 +50,7 @@ func TestJOSEPresentation_EnvelopesAnSDJWTByItsOwnMediaType(t *testing.T) {
 			vpContents.VerifiableCredentials = []vc.Credential{tc.held}
 
 			pres, err := vp.NewJOSEPresentation(vpContents,
-				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+				vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("new presentation: %v", err)
 			}
@@ -93,7 +93,7 @@ func TestJOSEPresentation_EnvelopesAnSDJWTByItsOwnMediaType(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reparse: %v", err)
 			}
-			if err := back.Verify(vp.WithResolver(resolver), vp.WithVCValidation()); err != nil {
+			if err := back.Verify(vp.WithResolver(resolver), vp.WithVCValidation(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 				t.Fatalf("verify: %v", err)
 			}
 		})

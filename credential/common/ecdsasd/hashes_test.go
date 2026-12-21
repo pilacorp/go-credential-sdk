@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	commoncrypto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
 
 const testProofContext = "https://w3id.org/security/data-integrity/v2"
@@ -297,5 +299,64 @@ func TestLowSProofValue_FoldsBaseSignature(t *testing.T) {
 	}
 	if got := LowSProofValue("not a proof value", elliptic.P256()); got != "not a proof value" {
 		t.Fatalf("an unreadable value changed: %q", got)
+	}
+}
+
+// The issuer key is read for its curve before the signature is folded, so a
+// key without a curve or point is refused, not dereferenced.
+// Verifying against a key without curve or point says the key is broken, not
+// that the signature is wrong.
+func TestVerify_IssuerKeyWithoutCurveOrPoint(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov, err := signer.NewP256Provider(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := w3cCred(t)
+	cfg := w3cProofConfig(w3cLoadExpected(t), cred["@context"])
+	base, err := CreateBaseProof(cred, cfg, []string{"/issuer"}, prov)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A nil key is a missing argument, not a key that is not a point.
+	if err := VerifyBaseProof(cred, cfg, base, nil); err == nil || errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		t.Errorf("nil: VerifyBaseProof err = %v, want a nil-key error", err)
+	}
+	if err := VerifyProof(cred, cfg, base, nil); err == nil || errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		t.Errorf("nil: VerifyProof err = %v, want a nil-key error", err)
+	}
+	for name, key := range map[string]*ecdsa.PublicKey{
+		"zero value": {},
+		"no Y":       {Curve: elliptic.P256(), X: p256.X},
+	} {
+		if err := VerifyBaseProof(cred, cfg, base, key); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+			t.Errorf("%s: VerifyBaseProof err = %v, want ErrKeyNotPoint", name, err)
+		}
+		if err := VerifyProof(cred, cfg, base, key); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+			t.Errorf("%s: VerifyProof err = %v, want ErrKeyNotPoint", name, err)
+		}
+	}
+}
+
+func TestCreateBaseProof_IssuerKeyWithoutCurveOrPoint(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov, err := signer.NewP256Provider(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := w3cCred(t)
+	for name, key := range map[string]*ecdsa.PublicKey{
+		"zero value": {},
+		"no Y":       {Curve: elliptic.P256(), X: p256.X},
+	} {
+		if _, err := CreateBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, prov, key); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+			t.Errorf("%s: err = %v, want ErrKeyNotPoint", name, err)
+		}
 	}
 }

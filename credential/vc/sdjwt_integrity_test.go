@@ -105,12 +105,15 @@ func TestJOSECredential_DisclosureListIntegrity(t *testing.T) {
 			token:   base + "~" + real + "~" + real + "~",
 			wantErr: "given twice",
 		},
-		// RFC 9901 section 7.2: a Holder rejects an SD-JWT+KB. Refused until
-		// the SDK verifies Key Binding JWTs, as main did.
-		{name: "a key binding JWT appended", token: base + "~" + real + "~" + kb, wantErr: "key binding JWT"},
+		// RFC 9901 §7.3: without WithKBJWT a KB-JWT is not checked, even
+		// one whose signature is garbage, and is no reason to refuse.
+		{name: "a key binding JWT nobody asked to check", token: base + "~" + real + "~" + kb},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := vc.ParseCredential([]byte(tc.token), vc.WithResolver(resolver))
+			if err == nil {
+				err = parsed.Verify(vc.WithResolver(resolver))
+			}
 			if tc.wantErr != "" {
 				if err == nil {
 					h, _ := parsed.Hash()
@@ -481,7 +484,7 @@ func TestSDJWT_FormatIsReadFromTheMediaTypeNotFromSDAlg(t *testing.T) {
 	disclosure := rawDisclosure(t, "c2FsdDAxc2FsdDAxc2FsdDAx", "bloodType", "O-")
 	payload := func(withSDAlg bool) map[string]interface{} {
 		m := map[string]interface{}{
-			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"type":      []interface{}{"VerifiableCredential"},
 			"issuer":    did,
 			"validFrom": "2026-01-01T00:00:00Z",
@@ -717,7 +720,7 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 
 	payload := func(extra map[string]interface{}) map[string]interface{} {
 		m := map[string]interface{}{
-			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			"id":        "urn:uuid:sd-confine",
 			"type":      []interface{}{"VerifiableCredential"},
 			"issuer":    issuerDID,
@@ -810,8 +813,10 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 	// Elsewhere, the root included, claims may be concealed (RFC 9901 §4.2).
 	// A withheld root digest may be a claim a check reads, so that check does
 	// not run on its absence (RFC 9901 §9.7): here validUntil, already past.
+	// The proof check reads exp, nbf and aud, so the token carries all three.
 	t.Run("SD elsewhere is accepted; a withheld root claim stops the check that reads it", func(t *testing.T) {
-		times := map[string]interface{}{"nbf": float64(1767225600), "exp": float64(4102444800)}
+		const audience = "https://verifier.example"
+		times := map[string]interface{}{"nbf": float64(1767225600), "exp": float64(4102444800), "aud": audience}
 		with := func(extra map[string]interface{}) map[string]interface{} {
 			for k, v := range times {
 				extra[k] = v
@@ -827,6 +832,7 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 			{"_sd inside a property", map[string]interface{}{"termsOfUse": map[string]interface{}{
 				"type": "TrustFrameworkPolicy", "_sd": []interface{}{digestOf(withheld)}}}, false},
 			{"an array element placeholder", map[string]interface{}{"evidence": []interface{}{
+				map[string]interface{}{"type": "DocumentVerification"},
 				map[string]interface{}{"...": digestOf(withheld)}}}, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -835,10 +841,10 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parse: %v", err)
 				}
-				if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
+				if err := cred.Verify(vc.WithResolver(resolver), vc.WithExpectedAudience(audience)); err != nil {
 					t.Fatalf("verify: %v", err)
 				}
-				err = cred.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration())
+				err = cred.Verify(vc.WithResolver(resolver), vc.WithExpectedAudience(audience), vc.WithCheckExpiration())
 				if tc.rootHides && (err == nil || !strings.Contains(err.Error(), "lacks validUntil")) {
 					t.Fatalf("expiration check: err = %v, want it refused on a withheld root claim", err)
 				}
@@ -856,15 +862,15 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 			t.Fatalf("err = %v, want the disclosed validUntil refused", err)
 		}
 
-		// Without exp or nbf, the proof check itself cannot rule them out.
+		// Without exp, nbf or aud, the proof check itself cannot rule them out.
 		token = signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
 			payload(map[string]interface{}{"_sd": []interface{}{digestOf(withheld)}})) + "~"
 		cred, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver))
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
-		if err := cred.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "lacks exp, nbf") {
-			t.Fatalf("verify: err = %v, want exp and nbf named", err)
+		if err := cred.Verify(vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), "lacks exp, nbf, aud") {
+			t.Fatalf("verify: err = %v, want exp, nbf and aud named", err)
 		}
 
 		// Each check names what it reads: the 1.1 validity pair beside a
@@ -883,28 +889,36 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 			"revocation": {vc.WithCheckRevocation(), "lacks credentialStatus"},
 			"schema":     {vc.WithSchemaValidation(), "lacks credentialSchema"},
 		} {
-			if err := cred.Verify(vc.WithResolver(resolver), tc.opt); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := cred.Verify(vc.WithResolver(resolver), vc.WithExpectedAudience(audience), tc.opt); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 			}
 		}
 	})
 
 	// A disclosed top-level claim whose name folds to a secured one is read as
-	// it by encoding/json, so it is refused like the claim itself; so are vc
-	// and vp (vc-jose-cose §3.1.3).
+	// it by encoding/json, so it is refused like the claim itself; so is vc
+	// (vc-jose-cose §1.1.2.1). Claim names are case-sensitive (RFC 7519 §4),
+	// so VP is another claim and is accepted.
+	discloseOne := func(name string) string {
+		d := rawDisclosure(t, "c2FsdDc3c2FsdDc3c2FsdDc3", name, "did:example:victim")
+		return signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
+			payload(map[string]interface{}{"_sd": []interface{}{digestOf(d)}})) + "~" + d + "~"
+	}
 	t.Run("a disclosed claim named like a secured one is refused", func(t *testing.T) {
 		for name, want := range map[string]string{
 			"iſſuer": "only by case",
 			"ISSUER": "only by case",
-			"vc":     "vc and vp must not be present",
-			"VP":     "vc and vp must not be present",
+			"vc":     "carries a 'vc' claim",
+			"vp":     "carries a 'vp' claim",
 		} {
-			d := rawDisclosure(t, "c2FsdDc3c2FsdDc3c2FsdDc3", name, "did:example:victim")
-			token := signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
-				payload(map[string]interface{}{"_sd": []interface{}{digestOf(d)}})) + "~" + d + "~"
-			if _, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), want) {
+			if _, err := vc.ParseCredential([]byte(discloseOne(name)), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: err = %v, want %q", name, err, want)
 			}
+		}
+	})
+	t.Run("a disclosed VP is another claim and is accepted", func(t *testing.T) {
+		if _, err := vc.ParseCredential([]byte(discloseOne("VP")), vc.WithResolver(resolver)); err != nil {
+			t.Fatalf("err = %v, want nil", err)
 		}
 	})
 
@@ -913,7 +927,7 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 		bloodType := rawDisclosure(t, "c2FsZEJCc2FsZEJCc2FsZEJC", "bloodType", "O-")
 		token := signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
 			map[string]interface{}{
-				"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":      []interface{}{"VerifiableCredential"},
 				"issuer":    issuerDID,
 				"validFrom": "2026-01-01T00:00:00Z",
@@ -994,7 +1008,7 @@ func TestSDJWT_PrebuiltDisclosuresAreValidatedNotRefused(t *testing.T) {
 	builders := []builder{
 		{
 			name: "vc+sd-jwt",
-			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (vc.Credential, error) {
 				return vc.NewJOSECredential(c, o...)
 			},
@@ -1181,7 +1195,7 @@ func TestSDJWT_PresentIsGatedOnDisclosableNotOnDisclosureCount(t *testing.T) {
 	}{
 		{
 			name: "vc+sd-jwt",
-			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (vc.Credential, error) {
 				return vc.NewJOSECredential(c, o...)
 			},
@@ -1316,7 +1330,7 @@ func TestSDJWT_NestedDisclosureKeepsItsWithheldElement(t *testing.T) {
 	}{
 		{
 			name: "vc+sd-jwt",
-			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ctx:  []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			build: func(c vc.CredentialContents, o ...vc.CredentialOpt) (vc.Credential, error) {
 				return vc.NewJOSECredential(c, o...)
 			},

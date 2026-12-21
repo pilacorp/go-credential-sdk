@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"reflect"
 	"strings"
@@ -183,21 +184,26 @@ func TestSecp256k1Suite_RejectsVMWithoutTheClaimedPurpose(t *testing.T) {
 	}
 }
 
-// The other half of the same guard: the key was revoked a month before this
-// proof was created. proof.Created is left exactly as signed — moving it would
-// break the signature and the test would stop at the wrong check.
-func TestSecp256k1Suite_RejectsProofSignedAfterRevocation(t *testing.T) {
-	m, doc, proof := signedSecp256k1Proof(t) // proof.Created = 2026-01-01
+// The other half of the same guard: the key was revoked with no reason after
+// proof.created and before now, so the secp256k1 verifier refuses it. A
+// verifier that judged the key by proof.created would accept it. proof.Created
+// is left exactly as signed — moving it would break the signature and the test
+// would stop at the wrong check.
+func TestSecp256k1Suite_RejectsRevokedKey(t *testing.T) {
+	m, doc, proof := signedSecp256k1Proof(t)
 
-	revoked, err := time.Parse(time.RFC3339, "2025-12-01T00:00:00Z")
+	created, err := time.Parse(time.RFC3339, proof.Created)
 	if err != nil {
 		t.Fatalf("fixture: %v", err)
 	}
+	revoked := created.Add(24 * time.Hour)
+	if !revoked.Before(time.Now()) {
+		t.Fatalf("fixture: the key must be revoked before now, not at %v", revoked)
+	}
 	doc.VerificationMethod[0].Revoked = &revoked
-	doc.VerificationMethod[0].RevocationReason = verificationmethod.ReasonSuperseded
 
 	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, nil)
-	if ok || err == nil || !strings.Contains(err.Error(), "is not earlier") {
+	if ok || !errors.Is(err, verificationmethod.ErrKeyRevoked) {
 		t.Fatalf("a revoked key issued a credential: ok=%v err=%v", ok, err)
 	}
 }
@@ -636,5 +642,45 @@ func TestEnsureSuiteContext_JWS2020InsertsBeforeUndefinedTerms(t *testing.T) {
 	want := []interface{}{v2, jws2020SuiteContext, undefinedTermsV2Context}
 	if got := m["@context"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("@context = %#v, want %#v", got, want)
+	}
+}
+
+// A key passed with WithVMPublicKey is read for its curve and point, so a key
+// without them is refused, on every suite, before anything is signed.
+func TestAddProof_VMPublicKeyWithoutCurveOrPoint(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov, err := signer.NewP256Provider(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const vm = "did:example:issuer#key-1"
+	adds := map[string]func(*JSONMap, ProofOpt) error{
+		"ECDSA": func(m *JSONMap, o ProofOpt) error { return m.AddECDSAProof(prov, vm, "assertionMethod", o) },
+		"EcdsaSecp256k1": func(m *JSONMap, o ProofOpt) error {
+			return m.AddEcdsaSecp256k1Proof(prov, vm, "assertionMethod", o)
+		},
+		"JWS": func(m *JSONMap, o ProofOpt) error { return m.AddJWSProof(prov, vm, "assertionMethod", o) },
+		"ECDSASDBase": func(m *JSONMap, o ProofOpt) error {
+			return m.AddECDSASDBaseProof(prov, vm, "assertionMethod", nil, o)
+		},
+	}
+	for name, add := range adds {
+		for keyName, key := range map[string]*ecdsa.PublicKey{
+			"zero value": {},
+			"no Y":       {Curve: elliptic.P256(), X: p256.X},
+		} {
+			t.Run(name+"/"+keyName, func(t *testing.T) {
+				m := testCredential()
+				if err := add(&m, WithVMPublicKey(key)); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+					t.Fatalf("err = %v, want the key refused", err)
+				}
+				if _, has := m["proof"]; has {
+					t.Fatal("a refused call still attached a proof")
+				}
+			})
+		}
 	}
 }

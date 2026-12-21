@@ -60,6 +60,14 @@ func canonicalizers() map[string]func(map[string]interface{}) error {
 			_, err := Canonicalize(d)
 			return err
 		},
+		"LegacyCanonicalizeDocument": func(d map[string]interface{}) error {
+			_, err := LegacyCanonicalizeDocument(d)
+			return err
+		},
+		"LegacyCanonicalize": func(d map[string]interface{}) error {
+			_, err := LegacyCanonicalize(d)
+			return err
+		},
 		"CanonicalizeWithIdMap": func(d map[string]interface{}) error {
 			_, _, err := CanonicalizeWithIdMap(d)
 			return err
