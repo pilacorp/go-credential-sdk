@@ -36,6 +36,11 @@ func createDisclosureData(document map[string]interface{}, baseProofValue string
 	if err != nil {
 		return nil, err
 	}
+	// The combined group is what the derived document states. A stored pointer
+	// to a part of a value is harmless once the whole value is revealed too.
+	if err := grouped.onlyStatements("combined"); err != nil {
+		return nil, err
+	}
 	mandatoryGroup := grouped.groups["mandatory"]
 	selectiveGroup := grouped.groups["selective"]
 	combinedGroup := grouped.groups["combined"]

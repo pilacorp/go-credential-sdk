@@ -2,6 +2,8 @@ package processor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -377,7 +379,7 @@ func TestCanonicalize_ContextIncludingItself(t *testing.T) {
 }
 
 func TestContextBudget_StopsAtDeadline(t *testing.T) {
-	budget := newContextBudget()
+	budget := newContextBudget(JSONLDLimits{})
 	budget.deadline = time.Now().Add(-time.Second)
 	if _, err := budget.LoadDocument("https://example.org/context"); !errors.Is(err, ErrContextOverflow) {
 		t.Fatalf("got %v", err)
@@ -557,12 +559,12 @@ func TestContextBudget_BytesPerOperation(t *testing.T) {
 		"bundled": {bundled, len(wellKnownContexts[bundled])},
 	} {
 		t.Run(name, func(t *testing.T) {
-			budget := newContextBudget()
+			budget := newContextBudget(JSONLDLimits{})
 			budget.bytes = maxContextBytesPerOperation - tc.size
 			if _, err := budget.LoadDocument(tc.url); err != nil {
 				t.Fatalf("at the limit: %v", err)
 			}
-			budget = newContextBudget()
+			budget = newContextBudget(JSONLDLimits{})
 			budget.bytes = maxContextBytesPerOperation - tc.size + 1
 			if _, err := budget.LoadDocument(tc.url); !errors.Is(err, ErrContextOverflow) {
 				t.Fatalf("one past the limit: %v", err)
@@ -580,8 +582,8 @@ func TestCanonicalize_ContextIncludingItselfIsLoadedOnce(t *testing.T) {
 	const pad = 64 << 10
 	body = fmt.Sprintf(`{"@context":["%s/"%s]}`, srv.URL, strings.Repeat(",{}", pad/3))
 
-	budget := newContextBudget()
-	opts := sdOptions()
+	budget := newContextBudget(JSONLDLimits{})
+	opts := sdOptions(JSONLDLimits{})
 	opts.DocumentLoader = budget
 	_, err := ld.NewJsonLdProcessor().Expand(docUsing(srv.URL+"/", "term"), opts)
 	var ldErr *ld.JsonLdError
@@ -650,5 +652,29 @@ func TestCanonicalize_RecoversFromPanic(t *testing.T) {
 	}
 	if _, err := Canonicalize(doc); err == nil || !strings.Contains(err.Error(), "malformed JSON-LD input") {
 		t.Fatalf("got %v, want the recovered panic", err)
+	}
+}
+
+// w3.org answers 404 for these spellings, so serving them from the bundle
+// would let the SDK load, offline, a document no other processor can.
+func TestLoadLocalContext_RefusesUnpublishedSpellings(t *testing.T) {
+	for _, url := range []string{
+		"https://www.w3.org/ns/credentials/v2.jsonld",
+		"https://www.w3.org/ns/credentials/examples/v2.jsonld",
+		"https://www.w3.org/ns/credentials/undefined-terms/v2.jsonld",
+	} {
+		if loadLocalContext(url) != nil {
+			t.Errorf("%s is served from the bundle", url)
+		}
+	}
+}
+
+// The bundled undefined-terms/v2 is the document w3.org serves at its URL
+// (sha256 of the bytes fetched 2026-11-21 and again 2026-11-29).
+func TestUndefinedTermsV2Context_IsThePublishedDocument(t *testing.T) {
+	const want = "82dab514ba44eb18f5d1b0f638c5e140c6a556fbfb5089601bdc0fa5eb8b2581"
+	sum := sha256.Sum256(wellKnownContexts["https://www.w3.org/ns/credentials/undefined-terms/v2"])
+	if got := hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("sha256 = %s, want %s", got, want)
 	}
 }

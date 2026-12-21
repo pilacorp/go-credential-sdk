@@ -389,10 +389,21 @@ if err != nil {
 - Keys are the verification methods `assertionMethod` lists (CID §2.3.2), with the absolute URL of the method as `kid`,
   so a token's `kid` is that URL. It may be absent only while one key of the document is accepted, and a retired key
   that `AcceptKey` keeps counts, so an issuer that rotates keys sets `kid`. A method is left out when it belongs to
-  another document or controller (CID §3.3), when `Config.AcceptKey` refuses it (a `revoked` or `expires` time that
-  cannot be read refuses it before), or when it holds no single key this SDK reads. The key comes from the material
-  property, whatever `type` says: `publicKeyMultibase` holding a P-256 Multikey, `publicKeyJwk` holding a P-256 or
-  secp256k1 public JWK, or `publicKeyHex`, read only on `EcdsaSecp256k1VerificationKey2019` since hex names no curve.
+  another document or controller (CID §3.3), when `Config.AcceptKey` refuses it, or when it holds no single key this
+  SDK reads. The key comes from the material property, whatever `type` says: `publicKeyMultibase` holding a P-256
+  Multikey, `publicKeyJwk` holding a P-256 or secp256k1 public JWK, or `publicKeyHex`, read only on
+  `EcdsaSecp256k1VerificationKey2019` since hex names no curve.
+- A document that does not conform has no key (CID §1.3, §3.3) and is `ErrNoUsableKey`: a method, listed or embedded,
+  without `id`, `type` or `controller` as a string, with a `revoked` or `expires` that is not an XML Schema
+  dateTimeStamp, with more than one material (CID §2.2, §2.2.1), or with a member this SDK reads given as null or of
+  another type (`publicKeyHex`, `publicKeyMultibase`, `revocationReason`, `publicKeyJwk` and its `kty`, `crv`, `x`,
+  `y`, `n`, `e`); a `verificationMethod`, `authentication` or
+  `assertionMethod` that is not an array; or two different methods of one id within one of those lists. A method
+  embedded in `assertionMethod` is read as written, whatever `verificationMethod` holds for its id, so a
+  clean embedded copy verifies even where `verificationMethod` marks that id revoked: CID §3.4 leaves two
+  methods of one id undefined, and this is the reading chosen. An empty `authentication` or
+  `assertionMethod` reads as no method, looser than CID §2.3.1 and §2.3.2, which ask for one or more.
+  `didresolver.CheckDocument` exports this rule.
 - `AcceptKey` decides which keys verify. It is called once for each method left after those checks, with a `KeyInfo`
   (`ID`, `Revoked`, `Expires`, `RevocationReason`, `At`). nil uses `DefaultAcceptKey`: a key verifies until its `revoked`
   or `expires` time (CID §2.2), except that a key revoked with a `revocationReason` other than `keyCompromise`, such as

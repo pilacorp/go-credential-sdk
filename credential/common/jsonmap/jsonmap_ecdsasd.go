@@ -25,6 +25,9 @@ const dataIntegrityV2Context = "https://w3id.org/security/data-integrity/v2"
 // using only the 2018 credentials context), so the secured document expands
 // losslessly. A context adds no RDF triples, so the canonical statements — and
 // therefore the signature — are unchanged.
+//
+// VCDM 2.0 §5.2 requires undefined-terms/v2 to be the last @context entry.
+// When it is the trailing element, the DI context is inserted before it.
 func (m *JSONMap) ensureDataIntegrityContext() {
 	const credentialsV2 = "https://www.w3.org/ns/credentials/v2"
 	covers := func(s string) bool { return s == credentialsV2 || s == dataIntegrityV2Context }
@@ -42,7 +45,7 @@ func (m *JSONMap) ensureDataIntegrityContext() {
 				return
 			}
 		}
-		(*m)["@context"] = append(append([]interface{}{}, c...), dataIntegrityV2Context)
+		(*m)["@context"] = insertBeforeUndefinedTerms(c, dataIntegrityV2Context)
 	case []string:
 		// Go-built documents often use []string; normalize and re-run.
 		generic := make([]interface{}, len(c))
@@ -79,6 +82,10 @@ func (m *JSONMap) AddECDSASDBaseProof(
 	}
 	if proofPurpose == "" {
 		return fmt.Errorf("jsonmap: proof purpose is required")
+	}
+	options, err := newProofOptions(opts...)
+	if err != nil {
+		return err
 	}
 	// This writes the proof set rather than appending to it, so an existing
 	// proof would be dropped without a word. Refused instead of appended: a
@@ -129,7 +136,7 @@ func (m *JSONMap) AddECDSASDBaseProof(
 		proofConfig,
 		mandatoryPointers,
 		signerProvider,
-		newProofOptions(opts...).vmPub,
+		options.vmPub,
 	)
 	if err != nil {
 		return fmt.Errorf("jsonmap: create ecdsa-sd base proof: %w", err)
@@ -174,7 +181,7 @@ func (m *JSONMap) DeriveECDSASD(selectivePointers []string) (JSONMap, error) {
 // verifyECDSASDProof verifies an ecdsa-sd-2023 derived proof. ecdsasd refuses
 // a base proof, through the same check as ecdsasd.VerifyProof.
 func (m *JSONMap) verifyECDSASDProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
@@ -198,10 +205,10 @@ func (m *JSONMap) verifyECDSASDProof(doc *verificationmethod.DIDDocument, proof 
 		return false, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
 
-	if err := sdverify.VerifyProof(canon, proofConfig, proof.ProofValue, pub); err != nil {
+	if err := sdverify.VerifyProof(canon, proofConfig, proof.ProofValue, pub, cache.jsonldLimits()); err != nil {
 		return false, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil

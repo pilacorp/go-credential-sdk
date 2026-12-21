@@ -9,6 +9,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 )
 
 // JOSE algorithms this package signs and verifies.
@@ -20,16 +22,18 @@ const (
 // AlgForKeyKind returns the JOSE algorithm for the key a verification method
 // holds. RSA is rejected: the JWT path signs a 64-byte R||S signature.
 func AlgForKeyKind(kind verificationmethod.KeyKind) (string, error) {
-	switch kind {
-	case verificationmethod.KeySecp256k1:
-		return AlgES256K, nil
-	case verificationmethod.KeyP256:
-		return AlgES256, nil
+	alg, ok := signerkey.JOSEAlg(kind)
+	if !ok {
+		return "", fmt.Errorf("key kind %v is not supported for JWT", kind)
 	}
-	return "", fmt.Errorf("key kind %v is not supported for JWT", kind)
+	return alg, nil
 }
 
-// SigningMethodES256K implements ES256K signing
+// SigningMethodES256K implements ES256K signing.
+//
+// Deprecated: the SDK signs JWTs through module jose with SigningKey.Sign,
+// which also checks the signature against the verification method. Nothing in
+// the SDK calls this; it will be removed in a future release.
 type SigningMethodES256K struct{}
 
 // Alg returns the algorithm name
@@ -76,9 +80,16 @@ func (m *SigningMethodES256K) Verify(signingString string, signature []byte, key
 // VerifyECDSA verifies a 64-byte r||s signature over SHA-256(signingString)
 // with publicKey, on whatever curve the key is on. ES256K (secp256k1) and
 // ES256 (P-256) differ only in that curve, so one check serves both.
+//
+// Deprecated: the SDK verifies JWTs through module jose (jose/jws.Verify);
+// only the deprecated SigningMethodES256K calls this. It will be removed in a
+// future release.
 func VerifyECDSA(signingString string, signature []byte, publicKey *ecdsa.PublicKey) error {
 	if publicKey == nil {
 		return fmt.Errorf("public key is nil")
+	}
+	if !eckey.IsPoint(publicKey) {
+		return eckey.ErrNotPoint
 	}
 	if len(signature) != 64 {
 		return fmt.Errorf("invalid signature length")
@@ -94,5 +105,9 @@ func VerifyECDSA(signingString string, signature []byte, publicKey *ecdsa.Public
 	return nil
 }
 
-// ES256K is the ES256K signing method instance
+// ES256K is the ES256K signing method instance.
+//
+// Deprecated: the SDK signs JWTs through module jose with SigningKey.Sign,
+// which also checks the signature against the verification method. Nothing in
+// the SDK calls this; it will be removed in a future release.
 var ES256K = &SigningMethodES256K{}

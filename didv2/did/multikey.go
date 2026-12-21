@@ -19,10 +19,19 @@ func encodePubMultibase(pub *ecdsa.PublicKey) (string, error) {
 	if pub == nil {
 		return "", fmt.Errorf("multikey: public key is nil")
 	}
+	// MarshalCompressed dereferences both coordinates.
+	if pub.X == nil || pub.Y == nil { //nolint:staticcheck // no accessor that is not deprecated tells nil apart
+		return "", fmt.Errorf("multikey: public key has no point")
+	}
 
 	prefix, err := pubMulticodecFor(pub.Curve)
 	if err != nil {
 		return "", err
+	}
+	// MarshalCompressed panics on a point that is not on the curve; ECDH
+	// checks it.
+	if _, err := pub.ECDH(); err != nil {
+		return "", fmt.Errorf("multikey: public key is not a point on its curve: %w", err)
 	}
 
 	compressed := elliptic.MarshalCompressed(pub.Curve, pub.X, pub.Y)

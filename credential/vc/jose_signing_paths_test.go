@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,7 @@ func TestJOSECredential_SigningPathsCheckTheSignature(t *testing.T) {
 	t.Run("a build-time option passed at signing time", func(t *testing.T) {
 		err := newCred(t).AddProofByProvider(heldProv,
 			vc.WithVerificationMethodKey("key-2"), vc.WithResolver(resolver))
-		if err == nil || !strings.Contains(err.Error(), "cannot be applied when signing") {
+		if !errors.Is(err, vc.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithVerificationMethodKey cannot be used") {
 			t.Fatalf("err = %v, want the build-time option to be refused", err)
 		}
 	})

@@ -10,7 +10,7 @@ import (
 
 // A nil credential in the contents is a caller mistake, and it used to arrive as
 // a nil pointer dereference out of Serialize rather than an error — on every
-// builder, because all three go through serializePresentationContents. The guard
+// builder, because all of them write credentials through carryCredentials. The guard
 // NewJOSEPresentation had sat after that call, so it never ran.
 //
 // Two shapes have to be caught. A nil interface is the obvious one. An interface
@@ -30,7 +30,7 @@ func TestPresentationBuilders_RefuseNilCredentials(t *testing.T) {
 			return vp.NewJSONPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 		"VP-JWT 1.1": func(c vp.PresentationContents) (vp.Presentation, error) {
-			return vp.NewJWTPresentation(c, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			return vp.NewJWTPresentation(vp11(c), vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		},
 	}
 

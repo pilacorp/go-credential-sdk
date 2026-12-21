@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 )
 
 // This file ports the selective-disclosure label primitives from the
@@ -85,14 +86,12 @@ func skolemizeCompactJsonLd(document map[string]interface{}) ([]interface{}, map
 }
 
 // deskolemizeNQuads converts `<urn:bnid:X>` IRIs back to `_:X` blank nodes.
-func deskolemizeNQuads(nquads []string) []string {
-	out := make([]string, len(nquads))
-	for i, nq := range nquads {
-		if strings.Contains(nq, "<urn:bnid:") {
-			out[i] = urnBnidRe.ReplaceAllString(nq, "_:$1")
-		} else {
-			out[i] = nq
-		}
+func deskolemizeNQuads(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, nq := range lines {
+		out[i] = nquads.ReplaceTerms(nq, func(terms string) string {
+			return urnBnidRe.ReplaceAllString(terms, "_:$1")
+		})
 	}
 	return out
 }
@@ -100,23 +99,26 @@ func deskolemizeNQuads(nquads []string) []string {
 // toDeskolemizedNQuads converts a (skolemized) JSON-LD document to N-Quads with
 // blank-node labels restored.
 func toDeskolemizedNQuads(document interface{}) ([]string, error) {
-	nquads, err := processor.ToRDFNQuads(document)
+	lines, err := processor.ToRDFNQuads(document)
 	if err != nil {
 		return nil, err
 	}
-	return deskolemizeNQuads(nquads), nil
+	return deskolemizeNQuads(lines), nil
 }
 
 // relabelBlankNodes replaces each `_:label` using labelMap[label] -> `_:newLabel`.
-func relabelBlankNodes(nquads []string, labelMap map[string]string) []string {
-	out := make([]string, len(nquads))
-	for i, nq := range nquads {
-		out[i] = bnodeRe.ReplaceAllStringFunc(nq, func(match string) string {
-			label := match[2:] // strip "_:"
-			if nl, ok := labelMap[label]; ok {
-				return "_:" + nl
-			}
-			return match
+func relabelBlankNodes(lines []string, labelMap map[string]string) []string {
+	relabel := func(match string) string {
+		label := match[2:] // strip "_:"
+		if nl, ok := labelMap[label]; ok {
+			return "_:" + nl
+		}
+		return match
+	}
+	out := make([]string, len(lines))
+	for i, nq := range lines {
+		out[i] = nquads.ReplaceTerms(nq, func(terms string) string {
+			return bnodeRe.ReplaceAllStringFunc(terms, relabel)
 		})
 	}
 	return out
@@ -179,6 +181,7 @@ type groupIndexes struct {
 	matching           map[int]string
 	nonMatching        map[int]string
 	deskolemizedNQuads []string
+	selected           []string // the statements the pointers select, HMAC-relabeled
 }
 
 type groupedCanon struct {
@@ -220,7 +223,7 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		for _, nq := range selNQuads {
 			selSet[nq] = true
 		}
-		gi := &groupIndexes{matching: map[int]string{}, nonMatching: map[int]string{}, deskolemizedNQuads: deskolemized}
+		gi := &groupIndexes{matching: map[int]string{}, nonMatching: map[int]string{}, deskolemizedNQuads: deskolemized, selected: selNQuads}
 		for idx, nq := range hmacNQuads {
 			if selSet[nq] {
 				gi.matching[idx] = nq
@@ -231,6 +234,24 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		result.groups[name] = gi
 	}
 	return result, nil
+}
+
+// onlyStatements refuses a group that selects a statement the document does not
+// make. Pointing at a part of a value does so: "/name/@value" of a name with a
+// @language selects the plain string. A proof derived from that selection does
+// not verify, so whoever makes a proof asks; a verifier does not, since a base
+// proof may already store such a pointer and still hold.
+func (g *groupedCanon) onlyStatements(group string) error {
+	stated := make(map[string]bool, len(g.hmacNQuads))
+	for _, nq := range g.hmacNQuads {
+		stated[nq] = true
+	}
+	for _, nq := range g.groups[group].selected {
+		if !stated[nq] {
+			return fmt.Errorf("ecdsasd: the pointers select part of a value, which says something else than the whole; point at the whole value (statement %.200q)", nq)
+		}
+	}
+	return nil
 }
 
 func randomHex(n int) (string, error) {

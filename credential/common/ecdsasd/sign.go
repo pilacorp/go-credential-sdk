@@ -37,6 +37,9 @@ func createBaseProof(document map[string]interface{}, proofConfig map[string]int
 	if err != nil {
 		return "", err
 	}
+	if err := grouped.onlyStatements("mandatory"); err != nil {
+		return "", err
+	}
 	mg := grouped.groups["mandatory"]
 	nonMandatory := orderedValues(mg.nonMatching)
 
@@ -70,6 +73,14 @@ func createBaseProof(document map[string]interface{}, proofConfig map[string]int
 	baseSig, err := issuerSigner.Sign(digest[:])
 	if err != nil {
 		return "", fmt.Errorf("ecdsasd: base signature: %w", err)
+	}
+	// Fold with the issuer key's own curve. DI-ECDSA defines ecdsa-sd-2023 on
+	// P-256 and P-384 only, but this SDK still signs and verifies base proofs
+	// on secp256k1 that earlier releases issued, and folding one with the P-256
+	// order would break it. Without the key the curve is unknown and nothing is
+	// folded.
+	if issuerPub != nil {
+		baseSig = signer.LowSSignature(issuerPub.Curve, baseSig)
 	}
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if issuerPub != nil && !commoncrypto.VerifyECDSA(issuerPub, digest[:], baseSig) {

@@ -1,14 +1,20 @@
 package crypto
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
 
+	btcec "github.com/btcsuite/btcd/btcec/v2"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // signJWT builds a compact JWT (header.payload.signature) signed with the
@@ -35,7 +41,21 @@ func signJWT(t *testing.T, privHex string, header, payload map[string]interface{
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	// RFC 8812 §3.2: an ES256K JWS carries the 64-byte R||S; go-ethereum appends a
+	// recovery id.
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig[:64])
+}
+
+// verifyToken runs VerifyJwtProof on body with token as its JwtProof2020
+// proof.
+func verifyToken(body map[string]interface{}, token string, pub *ecdsa.PublicKey) error {
+	req := make(map[string]interface{}, len(body)+1)
+	for k, v := range body {
+		req[k] = v
+	}
+	req["proof"] = map[string]interface{}{"type": "JwtProof2020", "jwt": token}
+	_, err := VerifyJwtProof(&req, pub)
+	return err
 }
 
 const testSecp256k1PrivHex = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
@@ -330,8 +350,8 @@ func TestVerifyJwtProof_TC08_MalformedJWTPayload(t *testing.T) {
 		if ok {
 			t.Fatal("a JWT whose vc is not an object was accepted")
 		}
-		if !errors.Is(err, ErrJwtProofBinding) {
-			t.Fatalf("err = %v, want one wrapping ErrJwtProofBinding", err)
+		if !errors.Is(err, jose.ErrMalformed) {
+			t.Fatalf("err = %v, want one wrapping jose.ErrMalformed", err)
 		}
 	})
 
@@ -553,7 +573,7 @@ func TestVerifyJwtProof_NoPanicOnNonObjectProof(t *testing.T) {
 
 // --- Finding 3: proof member inside vc → refused ---
 
-func TestVerifyJwtProofToken_VCWithProofMember(t *testing.T) {
+func TestVerifyJwtProof_VCWithProofMember(t *testing.T) {
 	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
@@ -579,7 +599,7 @@ func TestVerifyJwtProofToken_VCWithProofMember(t *testing.T) {
 
 	body := credentialBody()
 
-	_, err = VerifyJwtProofToken(body, token, &priv.PublicKey)
+	err = verifyToken(body, token, &priv.PublicKey)
 	if err == nil {
 		t.Fatal("a vc claim with a proof member was accepted")
 	}
@@ -593,7 +613,7 @@ func TestVerifyJwtProofToken_VCWithProofMember(t *testing.T) {
 
 // --- Finding 4: VP with matching vp claim ---
 
-func TestVerifyJwtProofToken_VP_MatchingBody(t *testing.T) {
+func TestVerifyJwtProof_VP_MatchingBody(t *testing.T) {
 	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
@@ -617,13 +637,13 @@ func TestVerifyJwtProofToken_VP_MatchingBody(t *testing.T) {
 	}
 	token := signJWT(t, testSecp256k1PrivHex, jwtHeader(), jwtPayload)
 
-	_, err = VerifyJwtProofToken(vpBody, token, &priv.PublicKey)
+	err = verifyToken(vpBody, token, &priv.PublicKey)
 	if err != nil {
 		t.Fatalf("VP with matching vp claim was refused: %v", err)
 	}
 }
 
-func TestVerifyJwtProofToken_VP_MovedFields(t *testing.T) {
+func TestVerifyJwtProof_VP_MovedFields(t *testing.T) {
 	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
@@ -650,13 +670,13 @@ func TestVerifyJwtProofToken_VP_MovedFields(t *testing.T) {
 		"verifiableCredential": []interface{}{"vc-jwt-token-here"},
 	}
 
-	_, err = VerifyJwtProofToken(vpBody, token, &priv.PublicKey)
+	err = verifyToken(vpBody, token, &priv.PublicKey)
 	if err != nil {
 		t.Fatalf("VP with moved fields was refused: %v", err)
 	}
 }
 
-func TestVerifyJwtProofToken_VP_DifferentHolder(t *testing.T) {
+func TestVerifyJwtProof_VP_DifferentHolder(t *testing.T) {
 	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
@@ -680,7 +700,7 @@ func TestVerifyJwtProofToken_VP_DifferentHolder(t *testing.T) {
 		"verifiableCredential": []interface{}{"vc-jwt-token-here"},
 	}
 
-	_, err = VerifyJwtProofToken(vpBody, token, &priv.PublicKey)
+	err = verifyToken(vpBody, token, &priv.PublicKey)
 	if err == nil {
 		t.Fatal("a VP with a forged holder was accepted")
 	}
@@ -692,7 +712,7 @@ func TestVerifyJwtProofToken_VP_DifferentHolder(t *testing.T) {
 	}
 }
 
-func TestVerifyJwtProofToken_VP_ExtraMember(t *testing.T) {
+func TestVerifyJwtProof_VP_ExtraMember(t *testing.T) {
 	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
@@ -718,7 +738,7 @@ func TestVerifyJwtProofToken_VP_ExtraMember(t *testing.T) {
 		"extra":                "unsigned",
 	}
 
-	_, err = VerifyJwtProofToken(vpBody, token, &priv.PublicKey)
+	err = verifyToken(vpBody, token, &priv.PublicKey)
 	if err == nil {
 		t.Fatal("a VP with an extra unsigned member was accepted")
 	}
@@ -995,7 +1015,7 @@ func TestVerifyJwtProof_BodyDropsFirstSubjectIDWhileSubSigned(t *testing.T) {
 	}
 }
 
-func TestVerifyJwtProofToken_VP_BodyDropsIDWhileJtiSigned(t *testing.T) {
+func TestVerifyJwtProof_VP_BodyDropsIDWhileJtiSigned(t *testing.T) {
 	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
 	if err != nil {
 		t.Fatalf("parse key: %v", err)
@@ -1021,7 +1041,7 @@ func TestVerifyJwtProofToken_VP_BodyDropsIDWhileJtiSigned(t *testing.T) {
 		"verifiableCredential": []interface{}{"vc-jwt-token-here"},
 	}
 
-	_, err = VerifyJwtProofToken(vpBody, token, &priv.PublicKey)
+	err = verifyToken(vpBody, token, &priv.PublicKey)
 	if err == nil {
 		t.Fatal("a VP that drops id while jti is signed was accepted")
 	}
@@ -1104,5 +1124,35 @@ func TestVerifyJwtProof_NilCredential(t *testing.T) {
 	ok, err := VerifyJwtProof(nil, nil)
 	if ok || err == nil {
 		t.Fatalf("ok = %v, err = %v, want an error", ok, err)
+	}
+}
+
+// A verification method key that is not a point is refused with ErrNotPoint,
+// including the secp256k1 spellings the curves' own checks hold: -x on
+// btcec's curve verifies the real key's signatures there.
+func TestVerifyJwtProof_KeyNotAPoint(t *testing.T) {
+	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
+	if err != nil {
+		t.Fatalf("parse key: %v", err)
+	}
+	body := credentialBody()
+	token := signJWT(t, testSecp256k1PrivHex, jwtHeader(), sdkPayload(body))
+	if err := verifyToken(body, token, &priv.PublicKey); err != nil {
+		t.Fatalf("the real key: %v", err)
+	}
+	p := ethcrypto.S256().Params().P
+	for name, key := range map[string]*ecdsa.PublicKey{
+		// The point is checked before the curve: no curve is not a panic, and
+		// an off-curve P-256 key is not told it is on the wrong curve.
+		"no curve":               {X: priv.X, Y: priv.Y},
+		"off-curve P-256":        {Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)},
+		"no X":                   {Curve: ethcrypto.S256(), Y: priv.Y},
+		"negative X, btcec":      {Curve: btcec.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
+		"X minus p, go-ethereum": {Curve: ethcrypto.S256(), X: new(big.Int).Sub(priv.X, p), Y: priv.Y},
+		"Y minus p, go-ethereum": {Curve: ethcrypto.S256(), X: priv.X, Y: new(big.Int).Sub(priv.Y, p)},
+	} {
+		if err := verifyToken(body, token, key); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+			t.Errorf("%s: err = %v, want ErrKeyNotPoint", name, err)
+		}
 	}
 }

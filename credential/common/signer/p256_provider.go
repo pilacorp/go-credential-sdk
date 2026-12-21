@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"math/big"
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
@@ -26,6 +25,15 @@ type P256Provider struct {
 func NewP256Provider(priv *ecdsa.PrivateKey) (*P256Provider, error) {
 	if priv == nil {
 		return nil, fmt.Errorf("p256 private key is nil")
+	}
+	// ecdsa.Sign dereferences the scalar and the public point. The point is
+	// checked before the curve, so a key that has a scalar and is not a point
+	// gets ErrNotPoint whatever its curve.
+	if priv.D == nil {
+		return nil, fmt.Errorf("p256 private key has no scalar")
+	}
+	if !eckey.IsPoint(&priv.PublicKey) {
+		return nil, fmt.Errorf("p256 private key: %w", eckey.ErrNotPoint)
 	}
 	if priv.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("private key is not P-256")
@@ -87,15 +95,4 @@ func p256SignFunc(priv *ecdsa.PrivateKey) func([]byte) ([]byte, error) {
 		s.FillBytes(out[32:])
 		return out, nil
 	}
-}
-
-// NormalizeLowS returns s if s <= n/2, otherwise n-s, so signatures are
-// accepted by verifiers that reject high-S (e.g. @noble/curves).
-func NormalizeLowS(curve elliptic.Curve, s *big.Int) *big.Int {
-	n := curve.Params().N
-	halfN := new(big.Int).Rsh(n, 1)
-	if s.Cmp(halfN) > 0 {
-		return new(big.Int).Sub(n, s)
-	}
-	return s
 }
