@@ -4,21 +4,24 @@
 // holder using it gets a VC-JWT or VP-JWT as the object that decoder returns.
 //
 // The port follows the JavaScript semantics the decoder depends on (js.go).
-// Inputs that make did-jwt-vc throw, and shapes this port does not cover
-// (legacy attestation payloads, nested JWTs with cty "JWT", years outside
-// 0-9999, a credentialSubject or issuer that is not an object), return
-// ErrUnsupported.
+// Inputs that make did-jwt-vc throw, and shapes this port does not cover,
+// return ErrUnsupported: legacy attestation payloads, nested JWTs with cty
+// "JWT", a held credential that is not a JWT, an object or a JSON text of
+// one, an nbf, iat or exp that is not a JSON number or falls outside years
+// 0-9999, a credentialSubject that is neither an object nor null, and an
+// issuer that is an array (a string issuer is kept as it is).
 //
 // It only decodes. Whether a decoded object is bound by a signature is the
 // caller's rule (common/crypto, JwtProof2020).
 package didjwtvc
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 )
 
 // ErrUnsupported is returned for an input did-jwt-vc refuses or this port does
@@ -77,6 +80,23 @@ func DecodePresentation(payload map[string]interface{}) (Decoded, error) {
 		Form:   form,
 		Nested: nestedBeside(payload, "vp"),
 	}, nil
+}
+
+// CredentialCount is the length of the verifiableCredential array
+// DecodePresentation would return for payload, found without decoding any
+// credential: every entry that is not null, top-level ones and those of the
+// vp claim. An entry the decoder refuses fails the whole presentation.
+func CredentialCount(payload map[string]interface{}) int {
+	vp, _ := payload["vp"].(map[string]interface{})
+	n := 0
+	for _, list := range [][]interface{}{jsAsArray(payload["verifiableCredential"]), jsAsArray(jsMember(vp, "verifiableCredential"))} {
+		for _, c := range list {
+			if c != nil {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // nestedBeside lists the members of the signed vc or vp claim that the decoded
@@ -304,12 +324,15 @@ func normalizeJWTCredential(jwt string) (map[string]interface{}, error) {
 		return nil, ErrUnsupported
 	}
 	parts := strings.Split(jwt, ".")
-	var header, payload map[string]interface{}
-	for i, dst := range []*map[string]interface{}{&header, &payload} {
-		raw, err := base64.RawURLEncoding.DecodeString(parts[i])
-		if err != nil || json.Unmarshal(raw, dst) != nil || *dst == nil {
-			return nil, ErrUnsupported
-		}
+	// Read by the rules the JwtProof2020 verifier reads the same token with,
+	// so the normalized credential holds the claims that were signed.
+	header, err := jwtutil.DecodeHeaderSegment(parts[0])
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	payload, err := jwtutil.DecodeSegmentObject(parts[1])
+	if err != nil {
+		return nil, ErrUnsupported
 	}
 	if header["cty"] == "JWT" {
 		return nil, ErrUnsupported // nested JWT, not ported

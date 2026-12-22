@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"strings"
 	"testing"
 
@@ -70,10 +71,10 @@ func TestJOSEPresentation_SigningPaths(t *testing.T) {
 
 	t.Run("AddProofByProvider with the key the header names", func(t *testing.T) {
 		pres := newPres(t)
-		if err := pres.AddProofByProvider(heldProv, vp.WithResolver(resolver)); err != nil {
+		if err := pres.AddProofByProvider(heldProv, vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("the right key was refused: %v", err)
 		}
-		if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+		if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
 	})
@@ -87,12 +88,12 @@ func TestJOSEPresentation_SigningPaths(t *testing.T) {
 
 	// The function that did not exist.
 	t.Run("AddCustomProof with the key the header names", func(t *testing.T) {
-		pres := newPres(t)
+		pres := newPres(t, vp.WithDomain(testVerifierAudience))
 		if err := pres.AddCustomProof(&dto.Proof{Signature: signOutside(t, pres, heldKey)},
 			vp.WithResolver(resolver)); err != nil {
 			t.Fatalf("an externally made signature by the right key was refused: %v", err)
 		}
-		if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+		if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
 	})
@@ -120,7 +121,7 @@ func TestJOSEPresentation_SigningPaths(t *testing.T) {
 		pres := newPres(t)
 		err := pres.AddCustomProof(&dto.Proof{Signature: signOutside(t, pres, heldKey)},
 			vp.WithChallenge("n0nce"), vp.WithResolver(resolver))
-		if err == nil || !strings.Contains(err.Error(), "cannot be applied by AddCustomProof") {
+		if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithChallenge or WithDomain cannot be used") {
 			t.Fatalf("err = %v, want challenge to be refused after the fact", err)
 		}
 	})
@@ -128,25 +129,25 @@ func TestJOSEPresentation_SigningPaths(t *testing.T) {
 	t.Run("challenge and domain are accepted by AddProofByProvider", func(t *testing.T) {
 		pres := newPres(t)
 		if err := pres.AddProofByProvider(heldProv,
-			vp.WithChallenge("n0nce"), vp.WithDomain("https://verifier.example"),
+			vp.WithChallenge("n0nce"), vp.WithDomain(testVerifierAudience),
 			vp.WithResolver(resolver)); err != nil {
 			t.Fatalf("signing with challenge and domain: %v", err)
 		}
 		if err := pres.Verify(vp.WithResolver(resolver),
-			vp.WithExpectedChallenge("n0nce"), vp.WithExpectedDomain("https://verifier.example")); err != nil {
+			vp.WithExpectedChallenge("n0nce"), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
 	})
 
 	t.Run("a build-time option passed at signing time", func(t *testing.T) {
 		pres, err := vp.NewJOSEPresentation(joseVPContents(did),
-			vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+			vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 		if err != nil {
 			t.Fatalf("new jose presentation: %v", err)
 		}
 		err = pres.AddProofByProvider(heldProv,
 			vp.WithVerificationMethodKey("key-2"), vp.WithResolver(resolver))
-		if err == nil || !strings.Contains(err.Error(), "cannot be applied when signing") {
+		if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithVerificationMethodKey cannot be used") {
 			t.Fatalf("err = %v, want the build-time option to be refused", err)
 		}
 	})

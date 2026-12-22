@@ -6,7 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math/big"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,13 +127,72 @@ func TestAddPurposes_NormalizesToFullURL(t *testing.T) {
 // rather than only the exact string the caller supplied.
 func TestRemovePurpose_MatchesFragmentAndFull(t *testing.T) {
 	doc := GenerateDIDDocument("0x02", "did:nda:0x0000000000000000000000000000000000000001", "", "did:nda:0xissuer", DIDTypePeople, nil)
+	key2, err := doc.AddVerificationMethod(VerificationMethod{PublicKeyHex: "0x03"}, []VerificationPurpose{PurposeAuthentication})
+	if err != nil {
+		t.Fatalf("AddVerificationMethod err: %v", err)
+	}
 
 	// Caller passes fragment; array currently holds the canonical full URL.
 	if err := doc.RemoveVerificationMethodPurposes("#key-1", []VerificationPurpose{PurposeAuthentication}); err != nil {
 		t.Fatalf("RemoveVerificationMethodPurposes err: %v", err)
 	}
-	if len(doc.Authentication) != 0 {
-		t.Fatalf("expected authentication empty after remove, got %v", doc.Authentication)
+	if !slices.Equal(doc.Authentication, []string{key2}) {
+		t.Fatalf("expected only %s in authentication after remove, got %v", key2, doc.Authentication)
+	}
+}
+
+// CID 1.0 §2.3.1 and §2.3.2: a purpose list that is present has one or more
+// methods. A refused call changes neither list.
+func TestRemovePurpose_KeepsAMethodInEachList(t *testing.T) {
+	const key1, key2 = keysDID + "#key-1", keysDID + "#key-2"
+	auth, both := []VerificationPurpose{PurposeAuthentication}, []VerificationPurpose{PurposeAuthentication, PurposeAssertionMethod}
+	doc := func(first VerificationMethod, authentication, assertion []string) *DIDDocument {
+		d := docWith(first, hexVM("#key-2", otherHex))
+		d.Authentication, d.AssertionMethod = authentication, assertion
+		return d
+	}
+	live := hexVM("#key-1", kHex)
+	dead := revoked(live, "superseded", t1)
+
+	for name, tc := range map[string]struct {
+		doc      *DIDDocument
+		kid      string
+		purposes []VerificationPurpose
+		empties  string // the purpose the error names; "" when the call succeeds
+		wantAuth []string
+		wantAsrt []string
+	}{
+		"only method, by fragment":           {doc(live, []string{key1}, []string{key2}), "#key-1", auth, "authentication", nil, nil},
+		"only method, by full id":            {doc(live, []string{"#key-1"}, []string{key2}), key1, auth, "authentication", nil, nil},
+		"only method, listed twice":          {doc(live, []string{key1, "#key-1"}, []string{key2}), "#key-1", auth, "authentication", nil, nil},
+		"only method, already revoked":       {doc(dead, []string{key1}, []string{key2}), "#key-1", auth, "authentication", nil, nil},
+		"both, the second would be empty":    {doc(live, []string{key1, key2}, []string{key1}), "#key-1", both, "assertionMethod", nil, nil},
+		"both, one already empty":            {doc(live, []string{}, []string{key1}), "#key-1", both, "assertionMethod", nil, nil},
+		"another method listed":              {doc(live, []string{key1, key2}, []string{key1}), "#key-1", auth, "", []string{key2}, []string{key1}},
+		"another method listed, but revoked": {doc(dead, []string{key1, key2}, []string{key1}), "#key-2", auth, "", []string{key1}, []string{key1}},
+		"not listed":                         {doc(live, []string{key2}, []string{key1}), "#key-1", auth, "", []string{key2}, []string{key1}},
+		"not listed, the list is empty":      {doc(live, []string{}, []string{key1}), "#key-1", auth, "", []string{}, []string{key1}},
+		"no list":                            {doc(live, nil, []string{key1}), "#key-1", auth, "", nil, []string{key1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Cloned: a refused call must not write into the document's arrays.
+			before := *tc.doc
+			before.Authentication, before.AssertionMethod = slices.Clone(before.Authentication), slices.Clone(before.AssertionMethod)
+			err := tc.doc.RemoveVerificationMethodPurposes(tc.kid, tc.purposes)
+
+			if tc.empties != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.empties+" ") || !strings.Contains(err.Error(), "#key-1") {
+					t.Errorf("error %v does not name %s and the method", err, tc.empties)
+				}
+				tc.wantAuth, tc.wantAsrt = before.Authentication, before.AssertionMethod
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			// DeepEqual tells nil from empty: null and [] have different hashes.
+			if !reflect.DeepEqual(tc.doc.Authentication, tc.wantAuth) || !reflect.DeepEqual(tc.doc.AssertionMethod, tc.wantAsrt) {
+				t.Errorf("lists %#v and %#v, want %#v and %#v", tc.doc.Authentication, tc.doc.AssertionMethod, tc.wantAuth, tc.wantAsrt)
+			}
+		})
 	}
 }
 
@@ -390,26 +452,77 @@ func TestRevokeVerificationMethod_PublishesCIDContext(t *testing.T) {
 }
 
 // A key retired for a soft reason may leak later. Revoking it again as
-// keyCompromise is how its controller tells verifiers; the first revoked time
-// stays, since a keyCompromise key is refused whatever the signing time.
+// keyCompromise is how its controller tells verifiers. A revoked
+// time already past stays, whatever time that call gives (CID 1.0 §2.2).
 func TestRevokeVerificationMethod_SoftReasonCanBecomeKeyCompromise(t *testing.T) {
-	doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
 	first := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	for name, second := range map[string]time.Time{"later": first.AddDate(0, 5, 0), "earlier": first.AddDate(0, -1, 0)} {
+		t.Run(name, func(t *testing.T) {
+			doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+			if err := doc.RevokeVerificationMethod("#key-1", "superseded", first); err != nil {
+				t.Fatalf("first revoke: %v", err)
+			}
+			if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", second); err != nil {
+				t.Fatalf("revoke again as keyCompromise: %v", err)
+			}
 
-	if err := doc.RevokeVerificationMethod("#key-1", "superseded", first); err != nil {
-		t.Fatalf("first revoke: %v", err)
+			vm := doc.FindVerificationMethod("#key-1")
+			if vm.RevocationReason != "keyCompromise" {
+				t.Fatalf("reason = %q, want keyCompromise", vm.RevocationReason)
+			}
+			if vm.Revoked == nil || !vm.Revoked.Equal(first) {
+				t.Fatalf("revoked = %v, want the first revocation time %v", vm.Revoked, first)
+			}
+		})
 	}
-	if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", first.AddDate(0, 5, 0)); err != nil {
-		t.Fatalf("revoke again as keyCompromise: %v", err)
-	}
+}
 
-	vm := doc.FindVerificationMethod("#key-1")
-	if vm.RevocationReason != "keyCompromise" {
-		t.Fatalf("reason = %q, want keyCompromise", vm.RevocationReason)
+// A verifier refuses a keyCompromise key from its revoked time on, so a key
+// whose revocation was planned ahead and that then leaks must not keep the
+// planned time: it would verify until then.
+func TestRevokeVerificationMethod_KeyCompromiseBringsARevocationForward(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	planned := now.Add(30 * 24 * time.Hour)
+	leaked := now.Add(-time.Hour)
+	for _, first := range []string{"superseded", "keyCompromise"} {
+		t.Run(first, func(t *testing.T) {
+			doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+			if err := doc.RevokeVerificationMethod("#key-1", first, planned); err != nil {
+				t.Fatalf("planned revoke: %v", err)
+			}
+			if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", leaked); err != nil {
+				t.Fatalf("revoke as keyCompromise: %v", err)
+			}
+			vm := doc.FindVerificationMethod("#key-1")
+			if vm.RevocationReason != "keyCompromise" || !vm.Revoked.Equal(leaked) {
+				t.Fatalf("revoked %v as %q, want %v as keyCompromise", vm.Revoked, vm.RevocationReason, leaked)
+			}
+		})
 	}
-	if vm.Revoked == nil || !vm.Revoked.Equal(first) {
-		t.Fatalf("revoked = %v, want the first revocation time %v", vm.Revoked, first)
-	}
+	t.Run("never put off", func(t *testing.T) {
+		doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+		if err := doc.RevokeVerificationMethod("#key-1", "superseded", planned); err != nil {
+			t.Fatalf("planned revoke: %v", err)
+		}
+		if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", planned.Add(time.Hour)); err != nil {
+			t.Fatalf("revoke as keyCompromise: %v", err)
+		}
+		if vm := doc.FindVerificationMethod("#key-1"); !vm.Revoked.Equal(planned) {
+			t.Fatalf("revoked = %v, want the planned time %v", vm.Revoked, planned)
+		}
+	})
+	t.Run("the zero time is now", func(t *testing.T) {
+		doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+		if err := doc.RevokeVerificationMethod("#key-1", "superseded", planned); err != nil {
+			t.Fatalf("planned revoke: %v", err)
+		}
+		if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{}); err != nil {
+			t.Fatalf("revoke as keyCompromise: %v", err)
+		}
+		if vm := doc.FindVerificationMethod("#key-1"); vm.Revoked.After(time.Now()) {
+			t.Fatalf("revoked = %v, still ahead: the leaked key verifies until then", vm.Revoked)
+		}
+	})
 }
 
 func TestRevokeVerificationMethod_SecondRevokeOtherwiseRefused(t *testing.T) {
@@ -458,4 +571,145 @@ func TestRotateVerificationMethod_RevokedIsRefusedWithErrAlreadyRevoked(t *testi
 	if len(doc.VerificationMethod) != 1 {
 		t.Fatalf("a refused rotation added a method: %d methods", len(doc.VerificationMethod))
 	}
+}
+
+// A 65-byte key whose x is in [p, 2^256) is not a point (SEC 1 v2.0 §2.3.6):
+// it is compared as hex, not passed to CompressPubkey, which panics on it.
+func TestNormalizeSecp256k1Hex_CoordinateOutsideTheField(t *testing.T) {
+	p := crypto.S256().Params().P
+	var x, y *big.Int
+	for i := int64(1); y == nil; i++ {
+		x = big.NewInt(i)
+		rhs := new(big.Int).Exp(x, big.NewInt(3), p)
+		rhs.Add(rhs, big.NewInt(7)).Mod(rhs, p)
+		y = new(big.Int).ModSqrt(rhs, p)
+	}
+	h := "04" + hex.EncodeToString(new(big.Int).Add(x, p).FillBytes(make([]byte, 32))) + hex.EncodeToString(y.FillBytes(make([]byte, 32)))
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("panic: %v", r)
+		}
+	}()
+	if got := keyOf(VerificationMethod{PublicKeyHex: h}); got != (keyID{"publicKeyHex", h}) {
+		t.Fatalf("keyOf = %q, want the hex as given", got)
+	}
+}
+
+// A revoked key cannot come back in another form, and a valid key cannot get a
+// revoked form.
+func TestAddVerificationMethod_RefusesAnotherStateForAKey(t *testing.T) {
+	cases := map[string]struct {
+		doc *DIDDocument
+		vm  VerificationMethod
+	}{
+		"revoked key in another form": {docWith(revoked(hexVM("#key-1", kHex), "superseded", t1)), jsonWebKeyVM("#key-3", kJWK())},
+		"revoked form of a valid key": {docWith(hexVM("#key-1", kHex)), revoked(jsonWebKeyVM("#key-3", kJWK()), "superseded", t1)},
+		"time alone on a valid key":   {docWith(hexVM("#key-1", kHex)), VerificationMethod{PublicKeyJwk: kJWK(), Revoked: &t1}},
+		"reason alone on a valid key": {docWith(hexVM("#key-1", kHex)), VerificationMethod{PublicKeyJwk: kJWK(), RevocationReason: "superseded"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := wantRefused(t, tc.doc, func() error {
+				_, err := tc.doc.AddVerificationMethod(tc.vm, bothPurposes)
+				return err
+			})
+			if !strings.Contains(err.Error(), keysDID+"#key-1") || errors.Is(err, ErrAlreadyRevoked) {
+				t.Errorf("error %q: want one that names #key-1 and does not wrap ErrAlreadyRevoked", err)
+			}
+		})
+	}
+
+	t.Run("a new key that carries a revocation", func(t *testing.T) {
+		doc := docWith(hexVM("#key-1", kHex))
+		if _, err := doc.AddVerificationMethod(revoked(hexVM("#key-2", otherHex), "superseded", t1), nil); err != nil {
+			t.Errorf("accepted before, now %v", err)
+		}
+	})
+}
+
+// A purpose list can name an id no method has. A method published under that id
+// would get the purpose, so the call must ask for it.
+func TestAddVerificationMethod_UnderAnIDAPurposeListNames(t *testing.T) {
+	auth, assert := []VerificationPurpose{PurposeAuthentication}, []VerificationPurpose{PurposeAssertionMethod}
+	cases := map[string]struct {
+		named   []VerificationPurpose
+		asked   []VerificationPurpose
+		refused string
+	}{
+		"authentication, none asked":            {auth, nil, "authentication"},
+		"authentication, assertionMethod asked": {auth, assert, "authentication"},
+		"authentication, asked":                 {auth, auth, ""},
+		"authentication, both asked":            {auth, bothPurposes, ""},
+		"assertionMethod, none asked":           {assert, nil, "assertionMethod"},
+		"assertionMethod, asked":                {assert, assert, ""},
+		"both, none asked":                      {bothPurposes, nil, "authentication"},
+		"both, authentication asked":            {bothPurposes, auth, "assertionMethod"},
+		"both, both asked":                      {bothPurposes, bothPurposes, ""},
+	}
+	add := func(id string) func(*DIDDocument, []VerificationPurpose) error {
+		return func(doc *DIDDocument, asked []VerificationPurpose) error {
+			_, err := doc.AddVerificationMethod(VerificationMethod{Id: id, PublicKeyHex: otherHex}, asked)
+			return err
+		}
+	}
+	calls := map[string]func(*DIDDocument, []VerificationPurpose) error{
+		"assigned id": add(""),
+		"given id":    add("#key-2"),
+		// Rotate asks for the purposes of the old key.
+		"rotate": func(doc *DIDDocument, _ []VerificationPurpose) error {
+			_, err := doc.RotateVerificationMethod("#key-1", VerificationMethod{PublicKeyHex: otherHex}, "", t1)
+			return err
+		},
+	}
+	// refs is #key-1 when the call asks for p, then #key-2 when the list names it.
+	refs := func(p VerificationPurpose, asked, named []VerificationPurpose, key2 string) []string {
+		var out []string
+		if slices.Contains(asked, p) {
+			out = append(out, keysDID+"#key-1")
+		}
+		if slices.Contains(named, p) {
+			out = append(out, key2)
+		}
+		return out
+	}
+	for name, tc := range cases {
+		for callName, call := range calls {
+			for _, key2 := range []string{"#key-2", keysDID + "#key-2"} {
+				t.Run(name+"/"+callName+"/"+key2, func(t *testing.T) {
+					doc := docWith(hexVM("#key-1", kHex))
+					doc.Authentication = refs(PurposeAuthentication, tc.asked, tc.named, key2)
+					doc.AssertionMethod = refs(PurposeAssertionMethod, tc.asked, tc.named, key2)
+
+					if tc.refused != "" {
+						err := wantRefused(t, doc, func() error { return call(doc, tc.asked) })
+						if !strings.HasPrefix(err.Error(), tc.refused+" already names ") || !strings.Contains(err.Error(), keysDID+"#key-2") {
+							t.Errorf("error %q: want one that says %s names #key-2", err, tc.refused)
+						}
+						return
+					}
+					if err := call(doc, tc.asked); err != nil {
+						t.Fatal(err)
+					}
+					if err := doc.Validate(); err != nil {
+						t.Error(err)
+					}
+					for p, got := range map[VerificationPurpose][]string{
+						PurposeAuthentication: doc.Authentication, PurposeAssertionMethod: doc.AssertionMethod,
+					} {
+						if want := refs(p, tc.asked, tc.asked, keysDID+"#key-2"); !slices.Equal(got, want) {
+							t.Errorf("%s = %v, want %v", p, got, want)
+						}
+					}
+				})
+			}
+		}
+	}
+
+	t.Run("another id", func(t *testing.T) {
+		doc := docWith(hexVM("#key-1", kHex))
+		doc.Authentication = append(doc.Authentication, "#key-2")
+		if _, err := doc.AddVerificationMethod(hexVM("#key-3", otherHex), nil); err != nil {
+			t.Error(err)
+		}
+	})
 }

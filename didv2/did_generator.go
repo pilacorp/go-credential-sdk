@@ -120,20 +120,15 @@ func (d *DIDGenerator) GenerateDID(
 
 	options = append(options, WithDIDSignerProvider(didSigner))
 
-	// The extra methods below are written under the DID of this key.
-	var didID string
-	if cfg.EnableP256VM || cfg.EnableSecp256k1JsonWebKeyVM {
+	// 2. Publish the P-256 key at #key-2 only when asked; the scalar is the same
+	// either way, so #key-2 can be added later from the returned private key.
+	if cfg.EnableP256VM {
 		didAddr, err := did.AddressFromPublicKeyHex(keyPair.GetPublicKeyHex())
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert public key hex to address: %w", err)
 		}
-		didID = did.ToDID(cfg.Method, didAddr)
-	}
 
-	// 2. Publish the P-256 key at #key-2 only when asked; the scalar is the same
-	// either way, so #key-2 can be added later from the returned private key.
-	if cfg.EnableP256VM {
-		p256VM, err := did.NewP256MultikeyVM(didID, "#key-2", keyPair.P256PublicKey)
+		p256VM, err := did.NewP256MultikeyVM(did.ToDID(cfg.Method, didAddr), "#key-2", keyPair.P256PublicKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build P-256 verification method: %w", err)
 		}
@@ -141,24 +136,13 @@ func (d *DIDGenerator) GenerateDID(
 		options = append(options, WithVerificationMethods(did.NewSpec(p256VM)))
 	}
 
-	// 3. Publish the secp256k1 key a second time at #key-3, as the JsonWebKey a
-	// VC JOSE verifier needs, only when asked. #key-1 keeps it as hex.
-	if cfg.EnableSecp256k1JsonWebKeyVM {
-		jwkVM, err := did.NewSecp256k1JsonWebKeyVM(didID, "#key-3", keyPair.GetPublicKeyHex())
-		if err != nil {
-			return nil, fmt.Errorf("failed to build JsonWebKey verification method: %w", err)
-		}
-
-		options = append(options, WithVerificationMethods(did.NewSpec(jwkVM)))
-	}
-
-	// 4. Generate DID TX.
+	// 3. Generate DID TX.
 	didTx, err := d.GenerateDIDTX(ctx, didType, keyPair.GetPublicKeyHex(), hash, metadata, options...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate DID TX: %w", err)
 	}
 
-	// 5. add secret to did tx result.
+	// 4. add secret to did tx result.
 	didTx.Secret = &Secret{PrivateKeyHex: keyPair.GetPrivateKeyHex()}
 
 	return didTx, nil
@@ -173,6 +157,11 @@ func (d *DIDGenerator) GenerateDID(
 // This method is useful when:
 //   - The key pair is generated separately
 //   - You need to regenerate a transaction without creating a new key pair
+//
+// WithSecp256k1JsonWebKeyVerificationMethod publishes #key-3 here too, after the
+// extra methods. WithP256VerificationMethod has no effect, since there is no
+// P-256 key here: to rebuild a document GenerateDID made with it, pass its
+// #key-2 with WithVerificationMethods.
 //
 // The ctx parameter is used for blockchain queries (e.g., syncing epoch/nonce).
 // The didPublicKeyHex parameter must be a valid hex-encoded public key (compressed or uncompressed).
@@ -224,6 +213,17 @@ func (d *DIDGenerator) GenerateDIDTX(
 	// 3. Generate DID Document.
 	issuerDID := did.ToDID(cfg.Method, issuerAddr)
 	didIdentifier := did.ToDID(cfg.Method, didAddr)
+
+	// The secp256k1 key a second time at #key-3, as the JsonWebKey a VC JOSE
+	// verifier needs, only when asked. #key-1 keeps it as hex.
+	if cfg.EnableSecp256k1JsonWebKeyVM {
+		jwkVM, err := did.NewSecp256k1JsonWebKeyVM(didIdentifier, "#key-3", didPublicKeyHex)
+		if err != nil {
+			return nil, fmt.Errorf("failed to build JsonWebKey verification method: %w", err)
+		}
+
+		cfg.ExtraVMs = append(cfg.ExtraVMs, did.NewSpec(jwkVM))
+	}
 
 	didDoc := did.GenerateDIDDocument(didPublicKeyHex, didIdentifier, hash, issuerDID, didType, metadata, cfg.ExtraVMs...)
 	if err := didDoc.Validate(); err != nil {

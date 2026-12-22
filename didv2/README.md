@@ -432,11 +432,114 @@ var doc did.DIDDocument
 // json.Unmarshal(existingDocJSON, &doc)
 
 // Example: mutate verification methods / purposes using SDK helpers
-_, _ = doc.AddVerificationMethod(did.VerificationMethod{
+if _, err := doc.AddVerificationMethod(did.VerificationMethod{
     PublicKeyHex: "0x...",
-}, []did.VerificationPurpose{did.PurposeAuthentication})
+}, []did.VerificationPurpose{did.PurposeAuthentication}); err != nil {
+    return err
+}
 
-docHash, _ := doc.Hash()
+// The loaded document was not checked yet.
+if err := doc.Validate(); err != nil {
+    return err
+}
+
+docHash, err := doc.Hash()
+if err != nil {
+    return err
+}
+```
+
+#### What a method may publish
+
+A document on chain is public and stays public. `AddVerificationMethod` and
+`RotateVerificationMethod` therefore refuse, and `Validate` refuses in a method
+that is not revoked:
+
+- a `publicKeyMultibase` without the header, length and form of a public key:
+  P-256, P-384, Ed25519, BLS12-381 or SM2 as CID 1.0 §2.2.2 encodes them, or a
+  compressed secp256k1 key. A private key written as a Multikey has another
+  header. Only P-256, P-384 and secp256k1 are checked to be on their curve, and
+  any 32 bytes pass as Ed25519;
+- a `publicKeyHex` with 57 to 64 hex digits after leading zeros, the size of a
+  private key, whatever other characters it holds (the letters a to f of other
+  words count as digits). It is not checked to be a public key;
+- an `id` with a character a DID URL cannot hold, or with two `#` (DID Core 1.0
+  §3.2), such as `#key 2` or `#x#y`.
+
+If a published document already shows a private key, revoke the method that shows
+it and every method that holds its public key: they are different keys to this
+package. `#key-1` and `#key-2` of a DID made by `GenerateDID` share one private
+key. Call `doc.RevokeVerificationMethod` for each with the reason `keyCompromise`,
+then publish the document once. With another reason, such as the `superseded` that
+a rotation writes by default, verifiers keep accepting the key.
+
+A public key that is only written in a wrong form, such as an uncompressed
+Multikey, did not leak: publish the key in an accepted form, or remove that method
+and its entries in the purpose lists. Set a list to nil when that was its only
+entry. Revoking the method can also revoke the other methods of the key.
+
+Give a method with a wrong `id` another one, or revoke it when the `id` has a
+single `#`. `Validate` accepts a method once it is revoked, because did-registrar
+refuses a document that drops a revoked key. Never mark a key revoked to get a new
+document past `Validate`.
+
+CID 1.0 §2.3.1 and §2.3.2 ask for one or more methods in `authentication` and in
+`assertionMethod` when they are present. `GenerateDIDDocument` lists `#key-1` in
+both, and `RemoveVerificationMethodPurposes` refuses to take the last method out:
+to move a purpose, grant it to the other method first. `Validate` refuses an empty
+list and accepts a document without the list, which this package writes as `null`.
+
+To repair a published document that has an empty list, set the list to nil: no key
+gets more authority. Or give the purpose to a method, before you revoke or rotate a
+key: a revoked key takes no purpose, and a new key gets only those of the old one.
+
+The HTTP APIs of authen-service and domain-did write a list that the document
+leaves out as `[]`. Set it to nil before you validate a document read there.
+
+#### Revoke or rotate a key
+
+`RevokeVerificationMethod` and `RotateVerificationMethod` act on the key, not on
+one method. When a document publishes a key in several forms, such as
+`publicKeyHex` at `#key-1` and `publicKeyJwk` at `#key-3`, all of them get the
+same `revoked` time and reason:
+
+- Revoking `#key-3` also revokes `#key-1`. To retire one form only, remove its
+  purposes with `RemoveVerificationMethodPurposes`, once another method is listed
+  for each of them.
+- `#key-2` of a DID made by `GenerateDID` is another key, on P-256, and is not
+  revoked with `#key-1`. It comes from the same private key, so when that private
+  key leaks, revoke `#key-2` as well.
+- One call can change several methods. The update you send to the registrar must
+  carry every method whose value changed, with the time and reason read from the
+  document after the call: they can differ from the arguments when a form was
+  already revoked.
+- The verifiers of this SDK refuse a key revoked as exactly `keyCompromise`, or
+  with no reason, from its `revoked` time on. With another reason, or another
+  spelling, they keep accepting the key until it expires. That departs from
+  CID 1.0 §2.2, which says a method MUST NOT be used from its `revoked` time on,
+  and is this SDK's choice.
+- When the forms of a key have different revocations, revoking it gives all of
+  them the earliest time with the hardest reason. The time you pass, or the
+  current time, is written in UTC with the fraction of a second dropped, and so
+  is the `revoked` time of a method you pass to `AddVerificationMethod`,
+  `RotateVerificationMethod` or `NewVerificationMethods`, which
+  `GenerateDIDDocument`, `WithVerificationMethods` and
+  `subdid.WithSubDIDVerificationMethods` go through. A time taken from the
+  document keeps its zone and fraction, and no time in it is moved later.
+- Rotating adds the new key in the one form you pass. When the old key also had
+  a `JsonWebKey` method, add the one of the new key with
+  `AddVerificationMethod`.
+
+```go
+if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{}); err != nil {
+    return err
+}
+for _, vm := range doc.VerificationMethod {
+    if vm.Revoked != nil {
+        // The values to send to the registrar for this method.
+        fmt.Println(vm.Id, vm.Revoked.Format(time.RFC3339Nano), vm.RevocationReason)
+    }
+}
 ```
 
 ### Step 2A (Capability flow): build `setDocumentHash` tx
@@ -608,17 +711,17 @@ If more than one backend instance can create transactions for the **same DID sig
 
 ## Signing W3C Verifiable Credentials with the generated DID
 
-`GenerateDID()` draws **one 32-byte private scalar** and publishes it on two
+`GenerateDID()` draws **one 32-byte private scalar** and can publish it on two
 curves, so a single secret backs both the chain identity and W3C credentials:
 
 | Verification method | Curve | Type | Used for |
 |---|---|---|---|
 | `#key-1` | secp256k1 | `EcdsaSecp256k1VerificationKey2019` (`publicKeyHex`) | DID transactions, JWT VCs (`ES256K`) |
-| `#key-2` | P-256 | `Multikey` (`publicKeyMultibase`) | W3C Data Integrity VCs (`ecdsa-rdfc-2019`, `ecdsa-sd-2023`), JWT VCs (`ES256`) |
-| `#key-3` (opt-in) | secp256k1, the key of `#key-1` | `JsonWebKey` (`publicKeyJwk`) | VC JOSE (`vc+jwt`, `ES256K`) that a VC-JOSE-COSE verifier accepts |
+| `#key-2` (opt-in, `WithP256VerificationMethod()`) | P-256 | `Multikey` (`publicKeyMultibase`) | W3C Data Integrity VCs (`ecdsa-rdfc-2019`, `ecdsa-sd-2023`), JWT VCs (`ES256`) |
+| `#key-3` (opt-in, `WithSecp256k1JsonWebKeyVerificationMethod()`) | secp256k1, the key of `#key-1` | `JsonWebKey` (`publicKeyJwk`) | VC JOSE (`vc+jwt`, `ES256K`), in the form VC-JOSE-COSE §4.2 requires |
 
 `res.Secret.PrivateKeyHex` is that scalar. Feed it to the P-256 signer of the
-`credential` module and pin `#key-2` when issuing — the two fragments are
+`credential` module and pin `#key-2` when issuing. The three fragments are
 reserved by the generator, so extra verification methods must use other names.
 
 ```go
@@ -629,8 +732,9 @@ import (
     "github.com/pilacorp/go-credential-sdk/didv2/did"
 )
 
-// 1. Create the DID (submit res.Transaction to the chain as usual).
-res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil)
+// 1. Create the DID with #key-2 (submit res.Transaction to the chain as usual).
+res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
+    didv2.WithP256VerificationMethod())
 if err != nil {
     return err
 }
@@ -656,10 +760,11 @@ For selective disclosure use `vc.ParseECDSASDCredential` and pass mandatory
 paths.
 
 For a JWT VC, **always pin the verification method to the signer's curve**.
-When no key is pinned the SDK picks the highest active `#key-N` in
-`assertionMethod`, which on a generated DID is `#key-2` (P-256). Signing with
-the secp256k1 `NewDefaultProvider` against that header produces `alg: ES256`
-/ `kid: #key-2` over an `ES256K` signature, and verification fails.
+When no key is pinned the SDK picks the highest `#key-N` in `assertionMethod`
+that can sign. On a DID that publishes `#key-2` that is the P-256 key, and
+signing with the secp256k1 `NewDefaultProvider` fails. On a DID with `#key-1`
+alone it is `#key-1`. On a DID that also publishes a `JsonWebKey`, the choice
+depends on the format: see `vc.WithVerificationMethodKey` in the SDK README.
 
 ```go
 // secp256k1 → #key-1, ES256K
@@ -685,12 +790,13 @@ if err != nil {
 err = jwtCred.AddProofByProvider(p256Signer)
 ```
 
-### VC JOSE that conformant verifiers accept
+### VC JOSE and COSE with a `JsonWebKey`
 
-VC-JOSE-COSE accepts a key from a DID document only in a `JsonWebKey`
-method with the key in `publicKeyJwk`; `#key-1` (`publicKeyHex`) and `#key-2`
-(`Multikey`) do not qualify. `WithSecp256k1JsonWebKeyVerificationMethod()`
-publishes the secp256k1 key once more at `#key-3` in that shape:
+When the key comes from a controlled identifier document, such as a DID
+document, VC-JOSE-COSE §4.2 requires a `JsonWebKey` method with the key in
+`publicKeyJwk`. `#key-1` (`publicKeyHex`) and `#key-2` (`Multikey`) are not in
+that form. `WithSecp256k1JsonWebKeyVerificationMethod()` publishes the secp256k1
+key once more, at `#key-3`, in that form:
 
 ```go
 res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
@@ -698,16 +804,27 @@ res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
     didv2.WithSecp256k1JsonWebKeyVerificationMethod())
 ```
 
-For an existing DID, add the same method with
-`did.NewSecp256k1JsonWebKeyVM(doc.Id, "#key-3", publicKeyHexOfKey1)` and
-`AddVerificationMethod`, then anchor the updated document.
+For an existing DID, add the same method and anchor the updated document:
+
+```go
+key3, err := did.NewSecp256k1JsonWebKeyVM(doc.Id, "#key-3", publicKeyHexOfKey1)
+if err != nil {
+    return err
+}
+_, err = doc.AddVerificationMethod(key3,
+    []did.VerificationPurpose{did.PurposeAuthentication, did.PurposeAssertionMethod})
+```
+
+The JWK has exactly the members `kty`, `crv`, `alg`, `x` and `y`. CID 1.0 §2.2.3
+says `alg` SHOULD be included; it is `ES256K` for secp256k1 (RFC 8812 §3.2) and
+`ES256` for P-256 (RFC 7518 §3.1). This package requires it, and refuses other
+members, so that a key has one document hash: code that stores only `crv`, `x`
+and `y` rebuilds the published JWK with `did.PublicKeyJwk`. The refused members
+include the `kid` that CID 1.0 §2.2.3 recommends. That shape, one `JsonWebKey`
+method per key and one revocation per key are rules of this platform, not of the
+standard.
 
 Sign VC JOSE with `#key-3` pinned and the secp256k1 signer (`ES256K`).
-
-Until go-credential-sdk#228 is merged, a signing call with no key pinned picks
-the highest `#key-N`, which is `#key-3` once it is added. Pin the key in
-existing callers, or wait for #228: with it, the default never picks a
-`JsonWebKey` method while another one is usable.
 
 See the root [README](../README.md) for the credential API.
 

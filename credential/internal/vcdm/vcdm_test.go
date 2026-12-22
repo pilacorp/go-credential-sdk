@@ -138,3 +138,31 @@ func TestCheckValidity_EmptyDateMember(t *testing.T) {
 		}
 	}
 }
+
+// TypeKind reads every shape HasType reads: a bare string, a JSON array and a
+// Go []string.
+func TestTypeKind(t *testing.T) {
+	cases := []struct {
+		name    string
+		typ     interface{}
+		vc, vp  bool
+		wantErr bool
+	}{
+		{"string credential", "VerifiableCredential", true, false, false},
+		{"string presentation", "VerifiablePresentation", false, true, false},
+		{"array credential", []interface{}{"VerifiableCredential", "X"}, true, false, false},
+		{"Go slice credential", []string{"VerifiableCredential", "X"}, true, false, false},
+		{"Go slice presentation", []string{"VerifiablePresentation"}, false, true, false},
+		{"Go slice both", []string{"VerifiablePresentation", "VerifiableCredential"}, false, false, true},
+		{"array both", []interface{}{"VerifiableCredential", "VerifiablePresentation"}, false, false, true},
+		{"neither", []interface{}{"X"}, false, false, false},
+		{"absent", nil, false, false, false},
+		{"number", 1.0, false, false, false},
+	}
+	for _, c := range cases {
+		vc, vp, err := TypeKind(c.typ)
+		if (err != nil) != c.wantErr || vc != c.vc || vp != c.vp {
+			t.Errorf("%s: TypeKind = (%v, %v, %v), want (%v, %v, err=%v)", c.name, vc, vp, err, c.vc, c.vp, c.wantErr)
+		}
+	}
+}

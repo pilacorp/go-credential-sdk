@@ -262,7 +262,7 @@ func TestW3CRDFC_Phase5_ProofValueEncoding(t *testing.T) {
 	// The proofValue carried in the signed credential must decode to the same
 	// bytes, so a verifier reading the credential recovers the published
 	// signature.
-	decoded, err := verificationmethod.DecodeMultibaseKey(rdfcProof(t).ProofValue)
+	decoded, err := verificationmethod.DecodeMultibase(rdfcProof(t).ProofValue, ecdsaRDFCMaxSignature)
 	if err != nil {
 		t.Fatalf("decode proofValue: %v", err)
 	}

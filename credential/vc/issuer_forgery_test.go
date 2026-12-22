@@ -108,7 +108,7 @@ func TestJOSECredential_SecuredClaimsMustNotBeSelectivelyDisclosed(t *testing.T)
 			// A vc+sd-jwt: the credential is the payload itself, and an _sd at
 			// its root is what would hide one of its properties.
 			inner := map[string]interface{}{
-				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":              []interface{}{"VerifiableCredential"},
 				"issuer":            victimDID,
 				"validFrom":         "2019-01-01T00:00:00Z",
@@ -132,18 +132,11 @@ func TestJOSECredential_SecuredClaimsMustNotBeSelectivelyDisclosed(t *testing.T)
 
 			cred, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver))
 			if err != nil {
-				// Every path here is a top-level property, so the digest lands
-				// in the payload's own _sd and requireDisclosableAtTopLevel
-				// refuses it before reconstruction — which is the earlier and
-				// more precise of the two refusals. The later ones still stand
-				// behind it: requireSecuredClaimsSigned names the property when
-				// the disclosure was attached, and reports the bare _sd when it
-				// was withheld, since a digest does not record what it stood
-				// for. Any of the three is a refusal; anything else is luck.
-				if !strings.Contains(err.Error(), "selective disclosure is not permitted") &&
-					!strings.Contains(err.Error(), "carries _sd at the root") &&
-					!strings.Contains(err.Error(), "selectively disclosed") &&
-					!strings.Contains(err.Error(), "hides top-level properties behind _sd") {
+				// Attached, the disclosure is refused for its name. Withheld,
+				// the payload lacks the property: Verify refuses it below,
+				// as a payload that is not a credential or as a check that
+				// cannot rule out a withheld claim (RFC 9901 §9.7).
+				if !strings.Contains(err.Error(), "selectively disclosed") {
 					t.Fatalf("refused, but not for the disclosure: %v", err)
 				}
 				return
@@ -225,7 +218,7 @@ func TestVC_IssuerForgeryThroughProofPurposeRouting(t *testing.T) {
 				t.Fatalf("marshal header: %v", err)
 			}
 			body, err := json.Marshal(map[string]interface{}{
-				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":              tc.types,
 				"iss":               attackerDID,
 				"issuer":            victimDID,
@@ -242,31 +235,12 @@ func TestVC_IssuerForgeryThroughProofPurposeRouting(t *testing.T) {
 			}
 			token := signingInput + "." + sig
 
-			// Parse must not be the thing that saves us: these payloads are
-			// well-formed credentials, so a refusal here would mean the test
-			// stopped exercising the routing.
-			cred, err := vc.ParseCredential([]byte(token), vc.WithResolver(resolver))
-			if err != nil {
-				t.Fatalf("refused at parse, so the purpose routing was never reached: %v", err)
+			// Parsing refuses the ambiguous kind. The routing behind it keeps
+			// its own check, tested in common/jwt (verifier_test.go).
+			_, err = vc.ParseCredential([]byte(token), vc.WithResolver(resolver))
+			if err == nil || !strings.Contains(err.Error(), "names both a credential and a presentation") {
+				t.Fatalf("err = %v, want a credential %s signed for %s refused for its ambiguous kind", err, attackerDID, victimDID)
 			}
-			err = cred.Verify(vc.WithResolver(resolver))
-			if err == nil {
-				t.Fatalf("a credential signed by %s verified as issued by %s",
-					attackerDID, cred.ExtractField("issuer"))
-			}
-			// It must be refused for naming the wrong signer, an ambiguous kind,
-			// or a media type contradicting the payload — not for some unrelated
-			// reason that would stop protecting this the moment it changes.
-			for _, want := range []string{
-				"names both a credential and a presentation",
-				"but its payload is a",
-				"does not match",
-			} {
-				if strings.Contains(err.Error(), want) {
-					return
-				}
-			}
-			t.Fatalf("refused, but not for the forgery: %v", err)
 		})
 	}
 }
@@ -337,7 +311,7 @@ func TestVC_IssuerForgeryThroughTheSignerBinding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := map[string]interface{}{
-				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				"type":              []interface{}{"VerifiableCredential"},
 				"credentialSubject": map[string]interface{}{"id": "did:example:subject", "role": "admin"},
 			}
@@ -386,8 +360,8 @@ func TestVC_IssuerForgeryThroughTheSignerBinding(t *testing.T) {
 	}
 }
 
-// didFromClaim reads a DID from a string or from an object with a string id.
-// Anything else returned "" — and "" was indistinguishable from "the field is
+// The signer is read from a non-empty string or from an object whose id is a
+// non-empty string (jwtutil.Party). Anything else once gave "" — and "" was indistinguishable from "the field is
 // absent", which is the one case that legitimately leaves the signer to iss. So
 // an issuer the function could not read was treated as an issuer that was not
 // there, and the mismatch branch never ran.
@@ -435,7 +409,7 @@ func TestVC_IssuerShapesThatNameNoDID(t *testing.T) {
 				typ:  "vc+jwt",
 				payload: func(iss interface{}) map[string]interface{} {
 					return map[string]interface{}{
-						"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+						"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 						"type":              []interface{}{"VerifiableCredential"},
 						"iss":               attackerDID,
 						"issuer":            iss,
@@ -487,7 +461,7 @@ func TestVC_IssuerShapesThatNameNoDID(t *testing.T) {
 					t.Fatalf("a credential signed by %s verified as issued by %v",
 						attackerDID, cred.ExtractField("issuer"))
 				}
-				if !strings.Contains(err.Error(), "must be a string or an object with a string id") {
+				if !strings.Contains(err.Error(), "must be a non-empty string or an object whose id is a non-empty string") {
 					t.Fatalf("refused, but not for the unreadable issuer: %v", err)
 				}
 			})

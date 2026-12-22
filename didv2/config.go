@@ -67,7 +67,8 @@ type DIDConfig struct {
 	// ExtraVMs are verification methods published alongside the DID's secp256k1
 	// key at #key-1.
 	ExtraVMs []did.VerificationMethodSpec
-	// EnableP256VM publishes the P-256 key at #key-2. Off by default.
+	// EnableP256VM publishes the P-256 key at #key-2. Off by default. Only
+	// GenerateDID reads it: see WithP256VerificationMethod.
 	EnableP256VM bool
 	// EnableSecp256k1JsonWebKeyVM publishes the secp256k1 key of #key-1 again
 	// at #key-3, as a JsonWebKey. Off by default.
@@ -170,15 +171,25 @@ func WithVerificationMethods(specs ...did.VerificationMethodSpec) DIDOption {
 
 // WithP256VerificationMethod publishes the DID's P-256 key at #key-2, so the
 // document then carries two verification methods (two attribute records).
+//
+// Only GenerateDID does this. GenerateDIDTX has no P-256 key, so the option has
+// no effect there: pass the method with WithVerificationMethods.
+//
+// #key-2 has the private key of #key-1 and is not linked to it: when that key
+// leaks, revoke both.
 func WithP256VerificationMethod() DIDOption {
 	return func(c *DIDConfig) { c.EnableP256VM = true }
 }
 
 // WithSecp256k1JsonWebKeyVerificationMethod publishes the DID's secp256k1 key a
-// second time, at #key-3, as a JsonWebKey method with the key in publicKeyJwk.
-// VC-JOSE-COSE accepts only that shape for a key taken from a DID document, so a
-// VC JOSE signed with kid #key-3 is the one a conformant verifier accepts.
-// #key-1 keeps the key as publicKeyHex.
+// second time, at #key-3, as a JsonWebKey method with the key in publicKeyJwk:
+// the form VC-JOSE-COSE §4.2 requires when the key comes from a controlled
+// identifier document, such as a DID document. #key-1 keeps the key as
+// publicKeyHex. It works in GenerateDID and GenerateDIDTX.
+//
+// The two methods share one state: revoking either revokes both. To retire one
+// form only, remove its purposes with RemoveVerificationMethodPurposes, once
+// another method is listed for each.
 func WithSecp256k1JsonWebKeyVerificationMethod() DIDOption {
 	return func(c *DIDConfig) { c.EnableSecp256k1JsonWebKeyVM = true }
 }

@@ -50,7 +50,7 @@ func TestParsedPresentationRefusesSigning(t *testing.T) {
 	const wantErr = "no verification method is bound"
 
 	// Build and sign a JWT presentation, then serialize it.
-	jwtBuilt, err := vp.NewJWTPresentation(contents, vp.WithResolver(resolver))
+	jwtBuilt, err := vp.NewJWTPresentation(vp11(contents), vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatal(err)
 	}

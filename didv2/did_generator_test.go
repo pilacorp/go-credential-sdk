@@ -163,7 +163,7 @@ func TestGenerateDID_WithJsonWebKeyVM(t *testing.T) {
 
 			key1 := res.Document.FindVerificationMethod("#key-1")
 			key3 := res.Document.FindVerificationMethod("#key-3")
-			if key3.Type != "JsonWebKey" || key3.PublicKeyHex != "" || len(key3.PublicKeyJwk) != 4 {
+			if key3.Type != "JsonWebKey" || key3.PublicKeyHex != "" || len(key3.PublicKeyJwk) != 5 {
 				t.Fatalf("#key-3 must be a JsonWebKey carrying a JWK only: %+v", key3)
 			}
 			same, err := did.NewSecp256k1JsonWebKeyVM(res.DID, "#key-3", key1.PublicKeyHex)
@@ -172,6 +172,21 @@ func TestGenerateDID_WithJsonWebKeyVM(t *testing.T) {
 			}
 			if key3.PublicKeyJwk["x"] != same.PublicKeyJwk["x"] || key3.PublicKeyJwk["y"] != same.PublicKeyJwk["y"] {
 				t.Fatal("#key-3 does not hold the key of #key-1")
+			}
+
+			// The chain record keeps crv, x and y only: a document rebuilt from
+			// them has the published hash.
+			want, err := res.Document.Hash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			crv, x, y := key3.PublicKeyJwk["crv"].(string), key3.PublicKeyJwk["x"].(string), key3.PublicKeyJwk["y"].(string)
+			key3.PublicKeyJwk, err = did.PublicKeyJwk(crv, x, y)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := res.Document.Hash(); err != nil || got != want {
+				t.Errorf("hash after a rebuild %s, %v, want %s", got, err, want)
 			}
 			for _, rel := range [][]string{res.Document.Authentication, res.Document.AssertionMethod} {
 				if !slices.Contains(rel, res.DID+"#key-3") {
@@ -182,5 +197,42 @@ func TestGenerateDID_WithJsonWebKeyVM(t *testing.T) {
 				t.Fatalf("Validate: %v", err)
 			}
 		})
+	}
+}
+
+// GenerateDIDTX publishes #key-3 as GenerateDID does, so a transaction rebuilt
+// from the public key has the document hash of the first one.
+func TestGenerateDIDTX_RebuildsTheDocumentOfGenerateDID(t *testing.T) {
+	g := newOfflineGenerator(t)
+	res, err := g.GenerateDID(t.Context(), did.DIDTypeItem, "", nil,
+		WithP256VerificationMethod(), WithSecp256k1JsonWebKeyVerificationMethod())
+	if err != nil {
+		t.Fatalf("GenerateDID: %v", err)
+	}
+	didSigner, err := signer.NewDefaultProvider(res.Secret.PrivateKeyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key1 := res.Document.FindVerificationMethod("#key-1")
+	key2 := res.Document.FindVerificationMethod("#key-2")
+	again, err := g.GenerateDIDTX(t.Context(), did.DIDTypeItem, key1.PublicKeyHex, "", nil,
+		WithDIDSignerProvider(didSigner),
+		WithVerificationMethods(did.NewSpec(*key2)),
+		WithP256VerificationMethod(), // no effect: there is no P-256 key here
+		WithSecp256k1JsonWebKeyVerificationMethod())
+	if err != nil {
+		t.Fatalf("GenerateDIDTX: %v", err)
+	}
+
+	if got, want := strings.Join(vmIDs(again.Document), " "), strings.Join(vmIDs(res.Document), " "); got != want {
+		t.Fatalf("verification methods %s, want %s", got, want)
+	}
+	want, err := res.Document.Hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := again.Document.Hash(); err != nil || got != want {
+		t.Errorf("hash %s, %v, want %s", got, err, want)
 	}
 }

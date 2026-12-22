@@ -165,6 +165,10 @@ func main() {
 	didIdentifier := did.ToDID("did:nda", didAddr)
 
 	didDoc := did.GenerateDIDDocument(didPublicKeyHex, didIdentifier, "", issuerDID, did.DIDTypePeople, metadata)
+	// GenerateDIDDocument does not call Validate: hash and publish only a valid document.
+	if err := didDoc.Validate(); err != nil {
+		log.Fatalf("Invalid DID document: %v", err)
+	}
 	docHash, err := didDoc.Hash()
 	if err != nil {
 		log.Fatalf("Failed to hash DID document: %v", err)

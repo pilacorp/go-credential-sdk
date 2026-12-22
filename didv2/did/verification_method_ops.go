@@ -1,7 +1,6 @@
 package did
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,16 +8,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 )
 
-// ErrAlreadyRevoked is wrapped by RevokeVerificationMethod and
-// RotateVerificationMethod when the verification method is already revoked and
-// the call may not change it.
+// ErrAlreadyRevoked is wrapped by RevokeVerificationMethod when every method
+// that holds the key already has the revocation the call would give it, and by
+// RotateVerificationMethod when any method that holds the key is revoked.
 var ErrAlreadyRevoked = errors.New("verification method is already revoked")
 
 // reasonKeyCompromise is the revocation reason of a key that leaked or may
-// have (RFC 5280 §5.3.1). Verifiers refuse every signature such a key made.
+// have (RFC 5280 §5.3.1). The verifiers of go-credential-sdk refuse every
+// signature by such a key from its revoked time on, not before it.
 const reasonKeyCompromise = "keyCompromise"
 
 // VerificationPurpose is a DID relationship purpose supported by Pila.
@@ -37,19 +37,24 @@ var supportedPurposes = []VerificationPurpose{
 // FindVerificationMethod returns the VM with the given full id (e.g.
 // "did:nda:0x...#key-2") or fragment ("#key-2"). Returns nil if not found.
 func (doc *DIDDocument) FindVerificationMethod(idOrFragment string) *VerificationMethod {
-	if doc == nil {
-		return nil
-	}
-
-	target := canonicalVMID(doc.Id, idOrFragment)
-	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		if canonicalVMID(doc.Id, vm.Id) == target {
-			return vm
-		}
+	if i := doc.indexOfMethod(idOrFragment); i >= 0 {
+		return &doc.VerificationMethod[i]
 	}
 
 	return nil
+}
+
+// indexOfMethod is FindVerificationMethod by index; -1 is not found.
+func (doc *DIDDocument) indexOfMethod(idOrFragment string) int {
+	if doc == nil {
+		return -1
+	}
+
+	target := canonicalVMID(doc.Id, idOrFragment)
+
+	return slices.IndexFunc(doc.VerificationMethod, func(vm VerificationMethod) bool {
+		return canonicalVMID(doc.Id, vm.Id) == target
+	})
 }
 
 // AddVerificationMethod appends a new VM and grants it the listed purposes.
@@ -60,6 +65,26 @@ func (doc *DIDDocument) FindVerificationMethod(idOrFragment string) *Verificatio
 // (secp256k1), PublicKeyMultibase (P-256 Multikey) or PublicKeyJwk
 // (JsonWebKey). An empty Type is defaulted from that field; a Type that
 // contradicts it is rejected.
+//
+// A key may be published once in each form, such as publicKeyHex and
+// publicKeyJwk, and its forms share one state. So a key is refused when a
+// method already holds it in the same form, whatever the spelling, when any
+// method that holds it is revoked, and when vm itself carries a revocation that
+// the methods already holding the key do not.
+//
+// authentication or assertionMethod can name an id no method has. Adding a
+// method under that id would grant it the purpose, so the call is refused unless
+// purposes lists it.
+//
+// What a document publishes stays public, so key text that looks private is
+// refused, revoked or not: a publicKeyMultibase must have the header, length and
+// form of a public key of CID 1.0 §2.2.2 or of a compressed secp256k1 key, and a
+// publicKeyHex must not have the size of a private key, 57 to 64 hex digits after
+// leading zeros, whatever other characters it holds; it is not checked to be a
+// public key. The id must hold only what a DID URL can (DID Core 1.0 §3.2), with
+// one "#" at most; it is not checked to start with a DID.
+//
+// A revoked time in vm is written in UTC with the fraction of a second dropped.
 //
 // Returns the assigned VM id.
 func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []VerificationPurpose) (string, error) {
@@ -84,12 +109,15 @@ func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []
 		vm.Id = doc.nextSequentialKid()
 	}
 	vm.Id = canonicalVMID(doc.Id, vm.Id)
+	if err := checkMethodID(vm.Id); err != nil {
+		return "", err
+	}
 
 	if vm.Type == "" {
 		vm.Type = expectedType
 	}
 	if vm.Type != expectedType {
-		return "", fmt.Errorf("verification method type %q does not match its key material: expected %s", vm.Type, expectedType)
+		return "", fmt.Errorf("verification method type %s does not match its key material: expected %s", errtext.Quote(vm.Type), expectedType)
 	}
 
 	if vm.Controller == "" {
@@ -97,16 +125,23 @@ func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []
 	}
 
 	if doc.FindVerificationMethod(vm.Id) != nil {
-		return "", fmt.Errorf("verification method already exists: %s", vm.Id)
+		return "", fmt.Errorf("verification method already exists: %s", errtext.Quote(vm.Id))
 	}
-	// Reject if the same key is already registered under a different id — the
-	// caller is likely re-adding an existing key by mistake. Comparison is per
-	// key material field, on the decoded key where that is possible.
-	if existing := doc.findByKeyFingerprint(keyFingerprint(vm)); existing != "" {
-		return "", fmt.Errorf("verification method with the same public key already exists: %s", existing)
+	for _, p := range doc.purposesListing(map[string]struct{}{vm.Id: {}}) {
+		if !slices.Contains(purposes, p) {
+			return "", fmt.Errorf("%s already names %s, which no verification method has: ask for that purpose too, or delete the entry from the document's %s list, and set the list to nil when that was its only entry",
+				p, errtext.Quote(vm.Id), p)
+		}
+	}
+	if err := doc.checkNewKey(vm); err != nil {
+		return "", err
+	}
+	// After checkNewKey, so that a key already held is reported with its holder.
+	if err := checkPublished(vm); err != nil {
+		return "", fmt.Errorf("verification method %s: %w", errtext.Quote(vm.Id), err)
 	}
 
-	doc.VerificationMethod = append(doc.VerificationMethod, vm)
+	doc.VerificationMethod = append(doc.VerificationMethod, withRevokedTime(vm))
 	if needsCIDContext(vm.Type) {
 		doc.ensureContext(cidContext)
 	}
@@ -120,9 +155,43 @@ func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []
 	return vm.Id, nil
 }
 
-// RotateVerificationMethod appends newVM, copies purposes from oldKid to it,
-// and marks oldKid revoked. newVM goes through AddVerificationMethod, so its
-// key material and type are validated there.
+// checkNewKey refuses a vm whose key the document already holds, unless vm
+// publishes a valid key in a form it does not have yet.
+func (doc *DIDDocument) checkNewKey(vm VerificationMethod) error {
+	held := doc.methodsHolding(keyOf(vm))
+	for _, i := range held {
+		existing := doc.VerificationMethod[i]
+		if formOf(existing) == formOf(vm) {
+			return fmt.Errorf("verification method with the same public key already exists: %s", errtext.Quote(existing.Id))
+		}
+		if existing.Revoked != nil {
+			return fmt.Errorf("the public key is revoked: verification method %s holds it", errtext.Quote(existing.Id))
+		}
+	}
+	if len(held) > 0 && (vm.Revoked != nil || vm.RevocationReason != "") {
+		return fmt.Errorf("verification method %s holds the same public key and is not revoked: add this form without a revocation, then revoke the key",
+			errtext.Quote(doc.VerificationMethod[held[0]].Id))
+	}
+
+	return nil
+}
+
+// RotateVerificationMethod replaces the key of oldKid with newVM: it appends
+// newVM with every purpose a method holding the old key has, and revokes every
+// one of those methods.
+//
+// newVM goes through AddVerificationMethod, which validates its key material,
+// type and id. The purposes asked for are those of the old key, so a new id that
+// another purpose list already names is refused; delete that entry from the list
+// first, and set the list to nil when that was its only entry.
+//
+// A zero revokedAt is the current time and an empty reason is "superseded". The
+// time is written in UTC with the fraction of a second dropped. The call wraps
+// ErrAlreadyRevoked when any method that holds the old key is revoked, and
+// refuses a newVM that holds the old key in any form.
+//
+// Only newVM is published. When the old key also had a JsonWebKey method, add
+// the one of the new key with AddVerificationMethod.
 //
 // Returns the new VM id.
 func (doc *DIDDocument) RotateVerificationMethod(oldKid string, newVM VerificationMethod, reason string, revokedAt time.Time) (string, error) {
@@ -132,59 +201,75 @@ func (doc *DIDDocument) RotateVerificationMethod(oldKid string, newVM Verificati
 	if oldKid == "" {
 		return "", fmt.Errorf("old_kid is required")
 	}
-	if revokedAt.IsZero() {
-		revokedAt = time.Now().UTC()
-	}
 	if reason == "" {
 		reason = "superseded"
 	}
 
-	oldIdx := -1
-	oldVMID := ""
-	target := canonicalVMID(doc.Id, oldKid)
-	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		if canonicalVMID(doc.Id, vm.Id) == target {
-			oldIdx = i
-			oldVMID = vm.Id
-
-			break
+	old := doc.indexOfMethod(oldKid)
+	if old < 0 {
+		return "", fmt.Errorf("verification method not found: %s", errtext.Quote(oldKid))
+	}
+	held := doc.formsOf(old)
+	for _, i := range held {
+		if vm := doc.VerificationMethod[i]; vm.Revoked != nil {
+			return "", fmt.Errorf("%w: %s", ErrAlreadyRevoked, errtext.Quote(vm.Id))
 		}
 	}
-	if oldIdx < 0 {
-		return "", fmt.Errorf("verification method not found: %s", oldKid)
-	}
-	if doc.VerificationMethod[oldIdx].Revoked != nil {
-		return "", fmt.Errorf("%w: %q", ErrAlreadyRevoked, oldVMID)
+	if slices.Contains(doc.methodsHolding(keyOf(newVM)), old) {
+		return "", fmt.Errorf("the new verification method holds the public key of %s, the one to replace", errtext.Quote(oldKid))
 	}
 
-	purposes := doc.purposesOfKid(oldVMID)
-
-	newID, err := doc.AddVerificationMethod(newVM, purposes)
+	newID, err := doc.AddVerificationMethod(newVM, doc.purposesOf(held))
 	if err != nil {
 		return "", err
 	}
-
-	oldVM := &doc.VerificationMethod[oldIdx]
-	if oldVM.Id != oldVMID {
-		return "", fmt.Errorf("verification method index mismatch after append: %s", oldVMID)
-	}
-	oldVM.Revoked = &revokedAt
-	oldVM.RevocationReason = reason
-	doc.ensureContext(cidContext)
+	doc.setRevocation(held, revocation{revokedTime(revokedAt), reason})
 
 	return newID, nil
 }
 
-// RevokeVerificationMethod marks a VM as revoked. The VM stays in the
-// relationship arrays on purpose: verifiers compare proof.created against the
-// revoked timestamp, so removing the reference would also invalidate
-// signatures made while the key was still active.
+// RevokeVerificationMethod revokes the key of kid: every method that holds the
+// key, in any form, gets the same revoked time and reason. Revoking a
+// JsonWebKey method therefore revokes the publicKeyHex method of the same key;
+// to retire one form only, remove its purposes with
+// RemoveVerificationMethodPurposes, once another method is listed for each.
+// More than one method can change, so the update sent to the chain must carry
+// each of them, with the time and reason read from the document.
 //
-// A VM already revoked can be revoked again only as keyCompromise, and only
-// when its reason is another one: the reason becomes keyCompromise and the
-// first revoked time stays, so revokedAt is not used. Any other second revoke
-// wraps ErrAlreadyRevoked and leaves the VM as it is.
+// Keys on two curves are two keys even when they share a private key, as
+// #key-1 and #key-2 of GenerateDID do. When that private key leaks, revoke
+// both.
+//
+// A private key that a document published stays public. Revoke the method that
+// shows it and also every method that holds its public key, all with the reason
+// keyCompromise: they are different keys to this package, so one call does not
+// cover them, and with another reason verifiers keep accepting the key. Validate
+// accepts the method once it is revoked.
+//
+// The methods stay in the relationship arrays on purpose: the verifiers of
+// go-credential-sdk refuse a key revoked as exactly "keyCompromise", or with no
+// reason, from its revoked time on, and keep accepting one revoked for another
+// reason until it expires. That departs from CID 1.0 §2.2, which says a method
+// MUST NOT be used from its revoked time on, and is the SDK's choice. Verifiers
+// only find a key the relationship lists, so removing the reference would make
+// every proof by that key fail at once.
+//
+// A zero revokedAt is the current time. The time is written in UTC with the
+// fraction of a second dropped; a time taken from the document keeps its zone and
+// fraction. When a method that holds the key is already revoked, the arguments give way
+// to the revocations in the document:
+//
+//   - With another reason than keyCompromise, every form gets the earliest time
+//     with the hardest reason among them: keyCompromise, then no reason, then
+//     any other.
+//   - As keyCompromise, every form gets that reason with the earliest time. A
+//     time still ahead and later than revokedAt becomes revokedAt: verifiers
+//     accept the key until then, and it has leaked. A time already past is not
+//     moved later (CID 1.0 §2.2: once set, it is not expected to be updated);
+//     when the forms have different past times, all get the earliest.
+//
+// When every form already has that revocation, the call wraps ErrAlreadyRevoked
+// and changes nothing.
 func (doc *DIDDocument) RevokeVerificationMethod(kid string, reason string, revokedAt time.Time) error {
 	if doc == nil {
 		return fmt.Errorf("document is nil")
@@ -195,39 +280,27 @@ func (doc *DIDDocument) RevokeVerificationMethod(kid string, reason string, revo
 	if reason == "" {
 		return fmt.Errorf("reason is required")
 	}
-	if revokedAt.IsZero() {
-		revokedAt = time.Now().UTC()
+
+	i := doc.indexOfMethod(kid)
+	if i < 0 {
+		return fmt.Errorf("verification method not found: %s", errtext.Quote(kid))
 	}
 
-	vm := doc.FindVerificationMethod(kid)
-	if vm == nil {
-		return fmt.Errorf("verification method not found: %s", kid)
+	held := doc.formsOf(i)
+	r, changes := revocationFor(doc.methodsAt(held), reason, revokedTime(revokedAt), time.Now())
+	if !changes {
+		return fmt.Errorf("%w: %s at %s (reason: %s)", ErrAlreadyRevoked,
+			errtext.Quote(doc.VerificationMethod[i].Id), r.at.UTC().Format(time.RFC3339), errtext.Quote(r.reason))
 	}
-	if vm.Revoked != nil {
-		// A key retired for a soft reason may leak later. Raising it to
-		// keyCompromise is the only change allowed: it keeps the first revoked
-		// time, which a keyCompromise key does not need to be refused.
-		if reason == reasonKeyCompromise && vm.RevocationReason != reasonKeyCompromise {
-			vm.RevocationReason = reason
-			doc.ensureContext(cidContext)
-
-			return nil
-		}
-
-		return fmt.Errorf("%w: %q at %s (reason: %s)", ErrAlreadyRevoked,
-			vm.Id, vm.Revoked.UTC().Format(time.RFC3339), vm.RevocationReason)
-	}
-
-	vm.Revoked = &revokedAt
-	vm.RevocationReason = reason
-	doc.ensureContext(cidContext)
+	doc.setRevocation(held, r)
 
 	return nil
 }
 
 // AddVerificationMethodPurposes grants the given purposes to a VM by adding
 // it to each relationship array. Idempotent: existing refs are not duplicated.
-// A revoked VM cannot be granted new purposes.
+// A VM whose key is revoked, in any form the document publishes it in, cannot be
+// granted new purposes.
 func (doc *DIDDocument) AddVerificationMethodPurposes(kid string, purposes []VerificationPurpose) error {
 	if doc == nil {
 		return fmt.Errorf("document is nil")
@@ -239,12 +312,14 @@ func (doc *DIDDocument) AddVerificationMethodPurposes(kid string, purposes []Ver
 		return fmt.Errorf("purposes is required")
 	}
 
-	vm := doc.FindVerificationMethod(kid)
-	if vm == nil {
-		return fmt.Errorf("verification method not found: %s", kid)
+	i := doc.indexOfMethod(kid)
+	if i < 0 {
+		return fmt.Errorf("verification method not found: %s", errtext.Quote(kid))
 	}
-	if vm.Revoked != nil {
-		return fmt.Errorf("verification method %q is revoked", vm.Id)
+	for _, j := range doc.formsOf(i) {
+		if vm := doc.VerificationMethod[j]; vm.Revoked != nil {
+			return fmt.Errorf("the public key is revoked: verification method %s holds it", errtext.Quote(vm.Id))
+		}
 	}
 	if err := validatePurposes(purposes); err != nil {
 		return err
@@ -262,6 +337,10 @@ func (doc *DIDDocument) AddVerificationMethodPurposes(kid string, purposes []Ver
 // RemoveVerificationMethodPurposes revokes the given purposes from a VM by
 // removing it from each relationship array. Idempotent: missing refs are
 // silently ignored.
+//
+// It refuses to take the last method out of a purpose, revoked or not, and then
+// changes nothing: CID 1.0 §2.3.1 and §2.3.2 ask for one or more methods. To
+// move a purpose, grant it to the other method first.
 func (doc *DIDDocument) RemoveVerificationMethodPurposes(kid string, purposes []VerificationPurpose) error {
 	if doc == nil {
 		return fmt.Errorf("document is nil")
@@ -273,10 +352,21 @@ func (doc *DIDDocument) RemoveVerificationMethodPurposes(kid string, purposes []
 		return fmt.Errorf("purposes is required")
 	}
 	if doc.FindVerificationMethod(kid) == nil {
-		return fmt.Errorf("verification method not found: %s", kid)
+		return fmt.Errorf("verification method not found: %s", errtext.Quote(kid))
 	}
 	if err := validatePurposes(purposes); err != nil {
 		return err
+	}
+
+	lists := map[VerificationPurpose][]string{
+		PurposeAuthentication:  doc.Authentication,
+		PurposeAssertionMethod: doc.AssertionMethod,
+	}
+	for _, p := range purposes {
+		if len(lists[p]) > 0 && len(removeRefNormalized(lists[p], kid, doc.Id)) == 0 {
+			return fmt.Errorf("%s would list no verification method without %s: give the purpose to another method first",
+				p, errtext.Quote(kid))
+		}
 	}
 
 	for _, p := range purposes {
@@ -290,37 +380,64 @@ func (doc *DIDDocument) RemoveVerificationMethodPurposes(kid string, purposes []
 
 // vmTypeFor returns the suite a VM must be published under, derived from its
 // key material field: publicKeyHex is secp256k1, publicKeyMultibase is a
-// P-256 Multikey, publicKeyJwk is a JsonWebKey (secp256k1 or P-256, public
-// members only; see publicJWKPoint). A VM carrying none of them, or more than
-// one, is rejected (model.go declares the fields mutually exclusive).
+// P-256 Multikey, publicKeyJwk is a JsonWebKey, whose shape checkPublicJWK
+// checks. A VM carrying none of them, or more than one, is rejected (model.go
+// declares the fields mutually exclusive).
 func vmTypeFor(vm VerificationMethod) (string, error) {
-	hasHex, hasMultibase, hasJwk := vm.PublicKeyHex != "", vm.PublicKeyMultibase != "", len(vm.PublicKeyJwk) > 0
+	var present []string
+	if vm.PublicKeyHex != "" {
+		present = append(present, formHex)
+	}
+	if vm.PublicKeyMultibase != "" {
+		present = append(present, formMultibase)
+	}
+	if len(vm.PublicKeyJwk) > 0 {
+		present = append(present, formJWK)
+	}
+	if len(present) > 1 {
+		return "", fmt.Errorf("verification method must have one key field, not both %s", strings.Join(present, " and "))
+	}
 
-	switch {
-	case hasJwk && (hasHex || hasMultibase):
-		return "", fmt.Errorf("verification method must have one of publicKeyHex, publicKeyMultibase or publicKeyJwk, not both")
-	case hasHex && hasMultibase:
-		return "", fmt.Errorf("verification method must have publicKeyHex or publicKeyMultibase, not both")
-	case hasJwk:
-		if _, _, err := publicJWKPoint(vm.PublicKeyJwk); err != nil {
+	switch formOf(vm) {
+	case formJWK:
+		if err := checkPublicJWK(vm.PublicKeyJwk); err != nil {
 			return "", err
 		}
 
 		return jsonWebKeyVMType, nil
-	case hasHex:
+	case formHex:
 		return secp256k1VMType, nil
-	case hasMultibase:
+	case formMultibase:
 		return multikeyVMType, nil
 	default:
 		return "", fmt.Errorf("verification method must have one of publicKeyHex, publicKeyMultibase or publicKeyJwk")
 	}
 }
 
+// checkPublished refuses a publicKeyMultibase that is no public key and a
+// publicKeyHex of the size of a private key: what a document holds becomes public
+// and stays so. vmTypeFor has checked publicKeyJwk.
+func checkPublished(vm VerificationMethod) error {
+	var err error
+	switch formOf(vm) {
+	case formHex:
+		err = checkNotPrivateHex(vm.PublicKeyHex)
+	case formMultibase:
+		err = checkPublicMultikey(vm.PublicKeyMultibase)
+	}
+	if err != nil {
+		return fmt.Errorf("%w; a private key must never be published", err)
+	}
+
+	return nil
+}
+
 // ensureContext appends ctx to @context unless it is already there. Terms a
 // document uses must be defined by a context it declares: Multikey,
-// publicKeyMultibase, JsonWebKey, publicKeyJwk, and revoked / revocationReason
-// all come from cidContext, and GenerateDIDDocument only sees the VMs present
-// at creation.
+// publicKeyMultibase, JsonWebKey, publicKeyJwk and, on those two types, revoked
+// come from cidContext, and GenerateDIDDocument only sees the VMs present at
+// creation. On the publicKeyHex type revoked comes from security/v1. No context
+// a document declares defines revocationReason, a property of this platform.
 func (doc *DIDDocument) ensureContext(ctx string) {
 	if slices.Contains(doc.Context, ctx) {
 		return
@@ -329,69 +446,21 @@ func (doc *DIDDocument) ensureContext(ctx string) {
 	doc.Context = append(doc.Context, ctx)
 }
 
-// findByKeyFingerprint returns the id of the VM holding the same key, or "".
-func (doc *DIDDocument) findByKeyFingerprint(fp string) string {
-	if fp == "" {
-		return ""
+// methodsAt returns the methods at the given indexes.
+func (doc *DIDDocument) methodsAt(indexes []int) []VerificationMethod {
+	out := make([]VerificationMethod, 0, len(indexes))
+	for _, i := range indexes {
+		out = append(out, doc.VerificationMethod[i])
 	}
 
-	for _, existing := range doc.VerificationMethod {
-		if keyFingerprint(existing) == fp {
-			return existing.Id
-		}
-	}
-
-	return ""
-}
-
-// keyFingerprint renders a VM's key material in a comparable form, namespaced
-// by field so an empty field never matches another empty one.
-func keyFingerprint(vm VerificationMethod) string {
-	switch {
-	case vm.PublicKeyHex != "":
-		return "publicKeyHex:" + normalizeSecp256k1Hex(vm.PublicKeyHex)
-	case vm.PublicKeyMultibase != "":
-		// base58btc is case-sensitive — compare verbatim.
-		return "publicKeyMultibase:" + vm.PublicKeyMultibase
-	case len(vm.PublicKeyJwk) > 0:
-		// Its own namespace: the key a secp256k1 method publishes as hex may
-		// also sit in a JsonWebKey method, but only once in each form. The
-		// decoded point makes member order and encoding irrelevant. A JWK that
-		// does not parse gets no fingerprint; vmTypeFor has refused it before
-		// any caller compares fingerprints.
-		if crv, point, err := publicJWKPoint(vm.PublicKeyJwk); err == nil {
-			return "publicKeyJwk:" + crv + ":" + hex.EncodeToString(compressPoint(point))
-		}
-	}
-
-	return ""
-}
-
-// normalizeSecp256k1Hex reduces a hex key to its compressed point so the same
-// key does not slip in twice as 04... and 02.... Input that is not a valid
-// point is compared as lowercase hex without the "0x" prefix.
-func normalizeSecp256k1Hex(h string) string {
-	trimmed := strings.ToLower(strings.TrimPrefix(strings.ToLower(h), "0x"))
-
-	raw, err := hex.DecodeString(trimmed)
-	if err != nil {
-		return trimmed
-	}
-	if pub, err := crypto.UnmarshalPubkey(raw); err == nil {
-		return hex.EncodeToString(crypto.CompressPubkey(pub))
-	}
-	if pub, err := crypto.DecompressPubkey(raw); err == nil {
-		return hex.EncodeToString(crypto.CompressPubkey(pub))
-	}
-
-	return trimmed
+	return out
 }
 
 // validatePurposes rejects unknown purposes before any mutation happens.
 func validatePurposes(purposes []VerificationPurpose) error {
 	for _, p := range purposes {
 		if !slices.Contains(supportedPurposes, p) {
-			return fmt.Errorf("unsupported purpose: %s", p)
+			return fmt.Errorf("unsupported purpose: %s", errtext.Quote(string(p)))
 		}
 	}
 
@@ -400,7 +469,7 @@ func validatePurposes(purposes []VerificationPurpose) error {
 
 func (doc *DIDDocument) addPurpose(p VerificationPurpose, kid string) error {
 	if !slices.Contains(supportedPurposes, p) {
-		return fmt.Errorf("unsupported purpose: %s", p)
+		return fmt.Errorf("unsupported purpose: %s", errtext.Quote(string(p)))
 	}
 
 	switch p {
@@ -415,7 +484,7 @@ func (doc *DIDDocument) addPurpose(p VerificationPurpose, kid string) error {
 
 func (doc *DIDDocument) removePurpose(p VerificationPurpose, kid string) error {
 	if !slices.Contains(supportedPurposes, p) {
-		return fmt.Errorf("unsupported purpose: %s", p)
+		return fmt.Errorf("unsupported purpose: %s", errtext.Quote(string(p)))
 	}
 
 	switch p {
@@ -451,8 +520,13 @@ func addRefNormalized(arr []string, kid, did string) []string {
 
 // removeRefNormalized rewrites entries to canonical form, dedupes, then drops
 // any entry that matches kid (compared against canonical). Caller may pass
-// kid as fragment ("#key-2") or full URL — both resolve to the same VM.
+// kid as fragment ("#key-2") or full URL — both resolve to the same VM. A list
+// with no entry comes back as it is: nil and [] have different document hashes.
 func removeRefNormalized(arr []string, kid, did string) []string {
+	if len(arr) == 0 {
+		return arr
+	}
+
 	target := canonicalVMID(did, kid)
 	seen := make(map[string]struct{}, len(arr))
 	out := make([]string, 0, len(arr))
@@ -471,29 +545,36 @@ func removeRefNormalized(arr []string, kid, did string) []string {
 	return out
 }
 
-// purposesOfKid returns the purposes that currently reference kid (full id or fragment).
-func (doc *DIDDocument) purposesOfKid(kid string) []VerificationPurpose {
-	out := []VerificationPurpose{}
+// purposesOf returns the purposes that list any of the methods at the given
+// indexes.
+func (doc *DIDDocument) purposesOf(indexes []int) []VerificationPurpose {
+	ids := make(map[string]struct{}, len(indexes))
+	for _, i := range indexes {
+		ids[canonicalVMID(doc.Id, doc.VerificationMethod[i].Id)] = struct{}{}
+	}
 
-	if containsKidRef(doc.Authentication, kid, doc.Id) {
+	return doc.purposesListing(ids)
+}
+
+// purposesListing returns the purposes whose list names any of ids, which are in
+// the full form canonicalVMID gives.
+func (doc *DIDDocument) purposesListing(ids map[string]struct{}) []VerificationPurpose {
+	lists := func(refs []string) bool {
+		return slices.ContainsFunc(refs, func(ref string) bool {
+			_, ok := ids[canonicalVMID(doc.Id, ref)]
+			return ok
+		})
+	}
+
+	out := []VerificationPurpose{}
+	if lists(doc.Authentication) {
 		out = append(out, PurposeAuthentication)
 	}
-	if containsKidRef(doc.AssertionMethod, kid, doc.Id) {
+	if lists(doc.AssertionMethod) {
 		out = append(out, PurposeAssertionMethod)
 	}
 
 	return out
-}
-
-func containsKidRef(arr []string, kid, did string) bool {
-	target := canonicalVMID(did, kid)
-	for _, x := range arr {
-		if canonicalVMID(did, x) == target {
-			return true
-		}
-	}
-
-	return false
 }
 
 // nextSequentialKid returns the next sequential "#key-N" id based on the
