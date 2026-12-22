@@ -106,7 +106,7 @@ func TestCOSECredential_ChecksIgnoreChangesToReadValues(t *testing.T) {
 	did := "did:example:cose-read-values"
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, mustP256VM(t, did, "key-1", &key.PublicKey)))
 	payload, err := json.Marshal(map[string]interface{}{
-		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		"type":              []interface{}{"VerifiableCredential", "AlumniCredential"},
 		"issuer":            map[string]interface{}{"id": did},
 		"validFrom":         time.Now().Add(-time.Hour).Format(time.RFC3339),

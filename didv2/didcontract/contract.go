@@ -27,6 +27,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/pilacorp/go-credential-sdk/didv2/attribute"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecdsasig"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -159,7 +161,7 @@ func (e *Contract) CreateDIDTx(ctx context.Context, req *CreateDIDRequest, txSig
 	}
 
 	// 1. Prepare Auth
-	auth, err := e.getTransactOpts(ctx, txSigner, int64(req.Nonce))
+	auth, err := e.getTransactOpts(ctx, txSigner, req.Nonce)
 	if err != nil {
 		return nil, err
 	}
@@ -205,6 +207,10 @@ func (e *Contract) CreateDIDTx(ctx context.Context, req *CreateDIDRequest, txSig
 //   - Hash(document) is computed by caller and passed via req.DocHash
 //   - The tx is signed by txSigner (the DID owner)
 //   - IssuerSig authorizes the update (capability flow)
+//
+// Deprecated: did-registrar refuses setDocumentHash for a document update,
+// because it carries no attribute to rebuild the document from. Use
+// SetAttributeByIssuerTx, or, for an update the DID signs itself, SetAttributeTx.
 func (e *Contract) SetDocumentHashTx(ctx context.Context, req *SetDocumentHashRequest, txSigner signer.SignerProvider) (*Transaction, error) {
 	if txSigner == nil {
 		return nil, fmt.Errorf("tx signer is required")
@@ -216,7 +222,7 @@ func (e *Contract) SetDocumentHashTx(ctx context.Context, req *SetDocumentHashRe
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
-	auth, err := e.getTransactOpts(ctx, txSigner, int64(req.Nonce))
+	auth, err := e.getTransactOpts(ctx, txSigner, req.Nonce)
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +260,10 @@ func (e *Contract) SetDocumentHashTx(ctx context.Context, req *SetDocumentHashRe
 // SetDocumentHashByIssuerTx creates a signed raw transaction for setDocumentHashByIssuer.
 //
 // The tx must be signed by the issuer (txSigner).
+//
+// Deprecated: did-registrar refuses setDocumentHashByIssuer for a document
+// update, because it carries no attribute to rebuild the document from. Use
+// SetAttributeByIssuerTx.
 func (e *Contract) SetDocumentHashByIssuerTx(ctx context.Context, req *SetDocumentHashByIssuerRequest, txSigner signer.SignerProvider) (*Transaction, error) {
 	if txSigner == nil {
 		return nil, fmt.Errorf("tx signer is required")
@@ -265,7 +275,7 @@ func (e *Contract) SetDocumentHashByIssuerTx(ctx context.Context, req *SetDocume
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
-	auth, err := e.getTransactOpts(ctx, txSigner, int64(req.Nonce))
+	auth, err := e.getTransactOpts(ctx, txSigner, req.Nonce)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +313,7 @@ func (e *Contract) SetAttributeTx(ctx context.Context, req *SetAttributeRequest,
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
-	auth, err := e.getTransactOpts(ctx, txSigner, int64(req.Nonce))
+	auth, err := e.getTransactOpts(ctx, txSigner, req.Nonce)
 	if err != nil {
 		return nil, err
 	}
@@ -319,8 +329,10 @@ func (e *Contract) SetAttributeTx(ctx context.Context, req *SetAttributeRequest,
 		return nil, fmt.Errorf("invalid capId: %w", err)
 	}
 
-	var name [32]byte
-	copy(name[:], req.Name)
+	name, err := attribute.NameToBytes32(req.Name)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := e.contract.Transact(
 		auth,
@@ -335,7 +347,7 @@ func (e *Contract) SetAttributeTx(ctx context.Context, req *SetAttributeRequest,
 		bytesToBytes32(req.CapabilitySig.S.Bytes()),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate setAttribute Tx: %w", err)
+		return nil, fmt.Errorf("failed to build or sign the transaction: %w", err)
 	}
 
 	return serializeTx(tx)
@@ -354,7 +366,7 @@ func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttribute
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
-	auth, err := e.getTransactOpts(ctx, txSigner, int64(req.Nonce))
+	auth, err := e.getTransactOpts(ctx, txSigner, req.Nonce)
 	if err != nil {
 		return nil, err
 	}
@@ -366,8 +378,10 @@ func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttribute
 		return nil, fmt.Errorf("invalid docHash: %w", err)
 	}
 
-	var name [32]byte
-	copy(name[:], req.Name)
+	name, err := attribute.NameToBytes32(req.Name)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := e.contract.Transact(
 		auth,
@@ -378,7 +392,7 @@ func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttribute
 		docHashBytes,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate setAttributeByIssuer Tx: %w", err)
+		return nil, fmt.Errorf("failed to build or sign the transaction: %w", err)
 	}
 
 	return serializeTx(tx)
@@ -431,7 +445,7 @@ func (e *Contract) GetCapabilityEpoch(ctx context.Context, signerAddr string) (u
 // Requires a valid RPC client. Returns the current nonce or an error if the query fails.
 func (e *Contract) GetNonce(ctx context.Context, address common.Address) (uint64, error) {
 	if e.rpcClient == nil {
-		return 0, fmt.Errorf("RPC client is not available: %w", e.dialErr)
+		return 0, fmt.Errorf("failed to get nonce: RPC client is not available: %w", e.dialErr)
 	}
 
 	nonce, err := e.rpcClient.PendingNonceAt(ctx, address)
@@ -457,7 +471,7 @@ func (e *Contract) attributeGasLimit(value []byte) uint64 {
 //
 // This is an internal method that sets up the transaction signer function
 // using EIP-155 signing with the provided chain ID.
-func (e *Contract) getTransactOpts(ctx context.Context, provider signer.SignerProvider, nonce int64) (*bind.TransactOpts, error) {
+func (e *Contract) getTransactOpts(ctx context.Context, provider signer.SignerProvider, nonce uint64) (*bind.TransactOpts, error) {
 	fromAddress := common.HexToAddress(provider.GetAddress())
 	signerFn := func(addr common.Address, tx *types.Transaction) (*types.Transaction, error) {
 		eip155Signer := types.NewEIP155Signer(big.NewInt(e.cfg.ChainID))
@@ -471,7 +485,7 @@ func (e *Contract) getTransactOpts(ctx context.Context, provider signer.SignerPr
 		// did-registrar refuse a high s (homestead rule). A provider may write
 		// v as 27/28, and one backed by an HSM or a cloud KMS may return a
 		// high s: normalise both, then pass v as 0 or 1.
-		sig, err = signer.NormalizeSignature(sig)
+		sig, err = ecdsasig.NormalizeSignature(sig)
 		if err != nil {
 			return nil, fmt.Errorf("tx signer: %w", err)
 		}
@@ -482,7 +496,7 @@ func (e *Contract) getTransactOpts(ctx context.Context, provider signer.SignerPr
 
 	return &bind.TransactOpts{
 		From:     fromAddress,
-		Nonce:    big.NewInt(nonce),
+		Nonce:    new(big.Int).SetUint64(nonce),
 		Value:    big.NewInt(0),
 		GasLimit: e.cfg.GasLimit,
 		GasPrice: e.cfg.GasPrice,

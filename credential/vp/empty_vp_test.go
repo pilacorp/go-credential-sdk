@@ -2,10 +2,12 @@ package vp_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // TC-B05: a VP with an empty verifiableCredential array must pass with
@@ -20,7 +22,7 @@ func TestEmptyVP_WithVCValidation(t *testing.T) {
 
 	p, err := vp.NewJOSEPresentation(contents,
 		vp.WithVerificationMethodKey("key-1"),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)
@@ -38,7 +40,7 @@ func TestEmptyVP_WithVCValidation(t *testing.T) {
 	_, err = vp.ParsePresentation([]byte(token),
 		vp.WithVCValidation(),
 		vp.WithVerifyProof(),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("ParsePresentation(empty VP + WithVCValidation) = %v, want nil", err)
@@ -56,13 +58,14 @@ func TestEmptyVP_NoVerifiableCredentialKey(t *testing.T) {
 		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		"type":     []interface{}{"VerifiablePresentation"},
 		"holder":   did,
+		"aud":      testVerifierAudience,
 	}
 	token := signJOSEVP(t, prov, kid, payload)
 
 	_, err := vp.ParsePresentation([]byte(token),
 		vp.WithVCValidation(),
 		vp.WithVerifyProof(),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err != nil {
 		t.Fatalf("ParsePresentation(no VC key + WithVCValidation) = %v, want nil", err)
@@ -82,6 +85,7 @@ func TestEmptyVP_EmptyArrayRejected(t *testing.T) {
 		"@context":             []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		"type":                 []interface{}{"VerifiablePresentation"},
 		"holder":               did,
+		"aud":                  testVerifierAudience,
 		"verifiableCredential": []interface{}{},
 	}
 	token := signJOSEVP(t, prov, kid, payload)
@@ -89,7 +93,7 @@ func TestEmptyVP_EmptyArrayRejected(t *testing.T) {
 	_, err := vp.ParsePresentation([]byte(token),
 		vp.WithVCValidation(),
 		vp.WithVerifyProof(),
-		vp.WithResolver(resolver),
+		vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience),
 	)
 	if err == nil {
 		t.Fatal("ParsePresentation(empty array VC) should error")
@@ -120,7 +124,7 @@ func TestEmptyVP_EmptyArrayRejectedAtParse(t *testing.T) {
 				base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"`+did+`","vp":{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"],"verifiableCredential":`+value+`}}`)) +
 				".c2ln"),
 		} {
-			if _, err := vp.ParsePresentation(raw); err == nil || !strings.Contains(err.Error(), "null or empty") {
+			if _, err := vp.ParsePresentation(raw); !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), "null or empty") {
 				t.Errorf("%s, verifiableCredential %s: err = %v, want it refused", name, value, err)
 			}
 		}

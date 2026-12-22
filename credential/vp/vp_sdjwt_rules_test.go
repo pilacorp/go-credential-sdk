@@ -42,7 +42,7 @@ func TestVPSDJWT_CaseVariantOfSecuredClaimRefused(t *testing.T) {
 			},
 				vp.WithSDSelectivePaths([]string{name}),
 				vp.WithVerificationMethodKey("key-1"),
-				vp.WithResolver(resolver),
+				vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience),
 			)
 			// "Holder" is refused as a reserved CustomFields key; NONCE and Exp
 			// by the secured-claim rule. Either way the presentation is not built.
@@ -67,7 +67,7 @@ func TestVPJWT_SDNamedClaimsArePlainClaims(t *testing.T) {
 			"_sd":     []interface{}{"not-a-digest"},
 			"_sd_alg": "sha-256",
 		},
-	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+	}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("NewJOSEPresentation: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestVPJWT_SDNamedClaimsArePlainClaims(t *testing.T) {
 		t.Fatalf("sign: %v", err)
 	}
 	token, _ := p.Serialize()
-	parsed, err := vp.ParseJOSEPresentation(token.(string), vp.WithResolver(resolver), vp.WithVerifyProof())
+	parsed, err := vp.ParseJOSEPresentation(token.(string), vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience))
 	if err != nil {
 		t.Fatalf("a vp+jwt carrying _sd as a plain claim was refused: %v", err)
 	}

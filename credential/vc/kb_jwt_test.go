@@ -26,7 +26,7 @@ func issueSDJWTWithCNF(t *testing.T, issuerDID string, issuerPriv *ecdsa.Private
 	t.Helper()
 
 	contents := vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:kb-jwt-test",
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,
@@ -434,7 +434,7 @@ func TestKBJWT_RoundTripOtherHashes(t *testing.T) {
 			const issuerDID = "did:example:kb-other-hash"
 			resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
 			contents := vc.CredentialContents{
-				Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 				ID:        "urn:uuid:kb-other-hash",
 				Types:     []string{"VerifiableCredential"},
 				Issuer:    issuerDID,
@@ -706,7 +706,7 @@ func TestKBJWT_OtherFormatsRefuseSDJWTOptions(t *testing.T) {
 	const issuerDID = "did:example:kb-other"
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
 
-	jc, err := vc.NewJWTCredential(kbContents(issuerDID), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
+	jc, err := vc.NewJWTCredential(vc11(kbContents(issuerDID)), vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("NewJWTCredential: %v", err)
 	}
@@ -720,7 +720,7 @@ func TestKBJWT_OtherFormatsRefuseSDJWTOptions(t *testing.T) {
 	}
 
 	// Refused before the DID is resolved: the empty resolver would fail first.
-	if _, err := vc.NewJWTCredential(kbContents(issuerDID), vc.WithConfirmationKey(&holderPriv.PublicKey),
+	if _, err := vc.NewJWTCredential(vc11(kbContents(issuerDID)), vc.WithConfirmationKey(&holderPriv.PublicKey),
 		vc.WithVerificationMethodKey("key-1"), vc.WithResolver(vmpkg.NewStaticResolver())); err == nil ||
 		!errors.Is(err, vc.ErrOptionNotApplicable) || !strings.Contains(err.Error(), "WithConfirmationKey cannot be used") {
 		t.Fatalf("NewJWTCredential with WithConfirmationKey: want refusal before resolution, got %v", err)
@@ -774,7 +774,7 @@ func TestKBJWT_NegativePolicyRefusedFirst(t *testing.T) {
 
 func kbContents(issuerDID string) vc.CredentialContents {
 	return vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:kb-jwt-test",
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    issuerDID,

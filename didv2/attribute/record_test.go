@@ -1,9 +1,12 @@
 package attribute_test
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/attribute"
 )
@@ -62,7 +65,7 @@ func TestRecordValidateRefusesWhatTheRegistrarRefuses(t *testing.T) {
 
 	// The error does not echo an unbounded value.
 	long := attribute.Record{PublicKey: key, KeyType: strings.Repeat("x", 10000)}
-	if err := long.Validate(); err == nil || len(err.Error()) > 300 {
+	if err := long.Validate(); err == nil || len(err.Error()) > 1024 {
 		t.Errorf("long kt: %v", err)
 	}
 }
@@ -95,69 +98,237 @@ func TestAMethodWithNoPurposesPublishesAnEmptyList(t *testing.T) {
 	}
 }
 
-// Review of #230 (F5): the decoders read records already on chain, so they
-// accept what a chain reader accepts, not only what this SDK writes: a
-// JsonWebKey record (did-registrar writes them once #348 is deployed) and a
-// padded key (refused only on write). Encoding the same record is refused.
-func TestDecodingAcceptsWhatTheChainCarries(t *testing.T) {
-	jwk := `{"k":"{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"x\",\"y\":\"y\"}","p":["auth"],"kt":"JsonWebKey"}`
-	padded := `{"k":" 0x02aa","p":[]}`
+// The decoders check a value about to be written, so they refuse what
+// did-registrar refuses in one, also where encoding/json is lenient.
+func TestDecodersRefuseWhatTheRegistrarRefuses(t *testing.T) {
+	const kelvin = "\u212a" // K, which encoding/json matches to "k"
 
-	for _, value := range []string{jwk, padded} {
-		rec, err := attribute.DecodeRecord([]byte(value))
-		if err != nil {
-			t.Errorf("DecodeRecord %s: %v", value, err)
-
-			continue
+	for name, value := range map[string]string{
+		"k in two cases":            `{"k":"02aa","K":"03bb","p":[]}`,
+		"k twice":                   `{"k":"02aa","k":"02aa","p":[]}`,
+		"k in another case":         `{"K":"02aa","p":[]}`,
+		"k as a Kelvin sign":        `{"` + kelvin + `":"02aa","p":[]}`,
+		"revoked in two cases":      `{"k":"02aa","p":[],"revoked":{"t":"2026-12-08T00:00:00Z","reason":"x"},"Revoked":null}`,
+		"reason with a long s":      `{"k":"02aa","p":[],"revoked":{"t":"2026-12-08T00:00:00Z","reaſon":"x"}}`,
+		"t in another case":         `{"k":"02aa","p":[],"revoked":{"T":"2026-12-08T00:00:00Z","reason":"x"}}`,
+		"an unknown member twice":   `{"k":"02aa","p":[],"x":1,"X":2}`,
+		"revoked without a time":    `{"k":"02aa","p":[],"revoked":{}}`,
+		"revoked with a blank time": `{"k":"02aa","p":[],"revoked":{"t":" ","reason":"keyCompromise"}}`,
+		"revoked with a null time":  `{"k":"02aa","p":[],"revoked":{"t":null,"reason":"keyCompromise"}}`,
+		"revoked at another format": `{"k":"02aa","p":[],"revoked":{"t":"yesterday"}}`,
+		"revoked at Go's zero time": `{"k":"02aa","p":[],"revoked":{"t":"0001-01-01T00:00:00Z"}}`,
+		"revoked in year 0000":      `{"k":"02aa","p":[],"revoked":{"t":"0000-06-01T00:00:00Z"}}`,
+		"revoked after 9999 in UTC": `{"k":"02aa","p":[],"revoked":{"t":"9999-12-31T23:59:59-10:00"}}`,
+		"a padded key":              `{"k":" 02aa","p":[]}`,
+		"no key":                    `{"p":[]}`,
+		"an unknown kt":             `{"k":"02aa","p":[],"kt":"Foo"}`,
+		"an unknown purpose":        `{"k":"02aa","p":["sign"]}`,
+		"a k that is not a string":  `{"k":2,"p":[]}`,
+		"9 levels":                  `{"k":"02aa","p":[],"x":[[[[[[[[]]]]]]]]}`,
+		"a value that does not end": `{"k":"02aa","p":[]`,
+		"nothing":                   ``,
+		"1 MB of opening brackets":  strings.Repeat("[", 1<<20),
+	} {
+		if rec, err := attribute.DecodeRecord([]byte(value)); err == nil || rec != nil {
+			t.Errorf("%s: DecodeRecord gave %+v, %v", name, rec, err)
 		}
 
-		if _, err := rec.Encode(); err == nil {
-			t.Errorf("Encode accepted %s", value)
-		}
-
-		bundle := `[` + strings.Replace(value, "{", `{"id":"#key-3",`, 1) + `]`
-		if _, err := attribute.DecodeVMBundle([]byte(bundle)); err != nil {
-			t.Errorf("DecodeVMBundle %s: %v", bundle, err)
+		bundle := "[" + strings.Replace(value, "{", `{"id":"#key-1",`, 1) + "]"
+		if records, err := attribute.DecodeVMBundle([]byte(bundle)); err == nil || records != nil {
+			t.Errorf("%s: DecodeVMBundle gave %+v, %v", name, records, err)
 		}
 	}
 
-	rec, err := attribute.DecodeRecord([]byte(jwk))
-	if err == nil {
-		if _, err := rec.Encode(); !errors.Is(err, attribute.ErrJsonWebKeyNotAccepted) {
-			t.Errorf("Encode JsonWebKey: %v", err)
+	const record, bundle = `{"k":"02aa","p":[]}`, `[{"id":"#key-1","k":"02aa","p":[]}]`
+	if _, err := attribute.DecodeRecord([]byte(record + "{}")); err == nil {
+		t.Error("DecodeRecord accepted data after the value")
+	}
+
+	for name, value := range map[string]string{
+		"data after the value":   bundle + "{}",
+		"no record":              `[]`,
+		"an id twice":            `[{"id":"#key-1","k":"02aa","p":[]},{"id":"#KEY-1","k":"02bb","p":[]}]`,
+		"an id with no fragment": `[{"id":"#","k":"02aa","p":[]}]`,
+		"an id with no #":        `[{"id":"key-1","k":"02aa","p":[]}]`,
+		"an id in another case":  `[{"ID":"#key-1","k":"02aa","p":[]}]`,
+	} {
+		if _, err := attribute.DecodeVMBundle([]byte(value)); err == nil {
+			t.Errorf("%s: DecodeVMBundle accepted it", name)
+		}
+	}
+
+	jwk := `{"k":"{}","p":["auth"],"kt":"JsonWebKey"}`
+	if _, err := attribute.DecodeRecord([]byte(jwk)); !errors.Is(err, attribute.ErrJsonWebKeyNotAccepted) {
+		t.Errorf("JsonWebKey: %v", err)
+	}
+}
+
+// did-registrar ignores a member it does not know, and reads up to 8 levels.
+func TestDecodersIgnoreAnUnknownMember(t *testing.T) {
+	for _, value := range []string{
+		`{"k":"02aa","p":["auth"],"x":1}`,
+		`{"k":"02aa","p":["auth"],"x":[[[[[[[]]]]]]]}`, // 8 levels
+	} {
+		rec, err := attribute.DecodeRecord([]byte(value))
+		if err != nil || rec.PublicKey != "02aa" || !slices.Equal(rec.Purposes, []string{"auth"}) {
+			t.Errorf("%s: %+v, %v", value, rec, err)
 		}
 	}
 }
 
-// Review of #230 (N4): a revoked block without a time is refused on write, and
-// read as no revocation on decode, as did-registrar's RevokedAt reads it. A
-// time that is not RFC 3339 is still refused; a real one is kept.
-func TestDecodingReadsARevokedBlockWithoutATimeAsNotRevoked(t *testing.T) {
-	for _, revoked := range []string{`{}`, `{"t":""}`, `{"t":" ","reason":"keyCompromise"}`, `{"reason":"keyCompromise"}`} {
-		value := `{"k":"0x02aa","p":[],"revoked":` + revoked + `}`
-
+// What a decoder accepts encodes to the same record, and back.
+func TestRecordsRoundTrip(t *testing.T) {
+	for _, value := range []string{
+		`{"k":"02aa","p":[]}`,
+		`{"k":"02aa","p":["assert","auth"],"kt":"EcdsaSecp256k1VerificationKey2019"}`,
+		`{"k":"zDn","p":["auth"],"kt":"Multikey","revoked":{"t":"2026-12-08T01:02:03.5Z","reason":"keyCompromise"}}`,
+	} {
 		rec, err := attribute.DecodeRecord([]byte(value))
-		if err != nil || rec.Revoked != nil {
-			t.Errorf("DecodeRecord %s: %+v, %v", value, rec, err)
+		if err != nil {
+			t.Fatalf("%s: %v", value, err)
 		}
 
-		records, err := attribute.DecodeVMBundle([]byte(`[{"id":"#key-1",` + value[1:] + `]`))
-		if err != nil || records[0].Revoked != nil {
-			t.Errorf("DecodeVMBundle %s: %+v, %v", value, records, err)
+		if got, err := rec.Encode(); err != nil || string(got) != value {
+			t.Errorf("%s encoded as %s, %v", value, got, err)
+		}
+
+		bundle := "[" + strings.Replace(value, "{", `{"id":"#key-1",`, 1) + "]"
+
+		records, err := attribute.DecodeVMBundle([]byte(bundle))
+		if err != nil {
+			t.Fatalf("%s: %v", bundle, err)
+		}
+
+		if got, err := attribute.EncodeVMBundle(records); err != nil || string(got) != bundle {
+			t.Errorf("%s encoded as %s, %v", bundle, got, err)
 		}
 	}
 
-	if _, err := (&attribute.Record{PublicKey: "0x02aa", Revoked: &attribute.RevokedRecord{Reason: "x"}}).Encode(); err == nil {
-		t.Error("Encode wrote a revoked block without a time")
+	// time.Parse reads an offset of 24 hours, which time.Time refuses to write;
+	// the record writes the instant in UTC.
+	rec, err := attribute.DecodeRecord([]byte(`{"k":"02aa","p":[],"revoked":{"t":"2026-01-02T00:00:00+24:00","reason":""}}`))
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if _, err := attribute.DecodeRecord([]byte(`{"k":"0x02aa","p":[],"revoked":{"t":"yesterday"}}`)); err == nil {
-		t.Error("DecodeRecord read a revoked.t that is not RFC 3339")
+	if got, err := rec.Encode(); err != nil || string(got) != `{"k":"02aa","p":[],"revoked":{"t":"2026-01-01T00:00:00Z","reason":""}}` {
+		t.Errorf("+24:00 encoded as %s, %v", got, err)
+	}
+}
+
+// did-registrar answers a revocation time as a protobuf Timestamp: years 0001
+// to 9999 in UTC, without Go's zero time.
+func TestRevocationTimeRange(t *testing.T) {
+	for text, want := range map[string]string{
+		"0001-01-01T00:00:00Z":         "",
+		"0000-06-01T00:00:00Z":         "",
+		"9999-12-31T23:59:59-10:00":    "",
+		"0001-01-01T00:00:01Z":         "0001-01-01T00:00:01Z",
+		"9999-12-31T23:59:59Z":         "9999-12-31T23:59:59Z",
+		"+10000-01-01T09:59:59+10":     "9999-12-31T23:59:59Z",
+		"2026-12-08T07:06:30+07:06:30": "2026-12-08T00:00:00Z",
+	} {
+		var at time.Time
+		switch text { // two times RFC 3339 cannot spell
+		case "+10000-01-01T09:59:59+10":
+			at = time.Date(10000, 1, 1, 9, 59, 59, 0, time.FixedZone("", 10*3600))
+		case "2026-12-08T07:06:30+07:06:30":
+			at = time.Date(2026, 12, 8, 7, 6, 30, 0, time.FixedZone("", 7*3600+6*60+30))
+		default:
+			var err error
+			if at, err = time.Parse(time.RFC3339, text); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		rec := attribute.Record{PublicKey: "02aa", Revoked: &attribute.RevokedRecord{Time: at}}
+
+		value, err := rec.Encode()
+		if (err == nil) != (want != "") || (rec.Validate() == nil) != (want != "") {
+			t.Errorf("%s: Encode %v, Validate %v", text, err, rec.Validate())
+		}
+
+		if err == nil && string(value) != `{"k":"02aa","p":[],"revoked":{"t":"`+want+`","reason":""}}` {
+			t.Errorf("%s: %s", text, value)
+		}
+
+		if _, err := attribute.EncodeVMBundle([]attribute.VMRecord{{ID: "#key-1", Record: rec}}); (err == nil) != (want != "") {
+			t.Errorf("%s: EncodeVMBundle %v", text, err)
+		}
+
+		if !rec.Revoked.Time.Equal(at) || rec.Revoked.Time.Location() != at.Location() {
+			t.Errorf("%s: Encode changed the caller's record", text)
+		}
+	}
+}
+
+// One long value of the input is cut and escaped in an error.
+func TestErrorsBoundTheInput(t *testing.T) {
+	long := strings.Repeat("a\n", 1<<19)
+	quoted, err := json.Marshal(long)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	rec, err := attribute.DecodeRecord([]byte(`{"k":"0x02aa","p":[],"revoked":{"t":"2026-12-08T01:02:03.5Z","reason":"keyCompromise"}}`))
-	if err != nil || rec.Revoked == nil || rec.Revoked.Time.Nanosecond() != 500000000 || rec.Revoked.Reason != "keyCompromise" {
-		t.Errorf("a real revocation: %+v, %v", rec, err)
+	number := strings.Repeat("9", 1<<20)
+	doc := fixedDocument()
+	withMetadata := fixedDocument()
+	withMetadata.DocumentMetadata = map[string]any{"n": json.Number(number)}
+	notANumber := fixedDocument()
+	notANumber.DocumentMetadata = map[string]any{"n": json.Number(long)}
+	longID := fixedDocument()
+	longID.VerificationMethod[1].Id = long
+
+	decode := func(value string) error {
+		_, err := attribute.DecodeRecord([]byte(value))
+
+		return err
+	}
+	attr := func(_ string, _ []byte, err error) error { return err }
+
+	for name, err := range map[string]error{
+		"purpose":     decode(`{"k":"02aa","p":[` + string(quoted) + `]}`),
+		"kt":          decode(`{"k":"02aa","p":[],"kt":` + string(quoted) + `}`),
+		"k":           decode(`{"k":` + string(quoted) + `,"p":[]}`),
+		"member name": decode(`{` + string(quoted) + `:1,` + string(quoted) + `:1}`),
+		"t":           decode(`{"k":"02aa","p":[],"revoked":{"t":` + string(quoted) + `}}`),
+		"number":      decode(`{"k":` + number + `,"p":[]}`),
+		"id":          (attribute.VMRecord{ID: long}).Validate(),
+		"kid":         attr(attribute.KeyAttribute(doc, long)),
+		"method id":   attr(attribute.BundleAttribute(longID)),
+		"NameFor":     func() error { _, err := attribute.NameFor(long); return err }(),
+		"name":        func() error { _, err := attribute.NameToBytes32(long); return err }(),
+		"metadata that does not encode": func() error {
+			_, err := attribute.RevokeVerificationMethod(notANumber, "#key-2", "superseded", time.Time{})
+
+			return err
+		}(),
+		"metadata": func() error {
+			_, err := attribute.RevokeVerificationMethod(withMetadata, "#key-2", "superseded", time.Time{})
+
+			return err
+		}(),
+	} {
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if text := err.Error(); len(text) >= 1024 || strings.Contains(text, "\n") {
+			t.Errorf("%s: an error of %d bytes: %.200q", name, len(text), text)
+		}
+	}
+}
+
+// A revoked block that cannot be read is answered with what to write, not with
+// the Go type it did not fit.
+func TestRevokedErrorsSayWhatToWrite(t *testing.T) {
+	for value, want := range map[string]string{
+		`"x"`:       `decode attribute record: revoked must be an object whose "t" and "reason" are strings`,
+		`{"t":1}`:   `decode attribute record: revoked must be an object whose "t" and "reason" are strings`,
+		`{"t":"x"}`: `decode attribute record: revoked.t "x" is not a time such as 2026-01-31T00:00:00Z`,
+	} {
+		_, err := attribute.DecodeRecord([]byte(`{"k":"02aa","p":[],"revoked":` + value + `}`))
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: %v", value, err)
+		}
 	}
 }
 

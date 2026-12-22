@@ -8,9 +8,11 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/pilacorp/go-credential-sdk/didv2/attribute"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecdsasig"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
-	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
 // DefaultGasLimit is the default gas limit for DID creation transactions.
@@ -82,7 +84,7 @@ func (r *CreateDIDRequest) Validate() error {
 	}
 
 	if !common.IsHexAddress(r.IssuerAddress) {
-		return fmt.Errorf("invalid issuer address: %s", r.IssuerAddress)
+		return fmt.Errorf("invalid issuer address: %s", errtext.Quote(r.IssuerAddress))
 	}
 
 	if r.IssuerSig == nil {
@@ -113,16 +115,17 @@ func (r *CreateDIDRequest) Validate() error {
 // The SDK creates this transaction but does not submit it. The TxHex must be
 // submitted to the blockchain using a Web3 client, API, or other submission method.
 type Transaction struct {
-	// TxHex is the raw transaction in hex format, ready for blockchain submission.
-	// This is the value to send via eth_sendRawTransaction RPC call.
+	// TxHex is the raw transaction in hex without 0x. Add 0x for
+	// eth_sendRawTransaction.
 	TxHex string
 	// TxHash is the Keccak256 hash of the transaction, used as the transaction identifier.
 	TxHash string
 }
 
-// SetDocumentHashRequest builds a raw tx for setDocumentHash(did, docHash, capId, v, r, s).
+// SetDocumentHashRequest builds a raw tx for setDocumentHash(signer, docHash, capId, v, r, s).
 type SetDocumentHashRequest struct {
-	// DIDAddress is the subject DID's ethereum address (0x...).
+	// DIDAddress is sent as the contract's signer argument (0x...). The DID is
+	// the transaction's sender.
 	DIDAddress string
 	// DocHash is the keccak256 hash of canonicalized DID Document (0x... 32 bytes).
 	DocHash string
@@ -139,7 +142,7 @@ func (r *SetDocumentHashRequest) Validate() error {
 		return errors.New("SetDocumentHashRequest is required")
 	}
 	if !common.IsHexAddress(r.DIDAddress) {
-		return fmt.Errorf("invalid did address: %s", r.DIDAddress)
+		return fmt.Errorf("invalid did address: %s", errtext.Quote(r.DIDAddress))
 	}
 	if r.IssuerSig == nil || r.IssuerSig.V == nil || r.IssuerSig.R == nil || r.IssuerSig.S == nil {
 		return errors.New("issuer signature V, R, S are required")
@@ -175,7 +178,7 @@ func (r *SetDocumentHashByIssuerRequest) Validate() error {
 		return errors.New("SetDocumentHashByIssuerRequest is required")
 	}
 	if !common.IsHexAddress(r.DIDAddress) {
-		return fmt.Errorf("invalid did address: %s", r.DIDAddress)
+		return fmt.Errorf("invalid did address: %s", errtext.Quote(r.DIDAddress))
 	}
 
 	if err := validateHex32("docHash", r.DocHash, DocHashHexLength); err != nil {
@@ -211,7 +214,7 @@ func (r *SetAttributeRequest) Validate() error {
 		return errors.New("SetAttributeRequest is required")
 	}
 	if !common.IsHexAddress(r.IssuerAddress) {
-		return fmt.Errorf("invalid issuer address: %s", r.IssuerAddress)
+		return fmt.Errorf("invalid issuer address: %s", errtext.Quote(r.IssuerAddress))
 	}
 	if r.CapabilitySig == nil || r.CapabilitySig.V == nil || r.CapabilitySig.R == nil || r.CapabilitySig.S == nil {
 		return errors.New("capability signature V, R, S are required")
@@ -249,7 +252,7 @@ func (r *SetAttributeByIssuerRequest) Validate() error {
 		return errors.New("SetAttributeByIssuerRequest is required")
 	}
 	if !common.IsHexAddress(r.DIDAddress) {
-		return fmt.Errorf("invalid did address: %s", r.DIDAddress)
+		return fmt.Errorf("invalid did address: %s", errtext.Quote(r.DIDAddress))
 	}
 	if err := validateAttribute(r.Name, r.Value); err != nil {
 		return err
@@ -264,8 +267,8 @@ func validateAttribute(name string, value []byte) error {
 	if name == "" {
 		return errors.New("attribute name is required")
 	}
-	if len(name) > 32 {
-		return fmt.Errorf("attribute name %q exceeds 32 bytes", name)
+	if _, err := attribute.NameToBytes32(name); err != nil {
+		return err
 	}
 	if len(value) == 0 {
 		return errors.New("attribute value is required")
@@ -294,14 +297,14 @@ func validateHex32(field, value string, want int) error {
 // builder writes but recovers to no one), and S is low, as the contract requires.
 func validateSignatureRange(which string, sig *issuer.Signature) error {
 	if v := sig.V; !v.IsUint64() || (v.Uint64() != 27 && v.Uint64() != 28) {
-		return fmt.Errorf("%s V must be 27 or 28, got %s", which, sig.V)
+		return fmt.Errorf("%s V must be 27 or 28, got %.32s", which, v.String())
 	}
-	if !signer.InScalarRange(sig.R) || !signer.InScalarRange(sig.S) {
+	if !ecdsasig.InScalarRange(sig.R) || !ecdsasig.InScalarRange(sig.S) {
 		return fmt.Errorf("%s R and S must be in [1, n-1]", which)
 	}
 	// The contract recovers with OpenZeppelin's ECDSA.recover, which reverts
 	// on an s above n/2, with the nonce spent.
-	if !signer.IsLowS(sig.S) {
+	if !ecdsasig.IsLowS(sig.S) {
 		return fmt.Errorf("%s S must be at most n/2: the contract refuses a high-S signature", which)
 	}
 

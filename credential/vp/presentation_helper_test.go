@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // parseHolder mirrors vc.parseIssuer: both VC Data Model forms yield the id,
@@ -147,30 +148,55 @@ func TestWithSkipVCValidation_VCsNotChecked(t *testing.T) {
 	}
 }
 
-// aud may be a single string or an array of strings (RFC 7519 §4.1.3).
-func TestAudContains(t *testing.T) {
+// aud is a single string or an array of strings (RFC 7519 §4.1.3). A verifier
+// that names itself with WithExpectedDomain needs an aud naming it, and an
+// absent aud fails like a wrong one (DI 1.0 §4.4). A verifier that names
+// nobody reads only a presentation without aud: one with aud is not meant for
+// a reader that cannot identify itself (RFC 7519 §4.1.3).
+func TestCheckAudience(t *testing.T) {
+	const domain = "verifier.example"
 	cases := []struct {
-		name string
-		aud  interface{}
-		want bool
+		name     string
+		aud      interface{} // absentAud leaves the claim out
+		expected string
+		want     error // nil: accepted
 	}{
-		{"string match", "verifier.example", true},
-		{"string mismatch", "other.example", false},
-		{"array contains", []interface{}{"other.example", "verifier.example"}, true},
-		{"array missing", []interface{}{"other.example"}, false},
-		{"array non-string entries", []interface{}{1, nil, "verifier.example"}, true},
-		{"string slice", []string{"verifier.example"}, true},
-		{"nil", nil, false},
-		{"wrong type", 42, false},
+		{"string match", "verifier.example", domain, nil},
+		{"array contains", []interface{}{"other.example", "verifier.example"}, domain, nil},
+		{"string mismatch", "other.example", domain, ErrDomainMismatch},
+		{"array missing", []interface{}{"other.example"}, domain, ErrDomainMismatch},
+		{"empty array", []interface{}{}, domain, ErrDomainMismatch},
+		{"absent", absentAud, domain, ErrDomainMismatch},
+		{"case differs", "Verifier.example", domain, ErrDomainMismatch},
+		{"array non-string entries", []interface{}{1, "verifier.example"}, domain, jose.ErrMalformed},
+		{"array non-string after the match", []interface{}{"verifier.example", 5}, domain, jose.ErrMalformed},
+		{"wrong type", 42.0, domain, jose.ErrMalformed},
+		{"object", map[string]interface{}{"aud": "verifier.example"}, domain, jose.ErrMalformed},
+		{"no expected domain, aud present", "verifier.example", "", ErrAudienceUnbound},
+		{"no expected domain, aud absent", absentAud, "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := audContains(tc.aud, "verifier.example"); got != tc.want {
-				t.Fatalf("audContains(%v) = %v, want %v", tc.aud, got, tc.want)
+			claims := map[string]interface{}{}
+			if tc.aud != absentAud {
+				claims["aud"] = tc.aud
+			}
+			err := checkAudience(claims, &presentationOptions{expectedDomain: tc.expected})
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("checkAudience(%v) = %v, want nil", tc.aud, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("checkAudience(%v) = %v, want %v", tc.aud, err, tc.want)
 			}
 		})
 	}
 }
+
+// absentAud marks a TestCheckAudience case whose claims have no aud.
+var absentAud = &struct{}{}
 
 // S3: CustomFields must reject reserved VCDM 2.0 keys.
 func TestValidateCustomFields_RejectsReserved(t *testing.T) {
@@ -253,5 +279,26 @@ func TestWithMaxProofs_RefusedBeforeVCValidation(t *testing.T) {
 	err := pres.Verify(WithResolver(resolver), WithVCValidation(), WithMaxProofs(1))
 	if !errors.Is(err, jsonmap.ErrTooManyProofs) {
 		t.Fatalf("err = %v, want ErrTooManyProofs", err)
+	}
+}
+
+// A challenge mismatch names the nonce the presentation carries, also when it
+// is not a string, so the caller sees what was received.
+func TestCheckChallenge_NamesTheNonceReceived(t *testing.T) {
+	opts := &presentationOptions{expectedChallenge: "n-1"}
+	for _, c := range []struct {
+		claims map[string]interface{}
+		want   string
+	}{
+		{map[string]interface{}{"nonce": "n-2"}, `nonce "n-2"`},
+		{map[string]interface{}{"nonce": 5.0}, `nonce 5`},
+		{map[string]interface{}{"nonce": nil}, `nonce null`},
+		{map[string]interface{}{"nonce": map[string]interface{}{"n": "1"}}, `nonce {"n":"1"}`},
+		{map[string]interface{}{}, `nonce ""`},
+	} {
+		err := checkChallenge(c.claims, opts)
+		if !errors.Is(err, ErrChallengeMismatch) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: err = %v, want ErrChallengeMismatch naming %s", c.claims, err, c.want)
+		}
 	}
 }

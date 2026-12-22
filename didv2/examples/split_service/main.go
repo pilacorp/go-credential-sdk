@@ -165,6 +165,10 @@ func main() {
 	didIdentifier := did.ToDID("did:nda", didAddr)
 
 	didDoc := did.GenerateDIDDocument(didPublicKeyHex, didIdentifier, "", issuerDID, did.DIDTypePeople, metadata)
+	// GenerateDIDDocument does not call Validate: hash and publish only a valid document.
+	if err := didDoc.Validate(); err != nil {
+		log.Fatalf("Invalid DID document: %v", err)
+	}
 	docHash, err := didDoc.Hash()
 	if err != nil {
 		log.Fatalf("Failed to hash DID document: %v", err)
@@ -278,6 +282,6 @@ func main() {
 	fmt.Println("\n=== Note ===")
 	fmt.Println("SDK only creates raw transaction, does not submit to blockchain.")
 	fmt.Println("Wallet/App needs to submit transaction.TxHex to blockchain using:")
-	fmt.Println("  - Web3 client (eth_sendRawTransaction)")
+	fmt.Println("  - Web3 client (eth_sendRawTransaction; add 0x in front of TxHex)")
 	fmt.Println("  - Custom API BE")
 }

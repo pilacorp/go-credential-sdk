@@ -101,16 +101,14 @@ func vmMatchesKind(vm *VerificationMethodEntry, kind KeyKind) bool {
 
 // SelectLatestActiveVMForPurpose picks the active verification method that
 // holds the given purpose ("authentication" or "assertionMethod") and has
-// the highest sequential `#key-N` index in the relationship array.
+// the highest sequential `#key-N` index in the relationship array. Active
+// means the key may sign now, by the rule SelectDefaultSigningVM applies: no
+// revoked time, a future one included, no hard reason (keyCompromise) and not
+// expired. When no listed key may sign, the error reads "no active
+// verification method" and wraps the latest listed one's refusal, so it wraps
+// ErrKeyRevoked when that key was revoked or carries a hard reason.
 func SelectLatestActiveVMForPurpose(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
-	vm, err := selectLatestActiveVM(doc, purpose, nil)
-	if err != nil {
-		return nil, err
-	}
-	if vm == nil {
-		return nil, fmt.Errorf("no active verification method for purpose %q on DID %q", purpose, errtext.Clip(doc.ID))
-	}
-	return vm, nil
+	return latestSigningVM(doc, purpose, "", nil, time.Now())
 }
 
 // SelectLatestActiveVMForKey is like SelectLatestActiveVMForPurpose but only
@@ -118,22 +116,15 @@ func SelectLatestActiveVMForPurpose(doc *DIDDocument, purpose string) (*Verifica
 // signer never binds its proof to a secp256k1 VM (or vice versa) on a DID with
 // keys of several kinds in the same relationship array.
 func SelectLatestActiveVMForKey(doc *DIDDocument, purpose string, kind KeyKind) (*VerificationMethodEntry, error) {
-	vm, err := selectLatestActiveVM(doc, purpose, func(vm *VerificationMethodEntry) bool {
+	return latestSigningVM(doc, purpose, kind.String(), func(vm *VerificationMethodEntry) bool {
 		return vmMatchesKind(vm, kind)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if vm == nil {
-		return nil, fmt.Errorf("no active %s verification method for purpose %q on DID %q", kind, purpose, errtext.Clip(doc.ID))
-	}
-	return vm, nil
+	}, time.Now())
 }
 
-// selectLatestActiveVM returns the active VM with the highest sequential
-// `#key-N` index that satisfies match (match == nil accepts any). Returns
-// (nil, nil) when none match.
-func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*VerificationMethodEntry) bool) (*VerificationMethodEntry, error) {
+// latestListedVM returns, among the methods listed for purpose that keep
+// accepts, the one with the highest sequential `#key-N` index. Returns
+// (nil, nil) when keep accepts none.
+func latestListedVM(doc *DIDDocument, purpose string, keep func(*VerificationMethodEntry) bool) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
 	}
@@ -149,7 +140,7 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 	}
 
 	if len(purposeArr) == 0 {
-		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q", purpose, errtext.Clip(doc.ID))
+		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q: %w", purpose, errtext.Clip(doc.ID), ErrMethodNotFound)
 	}
 
 	// A method the relationship embeds stands for its id there, in place of
@@ -186,18 +177,8 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 
 	var bestVM *VerificationMethodEntry
 	bestN := -1
-	now := time.Now()
 	for _, vm := range candidates {
-		if vm.Revoked != nil {
-			continue
-		}
-		if vm.ExpiredAt(now) {
-			continue
-		}
-		if !inList(vm.ID) {
-			continue
-		}
-		if match != nil && !match(vm) {
+		if !inList(vm.ID) || !keep(vm) {
 			continue
 		}
 		n, ok := parseSequentialFragment(vm.ID, doc.ID)
@@ -218,21 +199,71 @@ func selectLatestActiveVM(doc *DIDDocument, purpose string, match func(*Verifica
 
 // SelectDefaultSigningVM picks the verification method to sign with when the
 // caller pins none: the only VM when the document has exactly one, otherwise
-// the latest active VM for purpose (see SelectLatestActiveVMForPurpose).
+// the latest VM listed for purpose that may sign now. A key may sign when it
+// has no revoked time, a future one included, carries no hard reason
+// (keyCompromise), and has not expired. When the only VM may not sign, the error is that
+// key's; when no listed VM may, it reads "no active verification method" and
+// wraps the latest listed one's. Either wraps ErrKeyRevoked when the key was
+// revoked or carries a hard reason.
 func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
 	}
+	now := time.Now()
 	if len(doc.VerificationMethod) == 1 && len(doc.embeddedFor(purpose)) == 0 {
-		return doc.listedMethod(0), nil
+		vm := doc.listedMethod(0)
+		if err := vm.signableAt(now); err != nil {
+			return nil, err
+		}
+		return vm, nil
 	}
-	return SelectLatestActiveVMForPurpose(doc, purpose)
+	return latestSigningVM(doc, purpose, "", nil, now)
+}
+
+// latestSigningVM returns the latest method listed for purpose that match
+// accepts (nil accepts any) and that may sign at now. When none may, the error
+// says no active method is left (kind, when not empty, names the key kind
+// asked for) and wraps signableAt's error for the latest method match accepts,
+// so a caller can tell "every key is revoked" (ErrKeyRevoked) from "no key is
+// listed".
+func latestSigningVM(doc *DIDDocument, purpose, kind string, match func(*VerificationMethodEntry) bool, now time.Time) (*VerificationMethodEntry, error) {
+	matches := func(vm *VerificationMethodEntry) bool { return match == nil || match(vm) }
+	vm, err := latestListedVM(doc, purpose, func(vm *VerificationMethodEntry) bool {
+		return matches(vm) && vm.signableAt(now) == nil
+	})
+	if err != nil || vm != nil {
+		return vm, err
+	}
+	refused, err := latestListedVM(doc, purpose, matches)
+	if err != nil {
+		return nil, err
+	}
+	if refused == nil {
+		return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), ErrMethodNotFound)
+	}
+	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), refused.signableAt(now))
+}
+
+// errNoActiveVM reports that no method listed for purpose may be used; kind,
+// when not empty, names the key kind the caller asked for.
+func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
+	if kind != "" {
+		kind += " "
+	}
+	return fmt.Errorf("no active %sverification method for purpose %q on DID %q", kind, purpose, errtext.Clip(doc.ID))
 }
 
 // SelectVMForPurpose chooses a verification method from a resolved DID
 // Document, preferring an explicit kid when provided.
 //
-//   - kid empty (legacy tokens) → fall back to SelectLatestActiveVMForPurpose.
+//   - kid empty (legacy tokens) → fall back to SelectLatestActiveVMForPurpose,
+//     which applies the signing rule: it skips a key that verifying could still
+//     accept (one revoked for a reason other than keyCompromise, or with a
+//     revoked time still ahead). When no listed key may
+//     sign, its error wraps the reason the latest listed key was refused:
+//     ErrKeyRevoked when that key has a revoked time or the keyCompromise
+//     reason, even one a verifier could still accept. A verifier should pass
+//     the kid.
 //   - kid non-empty → look up by id (full URL "did:...#key-1", "#key-1", or
 //     bare "key-1"); the returned VM may be revoked. Apply revocation timing
 //     and purpose authorization checks separately at the verifier.
@@ -246,7 +277,7 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 
 	vm, err := doc.MethodFor(purpose, NormalizeVerificationMethodURL(doc.ID, kid))
 	if err != nil {
-		return nil, fmt.Errorf("verification method %q not found in DID %q document", errtext.Clip(kid), errtext.Clip(doc.ID))
+		return nil, err
 	}
 	return vm, nil
 }
@@ -284,7 +315,7 @@ func EnsureVMAuthorizedForPurpose(doc *DIDDocument, vmID, purpose string) error 
 		return fmt.Errorf("unsupported purpose %q", errtext.Clip(purpose))
 	}
 	if !idInPurposeArray(vmID, doc.ID, arr) {
-		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q", errtext.Clip(vmID), purpose, errtext.Clip(doc.ID))
+		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q: %w", errtext.Clip(vmID), purpose, errtext.Clip(doc.ID), ErrMethodNotFound)
 	}
 	return nil
 }

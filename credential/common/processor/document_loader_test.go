@@ -379,7 +379,7 @@ func TestCanonicalize_ContextIncludingItself(t *testing.T) {
 }
 
 func TestContextBudget_StopsAtDeadline(t *testing.T) {
-	budget := newContextBudget()
+	budget := newContextBudget(JSONLDLimits{})
 	budget.deadline = time.Now().Add(-time.Second)
 	if _, err := budget.LoadDocument("https://example.org/context"); !errors.Is(err, ErrContextOverflow) {
 		t.Fatalf("got %v", err)
@@ -559,12 +559,12 @@ func TestContextBudget_BytesPerOperation(t *testing.T) {
 		"bundled": {bundled, len(wellKnownContexts[bundled])},
 	} {
 		t.Run(name, func(t *testing.T) {
-			budget := newContextBudget()
+			budget := newContextBudget(JSONLDLimits{})
 			budget.bytes = maxContextBytesPerOperation - tc.size
 			if _, err := budget.LoadDocument(tc.url); err != nil {
 				t.Fatalf("at the limit: %v", err)
 			}
-			budget = newContextBudget()
+			budget = newContextBudget(JSONLDLimits{})
 			budget.bytes = maxContextBytesPerOperation - tc.size + 1
 			if _, err := budget.LoadDocument(tc.url); !errors.Is(err, ErrContextOverflow) {
 				t.Fatalf("one past the limit: %v", err)
@@ -582,7 +582,7 @@ func TestCanonicalize_ContextIncludingItselfIsLoadedOnce(t *testing.T) {
 	const pad = 64 << 10
 	body = fmt.Sprintf(`{"@context":["%s/"%s]}`, srv.URL, strings.Repeat(",{}", pad/3))
 
-	budget := newContextBudget()
+	budget := newContextBudget(JSONLDLimits{})
 	opts := sdOptions(JSONLDLimits{})
 	opts.DocumentLoader = budget
 	_, err := ld.NewJsonLdProcessor().Expand(docUsing(srv.URL+"/", "term"), opts)

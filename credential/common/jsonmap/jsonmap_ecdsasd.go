@@ -208,7 +208,7 @@ func (m *JSONMap) verifyECDSASDProof(doc *verificationmethod.DIDDocument, proof 
 	if err := sdverify.VerifyProof(canon, proofConfig, proof.ProofValue, pub, cache.jsonldLimits()); err != nil {
 		return false, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil

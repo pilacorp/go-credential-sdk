@@ -7,6 +7,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecdsasig"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -45,7 +46,7 @@ func TestUpdateCapabilityFromAHighSSignerIsLowS(t *testing.T) {
 	s := highSSigner{inner}
 
 	raw, err := s.Sign(crypto.Keccak256([]byte("x")))
-	if err != nil || signer.IsLowS(new(big.Int).SetBytes(raw[32:64])) {
+	if err != nil || ecdsasig.IsLowS(new(big.Int).SetBytes(raw[32:64])) {
 		t.Fatalf("the test signer does not return a high s: %v", err)
 	}
 
@@ -62,7 +63,7 @@ func TestUpdateCapabilityFromAHighSSignerIsLowS(t *testing.T) {
 		t.Fatalf("GenerateUpdateCapabilitySignature: %v", err)
 	}
 
-	if !signer.IsLowS(sig.S) {
+	if !ecdsasig.IsLowS(sig.S) {
 		t.Fatalf("s = %s is above n/2", sig.S)
 	}
 

@@ -8,8 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -19,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
+	"github.com/pilacorp/go-credential-sdk/didv2/didcontract"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
@@ -655,6 +660,15 @@ func TestSetAttributeTransactionRefusesACapabilityForAnotherRegistry(t *testing.
 		t.Error("a 21-byte registry was read as its last 20 bytes")
 	}
 
+	// The same for the DID the capability names.
+	capability.Registry = chainA
+	capability.DIDAddress = "0x00" + didSigner.GetAddress()[2:]
+	if _, err := genA.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", value, capability,
+		WithDIDSignerProvider(didSigner)); err == nil {
+		t.Error("a 21-byte DID address was read as its last 20 bytes")
+	}
+
+	capability.DIDAddress = didSigner.GetAddress()
 	capability.Registry = ""
 	if _, err := genA.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/2", value, capability,
 		WithDIDSignerProvider(didSigner)); err == nil {
@@ -735,40 +749,478 @@ func TestTransactionFromAHighSOr27Signer(t *testing.T) {
 // building the transaction, fails.
 type failingSigner struct{ signer.SignerProvider }
 
-func (failingSigner) Sign([]byte) ([]byte, error) { return nil, errors.New("signer offline") }
+func (failingSigner) Sign([]byte) ([]byte, error) { return nil, errSignerOffline }
 
-// Review of #230 (N3): the attribute builders return the contract's error as
-// it is; it already names the call, and is not wrapped again with the same text.
-func TestAttributeBuilderErrorsNameTheCallOnce(t *testing.T) {
-	issuerSigner := newSigner(t)
-	didSigner := newSigner(t)
+var errSignerOffline = errors.New("signer offline")
+
+// An error of the three calls names what could not be built, once and first,
+// and keeps the cause; a value of the input is cut and escaped.
+func TestAttributeCallErrorsNameWhatFailed(t *testing.T) {
+	ctx := context.Background()
+	issuerSigner, didSigner := newSigner(t), newSigner(t)
 
 	g, err := NewDIDGenerator(WithIssuerSignerProvider(issuerSigner))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	capability, err := g.GenerateUpdateCapability(context.Background(), didSigner.GetAddress(), WithCapID(testCapID))
+	noSigner, err := NewDIDGenerator()
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	mint := func(didAddr string, options ...DIDOption) *UpdateCapability {
+		t.Helper()
+
+		capability, err := g.GenerateUpdateCapability(ctx, didAddr, append(options, WithCapID(testCapID))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return capability
+	}
+
+	const (
+		capabilityCall = "update capability"
+		byDID          = "setAttribute Tx"
+		byIssuer       = "setAttributeByIssuer Tx"
+	)
+
+	long := strings.Repeat("a\n", 1<<19)
 	value := []byte(`{"k":"0x02aa","p":["auth"]}`)
+	didAddr := didSigner.GetAddress()
+	good := mint(didAddr)
+	longDID, longRegistry, badV := *good, *good, *good
+	longDID.DIDAddress, longRegistry.Registry = long, long
+	badV.Signature = &issuer.Signature{R: good.Signature.R, S: good.Signature.S, V: new(big.Int).Lsh(big.NewInt(1), 8192)}
+	unreachable := WithRPC("http://127.0.0.1:1")
 
-	_, errByIssuer := g.GenerateSetAttributeByIssuerTransaction(context.Background(), testDocHash, didSigner.GetAddress(), "key/1", value,
-		WithIssuerSignerProvider(failingSigner{issuerSigner}))
-	_, errByDID := g.GenerateSetAttributeTransaction(context.Background(), testDocHash, "key/1", value, capability,
-		WithDIDSignerProvider(failingSigner{didSigner}))
+	capability := func(g *DIDGenerator, didAddr string, options ...DIDOption) error {
+		_, err := g.GenerateUpdateCapability(ctx, didAddr, append(options, WithCapID(testCapID))...)
 
-	for name, err := range map[string]error{"setAttributeByIssuer": errByIssuer, "setAttribute": errByDID} {
-		if err == nil || !strings.Contains(err.Error(), "signer offline") {
-			t.Errorf("%s: %v", name, err)
+		return err
+	}
+	did := func(docHash, name string, value []byte, c *UpdateCapability, options ...DIDOption) error {
+		_, err := g.GenerateSetAttributeTransaction(ctx, docHash, name, value, c, options...)
+
+		return err
+	}
+	byIssuerTx := func(g *DIDGenerator, docHash, didAddr, name string, value []byte, options ...DIDOption) error {
+		_, err := g.GenerateSetAttributeByIssuerTransaction(ctx, docHash, didAddr, name, value, options...)
+
+		return err
+	}
+	withDID := WithDIDSignerProvider(didSigner)
+
+	for name, c := range map[string]struct {
+		call  string
+		err   error
+		cause error
+	}{
+		"capability, no signer":      {capabilityCall, capability(noSigner, didAddr), nil},
+		"capability, failing signer": {capabilityCall, capability(g, didAddr, WithIssuerSignerProvider(failingSigner{issuerSigner})), errSignerOffline},
+		"capability, no RPC":         {capabilityCall, capability(g, didAddr, unreachable, WithSyncEpoch(true)), nil},
+		"capability, long DID":       {capabilityCall, capability(g, long), nil},
+
+		"setAttribute, no signer":        {byDID, did(testDocHash, "key/1", value, good), nil},
+		"setAttribute, no capability":    {byDID, did(testDocHash, "key/1", value, nil, withDID), nil},
+		"setAttribute, another DID":      {byDID, did(testDocHash, "key/1", value, mint(issuerSigner.GetAddress()), withDID), nil},
+		"setAttribute, another registry": {byDID, did(testDocHash, "key/1", value, mint(didAddr, WithDIDAddressSMC("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")), withDID), nil},
+		"setAttribute, bad hash":         {byDID, did("0x12", "key/1", value, good, withDID), nil},
+		"setAttribute, empty value":      {byDID, did(testDocHash, "key/1", nil, good, withDID), nil},
+		"setAttribute, failing signer":   {byDID, did(testDocHash, "key/1", value, good, WithDIDSignerProvider(failingSigner{didSigner})), errSignerOffline},
+		"setAttribute, no RPC":           {byDID, did(testDocHash, "key/1", value, good, withDID, unreachable, WithSyncNonce(true)), nil},
+		"setAttribute, long name":        {byDID, did(testDocHash, long, value, good, withDID), nil},
+		"setAttribute, long hash":        {byDID, did(long, "key/1", value, good, withDID), nil},
+		"setAttribute, long DID":         {byDID, did(testDocHash, "key/1", value, &longDID, withDID), nil},
+		"setAttribute, long registry":    {byDID, did(testDocHash, "key/1", value, &longRegistry, withDID), nil},
+		"setAttribute, long V":           {byDID, did(testDocHash, "key/1", value, &badV, withDID), nil},
+
+		"byIssuer, no signer":      {byIssuer, byIssuerTx(noSigner, testDocHash, didAddr, "key/1", value), nil},
+		"byIssuer, bad hash":       {byIssuer, byIssuerTx(g, "0x12", didAddr, "key/1", value), nil},
+		"byIssuer, empty value":    {byIssuer, byIssuerTx(g, testDocHash, didAddr, "key/1", nil), nil},
+		"byIssuer, failing signer": {byIssuer, byIssuerTx(g, testDocHash, didAddr, "key/1", value, WithIssuerSignerProvider(failingSigner{issuerSigner})), errSignerOffline},
+		"byIssuer, no RPC":         {byIssuer, byIssuerTx(g, testDocHash, didAddr, "key/1", value, unreachable, WithSyncNonce(true)), nil},
+		"byIssuer, long DID":       {byIssuer, byIssuerTx(g, testDocHash, long, "key/1", value), nil},
+		"byIssuer, long name":      {byIssuer, byIssuerTx(g, testDocHash, didAddr, long, value), nil},
+	} {
+		if c.err == nil {
+			t.Errorf("%s: accepted", name)
 
 			continue
 		}
 
-		if n := strings.Count(err.Error(), "failed to generate "+name+" Tx"); n != 1 {
-			t.Errorf("%s: %q names the call %d times", name, err, n)
+		text := c.err.Error()
+		if !strings.HasPrefix(text, c.call+": ") || strings.Count(text, c.call) != 1 {
+			t.Errorf("%s: %.300q", name, text)
+		}
+
+		if c.cause != nil && !errors.Is(c.err, c.cause) {
+			t.Errorf("%s: %v does not wrap the cause", name, c.err)
+		}
+
+		if len(text) >= 1024 || strings.Contains(text, "\n") {
+			t.Errorf("%s: an error of %d bytes: %.200q", name, len(text), text)
+		}
+	}
+}
+
+// With sync on, the nonce is read for the address that signs the transaction
+// and the epoch for the issuer.
+func TestCallsReadTheSignersNonceAndTheIssuersEpoch(t *testing.T) {
+	issuerSigner, didSigner := newSigner(t), newSigner(t)
+	issuerHex := strings.ToLower(issuerSigner.GetAddress()[2:])
+	didHex := strings.ToLower(didSigner.GetAddress()[2:])
+
+	rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("request: %v", err)
+		}
+
+		params, result := strings.ToLower(string(req.Params)), "0x63" // 99: not what the test expects
+		switch {
+		case req.Method == "eth_getTransactionCount" && strings.Contains(params, didHex):
+			result = "0x5"
+		case req.Method == "eth_getTransactionCount" && strings.Contains(params, issuerHex):
+			result = "0x9"
+		case req.Method == "eth_call" && strings.Contains(params, issuerHex):
+			result = "0x" + strings.Repeat("0", 63) + "7"
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":"` + result + `"}`))
+	}))
+	defer rpc.Close()
+
+	g, err := NewDIDGenerator(WithRPC(rpc.URL), WithIssuerSignerProvider(issuerSigner),
+		WithSyncEpoch(true), WithSyncNonce(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	capability, err := g.GenerateUpdateCapability(t.Context(), didSigner.GetAddress(), WithCapID(testCapID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hash := capUpdateHash(DefaultDIDSMCAddress, issuerSigner.GetAddress(), didSigner.GetAddress(), 7, testCapID)
+	if got := recoverSigner(t, hash, capability.Signature); got != common.HexToAddress(issuerSigner.GetAddress()) || capability.Epoch != 7 {
+		t.Errorf("the capability is not signed at epoch 7, or says epoch %d", capability.Epoch)
+	}
+
+	issuerSig, err := g.GenerateIssuerSignature(t.Context(), did.DIDTypePeople, didSigner.GetAddress(), issuerSigner.GetAddress(), WithCapID(testCapID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hash = capCreateHash(issuerSigner.GetAddress(), didSigner.GetAddress(), 7)
+	if got := recoverSigner(t, hash, issuerSig); got != common.HexToAddress(issuerSigner.GetAddress()) {
+		t.Error("the issue capability is not signed at epoch 7")
+	}
+
+	created, err := g.GenerateDIDCreateTransaction(t.Context(), did.DIDTypePeople, testDocHash, didSigner.GetAddress(), issuerSigner.GetAddress(), issuerSig,
+		WithCapID(testCapID), WithDIDSignerProvider(didSigner))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, raw, _, _ := decodeCall(t, created.TxHex); raw.Nonce() != 5 {
+		t.Errorf("createDID nonce %d, want 5", raw.Nonce())
+	}
+
+	value := []byte(`{"k":"0x02aa","p":["auth"]}`)
+
+	tx, err := g.GenerateSetAttributeTransaction(t.Context(), testDocHash, "key/1", value, capability, WithDIDSignerProvider(didSigner))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, raw, _, _ := decodeCall(t, tx.TxHex); raw.Nonce() != 5 {
+		t.Errorf("setAttribute nonce %d, want 5", raw.Nonce())
+	}
+
+	tx, err = g.GenerateSetAttributeByIssuerTransaction(t.Context(), testDocHash, didSigner.GetAddress(), "key/1", value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, raw, _, _ := decodeCall(t, tx.TxHex); raw.Nonce() != 9 {
+		t.Errorf("setAttributeByIssuer nonce %d, want 9", raw.Nonce())
+	}
+}
+
+// capabilityCalls is a generator with every signer set, and one good value of
+// each argument the calls below take.
+type capabilityCalls struct {
+	g                   *DIDGenerator
+	didAddr, issuerAddr string
+	capability          *UpdateCapability
+	issuerSig           *issuer.Signature
+}
+
+func newCapabilityCalls(t *testing.T) capabilityCalls {
+	t.Helper()
+
+	issuerSigner, didSigner := newSigner(t), newSigner(t)
+
+	g, err := NewDIDGenerator(WithIssuerSignerProvider(issuerSigner), WithDIDSignerProvider(didSigner))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := capabilityCalls{g: g, didAddr: didSigner.GetAddress(), issuerAddr: issuerSigner.GetAddress()}
+
+	c.capability, err = g.GenerateUpdateCapability(t.Context(), c.didAddr, WithCapID(testCapID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c.issuerSig, err = g.GenerateIssuerSignature(t.Context(), did.DIDTypePeople, c.didAddr, c.issuerAddr, WithCapID(testCapID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c
+}
+
+var testValue = []byte(`{"k":"02aa","p":["auth"]}`)
+
+// The seven calls, each with its arguments and options.
+func (c capabilityCalls) updateCapability(didAddr string, o ...DIDOption) (*UpdateCapability, error) {
+	return c.g.GenerateUpdateCapability(context.Background(), didAddr, append([]DIDOption{WithCapID(testCapID)}, o...)...)
+}
+
+func (c capabilityCalls) issuerSignature(didAddr, issuerAddr string, o ...DIDOption) (*issuer.Signature, error) {
+	return c.g.GenerateIssuerSignature(context.Background(), did.DIDTypePeople, didAddr, issuerAddr, append([]DIDOption{WithCapID(testCapID)}, o...)...)
+}
+
+func (c capabilityCalls) create(docHash, didAddr, issuerAddr string, o ...DIDOption) (*didcontract.Transaction, error) {
+	return c.g.GenerateDIDCreateTransaction(context.Background(), did.DIDTypePeople, docHash, didAddr, issuerAddr, c.issuerSig,
+		append([]DIDOption{WithCapID(testCapID)}, o...)...)
+}
+
+func (c capabilityCalls) setAttribute(docHash, name string, capability UpdateCapability, o ...DIDOption) (*didcontract.Transaction, error) {
+	return c.g.GenerateSetAttributeTransaction(context.Background(), docHash, name, testValue, &capability, o...)
+}
+
+func (c capabilityCalls) setAttributeByIssuer(docHash, didAddr, name string, o ...DIDOption) (*didcontract.Transaction, error) {
+	return c.g.GenerateSetAttributeByIssuerTransaction(context.Background(), docHash, didAddr, name, testValue, o...)
+}
+
+func (c capabilityCalls) setDocumentHash(didAddr string, o ...DIDOption) (*didcontract.Transaction, error) {
+	return c.g.GenerateSetDocumentHashTransaction(context.Background(), testDocHash, didAddr, c.issuerSig,
+		append([]DIDOption{WithCapID(testCapID)}, o...)...)
+}
+
+func (c capabilityCalls) setDocumentHashByIssuer(didAddr string, o ...DIDOption) (*didcontract.Transaction, error) {
+	return c.g.GenerateSetDocumentHashByIssuerTransaction(context.Background(), testDocHash, didAddr, o...)
+}
+
+func errOf[T any](_ T, err error) error { return err }
+
+// A malformed argument is reported as what it is, before the chain is read. A
+// failed read is reported once.
+func TestCallsCheckTheirArgumentsBeforeTheChain(t *testing.T) {
+	var requests atomic.Int32
+
+	rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer rpc.Close()
+
+	c := newCapabilityCalls(t)
+	epoch := []DIDOption{WithRPC(rpc.URL), WithSyncEpoch(true)}
+	nonce := []DIDOption{WithRPC(rpc.URL), WithSyncNonce(true)}
+
+	badCapID := *c.capability
+	badCapID.CapID = "0x12"
+
+	refused := map[string]struct {
+		err  error
+		says string
+	}{
+		"updateCapability, capID": {errOf(c.updateCapability(c.didAddr, append(epoch, WithCapID("0x12"))...)), "cap"},
+		"issuerSignature, capID":  {errOf(c.issuerSignature(c.didAddr, c.issuerAddr, append(epoch, WithCapID("0x12"))...)), "cap"},
+		"create, capID":           {errOf(c.create(testDocHash, c.didAddr, c.issuerAddr, append(nonce, WithCapID("0x12"))...)), "capID"},
+		"create, hash":            {errOf(c.create("0x12", c.didAddr, c.issuerAddr, nonce...)), "docHash"},
+		"setAttribute, capID":     {errOf(c.setAttribute(testDocHash, "key/1", badCapID, nonce...)), "capID"},
+		"setAttribute, hash":      {errOf(c.setAttribute("0x12", "key/1", *c.capability, nonce...)), "docHash"},
+		"setAttribute, name":      {errOf(c.setAttribute(testDocHash, "", *c.capability, nonce...)), "attribute name"},
+		"byIssuer, hash":          {errOf(c.setAttributeByIssuer("0x12", c.didAddr, "key/1", nonce...)), "docHash"},
+		"byIssuer, name":          {errOf(c.setAttributeByIssuer(testDocHash, c.didAddr, strings.Repeat("k", 33), nonce...)), "attribute name"},
+	}
+
+	for _, addr := range []string{"bad", did.ToDID(DefaultMethod, c.didAddr), c.didAddr[:40]} {
+		badDID, badIssuer := *c.capability, *c.capability
+		badDID.DIDAddress, badIssuer.IssuerAddress = addr, addr
+
+		for call, err := range map[string]error{
+			"updateCapability":             errOf(c.updateCapability(addr, epoch...)),
+			"issuerSignature":              errOf(c.issuerSignature(addr, c.issuerAddr, epoch...)),
+			"issuerSignature, issuer":      errOf(c.issuerSignature(c.didAddr, addr, epoch...)),
+			"create, issuer":               errOf(c.create(testDocHash, c.didAddr, addr, nonce...)),
+			"create":                       errOf(c.create(testDocHash, addr, c.issuerAddr, nonce...)),
+			"setAttribute, capability DID": errOf(c.setAttribute(testDocHash, "key/1", badDID, nonce...)),
+			"setAttribute, issuer":         errOf(c.setAttribute(testDocHash, "key/1", badIssuer, nonce...)),
+			"byIssuer":                     errOf(c.setAttributeByIssuer(testDocHash, addr, "key/1", nonce...)),
+		} {
+			refused[call+", address "+addr] = struct {
+				err  error
+				says string
+			}{err, strconv.Quote(addr)}
+		}
+	}
+
+	for name, r := range refused {
+		if r.err == nil || !strings.Contains(r.err.Error(), r.says) {
+			t.Errorf("%s: %v, want it to name %s", name, r.err, r.says)
+		}
+	}
+
+	if n := requests.Load(); n != 0 {
+		t.Errorf("%d requests for malformed arguments", n)
+	}
+
+	const nonceText, epochText = "failed to get nonce", "failed to get capability epoch"
+
+	for _, url := range []string{rpc.URL, "foo://rpc.example"} {
+		epoch, nonce := []DIDOption{WithRPC(url), WithSyncEpoch(true)}, []DIDOption{WithRPC(url), WithSyncNonce(true)}
+
+		for name, r := range map[string]struct {
+			err  error
+			says string
+		}{
+			"updateCapability":        {errOf(c.updateCapability(c.didAddr, epoch...)), epochText},
+			"issuerSignature":         {errOf(c.issuerSignature(c.didAddr, c.issuerAddr, epoch...)), epochText},
+			"create":                  {errOf(c.create(testDocHash, c.didAddr, c.issuerAddr, nonce...)), nonceText},
+			"setAttribute":            {errOf(c.setAttribute(testDocHash, "key/1", *c.capability, nonce...)), nonceText},
+			"byIssuer":                {errOf(c.setAttributeByIssuer(testDocHash, c.didAddr, "key/1", nonce...)), nonceText},
+			"setDocumentHash":         {errOf(c.setDocumentHash(c.didAddr, nonce...)), nonceText},
+			"setDocumentHashByIssuer": {errOf(c.setDocumentHashByIssuer(c.didAddr, nonce...)), nonceText},
+		} {
+			if r.err == nil || strings.Count(r.err.Error(), r.says) != 1 {
+				t.Errorf("%s at %s: %v", name, url, r.err)
+			}
+		}
+	}
+
+	// Without syncing, didAddr is not used.
+	if _, err := c.create(testDocHash, "bad", c.issuerAddr); err != nil {
+		t.Errorf("create without syncing: %v", err)
+	}
+}
+
+// capCreateHash is what the issuer signs to let didAddr be created as a person
+// under testCapID, for the default registry:
+// 0x19 0x00 ‖ registry ‖ "CAP_CREATE" ‖ issuer ‖ did ‖ uint8 type ‖ uint64 epoch ‖ capId.
+func capCreateHash(issuerAddr, didAddr string, epoch uint64) []byte {
+	return crypto.Keccak256([]byte{0x19, 0x00}, common.FromHex(DefaultDIDSMCAddress), []byte("CAP_CREATE"),
+		common.FromHex(issuerAddr), common.FromHex(didAddr), []byte{byte(did.DIDTypePeople)},
+		binary.BigEndian.AppendUint64(nil, epoch), common.FromHex(testCapID))
+}
+
+// A nonce and an epoch are signed as given over the whole range of uint64.
+func TestNonceAndEpochAreSignedAsGiven(t *testing.T) {
+	c := newCapabilityCalls(t)
+
+	for _, n := range []uint64{1<<64 - 1, 1<<63 + 5, 1 << 63} {
+		for name, call := range map[string]func(...DIDOption) (*didcontract.Transaction, error){
+			"create": func(o ...DIDOption) (*didcontract.Transaction, error) {
+				return c.create(testDocHash, c.didAddr, c.issuerAddr, o...)
+			},
+			"setAttribute": func(o ...DIDOption) (*didcontract.Transaction, error) {
+				return c.setAttribute(testDocHash, "key/1", *c.capability, o...)
+			},
+			"setAttributeByIssuer": func(o ...DIDOption) (*didcontract.Transaction, error) {
+				return c.setAttributeByIssuer(testDocHash, c.didAddr, "key/1", o...)
+			},
+			"setDocumentHash": func(o ...DIDOption) (*didcontract.Transaction, error) { return c.setDocumentHash(c.didAddr, o...) },
+			"setDocumentHashByIssuer": func(o ...DIDOption) (*didcontract.Transaction, error) {
+				return c.setDocumentHashByIssuer(c.didAddr, o...)
+			},
+		} {
+			tx, err := call(WithNonce(n))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+
+			if _, raw, _, _ := decodeCall(t, tx.TxHex); raw.Nonce() != n {
+				t.Errorf("%s: nonce %d signed as %d", name, n, raw.Nonce())
+			}
+		}
+	}
+
+	const epoch = 1<<64 - 1
+
+	capability, err := c.updateCapability(c.didAddr, WithEpoch(epoch))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hash := capUpdateHash(DefaultDIDSMCAddress, c.issuerAddr, c.didAddr, epoch, testCapID)
+	if got := recoverSigner(t, hash, capability.Signature); got != common.HexToAddress(c.issuerAddr) {
+		t.Error("the update capability is not signed at the epoch given")
+	}
+
+	sig, err := c.issuerSignature(c.didAddr, c.issuerAddr, WithEpoch(epoch))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := recoverSigner(t, capCreateHash(c.issuerAddr, c.didAddr, epoch), sig); got != common.HexToAddress(c.issuerAddr) {
+		t.Error("the issue capability is not signed at the epoch given")
+	}
+}
+
+// One long value of the input is cut and escaped in an error of the requests
+// and of a capability's JSON.
+func TestRequestErrorsBoundTheInput(t *testing.T) {
+	c := newCapabilityCalls(t)
+	long := strings.Repeat("a\n", 1<<19)
+	sync := WithSyncNonce(true)
+
+	quoted, err := json.Marshal(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decode := func(text string) error { return new(UpdateCapability).UnmarshalJSON([]byte(text)) }
+	jsonErrors := map[string]error{
+		"v":          decode(`{"v":` + string(quoted) + `}`),
+		"epoch":      decode("{\n\"epoch\":" + strings.Repeat("9", 1<<20) + "}"),
+		"not JSON":   decode("\n"),
+		"wrong type": decode(`{"cap_id":{}}`),
+	}
+	errs := map[string]error{
+		"issuerSignature, DID":      errOf(c.issuerSignature(long, c.issuerAddr)),
+		"issuerSignature, issuer":   errOf(c.issuerSignature(c.didAddr, long)),
+		"issuerSignature, registry": errOf(c.issuerSignature(c.didAddr, c.issuerAddr, WithDIDAddressSMC(long))),
+		"create, issuer":            errOf(c.create(testDocHash, c.didAddr, long)),
+		"create, hash":              errOf(c.create(long, c.didAddr, c.issuerAddr)),
+		"create, DID":               errOf(c.create(testDocHash, long, c.issuerAddr, sync)),
+		"setDocumentHash":           errOf(c.setDocumentHash(long)),
+		"setDocumentHashByIssuer":   errOf(c.setDocumentHashByIssuer(long)),
+	}
+
+	for name, err := range jsonErrors {
+		errs[name] = err
+
+		if err == nil || !strings.HasPrefix(err.Error(), "update capability: ") {
+			t.Errorf("%s: %.300v", name, err)
+		}
+	}
+
+	for name, err := range errs {
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if text := err.Error(); len(text) >= 1024 || strings.Contains(text, "\n") {
+			t.Errorf("%s: an error of %d bytes: %.200q", name, len(text), text)
 		}
 	}
 }

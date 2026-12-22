@@ -24,6 +24,33 @@ func TestCapabilityPayloadsRefuseACapIDThatIsNotHex(t *testing.T) {
 	}
 }
 
+func TestANilIssuePayloadIsAnError(t *testing.T) {
+	if _, err := GenerateIssueDIDSignature(nil, testSigner(t)); err == nil || !strings.Contains(err.Error(), "issue DID payload is required") {
+		t.Errorf("nil payload: %v", err)
+	}
+}
+
+// One long address is cut and escaped in the error of both payloads.
+func TestCapabilityPayloadErrorsBoundTheAddress(t *testing.T) {
+	const addr = "0x00000000000000000000000000000000000000a1"
+
+	long := strings.Repeat("a\n", 1<<19)
+	capID := "0x" + strings.Repeat("0", 64)
+
+	for i, a := range [][3]string{{long, addr, addr}, {addr, long, addr}, {addr, addr, long}} {
+		for name, err := range map[string]error{
+			"update": (&UpdateCapabilityPayload{ContractAddress: a[0], IssuerAddress: a[1], DidAddress: a[2], CapID: capID}).Validate(),
+			"create": (&IssueDIDPayload{ContractAddress: a[0], IssuerAddress: a[1], DidAddress: a[2], CapID: capID}).Validate(),
+		} {
+			if err == nil {
+				t.Errorf("%s, address %d: accepted", name, i)
+			} else if text := err.Error(); len(text) >= 1024 || strings.Contains(text, "\n") {
+				t.Errorf("%s, address %d: an error of %d bytes: %.200q", name, i, len(text), text)
+			}
+		}
+	}
+}
+
 func testSigner(t *testing.T) signer.SignerProvider {
 	t.Helper()
 

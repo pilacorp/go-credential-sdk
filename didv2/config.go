@@ -67,8 +67,12 @@ type DIDConfig struct {
 	// ExtraVMs are verification methods published alongside the DID's secp256k1
 	// key at #key-1.
 	ExtraVMs []did.VerificationMethodSpec
-	// EnableP256VM publishes the P-256 key at #key-2. Off by default.
+	// EnableP256VM publishes the P-256 key at #key-2. Off by default. Only
+	// GenerateDID reads it: see WithP256VerificationMethod.
 	EnableP256VM bool
+	// EnableSecp256k1JsonWebKeyVM publishes the secp256k1 key of #key-1 again
+	// at #key-3, as a JsonWebKey. Off by default.
+	EnableSecp256k1JsonWebKeyVM bool
 }
 
 // DIDOption is a functional option type for configuring DIDGenerator.
@@ -80,6 +84,9 @@ type DIDOption func(*DIDConfig)
 // the chain (WithSyncEpoch or WithSyncNonce) then opens its own client to this
 // RPC and closes it before returning; only the deadline of the call's context
 // bounds that dial. A call that reads nothing does not dial.
+//
+// An error of a call that reads the chain can contain this URL, or the node's
+// answer, unchanged.
 func WithRPC(rpc string) DIDOption {
 	return func(c *DIDConfig) { c.RPC = rpc }
 }
@@ -167,8 +174,27 @@ func WithVerificationMethods(specs ...did.VerificationMethodSpec) DIDOption {
 
 // WithP256VerificationMethod publishes the DID's P-256 key at #key-2, so the
 // document then carries two verification methods (two attribute records).
+//
+// Only GenerateDID does this. GenerateDIDTX has no P-256 key, so the option has
+// no effect there: pass the method with WithVerificationMethods.
+//
+// #key-2 has the private key of #key-1 and is not linked to it: when that key
+// leaks, revoke both.
 func WithP256VerificationMethod() DIDOption {
 	return func(c *DIDConfig) { c.EnableP256VM = true }
+}
+
+// WithSecp256k1JsonWebKeyVerificationMethod publishes the DID's secp256k1 key a
+// second time, at #key-3, as a JsonWebKey method with the key in publicKeyJwk:
+// the form VC-JOSE-COSE §4.2 requires when the key comes from a controlled
+// identifier document, such as a DID document. #key-1 keeps the key as
+// publicKeyHex. It works in GenerateDID and GenerateDIDTX.
+//
+// The two methods share one state: revoking either revokes both. To retire one
+// form only, remove its purposes with RemoveVerificationMethodPurposes, once
+// another method is listed for each.
+func WithSecp256k1JsonWebKeyVerificationMethod() DIDOption {
+	return func(c *DIDConfig) { c.EnableSecp256k1JsonWebKeyVM = true }
 }
 
 // WithDIDConfig sets the complete DID configuration from a DIDConfig struct.
@@ -187,5 +213,6 @@ func WithDIDConfig(config *DIDConfig) DIDOption {
 		c.SyncNonce = config.SyncNonce
 		c.ExtraVMs = slices.Clone(config.ExtraVMs)
 		c.EnableP256VM = config.EnableP256VM
+		c.EnableSecp256k1JsonWebKeyVM = config.EnableSecp256k1JsonWebKeyVM
 	}
 }

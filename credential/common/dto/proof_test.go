@@ -135,3 +135,17 @@ func TestProofFromMap_NullPreviousProofIsOmitted(t *testing.T) {
 		t.Errorf("StringOrStrings null: err=%v s=%#v", err, s)
 	}
 }
+
+// A name that differs only by case is another property (RFC 8259 §8.3
+// compares names code unit by code unit): it is kept, and never read as the typed one.
+func TestProofFromMap_ReadsAPropertyUnderItsExactNameOnly(t *testing.T) {
+	for range 100 { // map order
+		p := ProofFromMap(map[string]interface{}{"challenge": "A", "Challenge": "B", "Expires": "2999-01-01T00:00:00Z"})
+		if p.Challenge != "A" || p.Expires != "" {
+			t.Fatalf("challenge %q, expires %q; want A and none", p.Challenge, p.Expires)
+		}
+		if p.Extra["Challenge"] != "B" || p.Extra["Expires"] != "2999-01-01T00:00:00Z" {
+			t.Fatalf("Extra = %v, want both variants kept", p.Extra)
+		}
+	}
+}

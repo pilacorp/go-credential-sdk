@@ -10,20 +10,25 @@
 //     VMRecord. A bundle overwrites the whole set, so it names every method.
 //
 // did-registrar holds an update to what its attribute writes: a document that
-// changes one method needs that method's key/N, one that changes more needs the
-// "vm" bundle, and a revoked method needs a record carrying its revocation. The
-// helpers in update.go produce a document and an attribute that satisfy this.
+// changes one method needs that method's key/N, or the "vm" bundle when its id is
+// not #key-N; one that changes more needs the bundle; and a revoked method needs
+// a record carrying its revocation. The helpers in update.go produce a document
+// and an attribute that satisfy this.
+//
+// Encoders, decoders and helpers hold a record to one set of rules, the ones
+// did-registrar checks before it writes the record. The decoders check a value
+// that is about to be written; they are not a reader of the chain, which would
+// have to read past records nobody checked.
 package attribute
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/pilacorp/go-credential-sdk/didv2/did"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 )
 
 // Purpose short codes used in a record's "p" list.
@@ -44,14 +49,16 @@ const (
 	KeyTypeJsonWebKey = "JsonWebKey"
 )
 
-const (
-	keyPrefix = "key/"
-	kidPrefix = "key-"
-)
+// ErrJsonWebKeyNotAccepted is returned for a JsonWebKey method, which
+// did-registrar refuses until pilacorp/did-registrar#348 is deployed. The check
+// is in Record.Validate. Once #348 is deployed, the check goes and this stays,
+// marked Deprecated, so callers still build.
+var ErrJsonWebKeyNotAccepted = errors.New("did-registrar does not accept JsonWebKey methods yet; " +
+	"publish a secp256k1 key as publicKeyHex or a P-256 key as publicKeyMultibase")
 
 // Record is the JSON value of a key/N attribute.
 type Record struct {
-	// PublicKey is the key: compressed hex for secp256k1, multibase for a
+	// PublicKey is the key: hex as in publicKeyHex for secp256k1, multibase for a
 	// Multikey, the JWK as JSON for a JsonWebKey.
 	PublicKey string `json:"k"`
 	// Purposes lists the purpose short codes the method is granted.
@@ -62,31 +69,25 @@ type Record struct {
 	Revoked *RevokedRecord `json:"revoked,omitempty"`
 }
 
-// dropRevokedWithoutTime reads a revoked block without a time as no
-// revocation, as did-registrar's RevokedAt does.
-func (r *Record) dropRevokedWithoutTime() {
-	if r.Revoked != nil && r.Revoked.Time.IsZero() {
-		r.Revoked = nil
-	}
-}
-
 // RevokedRecord carries when a method was revoked and why.
 type RevokedRecord struct {
 	// Time is the moment the method was revoked.
 	Time time.Time `json:"t"`
-	// Reason is the revocation reason code (RFC 5280 §5.3.1).
+	// Reason says why. Its values, such as keyCompromise and superseded, are
+	// names borrowed from RFC 5280 §5.3.1; the record is not a CRL.
 	Reason string `json:"reason"`
 }
 
 // UnmarshalJSON reads "t" as did-registrar does: empty or white space is no
-// time, anything else must be RFC 3339.
+// time, anything else must parse with Go's time.RFC3339. That is looser than
+// RFC 3339 in some forms, and refuses a lower-case t or z and a leap second.
 func (r *RevokedRecord) UnmarshalJSON(b []byte) error {
 	var w struct {
 		T      string `json:"t"`
 		Reason string `json:"reason"`
 	}
 	if err := json.Unmarshal(b, &w); err != nil {
-		return err
+		return errors.New(`revoked must be an object whose "t" and "reason" are strings`)
 	}
 
 	*r = RevokedRecord{Reason: w.Reason}
@@ -97,7 +98,7 @@ func (r *RevokedRecord) UnmarshalJSON(b []byte) error {
 
 	t, err := time.Parse(time.RFC3339, w.T)
 	if err != nil {
-		return fmt.Errorf("revoked.t: %w", err)
+		return fmt.Errorf("revoked.t %s is not a time such as 2026-01-31T00:00:00Z", errtext.Quote(w.T))
 	}
 
 	r.Time = t
@@ -113,56 +114,55 @@ type VMRecord struct {
 }
 
 // Validate refuses what did-registrar refuses in a key/N record or a "vm"
-// entry before it is written (AttributeRecord.Validate and the update path's
-// refuseAmbiguousRecord):
+// entry before it writes it:
 //   - an empty key, or one padded with white space;
 //   - a kt other than none, KeyTypeSecp256k1 or KeyTypeMultikey; a
 //     KeyTypeJsonWebKey gives ErrJsonWebKeyNotAccepted;
 //   - a purpose other than auth or assert;
-//   - a revoked block without a time.
+//   - a revoked block without a time, or with one outside 0001-01-01 to
+//     9999-12-31 in UTC.
 //
-// It does not check member names (the registrar's RequireExactKeys): Encode
-// writes them. DecodeRecord and DecodeVMBundle read a record already on chain
-// and are less strict: they accept a padded key, which a chain reader stores
-// as it is, and a JsonWebKey record, which did-registrar writes once
-// pilacorp/did-registrar#348 is deployed.
+// It does not check that the key text is a key.
 func (r *Record) Validate() error {
-	return r.check(true)
-}
-
-// check holds the record to the write rules, or with write false to what a
-// reader of the chain accepts.
-func (r *Record) check(write bool) error {
-	if r.PublicKey == "" || (write && strings.TrimSpace(r.PublicKey) != r.PublicKey) {
-		return fmt.Errorf("record.k (public key) is empty or padded with space: %.32q", r.PublicKey)
+	if r.PublicKey == "" || strings.TrimSpace(r.PublicKey) != r.PublicKey {
+		return fmt.Errorf("record.k (public key) is empty or padded with space: %s", errtext.Quote(r.PublicKey))
 	}
 
 	switch r.KeyType {
 	case "", KeyTypeSecp256k1, KeyTypeMultikey:
 	case KeyTypeJsonWebKey:
-		if write {
-			return fmt.Errorf("record.kt %q: %w", r.KeyType, ErrJsonWebKeyNotAccepted)
-		}
+		return fmt.Errorf("record.kt %q: %w", r.KeyType, ErrJsonWebKeyNotAccepted)
 	default:
-		if write {
-			return fmt.Errorf("unsupported record.kt %.32q: want %q, %q or none",
-				r.KeyType, KeyTypeSecp256k1, KeyTypeMultikey)
-		}
-
-		return fmt.Errorf("unsupported record.kt %.32q: want %q, %q, %q or none",
-			r.KeyType, KeyTypeSecp256k1, KeyTypeMultikey, KeyTypeJsonWebKey)
+		return fmt.Errorf("unsupported record.kt %s: want %q, %q or none",
+			errtext.Quote(r.KeyType), KeyTypeSecp256k1, KeyTypeMultikey)
 	}
 
 	for _, p := range r.Purposes {
 		if p != PurposeAssert && p != PurposeAuth {
-			return fmt.Errorf("invalid purpose %q (only %q and %q are allowed)", p, PurposeAssert, PurposeAuth)
+			return fmt.Errorf("invalid purpose %s (only %q and %q are allowed)",
+				errtext.Quote(p), PurposeAssert, PurposeAuth)
 		}
 	}
 
-	// did-registrar refuses a revoked block without a time on write; a chain
-	// reader (its RevokedAt) reads one as not revoked, and the decoders drop it.
-	if write && r.Revoked != nil && r.Revoked.Time.IsZero() {
-		return errors.New("revoked.t is required when revoked is set")
+	if r.Revoked != nil {
+		if err := checkRevocationTime(r.Revoked.Time); err != nil {
+			return fmt.Errorf("revoked.t: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// checkRevocationTime refuses a time a protobuf Timestamp cannot carry, which
+// is how did-registrar answers it: years 0001 to 9999 in UTC. The first instant
+// of that range is refused too: it is Go's zero time, read as no revocation.
+func checkRevocationTime(t time.Time) error {
+	if t.IsZero() {
+		return errors.New("the revocation has no time")
+	}
+
+	if year := t.UTC().Year(); year < 1 || year > 9999 {
+		return errors.New("the revocation time is outside 0001-01-01 to 9999-12-31 in UTC")
 	}
 
 	return nil
@@ -174,47 +174,48 @@ func (r *Record) Encode() ([]byte, error) {
 		return nil, err
 	}
 
-	return json.Marshal(r.withPurposeList())
+	return json.Marshal(normalized(*r))
 }
 
-// withPurposeList is a copy of the record whose purposes encode as [] when it
-// has none. did-registrar and its indexer read null and [] alike, but a reader
-// outside Go that iterates "p" fails on null.
-func (r *Record) withPurposeList() Record {
-	out := *r
-	if out.Purposes == nil {
-		out.Purposes = []string{}
+// normalized is the form of a record that is written, sharing nothing that a
+// caller can change: no purposes are [], because a reader outside Go that
+// iterates "p" fails on null, and the revocation time is in UTC, so one instant
+// is one value.
+func normalized(r Record) Record {
+	if r.Purposes == nil {
+		r.Purposes = []string{}
 	}
 
-	return out
+	if r.Revoked != nil {
+		r.Revoked = &RevokedRecord{Time: r.Revoked.Time.UTC(), Reason: r.Revoked.Reason}
+	}
+
+	return r
 }
 
-// Validate requires a "#fragment" id, then the record's own write rules.
+// Validate requires a "#fragment" id, then the record's own rules.
 func (r VMRecord) Validate() error {
-	return r.check(true)
-}
-
-func (r VMRecord) check(write bool) error {
 	if !strings.HasPrefix(r.ID, "#") || strings.TrimSpace(r.ID) == "#" {
-		return fmt.Errorf("record.id must be a #fragment, got %q", r.ID)
+		return fmt.Errorf("record.id must be a #fragment, got %s", errtext.Quote(r.ID))
 	}
 
-	return r.Record.check(write)
+	return r.Record.Validate()
 }
 
-// DecodeRecord parses a key/N value and holds it to what a chain reader
-// accepts (see Validate for how that differs from the write rules).
+// DecodeRecord parses a key/N value that is about to be written and refuses
+// what did-registrar refuses: member names that are repeated or not spelled
+// exactly, and what Validate refuses. It ignores a member it does not know.
+//
+// The value's size is the caller's to bound; memory grows with it.
 func DecodeRecord(value []byte) (*Record, error) {
 	var r Record
-	if err := json.Unmarshal(value, &r); err != nil {
+	if err := decode(value, &r); err != nil {
 		return nil, fmt.Errorf("decode attribute record: %w", err)
 	}
 
-	if err := r.check(false); err != nil {
+	if err := r.Validate(); err != nil {
 		return nil, err
 	}
-
-	r.dropRevokedWithoutTime()
 
 	return &r, nil
 }
@@ -222,38 +223,54 @@ func DecodeRecord(value []byte) (*Record, error) {
 // EncodeVMBundle validates a bundle and marshals it to the setAttribute value.
 // A bundle is non-empty and names no method twice.
 func EncodeVMBundle(records []VMRecord) ([]byte, error) {
-	if err := validateBundle(records, true); err != nil {
+	if err := validateBundle(records); err != nil {
 		return nil, err
 	}
 
 	out := make([]VMRecord, len(records))
-	for i := range records {
-		out[i] = VMRecord{ID: records[i].ID, Record: records[i].withPurposeList()}
+	for i, r := range records {
+		out[i] = VMRecord{ID: r.ID, Record: normalized(r.Record)}
 	}
 
 	return json.Marshal(out)
 }
 
-// DecodeVMBundle parses a "vm" value and holds it to what a chain reader
-// accepts.
+// DecodeVMBundle parses a "vm" value that is about to be written, under the
+// rules of DecodeRecord and EncodeVMBundle.
+//
+// The value's size is the caller's to bound; memory grows with it.
 func DecodeVMBundle(value []byte) ([]VMRecord, error) {
 	var records []VMRecord
-	if err := json.Unmarshal(value, &records); err != nil {
+	if err := decode(value, &records); err != nil {
 		return nil, fmt.Errorf("decode vm bundle: %w", err)
 	}
 
-	if err := validateBundle(records, false); err != nil {
+	if err := validateBundle(records); err != nil {
 		return nil, err
-	}
-
-	for i := range records {
-		records[i].dropRevokedWithoutTime()
 	}
 
 	return records, nil
 }
 
-func validateBundle(records []VMRecord, write bool) error {
+// decode reads a value into out. The error of encoding/json is copied as
+// bounded text, since it can hold a whole string or number of the value.
+func decode(value []byte, out any) error {
+	// First: it bounds the nesting, and encoding/json keeps the last of two
+	// members with one name.
+	if err := requireExactNames(value); err != nil {
+		return err
+	}
+
+	err := json.Unmarshal(value, out)
+	switch err.(type) {
+	case *json.SyntaxError, *json.UnmarshalTypeError:
+		return errors.New(errtext.Quote(err.Error()))
+	default: // nil, or what RevokedRecord.UnmarshalJSON answered, bounded there
+		return err
+	}
+}
+
+func validateBundle(records []VMRecord) error {
 	if len(records) == 0 {
 		return errors.New("vm bundle is empty")
 	}
@@ -261,198 +278,17 @@ func validateBundle(records []VMRecord, write bool) error {
 	seen := make(map[string]struct{}, len(records))
 
 	for i, r := range records {
-		if err := r.check(write); err != nil {
+		if err := r.Validate(); err != nil {
 			return fmt.Errorf("vm bundle entry %d: %w", i, err)
 		}
 
 		key := strings.ToLower(r.ID)
 		if _, dup := seen[key]; dup {
-			return fmt.Errorf("vm bundle names %s twice", r.ID)
+			return fmt.Errorf("vm bundle names %s twice", errtext.Quote(r.ID))
 		}
 
 		seen[key] = struct{}{}
 	}
 
 	return nil
-}
-
-// NameFor maps a verification method id ("did:nda:0x…#key-3", "#key-3" or
-// "key-3") to its attribute name, "key/3".
-func NameFor(kid string) (string, error) {
-	frag := strings.TrimPrefix(Fragment(kid), "#")
-	if !strings.HasPrefix(frag, kidPrefix) {
-		return "", fmt.Errorf("verification method id %q is not #key-N", kid)
-	}
-
-	digits := strings.TrimPrefix(frag, kidPrefix)
-
-	// did-registrar completes the attribute's index back into "#key-" + index,
-	// digit for digit, so "#key-01" published as key/1 names #key-1 there.
-	n, err := strconv.Atoi(digits)
-	if err != nil || n < 1 || strconv.Itoa(n) != digits {
-		return "", fmt.Errorf("verification method id %q: the N in #key-N must be a positive number with no leading zero", kid)
-	}
-
-	return keyPrefix + digits, nil
-}
-
-// NameToBytes32 is an attribute name in the contract's bytes32 form, right
-// padded with zeros.
-func NameToBytes32(name string) ([32]byte, error) {
-	var b [32]byte
-	if len(name) > len(b) {
-		return b, fmt.Errorf("attribute name %q exceeds 32 bytes", name)
-	}
-
-	copy(b[:], name)
-
-	return b, nil
-}
-
-// Fragment is the "#key-1" part of a verification method id, or the whole
-// string when it has none.
-func Fragment(id string) string {
-	if i := strings.LastIndex(id, "#"); i >= 0 {
-		return id[i:]
-	}
-
-	return id
-}
-
-// RecordFor turns one of the document's verification methods into its record.
-func RecordFor(doc *did.DIDDocument, vm *did.VerificationMethod) *Record {
-	return indexPurposes(doc).record(vm)
-}
-
-func (p purposeIndex) record(vm *did.VerificationMethod) *Record {
-	rec := &Record{
-		PublicKey: vm.PublicKeyHex,
-		Purposes:  p.of(vm.Id),
-	}
-
-	switch vm.Type {
-	case KeyTypeMultikey:
-		rec.PublicKey = vm.PublicKeyMultibase
-		rec.KeyType = KeyTypeMultikey
-	case KeyTypeJsonWebKey:
-		rec.PublicKey = JWKRecordKey(vm.PublicKeyJwk)
-		rec.KeyType = KeyTypeJsonWebKey
-	}
-
-	if vm.Revoked != nil {
-		// UTC, so one instant is one record on chain whatever offset the
-		// document was written with.
-		rec.Revoked = &RevokedRecord{Time: vm.Revoked.UTC(), Reason: vm.RevocationReason}
-	}
-
-	return rec
-}
-
-// JWKRecordKey is the "k" of a JsonWebKey record: the JWK as JSON in RFC 7638
-// member order (crv, kty, x, y). An empty JWK gives "", which Validate refuses.
-func JWKRecordKey(jwk map[string]any) string {
-	if len(jwk) == 0 {
-		return ""
-	}
-
-	b, err := json.Marshal(map[string]any{
-		"crv": jwk["crv"],
-		"kty": jwk["kty"],
-		"x":   jwk["x"],
-		"y":   jwk["y"],
-	})
-	if err != nil {
-		return ""
-	}
-
-	return string(b)
-}
-
-// ErrJsonWebKeyNotAccepted is returned for a JsonWebKey method, which
-// did-registrar refuses until pilacorp/did-registrar#348 is deployed. The check
-// is in Record.Validate. Once #348 is deployed, the check goes and this stays,
-// marked Deprecated, so callers still build.
-var ErrJsonWebKeyNotAccepted = errors.New("did-registrar does not accept JsonWebKey methods yet; " +
-	"publish a secp256k1 key as publicKeyHex or a P-256 key as publicKeyMultibase")
-
-// KeyAttribute is the key/N attribute that publishes one verification method of
-// the document.
-func KeyAttribute(doc *did.DIDDocument, kid string) (string, []byte, error) {
-	vm := doc.FindVerificationMethod(kid)
-	if vm == nil {
-		return "", nil, fmt.Errorf("verification method %q not found", kid)
-	}
-
-	name, err := NameFor(vm.Id)
-	if err != nil {
-		return "", nil, err
-	}
-
-	value, err := RecordFor(doc, vm).Encode()
-	if err != nil {
-		return "", nil, fmt.Errorf("verification method %q: %w", vm.Id, err)
-	}
-
-	return name, value, nil
-}
-
-// BundleAttribute is the "vm" attribute that publishes every verification
-// method of the document.
-func BundleAttribute(doc *did.DIDDocument) (string, []byte, error) {
-	if doc == nil || len(doc.VerificationMethod) == 0 {
-		return "", nil, errors.New("document declares no verification method")
-	}
-
-	// One index for the whole bundle: reading both purpose lists per method was
-	// quadratic, 730 ms for a 12000-method document.
-	purposes := indexPurposes(doc)
-	records := make([]VMRecord, 0, len(doc.VerificationMethod))
-
-	for i := range doc.VerificationMethod {
-		vm := &doc.VerificationMethod[i]
-		records = append(records, VMRecord{ID: Fragment(vm.Id), Record: *purposes.record(vm)})
-	}
-
-	value, err := EncodeVMBundle(records)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return VMBundleAttributeName, value, nil
-}
-
-// purposeIndex holds which methods a document lists under assertionMethod and
-// authentication, by fragment, so "#key-1" and "did:…#key-1" are the same
-// method.
-type purposeIndex struct {
-	assert, auth map[string]struct{}
-}
-
-func indexPurposes(doc *did.DIDDocument) purposeIndex {
-	byFragment := func(ids []string) map[string]struct{} {
-		set := make(map[string]struct{}, len(ids))
-		for _, id := range ids {
-			set[Fragment(id)] = struct{}{}
-		}
-
-		return set
-	}
-
-	return purposeIndex{assert: byFragment(doc.AssertionMethod), auth: byFragment(doc.Authentication)}
-}
-
-// of reads the purpose codes the document grants one method.
-func (p purposeIndex) of(kid string) []string {
-	frag := Fragment(kid)
-
-	var purposes []string
-	if _, ok := p.assert[frag]; ok {
-		purposes = append(purposes, PurposeAssert)
-	}
-
-	if _, ok := p.auth[frag]; ok {
-		purposes = append(purposes, PurposeAuth)
-	}
-
-	return purposes
 }

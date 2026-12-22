@@ -184,21 +184,26 @@ func TestSecp256k1Suite_RejectsVMWithoutTheClaimedPurpose(t *testing.T) {
 	}
 }
 
-// The other half of the same guard: the key was revoked a month before this
-// proof was created. proof.Created is left exactly as signed — moving it would
-// break the signature and the test would stop at the wrong check.
-func TestSecp256k1Suite_RejectsProofSignedAfterRevocation(t *testing.T) {
-	m, doc, proof := signedSecp256k1Proof(t) // proof.Created = 2026-01-01
+// The other half of the same guard: the key was revoked with no reason after
+// proof.created and before now, so the secp256k1 verifier refuses it. A
+// verifier that judged the key by proof.created would accept it. proof.Created
+// is left exactly as signed — moving it would break the signature and the test
+// would stop at the wrong check.
+func TestSecp256k1Suite_RejectsRevokedKey(t *testing.T) {
+	m, doc, proof := signedSecp256k1Proof(t)
 
-	revoked, err := time.Parse(time.RFC3339, "2025-12-01T00:00:00Z")
+	created, err := time.Parse(time.RFC3339, proof.Created)
 	if err != nil {
 		t.Fatalf("fixture: %v", err)
 	}
+	revoked := created.Add(24 * time.Hour)
+	if !revoked.Before(time.Now()) {
+		t.Fatalf("fixture: the key must be revoked before now, not at %v", revoked)
+	}
 	doc.VerificationMethod[0].Revoked = &revoked
-	doc.VerificationMethod[0].RevocationReason = verificationmethod.ReasonSuperseded
 
 	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, nil)
-	if ok || err == nil || !strings.Contains(err.Error(), "is not earlier") {
+	if ok || !errors.Is(err, verificationmethod.ErrKeyRevoked) {
 		t.Fatalf("a revoked key issued a credential: ok=%v err=%v", ok, err)
 	}
 }

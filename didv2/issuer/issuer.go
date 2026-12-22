@@ -20,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -77,7 +78,7 @@ func BuildIssueDIDPayload(input *IssueDIDPayload) ([]byte, error) {
 	// 2. Build issue DID payload
 	payload, err := abiEncodePacked(
 		[]string{"string", "address", "address", "uint8", "uint64", "bytes32"},
-		[]string{CapCreateAction, input.IssuerAddress, input.DidAddress, strconv.Itoa(int(input.DidType)), strconv.Itoa(int(input.Epoch)), input.CapID},
+		[]string{CapCreateAction, input.IssuerAddress, input.DidAddress, strconv.Itoa(int(input.DidType)), strconv.FormatUint(input.Epoch, 10), input.CapID},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode payload to issue DID payload: %w", err)
@@ -99,13 +100,14 @@ func GenerateUpdateCapabilitySignature(input *UpdateCapabilityPayload, issuerSig
 		return nil, fmt.Errorf("issuer signer is required")
 	}
 
-	if common.HexToAddress(issuerSigner.GetAddress()) != common.HexToAddress(input.IssuerAddress) {
-		return nil, fmt.Errorf("issuer signer %s does not sign for %s", issuerSigner.GetAddress(), input.IssuerAddress)
-	}
-
 	payload, err := BuildUpdateCapabilityPayload(input)
 	if err != nil {
 		return nil, err
+	}
+
+	if common.HexToAddress(issuerSigner.GetAddress()) != common.HexToAddress(input.IssuerAddress) {
+		return nil, fmt.Errorf("issuer signer %s does not sign for %s",
+			errtext.Quote(issuerSigner.GetAddress()), errtext.Quote(input.IssuerAddress))
 	}
 
 	return SignPayload(crypto.Keccak256Hash(payload).Bytes(), issuerSigner)

@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ import (
 
 func joseContents(issuerDID string) vc.CredentialContents {
 	return vc.CredentialContents{
-		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 		ID:        "urn:uuid:jose-test-001",
 		Types:     []string{"VerifiableCredential", "AlumniCredential"},
 		Issuer:    issuerDID,
@@ -260,6 +259,17 @@ func TestJOSECredential_RejectsNonCredentialPayload(t *testing.T) {
 			wantErr: `must name "https://www.w3.org/ns/credentials/v2" first in @context`,
 		},
 		{
+			// v2 present but not first: VCDM 2.0 §4.3 orders the set.
+			name: "v2 after another context",
+			payload: map[string]interface{}{
+				"@context":          []interface{}{"https://example.org/ctx", "https://www.w3.org/ns/credentials/v2"},
+				"type":              []interface{}{"VerifiableCredential"},
+				"issuer":            "did:example:123",
+				"credentialSubject": subject,
+			},
+			wantErr: `must name "https://www.w3.org/ns/credentials/v2" first in @context`,
+		},
+		{
 			name: "no @context at all",
 			payload: map[string]interface{}{
 				"type":              []interface{}{"VerifiableCredential"},
@@ -367,9 +377,9 @@ func TestParseCredential_EnvelopeRequiresEnvelopedType(t *testing.T) {
 	}
 }
 
-// iat must be when the token was signed. The soft-revocation check asks "was
-// this signed before the key was revoked", and a credential may state a
-// validFrom years away from its signing moment in either direction.
+// iat must be when the token was signed (VC-JOSE-COSE §3.3.3: the issuance
+// time of the signature), and a credential may state a validFrom years away
+// from its signing moment in either direction.
 func TestJOSECredential_EmitsIatAsSigningTime(t *testing.T) {
 	const did = "did:example:jose-time"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -471,7 +481,7 @@ func TestJOSECredential_ExpiredByExpClaimAlone(t *testing.T) {
 	// No WithCheckExpiration: an expired signature is a proof problem, so the
 	// bound holds on a plain Verify.
 	err = parsed.Verify(vc.WithResolver(resolver))
-	if err == nil || !strings.Contains(err.Error(), "signature expired at") {
+	if err == nil || !strings.Contains(err.Error(), "jwt: expired") {
 		t.Fatalf("error = %v, want the exp claim to be enforced", err)
 	}
 }
@@ -539,27 +549,32 @@ func TestJOSECredential_EnvelopedCredential_Unwrap(t *testing.T) {
 		t.Fatalf("serialize: %v", err)
 	}
 
-	// Create EnvelopedVerifiableCredential JSON
-	enveloped := map[string]interface{}{
-		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
-		"type":     []interface{}{"EnvelopedVerifiableCredential"},
-		"id":       fmt.Sprintf("data:application/vc+jwt,%s", serialized.(string)),
-	}
-	envJSON, err := json.Marshal(enveloped)
-	if err != nil {
-		t.Fatalf("marshal enveloped: %v", err)
-	}
+	// RFC 3986 section 3.1 and RFC 2045 section 5.1: the scheme and the media
+	// type are case-insensitive, so every spelling of the prefix unwraps (#220).
+	for _, prefix := range []string{"data:application/vc+jwt,", "DATA:Application/VC+JWT,"} {
+		t.Run(prefix, func(t *testing.T) {
+			enveloped := map[string]interface{}{
+				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"},
+				"type":     []interface{}{"EnvelopedVerifiableCredential"},
+				"id":       prefix + serialized.(string),
+			}
+			envJSON, err := json.Marshal(enveloped)
+			if err != nil {
+				t.Fatalf("marshal enveloped: %v", err)
+			}
 
-	// ParseCredential should auto-unwrap data:application/vc+jwt
-	parsed, err := vc.ParseCredential(envJSON, vc.WithResolver(resolver))
-	if err != nil {
-		t.Fatalf("ParseCredential on enveloped VC error: %v", err)
-	}
-	if parsed.GetType() != "JOSE" {
-		t.Fatalf("parsed type = %q, want 'JOSE'", parsed.GetType())
-	}
-	if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
-		t.Fatalf("verify unpacked credential: %v", err)
+			// ParseCredential should auto-unwrap data:application/vc+jwt
+			parsed, err := vc.ParseCredential(envJSON, vc.WithResolver(resolver))
+			if err != nil {
+				t.Fatalf("ParseCredential on enveloped VC error: %v", err)
+			}
+			if parsed.GetType() != "JOSE" {
+				t.Fatalf("parsed type = %q, want 'JOSE'", parsed.GetType())
+			}
+			if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
+				t.Fatalf("verify unpacked credential: %v", err)
+			}
+		})
 	}
 }
 

@@ -184,7 +184,7 @@ func TestVPSecp256k1Suite_ValidityPeriodIsExtensible(t *testing.T) {
 			if err != nil {
 				t.Fatalf("sign vp: %v", err)
 			}
-			if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+			if err := pres.Verify(vp.WithResolver(resolver), vp.WithKnownContexts(pres.ExtractField("@context"))); err != nil {
 				t.Fatalf("verify: %v", err)
 			}
 			if got := pres.ExtractField("validUntil"); got != "2027-09-21T00:00:00Z" {

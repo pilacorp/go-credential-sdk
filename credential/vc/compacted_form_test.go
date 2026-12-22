@@ -4,16 +4,20 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // signTestCredential creates a VC with credentialStatus and a past validUntil,
@@ -80,7 +84,7 @@ func signTestCredential(t *testing.T) ([]byte, []CredentialOpt) {
 		t.Fatalf("get contents: %v", err)
 	}
 
-	return raw, []CredentialOpt{WithResolver(resolver)}
+	return raw, []CredentialOpt{WithResolver(resolver), approveSigned(t, raw)}
 }
 
 // moveUnderNest moves a top-level key into "@nest": {key: value}.
@@ -154,7 +158,7 @@ func TestVerify_CredentialStatusUnderNest(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = cred.Verify(resolverOpts...)
+	err = cred.Verify(append(resolverOpts, approveSigned(t, edited))...)
 	if err == nil {
 		t.Fatal("Verify returned nil — credentialStatus was silently hidden by @nest rewrite")
 	}
@@ -179,12 +183,51 @@ func TestVerify_ValidUntilUnderNest(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = cred.Verify(resolverOpts...)
+	err = cred.Verify(append(resolverOpts, approveSigned(t, edited))...)
 	if err == nil {
 		t.Fatal("Verify returned nil — validUntil was silently hidden by @nest rewrite")
 	}
 	if !errors.Is(err, processor.ErrNotCompactedForm) {
 		t.Fatalf("expected ErrNotCompactedForm, got: %v", err)
+	}
+}
+
+// A holder takes the date or the status entry from the credential and writes it
+// in a second node object with the credential's id. The proof signs the same
+// statements, and a check that reads the credential finds neither.
+func TestVerify_AMemberMovedToASecondNodeObject(t *testing.T) {
+	raw, resolverOpts := signTestCredential(t)
+	for _, member := range []string{"validUntil", "credentialStatus"} {
+		for _, keyword := range []string{"@included", "@reverse"} {
+			t.Run(member+" in "+keyword, func(t *testing.T) {
+				var doc map[string]interface{}
+				if err := json.Unmarshal(raw, &doc); err != nil {
+					t.Fatal(err)
+				}
+				second := map[string]interface{}{"id": doc["id"], "type": doc["type"], member: doc[member]}
+				delete(doc, member)
+				if keyword == "@included" {
+					doc[keyword] = second
+				} else {
+					doc["credentialSubject"].(map[string]interface{})[keyword] = map[string]interface{}{"https://www.w3.org/2018/credentials#credentialSubject": second}
+				}
+				edited, err := json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cred, err := ParseJSONCredential(edited)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				// Verify checks the form after the proof: this error says the
+				// proof held.
+				for _, opts := range [][]CredentialOpt{resolverOpts, append([]CredentialOpt{WithLegacyDocuments()}, resolverOpts...)} {
+					if err := cred.Verify(opts...); !errors.Is(err, processor.ErrNotCompactedForm) {
+						t.Errorf("Verify = %v, want ErrNotCompactedForm", err)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -205,7 +248,7 @@ func TestVerify_CredentialStatusFullIRI(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = cred.Verify(resolverOpts...)
+	err = cred.Verify(append(resolverOpts, approveSigned(t, edited))...)
 	if err == nil {
 		t.Fatal("Verify returned nil — credentialStatus hidden by full-IRI rename")
 	}
@@ -286,7 +329,7 @@ func TestVerify_RenderMethodFullIRI(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = cred2.Verify(opts...)
+	err = cred2.Verify(append(opts, approveSigned(t, edited))...)
 	if err == nil {
 		t.Fatal("Verify returned nil — renderMethod hidden by full-IRI rename")
 	}
@@ -310,7 +353,7 @@ func TestVerify_KeyBothShortAndNested(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = cred.Verify(resolverOpts...)
+	err = cred.Verify(append(resolverOpts, approveSigned(t, edited))...)
 	if err == nil {
 		t.Fatal("Verify returned nil — credentialStatus present both short and nested should be refused")
 	}
@@ -371,7 +414,7 @@ func TestVerify_ContextAliasAttack_ValidUntil(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = cred.Verify(resolverOpts...)
+	err = cred.Verify(append(resolverOpts, approveSigned(t, edited))...)
 	if err == nil {
 		t.Fatal("Verify returned nil — validUntil hidden by context alias rename")
 	}
@@ -398,7 +441,7 @@ func TestVerify_ContextAliasAttack_CredentialStatus(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	err = cred.Verify(resolverOpts...)
+	err = cred.Verify(append(resolverOpts, approveSigned(t, edited))...)
 	if err == nil {
 		t.Fatal("Verify returned nil — credentialStatus hidden by context alias rename")
 	}
@@ -453,7 +496,11 @@ func TestVerify_BareObjectIssuer(t *testing.T) {
 		t.Fatalf("sign: %v", err)
 	}
 
-	if err := cred.Verify(WithResolver(resolver)); err != nil {
+	signed, err := cred.GetContents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.Verify(WithResolver(resolver), approveSigned(t, signed)); err != nil {
 		t.Fatalf("Verify failed on bare object issuer: %v", err)
 	}
 }
@@ -501,7 +548,11 @@ func TestVerify_NodeRefBothDirections(t *testing.T) {
 		t.Fatalf("sign: %v", err)
 	}
 
-	if err := cred.Verify(WithResolver(resolver)); err != nil {
+	signed, err := cred.GetContents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.Verify(WithResolver(resolver), approveSigned(t, signed)); err != nil {
 		t.Fatalf("Verify failed with bare subject object: %v", err)
 	}
 }
@@ -532,7 +583,7 @@ func signV1Credential(t *testing.T) ([]byte, []CredentialOpt) {
 		t.Fatalf("sign: %v", err)
 	}
 	raw, _ := cred.GetContents()
-	return raw, []CredentialOpt{WithResolver(resolver)}
+	return raw, []CredentialOpt{WithResolver(resolver), approveSigned(t, raw)}
 }
 
 // editJSON applies edit to a JSON document.
@@ -547,13 +598,16 @@ func editJSON(t *testing.T, raw []byte, edit func(doc map[string]interface{})) [
 	return out
 }
 
-func requireNotCompacted(t *testing.T, raw []byte, opts []CredentialOpt, key string) {
+// requireRefused requires Verify to refuse raw with ErrNotCompactedForm for
+// key. raw's own @context is approved, as a verifier that knows it would, so
+// the context validation passes and the compacted form check is what refuses.
+func requireRefused(t *testing.T, raw []byte, opts []CredentialOpt, key string) {
 	t.Helper()
 	cred, err := ParseJSONCredential(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = cred.Verify(append(opts, WithCheckExpiration())...)
+	err = cred.Verify(append(opts, approveSigned(t, raw), WithCheckExpiration())...)
 	if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), key) {
 		t.Fatalf("err = %v, want ErrNotCompactedForm for %s", err, key)
 	}
@@ -576,7 +630,7 @@ func TestVerify_StatusTypeAlias(t *testing.T) {
 		})
 		doc["credentialStatus"].(map[string]interface{})["type"] = "B"
 	})
-	requireNotCompacted(t, raw, opts, "credentialStatus")
+	requireRefused(t, raw, opts, "credentialStatus")
 }
 
 // VC Data Model 1.1 dates are read by name too.
@@ -588,7 +642,7 @@ func TestVerify_V1ExpirationDateFullIRI(t *testing.T) {
 		}
 		delete(doc, "expirationDate")
 	})
-	requireNotCompacted(t, raw, opts, "expirationDate")
+	requireRefused(t, raw, opts, "expirationDate")
 }
 
 // VC Data Model 2.0 §6: issuer is a single value, so an array is not the
@@ -598,7 +652,7 @@ func TestVerify_IssuerArray(t *testing.T) {
 	raw = editJSON(t, raw, func(doc map[string]interface{}) {
 		doc["issuer"] = []interface{}{doc["issuer"]}
 	})
-	requireNotCompacted(t, raw, opts, "issuer")
+	requireRefused(t, raw, opts, "issuer")
 }
 
 // A member set to null carries no statement, so it does not stop a credential
@@ -633,19 +687,28 @@ func TestSign_RefusesFullIRIKey(t *testing.T) {
 	prov, _ := signer.NewP256Provider(priv)
 	vm, _ := vmpkg.NewP256VM(did, "key-1", &priv.PublicKey)
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))
-	cred, err := ParseJSONCredential([]byte(`{
+	doc := []byte(`{
 		"@context": ["https://www.w3.org/ns/credentials/v2"],
 		"type": ["VerifiableCredential"],
 		"issuer": "` + did + `",
 		"https://www.w3.org/2018/credentials#validUntil": {"@value": "2030-01-01T00:00:00Z", "@type": "http://www.w3.org/2001/XMLSchema#dateTime"},
 		"credentialSubject": {"id": "did:example:holder"}
-	}`))
+	}`)
+	cred, err := ParseJSONCredential(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = cred.AddProofByProvider(prov, WithVerificationMethodKey("key-1"), WithResolver(resolver))
 	if !errors.Is(err, processor.ErrNotCompactedForm) {
 		t.Fatalf("sign err = %v, want ErrNotCompactedForm", err)
+	}
+	sd, err := ParseECDSASDCredential(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sd.AddProofByProvider(prov, []string{"/issuer"}, WithVerificationMethodKey("key-1"), WithResolver(resolver))
+	if !errors.Is(err, processor.ErrNotCompactedForm) {
+		t.Fatalf("ecdsa-sd-2023 sign err = %v, want ErrNotCompactedForm", err)
 	}
 }
 
@@ -692,7 +755,7 @@ func signCredentialJSON(t *testing.T, doc string) ([]byte, []CredentialOpt) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return raw, []CredentialOpt{WithResolver(resolver)}
+	return raw, []CredentialOpt{WithResolver(resolver), approveSigned(t, raw)}
 }
 
 // A VCDM 2.0 credential relabelled with the v1 context keeps its RDF (both
@@ -717,7 +780,7 @@ func TestVerify_V1ContextRelabel(t *testing.T) {
 		}
 		doc["credentialStatus"].(map[string]interface{})["type"] = "B"
 	})
-	requireNotCompacted(t, raw, opts, "credentialStatus")
+	requireRefused(t, raw, opts, "credentialStatus")
 }
 
 // A member aliased to @index yields no triple, so nothing signs its value.
@@ -727,11 +790,11 @@ func TestVerify_IndexAliasInjection(t *testing.T) {
 		doc["@context"] = append(doc["@context"].([]interface{}), map[string]interface{}{"role": "@index"})
 		doc["credentialSubject"].(map[string]interface{})["role"] = "admin"
 	})
-	requireNotCompacted(t, raw, opts, "@index")
+	requireRefused(t, raw, opts, "@index")
 }
 
-// A credential type renamed through an alias keeps its IRI; the SDK reads
-// type by name.
+// A credential type renamed through an alias keeps its IRI, and so the proof;
+// the SDK reads type by name, so the document is no credential to it.
 func TestVerify_TypeAlias(t *testing.T) {
 	raw, opts := signVocabCredential(t)
 	raw = editJSON(t, raw, func(doc map[string]interface{}) {
@@ -748,7 +811,9 @@ func TestVerify_TypeAlias(t *testing.T) {
 			}}})
 		doc["type"] = []interface{}{"VC"}
 	})
-	requireNotCompacted(t, raw, opts, "type")
+	if _, err := ParseJSONCredential(raw, append(opts, WithVerifyProof())...); !errors.Is(err, jose.ErrMalformed) {
+		t.Fatalf("err = %v, want the aliased type refused", err)
+	}
 }
 
 // Two claims a bundled context names, swapped through an alias pair, keep the
@@ -766,7 +831,7 @@ func TestVerify_SubjectClaimSwap(t *testing.T) {
 		sub := doc["credentialSubject"].(map[string]interface{})
 		sub["permissions"], sub["p0"] = "admin", "read"
 	})
-	requireNotCompacted(t, raw, opts, "credentialSubject")
+	requireRefused(t, raw, opts, "credentialSubject")
 }
 
 // Claims the issuer's context types or puts in a container are written
@@ -802,6 +867,34 @@ func TestVerify_TypedAndContainerClaims(t *testing.T) {
 	}
 }
 
+// A language tag keeps its meaning whatever its case (RFC 5646 §2.1.1), and
+// expansion writes it in lower case: vi-VN is compacted form as much as vi-vn.
+func TestVerify_LanguageTagCase(t *testing.T) {
+	const issuer = `"issuer": "did:example:issuer-179v", `
+	for name, c := range map[string]struct{ context, members string }{
+		"value object": {`{}`, issuer + `"credentialSubject": {"title": {"@value": "Kỹ sư", "@language": "vi-VN"}}`},
+		"array in a nested node": {`{}`, issuer + `"credentialSubject": {"degree": {"title": [
+			{"@value": "Kỹ sư", "@language": "vi-VN"}, {"@value": "Engineer", "@language": "en-US"}]}}`},
+		"language map": {`{"title": {"@container": "@language"}}`, issuer + `"credentialSubject": {
+			"title": {"vi-VN": "Kỹ sư", "en": ["Engineer", "Eng."], "@none": "x"}}`},
+		"alias of @language": {`{"lang": "@language"}`, issuer + `"credentialSubject": {"title": {"@value": "Kỹ sư", "lang": "vi-VN"}}`},
+		"issuer name": {`{}`, `"issuer": {"id": "did:example:issuer-179v", "name": {"@value": "Đại học", "@language": "vi-VN"}},
+			"credentialSubject": {"id": "did:example:holder"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, opts := signCredentialJSON(t, `{
+				"@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2", `+c.context+`],
+				"type": ["VerifiableCredential"], `+c.members+`}`)
+			if !strings.Contains(string(raw), `"vi-VN"`) {
+				t.Fatalf("the signed credential does not hold the tag as written: %s", raw)
+			}
+			if _, err := ParseJSONCredential(raw, append(opts, WithVerifyProof())...); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
 // A JSON literal is signed as its exact JSON; swapping it with a string that
 // a looser comparison would equate keeps the RDF.
 func TestVerify_JSONLiteralSwap(t *testing.T) {
@@ -820,7 +913,7 @@ func TestVerify_JSONLiteralSwap(t *testing.T) {
 		sub := doc["credentialSubject"].(map[string]interface{})
 		sub["grant"], sub["note"] = sub["note"], sub["grant"]
 	})
-	requireNotCompacted(t, raw, opts, "credentialSubject.grant")
+	requireRefused(t, raw, opts, "credentialSubject.grant")
 }
 
 // A null array element is not compacted form, and a reader that goes by
@@ -835,7 +928,7 @@ func TestVerify_NullArrayElement(t *testing.T) {
 		sub := doc["credentialSubject"].(map[string]interface{})
 		sub["roles"] = append([]interface{}{nil}, sub["roles"].([]interface{})...)
 	})
-	requireNotCompacted(t, raw, opts, "credentialSubject.roles[0]")
+	requireRefused(t, raw, opts, "credentialSubject.roles[0]")
 }
 
 // Two claims of a node inside a type map, swapped through an alias pair, keep
@@ -853,7 +946,7 @@ func TestVerify_TypeMapClaimSwap(t *testing.T) {
 		node := doc["credentialSubject"].(map[string]interface{})["members"].(map[string]interface{})["Person"].(map[string]interface{})
 		node["role"], node["alt"] = node["alt"], node["role"]
 	})
-	requireNotCompacted(t, raw, opts, "credentialSubject.members")
+	requireRefused(t, raw, opts, "credentialSubject.members")
 }
 
 // A null nested in an array of a property outside the read nodes: expansion
@@ -870,5 +963,309 @@ func TestVerify_NestedNullShift(t *testing.T) {
 		ev := doc["evidence"].([]interface{})
 		doc["evidence"] = []interface{}{ev[0], []interface{}{nil}, ev[1]}
 	})
-	requireNotCompacted(t, raw, opts, "evidence[1]")
+	requireRefused(t, raw, opts, "evidence[1]")
+}
+
+// The proof signs RDF, and RDF has many JSON forms. Every member of the
+// document, not only those the SDK reads, must be written as its own context
+// compacts it and say what the known contexts say under its name: a wallet or
+// a verifier reads termsOfUse, evidence or an issuer's claim by name too.
+func TestVerify_TheWholeDocumentIsInCompactedForm(t *testing.T) {
+	raw, opts := signCredentialJSON(t, `{
+		"@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
+		"id": "urn:uuid:whole", "type": ["VerifiableCredential"], "issuer": "did:example:issuer-179v",
+		"validFrom": "2025-01-01T00:00:00Z",
+		"credentialSubject": {"id": "did:example:holder", "degree": "BSc"},
+		"evidence": [{"id": "urn:ev:1", "type": ["DocumentVerification"], "verifier": "did:example:dmv", "subjectPresence": "Physical", "documentPresence": "Digital"}],
+		"termsOfUse": [{"type": "IssuerPolicy", "id": "urn:tou:1", "prohibition": "Archival", "obligation": "Display"}]
+	}`)
+	if err := verifyJSON(t, raw, opts); err != nil {
+		t.Fatalf("the credential as signed: %v", err)
+	}
+	const ex = "https://www.w3.org/ns/credentials/examples#"
+	node := func(doc map[string]interface{}, k string) map[string]interface{} {
+		return doc[k].([]interface{})[0].(map[string]interface{})
+	}
+	// Each edit keeps the canonical RDF, so the proof holds.
+	for name, tc := range map[string]struct {
+		edit func(doc map[string]interface{})
+		path string
+	}{
+		"two claims of the terms of use swapped by a context of their own": {func(doc map[string]interface{}) {
+			n := node(doc, "termsOfUse")
+			n["@context"] = map[string]interface{}{"prohibition": ex + "obligation", "obligation": ex + "prohibition"}
+			n["prohibition"], n["obligation"] = n["obligation"], n["prohibition"]
+		}, "termsOfUse"},
+		"two claims of the evidence swapped by a context of their own": {func(doc map[string]interface{}) {
+			n := node(doc, "evidence")
+			n["@context"] = map[string]interface{}{"subjectPresence": ex + "documentPresence", "documentPresence": ex + "subjectPresence"}
+			n["subjectPresence"], n["documentPresence"] = n["documentPresence"], n["subjectPresence"]
+		}, "evidence"},
+		"an unsigned claim at the root, under a term mapped to @none": {func(doc map[string]interface{}) {
+			doc["@context"] = append(doc["@context"].([]interface{}), map[string]interface{}{"degreeLevel": "@none"})
+			doc["degreeLevel"] = "PhD"
+		}, "degreeLevel"},
+		"an unsigned claim in the terms of use, under a term mapped to @none": {func(doc map[string]interface{}) {
+			n := node(doc, "termsOfUse")
+			n["@context"] = map[string]interface{}{"refund": "@none"}
+			n["refund"] = "always"
+		}, "termsOfUse"},
+		"a claim of the terms of use under @nest": {func(doc map[string]interface{}) {
+			n := node(doc, "termsOfUse")
+			n["@nest"] = map[string]interface{}{"prohibition": n["prohibition"]}
+			delete(n, "prohibition")
+		}, "termsOfUse"},
+		"the id of the credential under an alias": {func(doc map[string]interface{}) {
+			doc["@context"] = append(doc["@context"].([]interface{}), map[string]interface{}{"cid": "@id"})
+			doc["cid"] = doc["id"]
+			delete(doc, "id")
+		}, "id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			edited := editJSON(t, raw, tc.edit)
+			requireRefused(t, edited, opts, tc.path)
+			// No proof over the RDF ever signed what a reader sees here.
+			requireRefused(t, edited, append(opts, WithLegacyDocuments()), tc.path)
+		})
+	}
+}
+
+// A name in several languages is a list of language value objects, each with
+// its @language, under the one term (VC Data Model 2.0 §11.1), on any node. A term of the issuer's own
+// per language would let a holder, who can rewrite the context, take any
+// signed name away from the reader of name.
+func TestSign_ANameInSeveralLanguagesOnAnyNode(t *testing.T) {
+	raw, opts := signCredentialJSON(t, `{
+		"@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
+		"id": "urn:uuid:names", "type": ["VerifiableCredential"],
+		"issuer": {"id": "did:example:issuer-179v", "name": [
+			{"@value": "Hanoi University", "@language": "en"}, {"@value": "Đại học Hà Nội", "@language": "vi"}]},
+		"name": [{"@value": "Degree", "@language": "en"}, {"@value": "Bằng", "@language": "vi"}],
+		"description": [{"@value": "Revoked for fraud", "@language": "en"}, {"@value": "Văn bằng", "@language": "vi"}],
+		"validFrom": "2025-01-01T00:00:00Z",
+		"credentialSubject": {"id": "did:example:holder", "name": {"@value": "Alice", "@language": "en"}}
+	}`)
+	if err := verifyJSON(t, raw, opts); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	t.Run("a claim of the issuer's own that holds the text of a name", func(t *testing.T) {
+		nick, nickOpts := signCredentialJSON(t, `{
+			"@context": ["https://www.w3.org/ns/credentials/v2", {"nick": "https://uni.example/nick"}],
+			"id": "urn:uuid:nick", "type": ["VerifiableCredential"], "issuer": "did:example:issuer-179v",
+			"validFrom": "2025-01-01T00:00:00Z",
+			"credentialSubject": {"id": "did:example:holder", "name": {"@value": "Alice", "@language": "en"}, "nick": "Alice"}
+		}`)
+		if err := verifyJSON(t, nick, nickOpts); err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+	})
+	// moveUnder moves the values of key in lang under a term that holds the
+	// language, on every node, as compaction under the new context writes them:
+	// the own form is kept, and only the reader of key loses them.
+	moveUnder := func(doc map[string]interface{}, key, lang string) {
+		term := key + "_" + lang
+		doc["@context"] = append(doc["@context"].([]interface{}), map[string]interface{}{
+			term: map[string]interface{}{"@id": "https://schema.org/" + key, "@language": lang}})
+		for _, node := range []map[string]interface{}{doc, doc["issuer"].(map[string]interface{}), doc["credentialSubject"].(map[string]interface{})} {
+			all, isList := node[key].([]interface{})
+			if !isList && node[key] != nil {
+				all = []interface{}{node[key]}
+			}
+			var kept []interface{}
+			for _, v := range all {
+				if lv, ok := v.(map[string]interface{}); ok && lv["@language"] == lang {
+					node[term] = lv["@value"]
+					continue
+				}
+				kept = append(kept, v)
+			}
+			switch len(kept) {
+			case 0:
+				delete(node, key)
+			case 1:
+				node[key] = kept[0]
+			default:
+				node[key] = kept
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		edit func(doc map[string]interface{})
+		path string
+	}{
+		"the issuer's name in one language": {func(doc map[string]interface{}) {
+			moveUnder(doc, "name", "vi")
+		}, "issuer.name"},
+		"the English description beside another language": {func(doc map[string]interface{}) {
+			moveUnder(doc, "description", "en")
+		}, "description"},
+		"every language of the name": {func(doc map[string]interface{}) {
+			moveUnder(doc, "name", "en")
+			moveUnder(doc, "name", "vi")
+		}, "credentialSubject.name"},
+		"the issuer's name under a nested @context": {func(doc map[string]interface{}) {
+			issuer := doc["issuer"].(map[string]interface{})
+			issuer["@context"] = map[string]interface{}{"label": "https://schema.org/name"}
+			issuer["label"] = issuer["name"]
+			delete(issuer, "name")
+		}, "issuer"},
+		"every name under a shorter term of the holder's own": {func(doc map[string]interface{}) {
+			doc["@context"] = append(doc["@context"].([]interface{}), map[string]interface{}{"nm": "https://schema.org/name"})
+			for _, node := range []map[string]interface{}{doc, doc["issuer"].(map[string]interface{}), doc["credentialSubject"].(map[string]interface{})} {
+				node["nm"] = node["name"]
+				delete(node, "name")
+			}
+		}, "name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireRefused(t, editJSON(t, raw, tc.edit), opts, tc.path)
+		})
+	}
+}
+
+// A legacy hex proof was made without JSON-LD safe mode, which drops a node
+// whose id is relative with every statement about it. Such a node in the JSON
+// is unsigned, whoever added it, so the proof step refuses it.
+func TestVerify_ANodeTheProofDoesNotSign(t *testing.T) {
+	requireUnsigned := func(raw []byte, opts []CredentialOpt, name string) {
+		t.Helper()
+		if err := verifyJSON(t, raw, opts); err == nil || !strings.Contains(err.Error(), "verify proof") || !strings.Contains(err.Error(), name) {
+			t.Fatalf("err = %v, want the proof step to refuse %s", err, name)
+		}
+	}
+	raw, opts := signLegacyHexJSON(t, `{
+		"@context": ["https://www.w3.org/2018/credentials/v1", {"@vocab": "https://example.org/vocab#"}],
+		"id": "urn:uuid:legacy-v1", "type": ["VerifiableCredential"], "issuer": "did:example:legacy-v1",
+		"issuanceDate": "2020-01-01T00:00:00Z",
+		"credentialSubject": {"id": "did:example:holder", "degree": "BSc"}
+	}`)
+	if err := verifyJSON(t, raw, opts); err != nil {
+		t.Fatalf("the credential as signed: %v", err)
+	}
+	edited := editJSON(t, raw, func(doc map[string]interface{}) {
+		doc["credentialSubject"].(map[string]interface{})["award"] = map[string]interface{}{"id": "forged-award", "level": "Gold"}
+	})
+	requireUnsigned(edited, opts, "forged-award")
+	// A type no context defines is dropped the same way.
+	raw, opts = signLegacyHexJSON(t, `{
+		"@context": ["https://www.w3.org/2018/credentials/v1"],
+		"id": "urn:uuid:legacy-v1-type", "type": ["VerifiableCredential"], "issuer": "did:example:legacy-v1",
+		"issuanceDate": "2020-01-01T00:00:00Z", "credentialSubject": {"id": "did:example:holder"}
+	}`)
+	if err := verifyJSON(t, raw, opts); err != nil {
+		t.Fatalf("the credential as signed: %v", err)
+	}
+	edited = editJSON(t, raw, func(doc map[string]interface{}) {
+		doc["credentialSubject"].(map[string]interface{})["type"] = "ForgedAward"
+	})
+	requireUnsigned(edited, opts, "ForgedAward")
+}
+
+// RDF has no statement for a property a blank node names (JSON-LD 1.1 API
+// §8.1), so a holder can add one at the same proof.
+func TestVerify_ABlankNodeProperty(t *testing.T) {
+	const doc = `{
+		"@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
+		"id": "urn:uuid:blank-property", "type": ["VerifiableCredential"], "issuer": %q,
+		"credentialSubject": {"id": "did:example:holder", "degree": {"name": "BSc"}}
+	}`
+	for suite, sign := range map[string]func() ([]byte, []CredentialOpt){
+		"multibase": func() ([]byte, []CredentialOpt) {
+			return signCredentialJSON(t, fmt.Sprintf(doc, "did:example:issuer-179v"))
+		},
+		"legacy hex": func() ([]byte, []CredentialOpt) {
+			return signLegacyHexJSON(t, fmt.Sprintf(doc, "did:example:legacy-v1"))
+		},
+	} {
+		raw, opts := sign()
+		if err := verifyJSON(t, raw, opts); err != nil {
+			t.Fatalf("%s: the credential as signed: %v", suite, err)
+		}
+		for place, edit := range map[string]func(doc, subject map[string]interface{}){
+			"root":    func(doc, _ map[string]interface{}) { doc["_:vip"] = "gold" },
+			"subject": func(_, subject map[string]interface{}) { subject["_:vip"] = "gold" },
+			"nested": func(_, subject map[string]interface{}) {
+				subject["degree"].(map[string]interface{})["_:vip"] = map[string]interface{}{"id": "did:example:forged"}
+			},
+		} {
+			t.Run(suite+" "+place, func(t *testing.T) {
+				edited := editJSON(t, raw, func(doc map[string]interface{}) {
+					edit(doc, doc["credentialSubject"].(map[string]interface{}))
+				})
+				if err := verifyJSON(t, edited, opts); err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
+					t.Fatalf("err = %v, want a refusal that names _:vip", err)
+				}
+				// WithLegacyDocuments verifies a legacy hex proof as SDK v1.14.0
+				// did, which signed no such member; a multibase proof stays refused.
+				err := verifyJSON(t, edited, append(slices.Clone(opts), WithLegacyDocuments()))
+				if suite == "legacy hex" {
+					if err != nil {
+						t.Fatalf("WithLegacyDocuments: %v", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), `"_:vip"`) {
+					t.Fatalf("WithLegacyDocuments: err = %v, want a refusal that names _:vip", err)
+				}
+			})
+		}
+	}
+}
+
+func verifyJSON(t *testing.T, raw []byte, opts []CredentialOpt) error {
+	t.Helper()
+	cred, err := ParseJSONCredential(raw)
+	if err != nil {
+		return err
+	}
+	return cred.Verify(opts...)
+}
+
+// signLegacyHexJSON signs doc as SDK v1.10.0 and earlier did: a hex r||s over
+// the digest of the canonical form made without safe mode.
+func signLegacyHexJSON(t *testing.T, doc string) ([]byte, []CredentialOpt) {
+	t.Helper()
+	const did = "did:example:legacy-v1"
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := vmpkg.NewP256VM(did, "key-1", &priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m jsonmap.JSONMap
+	if err := json.Unmarshal([]byte(doc), &m); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := m.LegacyHexCanonicalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, s, err := ecdsa.Sign(rand.Reader, priv, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	m["proof"] = map[string]interface{}{
+		"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": "assertionMethod",
+		"verificationMethod": did + "#key-1", "created": "2026-01-01T00:00:00Z", "proofValue": hex.EncodeToString(sig),
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, []CredentialOpt{WithResolver(vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm))), approveSigned(t, raw)}
+}
+
+// approveSigned approves the @context raw was signed with, as a verifier that
+// knows the issuer's context does (VC Data Integrity 1.0 §4.6). A holder who
+// rewrites it is refused with ErrUnknownContext.
+func approveSigned(t *testing.T, raw []byte) CredentialOpt {
+	t.Helper()
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return WithKnownContexts(doc["@context"])
 }

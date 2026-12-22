@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecdsasig"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -30,10 +31,10 @@ var (
 	ErrPossessionInvalid = errors.New("subdid: sub-DID signature invalid")
 )
 
-// normalizeSignature reads a signature someone else gave: signer.CheckSignature,
+// normalizeSignature reads a signature someone else gave: ecdsasig.CheckSignature,
 // which refuses a high s rather than folding it.
 func normalizeSignature(sig []byte) ([]byte, error) {
-	out, err := signer.CheckSignature(sig)
+	out, err := ecdsasig.CheckSignature(sig)
 	if err != nil {
 		return nil, fmt.Errorf("subdid: %w", err)
 	}
@@ -42,9 +43,9 @@ func normalizeSignature(sig []byte) ([]byte, error) {
 }
 
 // ownSignature reads a signature this package's own signer just produced:
-// signer.NormalizeSignature, which folds a high s from an HSM or KMS signer.
+// ecdsasig.NormalizeSignature, which folds a high s from an HSM or KMS signer.
 func ownSignature(sig []byte) ([]byte, error) {
-	out, err := signer.NormalizeSignature(sig)
+	out, err := ecdsasig.NormalizeSignature(sig)
 	if err != nil {
 		return nil, fmt.Errorf("subdid: %w", err)
 	}

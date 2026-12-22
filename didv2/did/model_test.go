@@ -1,6 +1,8 @@
 package did
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -31,7 +33,7 @@ func TestDIDDocument_Validate(t *testing.T) {
 			"verificationMethod[0]: id is empty"},
 		{"duplicate vm id",
 			&DIDDocument{VerificationMethod: []VerificationMethod{vm("#key-1"), vm("#key-1")}},
-			"duplicate id " + testDID + "#key-1"},
+			`duplicate id "` + testDID + `#key-1" (#key-1, #key-2 and #key-3 are reserved by GenerateDID)`},
 		{"relationships use relative fragment references",
 			&DIDDocument{
 				Id:                 testDID,
@@ -75,6 +77,42 @@ func TestDIDDocument_Validate(t *testing.T) {
 	}
 }
 
+// CID 1.0 §2.3.1 and §2.3.2: a purpose list may be left out; one that is present
+// has one or more methods.
+func TestDIDDocument_Validate_PurposeListWithoutMethod(t *testing.T) {
+	const method = `"id":"` + keysDID + `","verificationMethod":[{"id":"` + keysDID + `#key-1","type":"EcdsaSecp256k1VerificationKey2019","controller":"` + keysDID + `","publicKeyHex":"` + kHex + `"}]`
+
+	for lists, refused := range map[string]string{
+		`"authentication":[],"assertionMethod":["#key-1"]`:   "authentication §2.3.1",
+		`"authentication":["#key-1"],"assertionMethod":[]`:   "assertionMethod §2.3.2",
+		`"authentication":[],"assertionMethod":[]`:           "authentication §2.3.1",
+		`"assertionMethod":[]`:                               "assertionMethod §2.3.2",
+		`"assertionMethod":["#key-1"]`:                       "",
+		`"authentication":["#key-1"]`:                        "",
+		`"authentication":null,"assertionMethod":["#key-1"]`: "",
+		`"authentication":["#key-1"],"assertionMethod":null`: "",
+	} {
+		t.Run(lists, func(t *testing.T) {
+			var doc DIDDocument
+			if err := json.Unmarshal([]byte("{"+method+","+lists+"}"), &doc); err != nil {
+				t.Fatal(err)
+			}
+			err := doc.Validate()
+			if refused == "" {
+				if err != nil {
+					t.Errorf("Validate: %v", err)
+				}
+				return
+			}
+
+			list, section, _ := strings.Cut(refused, " ")
+			if err == nil || !strings.HasPrefix(err.Error(), list+" lists no verification method") || !strings.Contains(err.Error(), section) {
+				t.Errorf("Validate: %v, want %s refused by %s", err, list, section)
+			}
+		})
+	}
+}
+
 // GenerateDIDDocument still builds whatever it is given — Validate is what
 // catches an extra VM colliding with the generator's own #key-1 / #key-2.
 func TestGenerateDIDDocument_ValidateCatchesReservedFragment(t *testing.T) {
@@ -92,7 +130,7 @@ func TestGenerateDIDDocument_ValidateCatchesReservedFragment(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected duplicate %s to be rejected, got valid document with %d VMs", fragment, len(doc.VerificationMethod))
 			}
-			if !strings.Contains(err.Error(), "duplicate id "+testDID+fragment) {
+			if !strings.Contains(err.Error(), `duplicate id "`+testDID+fragment+`"`) {
 				t.Errorf("unexpected error: %v", err)
 			}
 		})
@@ -124,7 +162,7 @@ func TestDIDDocument_Validate_KeyMaterial(t *testing.T) {
 			PublicKeyHex:       "0x02aa",
 			PublicKeyMultibase: w3cP256PublicMultibase,
 		},
-		"deprecated jwk": {
+		"jwk without x, y": {
 			Id: testDID + "#key-1", Type: "JsonWebKey2020", Controller: testDID,
 			PublicKeyJwk: map[string]any{"kty": "EC", "crv": "P-256"},
 		},
@@ -147,6 +185,72 @@ func TestDIDDocument_Validate_KeyMaterial(t *testing.T) {
 			doc := &DIDDocument{Id: testDID, VerificationMethod: []VerificationMethod{vm}}
 			if err := doc.Validate(); err == nil {
 				t.Fatalf("expected Validate to reject %s", name)
+			}
+		})
+	}
+}
+
+// A document whose keys each sit in one method and that has no JsonWebKey gets
+// the results it got before keys were linked across methods. The hashes were
+// taken from commit 8db8f15e.
+func TestOneMethodPerKey_KeepsHashes(t *testing.T) {
+	// CID 1.0 §2.2.2, Example 9: a key this package does not read as a point.
+	const ed25519 = "z6MkmM42vxfqZQsv4ehtTjFFxQ4sQKS2w6WR7emozFAn5cxu"
+
+	for name, tc := range map[string]struct {
+		key2 string
+		want []string // after: nothing, add, rotate, revoke, raise, a refused revoke
+	}{
+		"P-256": {pMultikey, []string{
+			"0x5bebce36ccd9711b87ecba5938481b2ad8240fb2108ed765a53025d015eef07d",
+			"0x9905824d008df2a7670b4ac97df3043334a63f19b18984e86be395111b2d9de9",
+			"0xd32094e7bafab1e659099e61417bad1dde081bbca024fd02fb6336d2fcc6ecb6",
+			"0x523dcc71e0e8f12c9057d9b6c2cf80f6307bd88abcb01053b4a3586cc5688dd6",
+			"0xad3f2384cfba3e6e08f5384fdb44ec2ec8a15cbd72a3d109e9adfc4f11180f9d",
+			"0xad3f2384cfba3e6e08f5384fdb44ec2ec8a15cbd72a3d109e9adfc4f11180f9d",
+		}},
+		"Ed25519": {ed25519, []string{
+			"0xe0fb4f283ff53816bfd5586015ac4c1106a551c91caa9b9d1a744a41ac6cf7b8",
+			"0xfe53a952c653905ef1b57a341ef679427cd07e4d7b83b27eeaa6bb470804ba39",
+			"0x6ae4bdb7b243711c7cbe124fdfb0b1962ca6dbde2d7483908f3375bf32411c1d",
+			"0x7ef4310e5a9f204ba558856474d3950944f35dea85acadee28473c0dc648fa93",
+			"0x97ea60db525bd25b3a36f324030d38f8c40f56c84d6ec7110875b3299ed192cb",
+			"0x97ea60db525bd25b3a36f324030d38f8c40f56c84d6ec7110875b3299ed192cb",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := docWith(hexVM("#key-1", "0x"+kHex), multikeyVM("#key-2", tc.key2))
+			steps := []func() error{
+				func() error { return doc.Validate() },
+				func() error {
+					_, err := doc.AddVerificationMethod(VerificationMethod{PublicKeyHex: otherHex}, bothPurposes[:1])
+					return err
+				},
+				func() error {
+					// The point of otherHex with the other y: a key not in the document.
+					_, err := doc.RotateVerificationMethod("#key-1", VerificationMethod{PublicKeyHex: "03" + otherHex[2:]}, "", t1)
+					return err
+				},
+				func() error { return doc.RevokeVerificationMethod("#key-2", "superseded", t2) },
+				func() error { return doc.RevokeVerificationMethod("#key-2", "keyCompromise", t3) },
+				func() error {
+					if err := doc.RevokeVerificationMethod("#key-2", "keyCompromise", t1); !errors.Is(err, ErrAlreadyRevoked) {
+						t.Errorf("third revoke: %v, want ErrAlreadyRevoked", err)
+					}
+					return nil
+				},
+			}
+			for i, step := range steps {
+				if err := step(); err != nil {
+					t.Fatalf("step %d: %v", i, err)
+				}
+				got, err := doc.Hash()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != tc.want[i] {
+					t.Errorf("step %d: hash %s, want %s", i, got, tc.want[i])
+				}
 			}
 		})
 	}

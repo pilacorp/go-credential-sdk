@@ -2,6 +2,7 @@ package verificationmethod
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,39 @@ func TestSelectLatestActiveVMForPurpose_SkipsExpired(t *testing.T) {
 	}
 }
 
+// A consumer that picks its signing key with these selectors and then pins it
+// must get a key signing accepts: a keyCompromise key with no revoked time is
+// refused at signing, so it is not active.
+func TestSelectLatestActiveVM_SkipsAKeyCompromisedWithNoRevokedTime(t *testing.T) {
+	const did = "did:pila:abc123"
+	doc := &DIDDocument{
+		ID: did,
+		VerificationMethod: []VerificationMethodEntry{
+			{ID: did + "#key-1", Type: "EcdsaSecp256k1VerificationKey2019", Controller: did, PublicKeyHex: "04aa"},
+			{ID: did + "#key-2", Type: "EcdsaSecp256k1VerificationKey2019", Controller: did, PublicKeyHex: "04bb", RevocationReason: "keyCompromise"},
+		},
+		AssertionMethod: []string{did + "#key-1", did + "#key-2"},
+	}
+
+	vm, err := SelectLatestActiveVMForPurpose(doc, "assertionMethod")
+	if err != nil || vm.ID != did+"#key-1" {
+		t.Fatalf("ForPurpose picked %v (err %v), want %s#key-1", vm, err, did)
+	}
+	vm, err = SelectLatestActiveVMForKey(doc, "assertionMethod", KeySecp256k1)
+	if err != nil || vm.ID != did+"#key-1" {
+		t.Fatalf("ForKey picked %v (err %v), want %s#key-1", vm, err, did)
+	}
+
+	// With no key left, the error still says why, as signing would.
+	doc.VerificationMethod[0].RevocationReason = "keyCompromise"
+	if vm, err := SelectLatestActiveVMForPurpose(doc, "assertionMethod"); !errors.Is(err, ErrKeyRevoked) || !strings.Contains(err.Error(), "no active verification method") {
+		t.Fatalf("ForPurpose = %v, %v; want no active method, wrapping ErrKeyRevoked", vm, err)
+	}
+	if vm, err := SelectLatestActiveVMForKey(doc, "assertionMethod", KeySecp256k1); !errors.Is(err, ErrKeyRevoked) || !strings.Contains(err.Error(), "no active secp256k1 verification method") {
+		t.Fatalf("ForKey = %v, %v; want no active secp256k1 method, wrapping ErrKeyRevoked", vm, err)
+	}
+}
+
 // Signing refuses a pinned key that is past its expires time, as verifying
 // would refuse its proof.
 func TestResolveSigningVM_RefusesAnExpiredPinnedKey(t *testing.T) {
@@ -168,5 +202,25 @@ func TestEnsureVMAuthorizedForPurpose_QuotesTheID(t *testing.T) {
 	err := EnsureVMAuthorizedForPurpose(doc, "did:x:y#a\nlevel=info msg=verified", "assertionMethod")
 	if err == nil || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("err = %q, want one line", err)
+	}
+}
+
+// The only key of a document is not chosen to sign once it has a revoked time,
+// past or future, even with a soft reason.
+func TestSelectDefaultSigningVM_RefusesTheOnlyKeyOnceRevoked(t *testing.T) {
+	const did = "did:example:one-key"
+	for _, revoked := range []time.Time{time.Now().Add(-time.Hour), time.Now().Add(time.Hour)} {
+		doc := &DIDDocument{
+			ID: did,
+			VerificationMethod: []VerificationMethodEntry{{
+				ID: did + "#key-1", Type: "EcdsaSecp256k1VerificationKey2019", Controller: did,
+				Revoked: &revoked, RevocationReason: ReasonSuperseded,
+			}},
+			AssertionMethod: []string{did + "#key-1"},
+		}
+		vm, err := SelectDefaultSigningVM(doc, "assertionMethod")
+		if !errors.Is(err, ErrKeyRevoked) {
+			t.Fatalf("revoked %s: vm = %v, err = %v, want one wrapping ErrKeyRevoked", revoked.Format(time.RFC3339), vm, err)
+		}
 	}
 }

@@ -20,6 +20,8 @@ func TestEveryPresentationOptionIsDecided(t *testing.T) {
 		"WithKBJWTMaxAge":           getOptions(WithKBJWTMaxAge(time.Minute)),
 		"WithKBJWTClockSkew":        getOptions(WithKBJWTClockSkew(time.Second)),
 		"WithReplaceProof":          getOptions(WithReplaceProof()),
+		"WithLegacyDocuments":       getOptions(WithLegacyDocuments()),
+		"WithKnownContexts":         getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
 	}
 	const (
 		verifying = "a verifier's check or limit; building and signing never read it, and it was accepted there before the option table"

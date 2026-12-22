@@ -25,7 +25,7 @@ type SigningKey struct {
 }
 
 // ResolveSigningKey resolves the verification method to sign with — the pinned
-// one, or by default the latest active one for purpose — and derives the JOSE
+// one, or by default verificationmethod.SelectDefaultSigningVM — and derives the JOSE
 // alg from the key it holds.
 func ResolveSigningKey(ctx context.Context, did, purpose, pinnedKey string, resolver verificationmethod.ResolverProvider) (SigningKey, error) {
 	vm, kid, err := verificationmethod.ResolveSigningVM(ctx, did, purpose, pinnedKey, resolver)

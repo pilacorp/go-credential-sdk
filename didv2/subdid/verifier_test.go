@@ -199,6 +199,7 @@ func TestVerifySubDID_Reasons(t *testing.T) {
 	}{
 		{ReasonResponseMismatch, nil, func(r *VerifyRequest) { r.Proof.DID = row2SubDID }},
 		{ReasonIDMismatch, nil, func(r *VerifyRequest) { r.Document.Controller = rootR2 }},
+		{ReasonIDMismatch, nil, func(r *VerifyRequest) { r.Document.Authentication = []string{} }},
 		{ReasonConsentInvalid, nil, func(r *VerifyRequest) { r.Document.DocumentMetadata[rootConsentKey] = rootConsentHighS }},
 		{ReasonNoAnchor, &fakeChain{chainID: legacyChainID, receipts: map[common.Hash]*types.Receipt{
 			common.HexToHash(anchorTxHex): {Status: types.ReceiptStatusFailed, Logs: []*types.Log{writerLog(t, testRegistry, treeAnchor(treeRoot))}},

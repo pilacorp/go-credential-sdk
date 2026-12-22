@@ -37,6 +37,9 @@ func createBaseProof(document map[string]interface{}, proofConfig map[string]int
 	if err != nil {
 		return "", err
 	}
+	if err := grouped.onlyStatements("mandatory"); err != nil {
+		return "", err
+	}
 	mg := grouped.groups["mandatory"]
 	nonMandatory := orderedValues(mg.nonMatching)
 

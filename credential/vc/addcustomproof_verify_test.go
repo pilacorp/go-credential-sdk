@@ -49,8 +49,8 @@ func externalProofFor(t *testing.T, cred *vc.JSONCredential, priv *ecdsa.Private
 }
 
 // customProofCredential builds the document these tests attach a proof to. The
-// data-integrity context is declared up front: the external flow never adds
-// one, so the proof configuration would not canonicalize without it.
+// v2 context defines the Data Integrity terms: the external flow adds no
+// context, so the proof configuration would not canonicalize without them.
 func customProofCredential(t *testing.T, issuerDID string) *vc.JSONCredential {
 	t.Helper()
 	validFrom, err := time.Parse(time.RFC3339, "2026-01-01T00:00:00Z")
@@ -59,8 +59,7 @@ func customProofCredential(t *testing.T, issuerDID string) *vc.JSONCredential {
 	}
 	cred, err := vc.NewJSONCredential(vc.CredentialContents{
 		Context: []interface{}{
-			"https://www.w3.org/2018/credentials/v1",
-			"https://w3id.org/security/data-integrity/v2",
+			"https://www.w3.org/ns/credentials/v2",
 		},
 		ID:        "urn:uuid:addcustomproof-verify",
 		Types:     []string{"VerifiableCredential"},
@@ -163,8 +162,7 @@ func TestAddCustomProof_VerifyProof_RefusesAProofOverAnotherDocument(t *testing.
 	validFrom, _ := time.Parse(time.RFC3339, "2026-01-01T00:00:00Z")
 	target, err := vc.NewJSONCredential(vc.CredentialContents{
 		Context: []interface{}{
-			"https://www.w3.org/2018/credentials/v1",
-			"https://w3id.org/security/data-integrity/v2",
+			"https://www.w3.org/ns/credentials/v2",
 		},
 		ID:        "urn:uuid:addcustomproof-verify",
 		Types:     []string{"VerifiableCredential"},
@@ -242,5 +240,27 @@ func TestAddCustomProof_VerifyProof_RefusesOtherSuites(t *testing.T) {
 	}
 	if proofOnDocument(t, cred) == nil {
 		t.Error("the proof was not attached without the option")
+	}
+}
+
+// Under WithLegacyDocuments a proof made now that fails both checks is reported
+// as it is without the option, not as a failure of the old form alone.
+func TestVC_LegacyDocumentsKeepsTheBadSignatureError(t *testing.T) {
+	did, _, resolver := customProofDIDs(t)
+	cred := customProofCredential(t, did)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddCustomProof(externalProofFor(t, cred, other, did+"#key-1")); err != nil {
+		t.Fatal(err)
+	}
+	plain := cred.Verify(vc.WithResolver(resolver))
+	legacy := cred.Verify(vc.WithResolver(resolver), vc.WithLegacyDocuments())
+	if plain == nil || legacy == nil {
+		t.Fatalf("a proof by another key verified: plain %v, legacy %v", plain, legacy)
+	}
+	if plain.Error() != legacy.Error() {
+		t.Errorf("WithLegacyDocuments changed the error:\n got %v\nwant %v", legacy, plain)
 	}
 }

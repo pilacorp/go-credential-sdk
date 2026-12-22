@@ -91,7 +91,9 @@ func IsEnvelope(entry map[string]interface{}) bool {
 //   - @context includes the v2 context. §4.13 asks for a context that defines
 //     id, type and EnvelopedVerifiableCredential; v2 is the one that does, and
 //     another context or an inline object is refused rather than checked;
-//   - id is a data: URL (CutEnvelopedDataURL) with a token;
+//   - id is a data: URL (CutEnvelopedDataURL) with a token, and no member
+//     differs from id only by case: the presentation's holder writes the
+//     envelope, so "Id" could name a token nobody verifies;
 //   - the token's typ is the media type the URL names, so a vc+jwt is not read
 //     under a vc+sd-jwt label or the reverse; a JWS typ is matched by
 //     jws.Header.TypIs, a COSE typ by cose.TypIs. Only the header is decoded, the
@@ -106,6 +108,9 @@ func OpenEnvelope(entry map[string]interface{}) (mediaType, token string, err er
 	}
 	if !HasType(entry["@context"], ContextV2) {
 		return "", "", fmt.Errorf("enveloped credential @context must include %s", ContextV2)
+	}
+	if err := RefuseCaseVariant("enveloped credential", entry, "id"); err != nil {
+		return "", "", err
 	}
 	id, _ := entry["id"].(string)
 	mediaType, token, ok := CutEnvelopedDataURL(id)

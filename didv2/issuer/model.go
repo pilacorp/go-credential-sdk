@@ -8,7 +8,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
-	"github.com/pilacorp/go-credential-sdk/didv2/signer"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecdsasig"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 )
 
 // CapCreateAction is the action string used in issuer signature payloads.
@@ -73,27 +74,31 @@ type Signature struct {
 //
 // Returns an error if any validation fails.
 func (p *IssueDIDPayload) Validate() error {
+	if p == nil {
+		return fmt.Errorf("issue DID payload is required")
+	}
+
 	if !common.IsHexAddress(p.ContractAddress) {
-		return fmt.Errorf("invalid contract address: %s", p.ContractAddress)
+		return fmt.Errorf("invalid contract address: %s", errtext.Quote(p.ContractAddress))
 	}
 
 	if !common.IsHexAddress(p.IssuerAddress) {
-		return fmt.Errorf("invalid issuer address: %s", p.IssuerAddress)
+		return fmt.Errorf("invalid issuer address: %s", errtext.Quote(p.IssuerAddress))
 	}
 
 	if !common.IsHexAddress(p.DidAddress) {
-		return fmt.Errorf("invalid did address: %s", p.DidAddress)
+		return fmt.Errorf("invalid did address: %s", errtext.Quote(p.DidAddress))
 	}
 
 	return validateCapID(p.CapID)
 }
 
 // signatureFromBytes parses a raw 65-byte signature, [R (32 bytes)][S (32
-// bytes)][V (1 byte)], into R, S, V, through signer.NormalizeSignature: V as
+// bytes)][V (1 byte)], into R, S, V, through ecdsasig.NormalizeSignature: V as
 // 27 or 28 and a high S folded to the low one, which the contract's
 // ECDSA.recover requires.
 func signatureFromBytes(sig []byte) (*Signature, error) {
-	normalized, err := signer.NormalizeSignature(sig)
+	normalized, err := ecdsasig.NormalizeSignature(sig)
 	if err != nil {
 		return nil, err
 	}
@@ -133,15 +138,15 @@ func (p *UpdateCapabilityPayload) Validate() error {
 	}
 
 	if !common.IsHexAddress(p.ContractAddress) {
-		return fmt.Errorf("invalid contract address: %s", p.ContractAddress)
+		return fmt.Errorf("invalid contract address: %s", errtext.Quote(p.ContractAddress))
 	}
 
 	if !common.IsHexAddress(p.IssuerAddress) {
-		return fmt.Errorf("invalid issuer address: %s", p.IssuerAddress)
+		return fmt.Errorf("invalid issuer address: %s", errtext.Quote(p.IssuerAddress))
 	}
 
 	if !common.IsHexAddress(p.DidAddress) {
-		return fmt.Errorf("invalid did address: %s", p.DidAddress)
+		return fmt.Errorf("invalid did address: %s", errtext.Quote(p.DidAddress))
 	}
 
 	return validateCapID(p.CapID)

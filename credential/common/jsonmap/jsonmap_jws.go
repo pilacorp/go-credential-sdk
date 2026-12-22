@@ -2,6 +2,7 @@ package jsonmap
 
 import (
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -141,25 +142,7 @@ func validateJWSSigShape(alg string, n int) error {
 }
 
 func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
-	if err != nil {
-		return false, fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return false, err
-	}
-	if vm.Type != JsonWebKey2020 {
-		return false, fmt.Errorf("expected %s VM, got %.64q", JsonWebKey2020, vm.Type)
-	}
-	if vm.PublicKeyJwk == nil {
-		return false, fmt.Errorf("verification method %q has no publicKeyJwk", errtext.Clip(vm.ID))
-	}
-
-	encHeader, encSig, ok := splitDetachedJWS(proof.JWS)
-	if !ok {
-		return false, fmt.Errorf("malformed detached JWS")
-	}
-	alg, err := detachedJWSAlg(encHeader)
+	vm, encHeader, alg, err := jws2020Method(doc, proof)
 	if err != nil {
 		return false, err
 	}
@@ -168,7 +151,7 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 	}
 
 	// One signature has one spelling, as for the secp256k1 suite.
-	sig, err := jose.DecodeSegment(encSig)
+	sig, err := jose.DecodeSegment(jws2020Sig(proof.JWS))
 	if err != nil {
 		return false, fmt.Errorf("decode jws signature: %w", err)
 	}
@@ -185,32 +168,102 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 		}
 		return false, fmt.Errorf("failed to build hash data: %w", err)
 	}
-	signingInput := jwsSigningInput(encHeader, hashData)
+	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, hashData), sig, crypto.VerifyRSAJWS); err != nil {
+		return false, err
+	}
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
+// verifyLegacyJWSProof checks a JsonWebSignature2020 proof as SDK v1.8.0 to
+// v1.15.1 made it: the signing input carries the SHA-256 digest of the
+// document's lossy canonical form (cache.legacyHexCanonicalize on the legacy
+// view) and no proof options, with any algorithm those releases signed with
+// (RS256 was their default) and a PSS salt of any length. The proof options,
+// created and proofPurpose among them, are then not signed.
+func (m *JSONMap) verifyLegacyJWSProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
+	vm, encHeader, alg, err := jws2020Method(doc, proof)
+	if err != nil {
+		return false, err
+	}
+	sig, err := jose.DecodeSegment(jws2020Sig(proof.JWS))
+	if err != nil {
+		return false, fmt.Errorf("decode jws signature: %w", err)
+	}
+	payload, err := cache.legacyHexCanonicalize(m)
+	if err != nil {
+		return false, fmt.Errorf("canonicalize: %w", err)
+	}
+	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, payload), sig, crypto.VerifyRSAJWSAnySalt); err != nil {
+		return false, err
+	}
+	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// jws2020Method resolves a JsonWebSignature2020 proof's verification method
+// and reads the header and algorithm of its detached JWS.
+func jws2020Method(doc *verificationmethod.DIDDocument, proof *dto.Proof) (*verificationmethod.VerificationMethodEntry, string, string, error) {
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return nil, "", "", err
+	}
+	if vm.Type != JsonWebKey2020 {
+		return nil, "", "", fmt.Errorf("expected %s VM, got %.64q", JsonWebKey2020, vm.Type)
+	}
+	if vm.PublicKeyJwk == nil {
+		return nil, "", "", fmt.Errorf("verification method %q has no publicKeyJwk", errtext.Clip(vm.ID))
+	}
+	encHeader, _, ok := splitDetachedJWS(proof.JWS)
+	if !ok {
+		return nil, "", "", fmt.Errorf("malformed detached JWS")
+	}
+	alg, err := detachedJWSAlg(encHeader)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return vm, encHeader, alg, nil
+}
+
+// jws2020Sig returns the signature segment of a detached JWS that
+// jws2020Method accepted.
+func jws2020Sig(jws string) string {
+	_, encSig, _ := splitDetachedJWS(jws)
+	return encSig
+}
+
+// verifyJWS2020Signature verifies sig over signingInput with the key of vm.
+// verifyRSA picks the PSS salt rule.
+func verifyJWS2020Signature(vm *verificationmethod.VerificationMethodEntry, alg string, signingInput, sig []byte, verifyRSA func(string, *rsa.PublicKey, []byte, []byte) error) error {
 	switch alg {
 	case "ES256":
 		pub, err := verificationmethod.P256PubKeyFromJWK(vm.PublicKeyJwk)
 		if err != nil {
-			return false, fmt.Errorf("parse P-256 jwk: %w", err)
+			return fmt.Errorf("parse P-256 jwk: %w", err)
 		}
 		digest := sha256.Sum256(signingInput)
 		if !crypto.VerifyP256(pub, digest[:], sig) {
-			return false, fmt.Errorf("JsonWebSignature2020 ES256 signature verification failed")
+			return fmt.Errorf("JsonWebSignature2020 ES256 signature verification failed")
 		}
-	case "PS256":
+	case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512":
 		pub, err := verificationmethod.RSAPubKeyFromJWK(vm.PublicKeyJwk)
 		if err != nil {
-			return false, fmt.Errorf("parse RSA jwk: %w", err)
+			return fmt.Errorf("parse RSA jwk: %w", err)
 		}
-		if err := crypto.VerifyRSAJWS(alg, pub, signingInput, sig); err != nil {
-			return false, fmt.Errorf("JsonWebSignature2020 PS256 signature verification failed: %w", err)
+		if err := verifyRSA(alg, pub, signingInput, sig); err != nil {
+			return fmt.Errorf("JsonWebSignature2020 %s signature verification failed: %w", alg, err)
 		}
+	default:
+		return fmt.Errorf("unsupported JsonWebSignature2020 alg: %.64q", alg)
 	}
-
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
-		return false, err
-	}
-	return true, nil
+	return nil
 }
 
 func encodeDetachedJWSHeader(alg string) (string, error) {

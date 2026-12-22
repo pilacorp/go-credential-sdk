@@ -285,17 +285,24 @@ type contextBudget struct {
 	bytes    int
 	deadline time.Time
 	terms    contextTerms
+	// legacySpellings serves the spellings of legacyContextURLs from the
+	// bundled copies (JSONLDLimits.LegacyContextSpellings).
+	legacySpellings bool
 }
 
-func newContextBudget() *contextBudget {
+func newContextBudget(l JSONLDLimits) *contextBudget {
 	return &contextBudget{
-		deadline: time.Now().Add(maxContextLoadTime),
-		terms:    contextTerms{defs: make(map[string][]string), used: make(map[string]bool)},
+		deadline:        time.Now().Add(maxContextLoadTime),
+		terms:           contextTerms{defs: make(map[string][]string), used: make(map[string]bool)},
+		legacySpellings: l.legacyContextSpellings,
 	}
 }
 
 // LoadDocument implements ld.DocumentLoader.
 func (b *contextBudget) LoadDocument(rawURL string) (*ld.RemoteDocument, error) {
+	if bundled, ok := legacyContextURLs[rawURL]; ok && b.legacySpellings {
+		rawURL = bundled
+	}
 	if data, bundled := wellKnownContexts[rawURL]; bundled {
 		if b.bytes += len(data); b.bytes > maxContextBytesPerOperation {
 			return nil, ErrContextOverflow

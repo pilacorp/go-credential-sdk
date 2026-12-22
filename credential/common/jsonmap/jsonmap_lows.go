@@ -79,9 +79,10 @@ func lowSJwtProof(jwt string) string {
 	case 64:
 		low = signer.LowSSignature(ethcrypto.S256(), sig)
 	case 65:
-		// r||s||v, which the verifier reads with Ecrecover under either alg.
-		// The parity of v flips with s; a v outside 0-3 is no recovery id
-		// this fold knows, so the signature is left as given.
+		// r||s||v. Verify refuses a 65-byte signature, but the fold stays so
+		// Hash() of such a credential does not change. The parity of v flips
+		// with s; a v outside 0-3 is no recovery id this fold knows, so the
+		// signature is left as given.
 		if sig[64] > 3 {
 			return jwt
 		}

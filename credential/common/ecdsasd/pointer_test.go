@@ -115,6 +115,73 @@ func TestBaseProofsWithUncheckedMandatoryPointersStillVerifyAndDerive(t *testing
 	}
 }
 
+// "/name/@value" of a name with a language selects the plain string, a
+// statement the issuer did not sign, so a proof derived from it alone does not
+// verify. It is refused where it is made, by the issuer and by the holder; the
+// whole value derives.
+func TestProofsRefuseAPointerIntoAValue(t *testing.T) {
+	cred := w3cCred(t)
+	cred["name"] = map[string]interface{}{"@value": "Tên", "@language": "vi"}
+	exp := w3cLoadExpected(t)
+	issuerSigner, issuerPub := w3cIssuer(t)
+	proofConfig := w3cProofConfig(exp, cred["@context"])
+
+	if _, err := CreateBaseProof(cred, proofConfig, []string{"/name/@value"}, issuerSigner); err == nil || !strings.Contains(err.Error(), "point at the whole value") {
+		t.Errorf("CreateBaseProof: error = %v, want the pointer refused", err)
+	}
+	basePV, err := CreateBaseProof(cred, proofConfig, []string{"/issuer"}, issuerSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := DeriveProof(cred, basePV, []string{"/name/@value"}); err == nil || !strings.Contains(err.Error(), "point at the whole value") {
+		t.Errorf("DeriveProof: error = %v, want the pointer refused", err)
+	}
+	revealDoc, derivedPV, err := DeriveProof(cred, basePV, []string{"/name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyProof(revealDoc, w3cProofConfig(exp, revealDoc["@context"]), derivedPV, issuerPub); err != nil {
+		t.Errorf("the whole value: %v", err)
+	}
+}
+
+// Earlier releases signed "/name/@value" and stored it. The statement it adds is
+// none of the document's, so it changed nothing they signed: the same proof,
+// with the pointer, verifies. It derives once the whole value is revealed too,
+// and is refused where it would state the plain string.
+func TestABaseProofThatStoresAPointerIntoAValue(t *testing.T) {
+	cred := w3cCred(t)
+	cred["name"] = map[string]interface{}{"@value": "Tên", "@language": "vi"}
+	exp := w3cLoadExpected(t)
+	issuerSigner, issuerPub := w3cIssuer(t)
+	basePV, err := CreateBaseProof(cred, w3cProofConfig(exp, cred["@context"]), []string{"/issuer"}, issuerSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bp, err := parseBaseProofValue(basePV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bp.MandatoryPointers = append(bp.MandatoryPointers, "/name/@value")
+	if basePV, err = serializeBaseProofValue(bp); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := VerifyBaseProof(cred, w3cProofConfig(exp, cred["@context"]), basePV, issuerPub); err != nil {
+		t.Errorf("verify base: %v", err)
+	}
+	revealDoc, derivedPV, err := DeriveProof(cred, basePV, []string{"/name"})
+	if err != nil {
+		t.Fatalf("derive the whole value: %v", err)
+	}
+	if err := VerifyProof(revealDoc, w3cProofConfig(exp, revealDoc["@context"]), derivedPV, issuerPub); err != nil {
+		t.Errorf("verify derived: %v", err)
+	}
+	if _, _, err := DeriveProof(cred, basePV, []string{"/issuer"}); err == nil || !strings.Contains(err.Error(), "point at the whole value") {
+		t.Errorf("derive without the whole value: error = %v, want it refused", err)
+	}
+}
+
 func w3cIssuer(t *testing.T) (signer.SignerProvider, *ecdsa.PublicKey) {
 	t.Helper()
 	keys := w3cLoadKeys(t)

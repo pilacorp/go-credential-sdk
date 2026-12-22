@@ -1,4 +1,4 @@
-package signer
+package ecdsasig
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 )
 
 func sigOf(r, s *big.Int, v byte) []byte {
-	out := make([]byte, SignatureLength)
+	out := make([]byte, signatureLength)
 	r.FillBytes(out[:32])
 	s.FillBytes(out[32:64])
 	out[64] = v

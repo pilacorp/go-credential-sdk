@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/didcontract"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
 )
 
@@ -73,7 +74,7 @@ type UpdateCapability struct {
 }
 
 // updateCapabilityJSON writes v, r and s as 0x hex. As JSON numbers r and s run
-// to 77 digits, and JSON.parse in a JavaScript client rounds them into another
+// to 78 digits, and JSON.parse in a JavaScript client rounds them into another
 // signature.
 type updateCapabilityJSON struct {
 	IssuerAddress string `json:"issuer_address"`
@@ -103,7 +104,7 @@ func (c UpdateCapability) MarshalJSON() ([]byte, error) {
 func (c *UpdateCapability) UnmarshalJSON(b []byte) error {
 	var w updateCapabilityJSON
 	if err := json.Unmarshal(b, &w); err != nil {
-		return err
+		return fmt.Errorf("update capability: %s", errtext.Quote(err.Error()))
 	}
 
 	v, err := signatureWord("v", w.V)
@@ -145,7 +146,8 @@ func signatureWord(name, text string) (*big.Int, error) {
 
 	raw, err := hex.DecodeString(digits)
 	if err != nil || len(raw) == 0 || len(raw) > 32 {
-		return nil, fmt.Errorf("update capability: %s must be 0x followed by 1 to 64 hex digits, got %q", name, text)
+		return nil, fmt.Errorf("update capability: %s must be 0x followed by 1 to 64 hex digits, got %s",
+			name, errtext.Quote(text))
 	}
 
 	return new(big.Int).SetBytes(raw), nil

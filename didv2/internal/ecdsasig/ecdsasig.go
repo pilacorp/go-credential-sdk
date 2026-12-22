@@ -1,4 +1,6 @@
-package signer
+// Package ecdsasig holds the rules module didv2 has for a secp256k1 signature
+// r ‖ s ‖ v: its length, the range of r and s, low s, and v.
+package ecdsasig
 
 import (
 	"errors"
@@ -8,8 +10,8 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-// SignatureLength is the length of an r ‖ s ‖ v signature.
-const SignatureLength = 65
+// signatureLength is the length of an r ‖ s ‖ v signature.
+const signatureLength = 65
 
 var (
 	secp256k1N     = crypto.S256().Params().N
@@ -35,8 +37,8 @@ func InScalarRange(x *big.Int) bool {
 // fold a high s: a reader that accepted (r, n-s) as well as (r, s) would take
 // two encodings of one signature.
 func CheckSignature(sig []byte) ([]byte, error) {
-	if len(sig) != SignatureLength {
-		return nil, fmt.Errorf("signature is %d bytes, want %d", len(sig), SignatureLength)
+	if len(sig) != signatureLength {
+		return nil, fmt.Errorf("signature is %d bytes, want %d", len(sig), signatureLength)
 	}
 
 	out := append([]byte(nil), sig...)
@@ -67,8 +69,8 @@ func CheckSignature(sig []byte) ([]byte, error) {
 // return a high s; (r, n-s) with the other recovery id is the same signature
 // for the same key, so that is returned instead of an error.
 func NormalizeSignature(sig []byte) ([]byte, error) {
-	if len(sig) != SignatureLength {
-		return nil, fmt.Errorf("signature is %d bytes, want %d", len(sig), SignatureLength)
+	if len(sig) != signatureLength {
+		return nil, fmt.Errorf("signature is %d bytes, want %d", len(sig), signatureLength)
 	}
 
 	out := append([]byte(nil), sig...)
