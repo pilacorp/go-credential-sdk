@@ -33,12 +33,12 @@ func TestDecryptJWE_MalformedInput(t *testing.T) {
 		{
 			name:   "not JSON",
 			jwe:    "this is not json",
-			errSub: "unmarshal",
+			errSub: "malformed",
 		},
 		{
 			name:   "empty string",
 			jwe:    "",
-			errSub: "unmarshal",
+			errSub: "malformed",
 		},
 		{
 			name: "invalid base64 in IV",

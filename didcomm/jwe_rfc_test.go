@@ -65,6 +65,32 @@ func sealWith(t *testing.T, key []byte, protected, plaintext string, aad []byte)
 	}
 }
 
+// encrypted is the message Encrypt writes for plaintext under testKey.
+func encrypted(t *testing.T, plaintext string) string {
+	t.Helper()
+	out, err := Encrypt(testKey(), plaintext)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	return out
+}
+
+// withMember is msg with the raw JSON member added at its end.
+func withMember(msg, member string) string {
+	return strings.TrimSuffix(strings.TrimSpace(msg), "}") + "," + member + "}"
+}
+
+// refused decrypts msg under testKey and wants an error with sub and no
+// plaintext.
+func refused(t *testing.T, msg, sub string) {
+	t.Helper()
+	got, err := DecryptJWE(msg, testKey())
+	wantErr(t, err, sub)
+	if got != "" {
+		t.Fatalf("got %q along with the error %v", got, err)
+	}
+}
+
 func wantErr(t *testing.T, err error, sub string) {
 	t.Helper()
 	if err == nil {
@@ -99,6 +125,21 @@ func TestEncrypt_ProtectedHeaderIsDirA256GCM(t *testing.T) {
 	if len(iv) != 12 || len(tag) != 16 {
 		t.Fatalf("iv %d bytes, tag %d bytes; want 12 and 16", len(iv), len(tag))
 	}
+	if len(m) != 4 {
+		t.Fatalf("members = %v; want protected, iv, ciphertext and tag only", m)
+	}
+}
+
+// RFC 7518 §8.4: an IV must not repeat under one key.
+func TestEncrypt_IVIsNewForEachCall(t *testing.T) {
+	seen := map[string]bool{}
+	for range 100 {
+		iv := parseMembers(t, encrypted(t, "hi"))["iv"].(string)
+		if seen[iv] {
+			t.Fatalf("IV %s was used twice", iv)
+		}
+		seen[iv] = true
+	}
 }
 
 // RFC 7516 §5.1 step 14: the encoded protected header is the AAD, so a
@@ -114,18 +155,27 @@ func TestDecryptJWE_ProtectedHeaderIsAuthenticated(t *testing.T) {
 	} {
 		m := parseMembers(t, out)
 		m["protected"] = b64([]byte(h))
-		_, err := DecryptJWE(marshal(t, m), testKey())
-		wantErr(t, err, "decryption failed")
+		refused(t, marshal(t, m), "decryption failed")
 	}
 
 	// A message sealed with the valid header but without it as AAD passes
 	// every header check, so only the AAD in gcm.Open refuses it.
 	protected := b64([]byte(`{"alg":"dir","enc":"A256GCM"}`))
-	_, err = DecryptJWE(marshal(t, sealWith(t, testKey(), protected, "hi", nil)), testKey())
-	wantErr(t, err, "decryption failed")
+	refused(t, marshal(t, sealWith(t, testKey(), protected, "hi", nil)), "decryption failed")
 }
 
-// RFC 7516 §5.2 steps 2-5: the header is decoded and checked before any
+func TestDecryptJWE_RefusesAChangedTag(t *testing.T) {
+	m := parseMembers(t, encrypted(t, "hi"))
+	tag, err := base64.RawURLEncoding.DecodeString(m["tag"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag[15] ^= 1
+	m["tag"] = b64(tag)
+	refused(t, marshal(t, m), "decryption failed")
+}
+
+// RFC 7516 §5.2 steps 2 to 5: the header is decoded and checked before any
 // decryption. Every message here is sealed with its own header as AAD, so
 // only the header check can refuse it.
 func TestDecryptJWE_RefusesHeader(t *testing.T) {
@@ -144,7 +194,13 @@ func TestDecryptJWE_RefusesHeader(t *testing.T) {
 		{name: "names are case-sensitive", header: `{"ALG":"dir","enc":"A256GCM"}`, errSub: `"alg"`},
 		{name: "alg not a string", header: `{"alg":["dir"],"enc":"A256GCM"}`, errSub: `"alg"`},
 		{name: "crit", header: `{"alg":"dir","enc":"A256GCM","crit":["exp"],"exp":1}`, errSub: `"crit"`},
-		{name: "zip", header: `{"alg":"dir","enc":"A256GCM","zip":"DEF"}`, errSub: `"zip"`},
+		{name: "zip is case-sensitive", header: `{"alg":"dir","enc":"A256GCM","zip":"def"}`, errSub: `"zip" header parameter: want "DEF"`},
+		{name: "zip GZIP", header: `{"alg":"dir","enc":"A256GCM","zip":"GZIP"}`, errSub: `"zip" header parameter: want "DEF"`},
+		{name: "zip empty", header: `{"alg":"dir","enc":"A256GCM","zip":""}`, errSub: `"zip"`},
+		{name: "zip null", header: `{"alg":"dir","enc":"A256GCM","zip":null}`, errSub: `"zip"`},
+		{name: "zip a number", header: `{"alg":"dir","enc":"A256GCM","zip":1}`, errSub: `"zip"`},
+		{name: "zip twice", header: `{"alg":"dir","enc":"A256GCM","zip":"DEF","zip":"DEF"}`, errSub: "duplicate"},
+		{name: "zip in crit", header: `{"alg":"dir","enc":"A256GCM","zip":"DEF","crit":["zip"]}`, errSub: `"crit"`},
 		{name: "array", header: `[]`, errSub: "not an object"},
 		{name: "null", header: `null`, errSub: "not an object"},
 		// A parser keeping the first of a repeated name reads these as
@@ -162,45 +218,142 @@ func TestDecryptJWE_RefusesHeader(t *testing.T) {
 			}
 			_, err := DecryptJWE(marshal(t, sealWith(t, testKey(), protected, "hi", aad)), testKey())
 			wantErr(t, err, tc.errSub)
+			// The value is not authenticated yet, so the error does not repeat it.
+			if strings.Contains(err.Error(), "GZIP") {
+				t.Errorf("the error repeats the value: %v", err)
+			}
 		})
 	}
 }
 
+// deflated decodes s, hex, to the bytes to seal.
+func deflated(t *testing.T, s string) string {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// RFC 7516 §4.1.3: every implementation processes "zip", and "DEF" is raw
+// DEFLATE (RFC 1951).
+func TestDecryptJWE_InflatesZipDEF(t *testing.T) {
+	const (
+		text = "hello hello hello hello"
+
+		// Raw DEFLATE made by Python's zlib (wbits -15, level 9), as largest
+		// and oneMore below are.
+		hello = "cb48cdc9c957c8402701"
+
+		// How a run of "a" starts. Each zero byte after it adds 1,032 more,
+		// and the last two bytes add the rest and end the stream.
+		manyAs = "edc13101000000c2a0aceb5fc210be4001"
+	)
+	largest := manyAs + strings.Repeat("00", 1015) + "7c06" // MaxPlaintextBytes
+	oneMore := manyAs + strings.Repeat("00", 1015) + "9c06" // and one more
+	const withZip = `{"alg":"dir","enc":"A256GCM","zip":"DEF"}`
+
+	for _, tc := range []struct {
+		name, header, sealed string
+		want                 string
+		errSub               string
+	}{
+		{name: "text", header: withZip, sealed: hello, want: text},
+		{name: "empty text", header: withZip, sealed: "0300", want: ""},
+		{name: "largest", header: withZip, sealed: largest, want: strings.Repeat("a", MaxPlaintextBytes)},
+		{name: "bytes after the final block", header: withZip, sealed: hello + "ffff", want: text},
+		{name: "no zip", header: `{"alg":"dir","enc":"A256GCM"}`, sealed: hello, want: deflated(t, hello)},
+		{name: "one byte over", header: withZip, sealed: oneMore, errSub: "1048576"},
+		{name: "zlib stream", header: withZip, sealed: "789c" + hello + "680308b1", errSub: "inflate"},
+		{name: "cut short", header: withZip, sealed: hello[:len(hello)-2], errSub: "inflate"},
+		{name: "no final block", header: withZip, sealed: "ca48cdc9c957c8402701000000ffff", errSub: "inflate"},
+		{name: "empty ciphertext", header: withZip, sealed: "", errSub: "inflate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			protected := b64([]byte(tc.header))
+			msg := marshal(t, sealWith(t, testKey(), protected, deflated(t, tc.sealed), []byte(protected)))
+			if tc.errSub != "" {
+				refused(t, msg, tc.errSub)
+				return
+			}
+			if got, err := DecryptJWE(msg, testKey()); err != nil || got != tc.want {
+				t.Fatalf("got %d bytes %.40q, %v; want %d bytes", len(got), got, err, len(tc.want))
+			}
+		})
+	}
+
+	// largest with more zero bytes, 63 KB that inflate to 64 MiB: reading stops
+	// at the limit.
+	t.Run("far over the limit costs little memory", func(t *testing.T) {
+		protected := b64([]byte(withZip))
+		bomb := deflated(t, manyAs+strings.Repeat("00", 64*1016)+"7c06")
+		msg := marshal(t, sealWith(t, testKey(), protected, bomb, []byte(protected)))
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		refused(t, msg, "1048576")
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+			t.Errorf("allocated %d bytes to refuse it", got)
+		}
+	})
+
+	t.Run("a changed tag fails before anything is inflated", func(t *testing.T) {
+		protected := b64([]byte(withZip))
+		m := sealWith(t, testKey(), protected, "not DEFLATE", []byte(protected))
+		m["tag"] = b64(make([]byte, tagSize))
+		refused(t, marshal(t, m), "decryption failed")
+	})
+
+	// Only the protected header is integrity protected, so only it can ask.
+	t.Run("a zip member beside protected is ignored", func(t *testing.T) {
+		if got, err := DecryptJWE(withMember(encrypted(t, "hi"), `"zip":"DEF"`), testKey()); err != nil || got != "hi" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+}
+
+// The altered member is also the AAD the message is sealed with, so only the
+// checks on the member itself can refuse it.
 func TestDecryptJWE_RefusesMalformedProtected(t *testing.T) {
 	valid := b64([]byte(`{"alg":"dir","enc":"A256GCM"}`))
-	for name, protected := range map[string]string{
-		"empty":      "",
-		"padded":     valid + "=",
-		"line break": valid[:4] + "\n" + valid[4:],
+	for name, tc := range map[string]struct{ protected, errSub string }{
+		"empty":      {"", `"protected" is empty`},
+		"padded":     {valid + "=", "base64url decode protected"},
+		"line break": {valid[:4] + "\n" + valid[4:], "base64url decode protected"},
+		// The 29-byte header leaves two spare bits in the last character:
+		// "0" ends in 00, "1" in 01.
+		"spare bit": {strings.TrimSuffix(valid, "0") + "1", "base64url decode protected"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := DecryptJWE(marshal(t, sealWith(t, testKey(), protected, "hi", []byte(protected))), testKey())
-			wantErr(t, err, "protected")
+			if tc.protected == valid {
+				t.Fatal("the header was not altered")
+			}
+			refused(t, marshal(t, sealWith(t, testKey(), tc.protected, "hi", []byte(tc.protected))), tc.errSub)
 		})
 	}
 }
 
-// Members this package does not implement are refused rather than ignored:
-// each one would change the key or the AAD (RFC 7516 §5.2 steps 8 and 14).
+// The other members of RFC 7516 §7.2 are refused by name, whatever they hold:
+// reading a message without them would take another header, key or AAD than
+// its author did (§5.2 steps 4, 10 and 15).
 func TestDecryptJWE_RefusesUnsupportedMembers(t *testing.T) {
-	out, err := Encrypt(testKey(), "hi")
-	if err != nil {
-		t.Fatalf("Encrypt: %v", err)
+	out := encrypted(t, "hi")
+	for _, name := range []string{"encrypted_key", "aad", "unprotected", "header", "recipients"} {
+		for _, value := range []string{`"AAAA"`, `""`, `null`, `{}`, `[]`} {
+			t.Run(name+" "+value, func(t *testing.T) {
+				refused(t, withMember(out, `"`+name+`":`+value), `unsupported JWE member "`+name+`"`)
+			})
+		}
 	}
-	for name, value := range map[string]interface{}{
-		"encrypted_key": "AAAA",
-		"aad":           "AAAA",
-		"unprotected":   map[string]interface{}{},
-		"header":        map[string]interface{}{"kid": "x"},
-		"recipients":    []interface{}{},
-	} {
-		t.Run(name, func(t *testing.T) {
-			m := parseMembers(t, out)
-			m[name] = value
-			_, err := DecryptJWE(marshal(t, m), testKey())
-			wantErr(t, err, `"`+name+`"`)
-		})
-	}
+
+	t.Run("a required member is absent too", func(t *testing.T) {
+		m := parseMembers(t, out)
+		delete(m, "protected")
+		m["unprotected"] = map[string]interface{}{"alg": "dir", "enc": "A256GCM"}
+		refused(t, marshal(t, m), `unsupported JWE member "unprotected"`)
+	})
 }
 
 // JSON member names are case-sensitive; encoding/json is not.
@@ -214,8 +367,7 @@ func TestDecryptJWE_MemberNamesAreCaseSensitive(t *testing.T) {
 			m := parseMembers(t, out)
 			m[strings.ToUpper(name[:1])+name[1:]] = m[name]
 			delete(m, name)
-			_, err := DecryptJWE(marshal(t, m), testKey())
-			wantErr(t, err, `"`+name+`"`)
+			refused(t, marshal(t, m), `missing JWE member "`+name+`"`)
 		})
 	}
 }
@@ -244,28 +396,55 @@ func TestDecryptJWE_TagMustBe128Bits(t *testing.T) {
 	}
 }
 
+// RFC 7518 §5.3: the A256GCM IV is 96 bits.
+func TestDecryptJWE_IVMustBe96Bits(t *testing.T) {
+	m := parseMembers(t, encrypted(t, "hi"))
+	m["iv"] = b64(make([]byte, 11))
+	refused(t, marshal(t, m), "iv (nonce) size")
+}
+
+// RFC 7515 §2: base64url without padding or line breaks. RFC 4648 §3.5: the
+// SDK refuses non-zero spare bits, so a value has one spelling. A padded or
+// broken iv or tag is already refused for its length.
 func TestDecryptJWE_StrictBase64url(t *testing.T) {
-	out, err := Encrypt(testKey(), "hello")
-	if err != nil {
-		t.Fatalf("Encrypt: %v", err)
-	}
-	ct := parseMembers(t, out)["ciphertext"].(string)
-	for name, v := range map[string]string{
-		"line break": ct[:2] + "\n" + ct[2:],
-		"padding":    ct + "=",
+	out := encrypted(t, "hi") // a 2-byte ciphertext, so it has spare bits
+	for _, tc := range []struct {
+		member, name, errSub string
+		alter                func(string) string
+	}{
+		{"iv", "padding", "iv (nonce) size", padded},
+		{"iv", "line break", "iv (nonce) size", broken},
+		{"tag", "padding", "tag size", padded},
+		{"tag", "line break", "tag size", broken},
+		{"tag", "spare bit", "base64url decode tag", spareBit},
+		{"ciphertext", "padding", "base64url decode ciphertext", padded},
+		{"ciphertext", "line break", "base64url decode ciphertext", broken},
+		{"ciphertext", "spare bit", "base64url decode ciphertext", spareBit},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.member+" "+tc.name, func(t *testing.T) {
 			m := parseMembers(t, out)
-			m["ciphertext"] = v
-			_, err := DecryptJWE(marshal(t, m), testKey())
-			wantErr(t, err, "ciphertext")
+			m[tc.member] = tc.alter(m[tc.member].(string))
+			refused(t, marshal(t, m), tc.errSub)
 		})
 	}
 }
 
+func padded(s string) string { return s + "=" }
+
+func broken(s string) string { return s[:2] + "\n" + s[2:] }
+
+// spareBit sets the lowest bit of the last character, which is a spare one
+// when the value is not a multiple of three bytes long. A lenient decoder
+// still reads the same bytes.
+func spareBit(s string) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := len(s) - 1
+	return s[:last] + string(alphabet[strings.IndexByte(alphabet, s[last])|1])
+}
+
 // A wrong key length is an error to the caller, never a process exit.
 func TestKeyMustBe256Bits(t *testing.T) {
-	for _, n := range []int{0, 16, 24, 33} {
+	for _, n := range []int{0, 16, 24, 31, 33} {
 		key := make([]byte, n)
 		_, err := Encrypt(key, "hi")
 		wantErr(t, err, "key size")
@@ -353,9 +532,37 @@ func TestSenderAndRecipientAgree(t *testing.T) {
 	}
 }
 
-// With one key for both directions, a message Alice sent Bob, sent back to
-// Alice, decrypted as if Bob had sent it. Each direction
-// now has its own key.
+// The two keys were computed by a separate program from the layout SenderKey
+// documents, not by this package.
+func TestKeysMatchFixedVectors(t *testing.T) {
+	const (
+		aliceToBob = "9d150d5b0a0a44dbd207bef19e6a66f57b01b7d08d45ed819d429004b095d7ef"
+		bobToAlice = "815ff5c27edd86f41ba282f595057e6562bef762ee8a415e24d591d4df13506a"
+	)
+	alice, bob := pubForms(t, alicePriv), pubForms(t, bobPriv)
+	for form := range alice {
+		for _, tc := range []struct {
+			name            string
+			derive          func(string, string) ([]byte, error)
+			peer, own, want string
+		}{
+			{"Alice sends", SenderKey, bob[form], alicePriv, aliceToBob},
+			{"Bob receives", RecipientKey, alice[form], bobPriv, aliceToBob},
+			{"Bob sends", SenderKey, alice[form], bobPriv, bobToAlice},
+			{"Alice receives", RecipientKey, bob[form], alicePriv, bobToAlice},
+		} {
+			t.Run(form+" "+tc.name, func(t *testing.T) {
+				key, err := tc.derive(tc.peer, tc.own)
+				if err != nil || hex.EncodeToString(key) != tc.want {
+					t.Fatalf("got %x, %v; want %s", key, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// Each direction has its own key: with one for both, a message Alice sent Bob,
+// sent back to Alice, would decrypt as if Bob had written it.
 func TestAReflectedMessageDoesNotDecrypt(t *testing.T) {
 	aliceSends, err := SenderKey(pubHex(t, bobPriv), alicePriv)
 	if err != nil {
@@ -383,24 +590,53 @@ func TestAReflectedMessageDoesNotDecrypt(t *testing.T) {
 	}
 }
 
-// Every SEC 1 form of one public key names the same party, so it derives the
-// same key: PartyUInfo and PartyVInfo carry the compressed form whatever was
-// passed in.
-func TestEveryFormOfAPublicKeyDerivesOneKey(t *testing.T) {
-	priv, _ := hex.DecodeString(bobPriv)
-	pub := secp256k1.PrivKeyFromBytes(priv).PubKey()
-	uncompressed := pub.SerializeUncompressed()
-	hybrid := append([]byte{0x06 | uncompressed[64]&1}, uncompressed[1:]...)
-
-	want, err := SenderKey(hex.EncodeToString(pub.SerializeCompressed()), alicePriv)
+// pubForms is the public key of privHex in hex, in each form a public key may
+// be passed in: SEC 1 §2.3.3 defines the first two, X9.62 the hybrid one.
+func pubForms(t *testing.T, privHex string) map[string]string {
+	t.Helper()
+	priv, err := hex.DecodeString(privHex)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, form := range map[string][]byte{"uncompressed": uncompressed, "hybrid": hybrid} {
-		got, err := SenderKey(hex.EncodeToString(form), alicePriv)
-		if err != nil || hex.EncodeToString(got) != hex.EncodeToString(want) {
-			t.Fatalf("%s: %x, %v", name, got, err)
-		}
+	pub := secp256k1.PrivKeyFromBytes(priv).PubKey()
+	uncompressed := pub.SerializeUncompressed()
+	hybrid := append([]byte{0x06 | uncompressed[64]&1}, uncompressed[1:]...)
+	return map[string]string{
+		"compressed":   hex.EncodeToString(pub.SerializeCompressed()),
+		"uncompressed": hex.EncodeToString(uncompressed),
+		"hybrid":       hex.EncodeToString(hybrid),
+	}
+}
+
+// With one key pair on both sides both directions share one key, so a message
+// sent back to its author would decrypt.
+func TestDerivingAKeyRefusesABadOrOwnPublicKey(t *testing.T) {
+	bob := pubForms(t, bobPriv)["compressed"]
+	offCurve := pubForms(t, bobPriv)["uncompressed"]
+	last := "0"
+	if strings.HasSuffix(offCurve, last) {
+		last = "1"
+	}
+	offCurve = offCurve[:len(offCurve)-1] + last // another y: a small-order curve would leak the private key
+	cases := map[string]struct{ pub, errSub string }{
+		"empty":             {"", "public key"},
+		"0x prefix":         {"0x" + bob, "public key"},
+		"x over the prime":  {"02" + strings.Repeat("ff", 32), "public key"},
+		"a point off curve": {offCurve, "not on secp256k1 curve"},
+	}
+	for form, pub := range pubForms(t, alicePriv) {
+		cases["own, "+form] = struct{ pub, errSub string }{pub, "caller's own"}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			for _, derive := range []func(string, string) ([]byte, error){SenderKey, RecipientKey} {
+				key, err := derive(tc.pub, alicePriv)
+				wantErr(t, err, tc.errSub)
+				if key != nil {
+					t.Fatalf("got the key %x along with the error", key)
+				}
+			}
+		})
 	}
 }
 
@@ -416,10 +652,13 @@ func TestDerivingAKeyRefusesABadPrivateKey(t *testing.T) {
 		"order N + 1": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := SenderKey(peer, priv)
-			wantErr(t, err, "private key")
-			_, err = RecipientKey(peer, priv)
-			wantErr(t, err, "private key")
+			for _, derive := range []func(string, string) ([]byte, error){SenderKey, RecipientKey} {
+				key, err := derive(peer, priv)
+				wantErr(t, err, "private key")
+				if key != nil {
+					t.Fatalf("got the key %x along with the error", key)
+				}
+			}
 		})
 	}
 }
@@ -435,6 +674,12 @@ func TestMessageSizeIsBoundedOnBothSides(t *testing.T) {
 		t.Fatal("encrypted a plaintext over the limit")
 	}
 
+	for _, plaintext := range []string{"", "a"} {
+		if got, err := DecryptJWE(encrypted(t, plaintext), key); err != nil || got != plaintext {
+			t.Fatalf("round trip of %q: %q, %v", plaintext, got, err)
+		}
+	}
+
 	largest, err := Encrypt(key, strings.Repeat("a", MaxPlaintextBytes))
 	if err != nil {
 		t.Fatal(err)
@@ -448,10 +693,9 @@ func TestMessageSizeIsBoundedOnBothSides(t *testing.T) {
 
 	// Under MaxJWEBytes a ciphertext can still be longer than any plaintext
 	// Encrypt takes; it is refused before it is decrypted.
-	over := parseMembers(t, largest)
-	over["ciphertext"] = b64(make([]byte, MaxPlaintextBytes+1))
-	_, err = DecryptJWE(marshal(t, over), key)
-	wantErr(t, err, "at most")
+	protected := b64([]byte(`{"alg":"dir","enc":"A256GCM"}`))
+	over := sealWith(t, key, protected, strings.Repeat("a", MaxPlaintextBytes+1), []byte(protected))
+	refused(t, marshal(t, over), "ciphertext is over")
 
 	// The ciphertext is not even base64url here: refused for the tag means it
 	// was never decoded.
@@ -478,20 +722,23 @@ func rawSharedX(t *testing.T, peerPubHex, ownPrivHex string) []byte {
 }
 
 func TestDecryptJWE_WrongKey(t *testing.T) {
-	out, err := Encrypt(testKey(), "hi")
-	if err != nil {
-		t.Fatal(err)
-	}
 	other := testKey()
 	other[0] ^= 1
-	_, err = DecryptJWE(out, other)
+	got, err := DecryptJWE(encrypted(t, "hi"), other)
 	wantErr(t, err, "decryption failed")
+	if got != "" {
+		t.Fatalf("got %q along with the error", got)
+	}
 }
 
+// The error is about the message and names no member: the caller did not send
+// an unsupported one.
 func TestDecryptJWE_NotAJSONObject(t *testing.T) {
-	for _, s := range []string{`[]`, `"x"`, `null`, `1`} {
-		if _, err := DecryptJWE(s, testKey()); err == nil {
-			t.Fatalf("%s: expected an error", s)
+	for _, s := range []string{`[]`, `"x"`, `null`, `1`, ``, `not JSON`} {
+		_, err := DecryptJWE(s, testKey())
+		wantErr(t, err, "malformed")
+		if strings.Contains(err.Error(), "member") {
+			t.Fatalf("%q: the error names a member: %v", s, err)
 		}
 	}
 }
@@ -523,75 +770,77 @@ func TestDecryptJWE_ChecksEncodedLengthsBeforeDecoding(t *testing.T) {
 	}
 }
 
-// RFC 7516 §7.2.1 has unknown members ignored. They are now read past rather
-// than kept: unmarshaling the object into a map cost 15 times its size before
-// any refusal.
-func TestDecryptJWE_DoesNotKeepUnknownMembers(t *testing.T) {
-	key := testKey()
-	out, err := Encrypt(key, "hi")
-	if err != nil {
-		t.Fatal(err)
+// For a message that is valid JSON the memory used before the tag is checked is
+// bounded: unmarshaling many members into a map would cost 14 times its size. A
+// long string in a member that is looked up costs most, 4 to 5 times. JSON that
+// breaks after a long member name and before the end of that member's value
+// costs more, in encoding/json.
+func TestDecryptJWE_AllocatesLittleForAValidMessage(t *testing.T) {
+	out := encrypted(t, "hi")
+	fill := func(member string) string {
+		body := strings.TrimSuffix(strings.TrimSpace(out), "}")
+		return body + strings.Repeat(","+member, (MaxJWEBytes-len(body)-1)/(len(member)+1)) + "}"
 	}
+	array := `[` + strings.Repeat("0,", MaxJWEBytes/2-1000) + `0]`
+	escapes := `"` + strings.Repeat(`\n`, MaxJWEBytes/2-1000) + `"`
+	refused := `unsupported JWE member "header"`
+	for name, tc := range map[string]struct {
+		msg, errSub string
+		times       uint64
+	}{
+		"short members":               {fill(`"m":0`), "", 4},
+		"escaped names":               {fill(`"a\u0041":0`), "", 4},
+		"an array of numbers":         {withMember(out, `"x":`+array), "", 4},
+		"a refused member of it":      {withMember(out, `"header":`+array), refused, 4},
+		"a refused member of escapes": {withMember(out, `"header":`+escapes), refused, 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if n := len(tc.msg); n > MaxJWEBytes || n < MaxJWEBytes-4096 {
+				t.Fatalf("the message is %d bytes, want close to %d", n, MaxJWEBytes)
+			}
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			got, err := DecryptJWE(tc.msg, testKey())
+			runtime.ReadMemStats(&after)
 
-	var b strings.Builder
-	b.WriteString(strings.TrimSuffix(strings.TrimSpace(out), "}"))
-	for i := 0; b.Len() < MaxJWEBytes-64; i++ {
-		fmt.Fprintf(&b, `,"m%d":0`, i)
-	}
-	b.WriteString("}")
-	msg := b.String()
-
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	got, err := DecryptJWE(msg, key)
-	runtime.ReadMemStats(&after)
-
-	if err != nil || got != "hi" {
-		t.Fatalf("got %q, %v", got, err)
-	}
-	// Unmarshaling the object into a map cost about 14 times its size, and a
-	// token pass up to 8; json.Valid and a byte walk cost one copy.
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2*uint64(len(msg)) {
-		t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(msg))
+			if tc.errSub != "" {
+				wantErr(t, err, tc.errSub)
+			} else if err != nil || got != "hi" {
+				t.Fatalf("got %q, %v", got, err)
+			}
+			if alloc := after.TotalAlloc - before.TotalAlloc; alloc > tc.times*uint64(len(tc.msg)) {
+				t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(tc.msg))
+			}
+		})
 	}
 }
 
-// "ciphertext":null read as "", a second spelling of the empty ciphertext;
-// every member RFC 7516 §7.2.1 defines as a string must be one .
+// RFC 7516 §7.2.1 makes every member read here a string. "ciphertext":null
+// would otherwise be a second spelling of the empty ciphertext.
 func TestDecryptJWE_ANullMemberIsNotAString(t *testing.T) {
-	key := testKey()
-	out, err := Encrypt(key, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := DecryptJWE(out, key); err != nil {
-		t.Fatalf("the empty plaintext did not decrypt: %v", err)
-	}
-
+	out := encrypted(t, "")
 	for _, member := range []string{"protected", "iv", "ciphertext", "tag"} {
-		m := parseMembers(t, out)
-		m[member] = nil
-		_, err := DecryptJWE(marshal(t, m), key)
-		wantErr(t, err, "not a string")
+		for _, value := range []interface{}{nil, 1} {
+			m := parseMembers(t, out)
+			m[member] = value
+			refused(t, marshal(t, m), `member "`+member+`" is `)
+		}
 	}
 }
 
-// A known member named twice is refused, as the SDK's JOSE parsing refuses a
-// repeated name: keeping the last read the message another way than a parser
-// keeping the first, and each copy was decoded.
+// A member named twice is refused, however the name is spelled: keeping the
+// last would read the message another way than a parser keeping the first.
 func TestDecryptJWE_RefusesAMemberNamedTwice(t *testing.T) {
-	key := testKey()
-	out, err := Encrypt(key, "hi")
-	if err != nil {
-		t.Fatal(err)
-	}
+	out := encrypted(t, "hi")
 	m := parseMembers(t, out)
-	tag := m["tag"].(string)
-	msg := strings.Replace(marshal(t, m), `"tag":`, `"tag":"`+tag+`","tag":`, 1)
-
-	_, err = DecryptJWE(msg, key)
-	wantErr(t, err, "twice")
+	for _, member := range []string{"protected", "iv", "ciphertext", "tag"} {
+		escaped := fmt.Sprintf(`\u%04x`, member[0]) + member[1:]
+		for _, spelling := range []string{member, escaped} {
+			msg := withMember(out, `"`+spelling+`":"`+m[member].(string)+`"`)
+			refused(t, msg, `duplicate key "`+member+`"`)
+		}
+	}
 }
 
 // The message is a JSON text exchanged between systems: UTF-8 only (RFC 8259
@@ -608,40 +857,14 @@ func TestDecryptJWE_RefusesInvalidUTF8AndTrailingData(t *testing.T) {
 	wantErr(t, err, "UTF-8")
 
 	_, err = DecryptJWE(out+"{}", key)
-	wantErr(t, err, "not a single JSON value")
+	wantErr(t, err, "after top-level value")
 
 	if _, err := DecryptJWE(out+"\n", key); err != nil {
 		t.Fatalf("trailing whitespace refused: %v", err)
 	}
 }
 
-// An unsupported member is refused when its name is read, before its value:
-// a 2 MB "header" was decoded whole first.
-func TestDecryptJWE_RefusesAnUnsupportedMemberByItsName(t *testing.T) {
-	key := testKey()
-	out, err := Encrypt(key, "hi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
-
-	msg := body + `,"header":[` + strings.Repeat("0,", 600_000) + `0]}`
-
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	_, err = DecryptJWE(msg, key)
-	runtime.ReadMemStats(&after)
-
-	wantErr(t, err, `unsupported JWE member "header"`)
-	// One copy of the message for json.Valid and the walk; the value itself
-	// is passed over, not decoded.
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2*uint64(len(msg)) {
-		t.Fatalf("allocated %d bytes refusing a %d-byte message", alloc, len(msg))
-	}
-}
-
-// RFC 7516 §7.2.1: an unknown member is ignored, whatever JSON it holds. A
+// RFC 7516 §7.2.1: an unknown member is ignored, whatever number it holds. A
 // number beyond float64 failed to convert and refused a valid message.
 func TestDecryptJWE_IgnoresAnyNumberInAnUnknownMember(t *testing.T) {
 	key := testKey()
@@ -659,34 +882,9 @@ func TestDecryptJWE_IgnoresAnyNumberInAnUnknownMember(t *testing.T) {
 	}
 }
 
-// The worst shape for a token pass, an unknown member holding an array of
-// numbers, costs the byte walk no more than any other.
-func TestDecryptJWE_AnArrayOfNumbersInAnUnknownMemberCostsOneCopy(t *testing.T) {
-	key := testKey()
-	out, err := Encrypt(key, "hi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
-	msg := body + `,"x":[` + strings.Repeat("0,", (MaxJWEBytes-len(body))/2-16) + `0]}`
-
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	got, err := DecryptJWE(msg, key)
-	runtime.ReadMemStats(&after)
-
-	if err != nil || got != "hi" {
-		t.Fatalf("got %q, %v", got, err)
-	}
-	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 2*uint64(len(msg)) {
-		t.Fatalf("allocated %d bytes for a %d-byte message", alloc, len(msg))
-	}
-}
-
-// The byte walk passes over any JSON an unknown member holds, wherever it
-// sits: brackets and escaped quotes inside strings, nesting, every scalar;
-// and it reads a member name written with escapes as the name it spells.
+// An unknown member is ignored wherever it sits, with any of these in it:
+// brackets and escaped quotes inside strings, nesting, every scalar, a name
+// that is not ASCII. A member name written with escapes is the name it spells.
 func TestDecryptJWE_WalksPastAnyUnknownMember(t *testing.T) {
 	key := testKey()
 	out, err := Encrypt(key, "hi")
@@ -695,7 +893,7 @@ func TestDecryptJWE_WalksPastAnyUnknownMember(t *testing.T) {
 	}
 	m := parseMembers(t, out)
 	inner := strings.TrimPrefix(strings.TrimSpace(marshal(t, m)), "{")
-	tricky := `"x":{"a":"]}\"{[\\","b":[1,-2.5e3,true,false,null,{"c":"}"}],"tag":"not this one"}, "y" : [ ] , `
+	tricky := `"x":{"a":"]}\"{[\\","b":[1,-2.5e3,true,false,null,{"c":"}"}],"tag":"not this one"}, "y" : [ ] , "\u00e9t\u00e9" : 0 , `
 
 	for name, msg := range map[string]string{
 		"unknown first": "{" + tricky + inner,
@@ -713,67 +911,53 @@ func TestDecryptJWE_WalksPastAnyUnknownMember(t *testing.T) {
 	if got, err := DecryptJWE(escaped, key); err != nil || got != "hi" {
 		t.Fatalf("escaped name: %q, %v", got, err)
 	}
-	twice := strings.Replace(marshal(t, m), `"tag":`, `"\u0074ag":"`+m["tag"].(string)+`","tag":`, 1)
-	_, err = DecryptJWE(twice, key)
-	wantErr(t, err, "twice")
 }
 
-// Member names written with escapes are read without allocating: unmarshaling
-// each one cost 600,000 allocations and 4x the message for a message of them.
-func TestDecryptJWE_EscapedUnknownNamesCostOneCopy(t *testing.T) {
-	key := testKey()
-	out, err := Encrypt(key, "hi")
-	if err != nil {
-		t.Fatal(err)
+// Every header here is sealed with itself as AAD, so a message is read unless
+// the header is refused.
+func TestDecryptJWE_ProtectedHeaderLimits(t *testing.T) {
+	// headerOf is a valid header n bytes long.
+	headerOf := func(n int) string {
+		const start, end = `{"alg":"dir","enc":"A256GCM","x":"`, `"}`
+		return start + strings.Repeat("a", n-len(start)-len(end)) + end
 	}
-	body := strings.TrimSuffix(strings.TrimSpace(out), "}")
-	for _, member := range []string{`,"a\u0041":0`, `,"\"":0`, `,"\\":0`, `,"a\/":0`} {
-		var b strings.Builder
-		b.WriteString(body)
-		for b.Len() < MaxJWEBytes-len(member)-1 {
-			b.WriteString(member)
-		}
-		b.WriteString("}")
-		msg := b.String()
-
-		var before, after runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		got, err := DecryptJWE(msg, key)
-		runtime.ReadMemStats(&after)
-
-		if err != nil || got != "hi" {
-			t.Fatalf("%s: %q, %v", member, got, err)
-		}
-		if mallocs := after.Mallocs - before.Mallocs; mallocs > 1000 {
-			t.Fatalf("%s: %d allocations", member, mallocs)
-		}
+	nested := func(levels int) string {
+		return `{"alg":"dir","enc":"A256GCM","x":` + strings.Repeat("[", levels-1) + strings.Repeat("]", levels-1) + `}`
 	}
-}
-
-// The protected header is bounded as written, before it is unquoted: at 4096
-// encoded bytes it is read, at 4097 refused, and one written with escapes is
-// refused for its quoted length though it would unquote within the bound.
-func TestDecryptJWE_BoundsTheProtectedHeaderAsWritten(t *testing.T) {
-	key := testKey()
-	out, err := Encrypt(key, "hi")
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name, header string
+		encoded      int  // length of the encoded header, 0 when it does not matter
+		escaped      bool // write every character of the member as \u00XX
+		errSub       string
+	}{
+		{name: "4096 characters", header: headerOf(3072), encoded: 4096},
+		{name: "4098 characters", header: headerOf(3073), encoded: 4098, errSub: `"protected" is 4098 bytes`},
+		{name: "800 characters written with escapes", header: headerOf(600), encoded: 800, escaped: true},
+		{name: "parameters it does not know", header: `{"alg":"dir","enc":"A256GCM","kid":"k","typ":"JWE","my.example/x":1}`},
+		{name: "a name twice in a nested object", header: `{"alg":"dir","enc":"A256GCM","x":{"a":1,"a":2}}`, errSub: "duplicate"},
+		{name: "64 levels", header: nested(64)},
+		{name: "65 levels", header: nested(65), errSub: "protected header"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			protected := b64([]byte(tc.header))
+			if tc.encoded != 0 && len(protected) != tc.encoded {
+				t.Fatalf("the encoded header is %d characters, want %d", len(protected), tc.encoded)
+			}
+			msg := marshal(t, sealWith(t, testKey(), protected, "hi", []byte(protected)))
+			if tc.escaped {
+				var esc strings.Builder
+				for _, c := range []byte(protected) {
+					fmt.Fprintf(&esc, `\u%04x`, c)
+				}
+				msg = strings.Replace(msg, protected, esc.String(), 1)
+			}
+			if tc.errSub != "" {
+				refused(t, msg, tc.errSub)
+				return
+			}
+			if got, err := DecryptJWE(msg, testKey()); err != nil || got != "hi" {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
 	}
-	m := parseMembers(t, out)
-
-	m["protected"] = strings.Repeat("A", maxProtectedBytes)
-	_, err = DecryptJWE(marshal(t, m), key)
-	if err == nil || strings.Contains(err.Error(), `"protected" is over`) {
-		t.Fatalf("a header of %d bytes was refused for its length: %v", maxProtectedBytes, err)
-	}
-
-	m["protected"] = strings.Repeat("A", maxProtectedBytes+1)
-	_, err = DecryptJWE(marshal(t, m), key)
-	wantErr(t, err, `"protected" is over`)
-
-	escaped := strings.Replace(marshal(t, parseMembers(t, out)), `"protected":"`,
-		`"protected":"`+strings.Repeat(`\u0041`, 700), 1)
-	_, err = DecryptJWE(escaped, key)
-	wantErr(t, err, `"protected" is over`)
 }

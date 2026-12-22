@@ -5,7 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/pilacorp/go-credential-sdk?include_prereleases&style=flat-square)](https://github.com/pilacorp/go-credential-sdk/releases)
 [![License](https://img.shields.io/github/license/pilacorp/go-credential-sdk.svg?style=flat-square)](https://github.com/pilacorp/go-credential-sdk/blob/main/LICENSE)
 
-This repository provides a Go SDK for working with W3C Verifiable Credentials (VCs), Verifiable Presentations (VPs), and DIDComm cryptographic utilities. It enables you to create, manage, and verify Verifiable Credentials and Presentations, as well as encrypt and decrypt messages using DIDComm standards.
+This repository provides a Go SDK for working with W3C Verifiable Credentials (VCs), Verifiable Presentations (VPs), and encrypted messages. It enables you to create, manage, and verify Verifiable Credentials and Presentations, as well as encrypt and decrypt messages between two secp256k1 key holders as JWE.
 
 ## Table of Contents
 
@@ -854,6 +854,26 @@ before. `iat` is in whole seconds, so building the same contents in another seco
 another payload, and another token (and, for a credential,
 another `Hash()`) even with a deterministic signature such as the SDK's ES256K signer makes
 (RFC 6979).
+
+### `didcomm` messages have a new format
+
+**Breaking change, security fix.** `didcomm` now writes and reads a flattened JWE JSON message
+with `{"alg":"dir","enc":"A256GCM"}` (RFC 7516, RFC 7518 §4.5). The header is authenticated and
+checked, and each direction has its own key. v1.15.1 and earlier wrote `"alg":"ECDH-ES"` for a
+key not derived that way, authenticated no header, and used one key for both directions.
+
+- **Messages.** One written by v1.15.1 or earlier does not decrypt with this version, nor the
+  other way round. Both parties upgrade together, and decrypt what they stored before they do.
+- **Functions.** `GetFromKeys` is replaced by `SenderKey` and `RecipientKey`. `Encrypt`,
+  `crypto.EncryptAESGCM` and `jwe.BuildJWE` have new signatures. Two inputs that ended the
+  process or panicked are now errors: an `Encrypt` key that is not 16, 24 or 32 bytes, and a
+  message for `DecryptJWE` whose `iv`, `ciphertext` or `tag` is not base64url or whose `iv` is
+  missing or not 12 bytes.
+- **Limits.** Now refused: a plaintext over 1 MiB, a message over 2 MiB, an encryption key that is
+  not 32 bytes, a private key that is not 32 bytes or is out of range, and the caller's own public
+  key.
+- **Other languages.** An SDK in another language must move to this format and key derivation
+  first; see [DIDComm Package](#didcomm-package).
 
 ### Audience (`aud`) is checked on every JWT and CWT
 
@@ -2737,16 +2757,42 @@ func main() {
 
 ## <a name="didcomm-features"></a>Features
 
-- Key agreement between two secp256k1 keys: ECDH, then the Concat KDF of RFC 7518 §4.6.2 with the sender and the recipient named in their roles, so each direction has its own key
+- Key derivation from two secp256k1 key pairs: ECDH, then the Concat KDF laid out as in RFC 7518 §4.6.2 with the sender and the recipient named in their roles, so each direction has its own key
 - Encryption to a flattened JWE JSON serialization (RFC 7516 §7.2.2) with `{"alg":"dir","enc":"A256GCM"}`
 - Decryption that checks the protected header and authenticates it as AAD (RFC 7516 §5.2)
 
-Messages are readable by any JOSE library that supports `dir` with `A256GCM`, given the key. Both key pairs
-are static, so the key is the same for every message from one sender to one recipient, and only those two can
-derive it. The key for the other direction is different: a message sent back to its sender does not decrypt as
-if the recipient had sent it. RFC 7518 §8.4 allows at most 2^32 messages under one AES-GCM key, so rotate a key
-pair before reaching that. A plaintext is at most `MaxPlaintextBytes` (1 MiB), and `DecryptJWE` reads at most
-`MaxJWEBytes` (2 MiB). This is not DIDComm v2 encryption (ECDH-ES+A256KW / ECDH-1PU+A256KW with recipients).
+This is not DIDComm v2 encryption (ECDH-ES+A256KW or ECDH-1PU+A256KW with `recipients`).
+
+**Other libraries.** A library that supports the flattened JWE JSON serialization with `dir` and `A256GCM` reads
+these messages, given the key. The key derivation is this SDK's own, since RFC 7518 §4.5 leaves the origin of a `dir`
+key to the application. Another library must therefore be given the 32-byte key. A message names neither its sender
+nor its key, so a recipient with several senders has to learn from elsewhere whose key to use.
+
+**Key pairs.** Both key pairs are static, so the key is the same for every message from one sender to one recipient:
+
+- Whoever gets either private key reads every message between the two, past ones included, and can write messages in
+  either direction.
+- One key encrypts at most 2^32 messages (RFC 7518 §8.4). The SDK does not count them: change a key pair before
+  reaching that number.
+- Use a key pair made for this, not one that signs, such as the key of a DID. SP 800-56A Rev. 3 §5.6.3.2 forbids
+  sharing a static key pair between the two uses. The derivation is not an SP 800-56A scheme, which requires a nonce in
+  every agreement that uses only static keys (§6.3).
+- Make sure that a public key belongs to the other party. The SDK cannot check it, and the key proves who wrote a
+  message only if it does.
+- A caller's own public key is refused as the other party's: both directions would share one key.
+
+**Replay.** The key for the other direction is different, so a message sent back to its author does not decrypt. The
+SDK does not detect a message delivered twice. If that matters, put an identifier in the plaintext and check it.
+
+**Compression.** `DecryptJWE` reads a message compressed with `"zip":"DEF"`, as RFC 7516 §4.1.3 requires, and refuses
+one that inflates to more than `MaxPlaintextBytes`. That limit does not limit the time: whoever holds the key can make a
+message with a small result that is slow to read. Only the size of the ciphertext bounds the time. `Encrypt` never
+compresses, since RFC 8725 §3.6 advises against it.
+
+**Limits of this SDK**, which are not rules of RFC 7516: a plaintext is at most `MaxPlaintextBytes` (1 MiB), a message
+at most `MaxJWEBytes` (2 MiB) and its encoded protected header 4,096 characters. A message with an `unprotected`,
+`header` or `aad` member, or the general syntax with `recipients`, is refused. A protected header that repeats a name
+inside a parameter's value or nests deeper than 64 levels is refused too.
 
 ## <a name="didcomm-usage"></a>Usage Example
 
@@ -2807,12 +2853,12 @@ func main() {
 
 ## <a name="didcomm-api"></a>API
 
-- `SenderKey(recipientPubHex, senderPrivHex string) ([]byte, error)`: Returns the 32-byte key a sender encrypts with for one recipient. The public key is hex in any SEC 1 form (compressed, uncompressed or hybrid), the private key 32 bytes of hex in [1, n-1].
-- `RecipientKey(senderPubHex, recipientPrivHex string) ([]byte, error)`: Returns the same key on the recipient's side, from the sender's public key and the recipient's private key.
+- `SenderKey(recipientPubHex, senderPrivHex string) ([]byte, error)`: Returns the 32-byte key a sender encrypts with for one recipient. The public key is hex without `0x`, compressed, uncompressed or hybrid; the private key is 32 bytes of hex in [1, n-1]. The caller's own public key is refused.
+- `RecipientKey(senderPubHex, recipientPrivHex string) ([]byte, error)`: Returns the same key on the recipient's side, from the sender's public key and the recipient's private key, under the same rules.
 - `Encrypt(key []byte, plaintext string) (string, error)`: Encrypts plaintext (at most `MaxPlaintextBytes`) under a 32-byte key and returns the JWE JSON.
-- `DecryptJWE(jwe string, key []byte) (string, error)`: Decrypts a JWE (at most `MaxJWEBytes`) written by `Encrypt` or by any JOSE library with `dir` and `A256GCM`. It refuses any other `alg` or `enc`, a `crit` or `zip` header parameter, the `encrypted_key`, `aad`, `unprotected`, `header` and `recipients` members, and a tag that is not 128 bits.
+- `DecryptJWE(jwe string, key []byte) (string, error)`: Decrypts a JWE (at most `MaxJWEBytes`) written by `Encrypt`, or by another library with `dir` and `A256GCM` under the same key. It refuses any other `alg` or `enc`, a `crit` header parameter, a `zip` other than `DEF`, the `encrypted_key`, `aad`, `unprotected`, `header` and `recipients` members, and a tag that is not 128 bits.
 
-**Note:** messages written by earlier versions (header `"alg":"ECDH-ES"`) do not decrypt, and `GetFromKeys` is replaced by `SenderKey` and `RecipientKey`: its one key for both directions let a message be reflected back to its sender.
+**Note:** messages written by earlier versions (header `"alg":"ECDH-ES"`) do not decrypt, and `GetFromKeys` is replaced by `SenderKey` and `RecipientKey`: its one key for both directions let a message be sent back to its author as if the other party had written it.
 
 ---
 

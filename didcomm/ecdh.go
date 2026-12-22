@@ -13,19 +13,29 @@ import (
 )
 
 // SenderKey returns the 32-byte key the sender passes to Encrypt for one
-// recipient: recipientPubHex is the recipient's secp256k1 public key (hex,
-// in any SEC 1 form: compressed, uncompressed or hybrid) and senderPrivHex
-// the sender's own 32-byte private key (hex). The recipient derives the
-// same key with RecipientKey.
+// recipient: recipientPubHex is the recipient's secp256k1 public key (hex
+// without 0x; compressed, uncompressed or hybrid) and senderPrivHex the
+// sender's own 32-byte private key (hex). The recipient derives the same key
+// with RecipientKey. The sender's own public key is refused as the
+// recipient's.
 //
-// The key is the Concat KDF of RFC 7518 §4.6.2 over the ECDH X coordinate,
-// with AlgorithmID "A256GCM", PartyUInfo the sender's compressed public key,
-// PartyVInfo the recipient's, and keydatalen 256. Naming both parties in
-// their roles gives each direction its own key: with one key for both, a
-// message Alice sent Bob, sent back to Alice, decrypted as if Bob had sent
-// it. Both keys are static, so the key is the same for every message from
-// the same sender to the same recipient. It may encrypt at most 2^32
-// messages (RFC 7518 §8.4); see Encrypt.
+// The derivation is this SDK's own: RFC 7518 §4.5 leaves the origin of a "dir"
+// key to the application, and another library must be given the key. It is the
+// Concat KDF laid out as in RFC 7518 §4.6.2 over the ECDH X coordinate, with
+// AlgorithmID "A256GCM", PartyUInfo the sender's compressed public key,
+// PartyVInfo the recipient's, and keydatalen 256; it is not ECDH-ES. Naming
+// both parties in their roles gives each direction its own key, so a message
+// sent back to its author does not decrypt.
+//
+// Both key pairs are static, so the key is the same for every message from one
+// sender to one recipient. Whoever gets either private key reads every message
+// between the two, past ones included, and can write messages in either
+// direction. Use a key pair made for this and not one that signs: SP 800-56A
+// Rev. 3 §5.6.3.2 forbids sharing a static key pair between the two uses.
+//
+// This is not an SP 800-56A scheme, which requires a nonce in every agreement
+// that uses only static keys (Rev. 3 §6.3). The key proves who the other party
+// is only if the caller knows that the public key is theirs.
 func SenderKey(recipientPubHex, senderPrivHex string) ([]byte, error) {
 	recipient, err := parsePublicKey(recipientPubHex)
 	if err != nil {
@@ -36,14 +46,15 @@ func SenderKey(recipientPubHex, senderPrivHex string) ([]byte, error) {
 		return nil, err
 	}
 
-	return directionKey(sender, recipient, sender.PubKey(), recipient), nil
+	return directionKey(sender, recipient, sender.PubKey(), recipient)
 }
 
 // RecipientKey returns the 32-byte key the recipient passes to DecryptJWE
 // for messages from one sender: senderPubHex is the sender's secp256k1
-// public key (hex, any SEC 1 form) and recipientPrivHex the recipient's own
-// 32-byte private key (hex). It is the key SenderKey gives that sender for
-// this recipient, and not the key for the other direction.
+// public key and recipientPrivHex the recipient's own 32-byte private key, both
+// written as for SenderKey. It is the key SenderKey gives that sender for this
+// recipient, and not the key for the other direction. The recipient's own
+// public key is refused as the sender's.
 func RecipientKey(senderPubHex, recipientPrivHex string) ([]byte, error) {
 	sender, err := parsePublicKey(senderPubHex)
 	if err != nil {
@@ -54,23 +65,30 @@ func RecipientKey(senderPubHex, recipientPrivHex string) ([]byte, error) {
 		return nil, err
 	}
 
-	return directionKey(recipient, sender, sender, recipient.PubKey()), nil
+	return directionKey(recipient, sender, sender, recipient.PubKey())
 }
 
 // directionKey derives the key for messages from sender to recipient, own
 // being the private key of whichever of the two is deriving it and peer the
-// other's public key.
-func directionKey(own *secp256k1.PrivateKey, peer, sender, recipient *secp256k1.PublicKey) []byte {
+// other's public key. The two must differ: with one key pair on both sides
+// both directions share one key, and a message sent back to its author
+// decrypts. RFC 7518 §4.6.2 asks the same of apu and apv.
+func directionKey(own *secp256k1.PrivateKey, peer, sender, recipient *secp256k1.PublicKey) ([]byte, error) {
+	if sender.IsEqual(recipient) {
+		return nil, errors.New("the public key is the caller's own; it must be the other party's")
+	}
 	z := secp256k1.GenerateSharedSecret(own, peer)
 
-	return concatKDF(z, jwe.Encryption, sender.SerializeCompressed(), recipient.SerializeCompressed(), 8*keySize)
+	return concatKDF(z, jwe.Encryption, sender.SerializeCompressed(), recipient.SerializeCompressed(), 8*keySize), nil
 }
 
-// parsePublicKey reads a SEC 1 public key written as plain hex, without a 0x
+// parsePublicKey reads a public key written as plain hex, without a 0x
 // prefix: the form the README and the secp256k1 serializers produce. Unlike a
 // DID document's key, which digitalcredential/didresolver reads with its 0x,
-// nothing here is a document field; every SEC 1 form, hybrid included, names
-// one point and so one party.
+// nothing here is a document field. The key may be compressed or uncompressed
+// (SEC 1 §2.3.3), or hybrid, a form of X9.62 that RFC 5480 §2.2 forbids in a
+// certificate but secp256k1.ParsePubKey reads: each names one point and so one
+// party.
 func parsePublicKey(pubHex string) (*secp256k1.PublicKey, error) {
 	pubBytes, err := hex.DecodeString(pubHex)
 	if err != nil {
@@ -101,7 +119,7 @@ func parsePrivateKey(privHex string) (*secp256k1.PrivateKey, error) {
 	return secp256k1.NewPrivateKey(&scalar), nil
 }
 
-// concatKDF is the single-step KDF of NIST SP 800-56A §5.8.1 with SHA-256,
+// concatKDF is the single-step KDF of NIST SP 800-56A Rev. 2 §5.8.1 with SHA-256,
 // with OtherInfo laid out as RFC 7518 §4.6.2 specifies. keyBits must be a
 // multiple of 8.
 func concatKDF(z []byte, algorithmID string, apu, apv []byte, keyBits int) []byte {
