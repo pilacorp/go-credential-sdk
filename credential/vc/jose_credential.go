@@ -182,7 +182,7 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 			return nil
 		},
 		func() (jwt.SigningKey, error) {
-			return jwt.ResolveSigningKey(context.Background(), vcc.Issuer,
+			return jwt.ResolveJOSESigningKey(context.Background(), vcc.Issuer,
 				"assertionMethod", options.verificationMethodKey, options.resolver)
 		})
 	if err != nil {

@@ -279,13 +279,13 @@ func WithBaseURL(baseURL string) PresentationOpt {
 
 // WithVerificationMethodKey sets the verification method fragment used when
 // signing — e.g. "key-2". When omitted, the SDK resolves the holder DID and
-// picks its only VM, or the latest VM in the authentication relationship
-// array that may sign now: no revoked time, a future one included, not
-// expired, and no hard reason (keyCompromise).
+// picks one listed for authentication: the choice of
+// verificationmethod.SelectDefaultSigningVM, and for JOSE and COSE
+// verificationmethod.SelectDefaultJOSESigningVM.
 //
-// The cryptosuite is chosen from the bound VM's key type. If the DID holds
-// keys of DIFFERENT types, you MUST pin the VM here, otherwise the selected
-// VM may not match your signer.
+// The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
+// on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
+// VM may not be your signer's, and signing fails.
 //
 // For JSON presentations pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on

@@ -116,7 +116,7 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
 	}
 
-	signingKey, err := jwt.ResolveSigningKey(context.Background(), vpc.Holder,
+	signingKey, err := jwt.ResolveJOSESigningKey(context.Background(), vpc.Holder,
 		presentationCOSE.Purpose.String(), options.verificationMethodKey, options.resolver)
 	if err != nil {
 		return nil, err

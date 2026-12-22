@@ -134,7 +134,7 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 			return joseenv.RequireNoRootDigests("presentation", payloadData, disclosures)
 		},
 		func() (jwt.SigningKey, error) {
-			return jwt.ResolveSigningKey(context.Background(), vpc.Holder,
+			return jwt.ResolveJOSESigningKey(context.Background(), vpc.Holder,
 				"authentication", options.verificationMethodKey, options.resolver)
 		})
 	if err != nil {

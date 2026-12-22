@@ -168,8 +168,8 @@ func (e *JSONPresentation) AddProof(priv string, opts ...PresentationOpt) error 
 }
 
 // AddProofByProvider signs the presentation, bound to the VM
-// WithVerificationMethodKey pins, or by default the holder's only VM / latest
-// active authentication VM (verificationmethod.SelectDefaultSigningVM).
+// WithVerificationMethodKey pins, or by default the authentication VM
+// verificationmethod.SelectDefaultSigningVM picks.
 //
 // The proof suite follows the verification method's key: a P-256 key produces
 // an ecdsa-rdfc-2019 proof, a secp256k1 key an EcdsaSecp256k1Signature2019 one.
