@@ -84,6 +84,9 @@ type DIDOption func(*DIDConfig)
 // the chain (WithSyncEpoch or WithSyncNonce) then opens its own client to this
 // RPC and closes it before returning; only the deadline of the call's context
 // bounds that dial. A call that reads nothing does not dial.
+//
+// An error of a call that reads the chain can contain this URL, or the node's
+// answer, unchanged.
 func WithRPC(rpc string) DIDOption {
 	return func(c *DIDConfig) { c.RPC = rpc }
 }

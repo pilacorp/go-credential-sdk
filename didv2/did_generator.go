@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/didcontract"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
@@ -302,17 +303,6 @@ func issuerSignature(
 	didType did.DIDType,
 	didAddr, issuerAddr string,
 ) (*issuer.Signature, error) {
-	// require RPC URL valid.
-	// this is optional field, if not set, will use default value is zero.
-	if cfg.SyncEpoch {
-		epoch, err := contract.GetCapabilityEpoch(ctx, issuerAddr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get capability epoch: %w", err)
-		}
-
-		cfg.Epoch = epoch
-	}
-
 	issueDIDPayload := &issuer.IssueDIDPayload{
 		ContractAddress: cfg.DIDSMCAddr,
 		IssuerAddress:   issuerAddr,
@@ -320,6 +310,19 @@ func issuerSignature(
 		DidType:         didType,
 		Epoch:           cfg.Epoch,
 		CapID:           cfg.CapID,
+	}
+	// Before the chain is read, so a bad value is reported as what it is.
+	if err := issueDIDPayload.Validate(); err != nil {
+		return nil, fmt.Errorf("failed to create issuer signature: %w", err)
+	}
+
+	if cfg.SyncEpoch {
+		epoch, err := contract.GetCapabilityEpoch(ctx, issuerAddr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get capability epoch: %w", err)
+		}
+
+		issueDIDPayload.Epoch = epoch
 	}
 
 	issuerSig, err := issuer.GenerateIssueDIDSignature(issueDIDPayload, cfg.IssuerSigner)
@@ -381,17 +384,6 @@ func createDIDTransaction(
 	docHash, didAddr, issuerAddr string,
 	issuerSig *issuer.Signature,
 ) (*didcontract.Transaction, error) {
-	// require RPC URL valid.
-	// this is optional field, if not set, will use default value is zero.
-	if cfg.SyncNonce {
-		nonce, err := contract.GetNonce(ctx, common.HexToAddress(didAddr))
-		if err != nil {
-			return nil, fmt.Errorf("failed to get nonce: %w", err)
-		}
-
-		cfg.Nonce = nonce
-	}
-
 	didCreateTxReq := &didcontract.CreateDIDRequest{
 		IssuerAddress: issuerAddr,
 		IssuerSig:     issuerSig,
@@ -399,6 +391,24 @@ func createDIDTransaction(
 		DIDType:       didType,
 		CapID:         cfg.CapID,
 		Nonce:         cfg.Nonce,
+	}
+	// Before the chain is read, so a bad value is reported as what it is.
+	if err := didCreateTxReq.Validate(); err != nil {
+		return nil, fmt.Errorf("failed to generate DID TX from issuer signature: invalid request: %w", err)
+	}
+
+	if cfg.SyncNonce {
+		// The nonce is read for this address; without syncing it is not used.
+		if !common.IsHexAddress(didAddr) {
+			return nil, fmt.Errorf("invalid did address: %s", errtext.Quote(didAddr))
+		}
+
+		nonce, err := contract.GetNonce(ctx, common.HexToAddress(didAddr))
+		if err != nil {
+			return nil, err
+		}
+
+		didCreateTxReq.Nonce = nonce
 	}
 
 	txResult, err := contract.CreateDIDTx(ctx, didCreateTxReq, cfg.DIDSigner)
@@ -412,10 +422,19 @@ func createDIDTransaction(
 // GenerateSetDocumentHashTransaction generates a signed raw transaction for
 // updating an existing DID's document hash on-chain using the capability flow:
 //
-//	setDocumentHash(did, docHash, capId, v, r, s)
+//	setDocumentHash(signer, docHash, capId, v, r, s)
 //
 // The tx is signed by the DID (cfg.DIDSigner). The issuerSig authorizes the
 // update (same capability signature concept as DID creation).
+//
+// didAddr becomes the contract's signer argument; the DID is the transaction's
+// sender. The contract reverts unless didAddr is the address that signed
+// issuerSig, as when an issuer updates its own DID.
+//
+// Deprecated: did-registrar refuses setDocumentHash for a document update,
+// because it carries no attribute to rebuild the document from. Use
+// GenerateSetAttributeByIssuerTransaction, or, for an update the DID signs
+// itself, GenerateUpdateCapability and GenerateSetAttributeTransaction.
 func (d *DIDGenerator) GenerateSetDocumentHashTransaction(
 	ctx context.Context,
 	docHash, didAddr string,
@@ -443,7 +462,7 @@ func (d *DIDGenerator) GenerateSetDocumentHashTransaction(
 	if cfg.SyncNonce {
 		nonce, err := contract.GetNonce(ctx, common.HexToAddress(didAddr))
 		if err != nil {
-			return nil, fmt.Errorf("failed to get nonce: %w", err)
+			return nil, err
 		}
 		cfg.Nonce = nonce
 	}
@@ -469,6 +488,10 @@ func (d *DIDGenerator) GenerateSetDocumentHashTransaction(
 //	setDocumentHashByIssuer(did, docHash)
 //
 // The tx is signed by the issuer (cfg.IssuerSigner).
+//
+// Deprecated: did-registrar refuses setDocumentHashByIssuer for a document
+// update, because it carries no attribute to rebuild the document from. Use
+// GenerateSetAttributeByIssuerTransaction.
 func (d *DIDGenerator) GenerateSetDocumentHashByIssuerTransaction(
 	ctx context.Context,
 	docHash, didAddr string,
@@ -492,7 +515,7 @@ func (d *DIDGenerator) GenerateSetDocumentHashByIssuerTransaction(
 	if cfg.SyncNonce {
 		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.IssuerSigner.GetAddress()))
 		if err != nil {
-			return nil, fmt.Errorf("failed to get nonce: %w", err)
+			return nil, err
 		}
 		cfg.Nonce = nonce
 	}
@@ -508,6 +531,259 @@ func (d *DIDGenerator) GenerateSetDocumentHashByIssuerTransaction(
 		return nil, fmt.Errorf("failed to generate setDocumentHashByIssuer Tx: %w", err)
 	}
 	return txResult, nil
+}
+
+// GenerateUpdateCapability signs the CAP_UPDATE that lets didAddr send its own
+// document updates (GenerateSetAttributeTransaction). It is signed by
+// cfg.IssuerSigner, the DID's issuer, or the DID itself when an issuer updates
+// its own DID.
+//
+// The epoch is cfg.Epoch, or the contract's when SyncEpoch is set. The CapID is
+// cfg.CapID, generated when empty. The capability carries the CapID, the
+// registry (cfg.DIDSMCAddr) and the epoch it was signed over.
+//
+// The contract does not bind a capability to a document or a nonce: it stays
+// valid for every later update of didAddr until the issuer revokes CapID or
+// bumps its epoch.
+//
+// Revoking a verification method does not stop a leaked DID key from sending
+// updates under a capability it already has. The issuer must revoke each of
+// those capIds, or call bumpCapabilityEpoch, which ends every capability that
+// issuer has signed for that registry, used or not, including a CAP_CREATE
+// signature not yet sent.
+func (d *DIDGenerator) GenerateUpdateCapability(
+	ctx context.Context,
+	didAddr string,
+	options ...DIDOption,
+) (*UpdateCapability, error) {
+	capability, err := d.updateCapability(ctx, didAddr, options...)
+	if err != nil {
+		return nil, fmt.Errorf("update capability: %w", err)
+	}
+
+	return capability, nil
+}
+
+func (d *DIDGenerator) updateCapability(
+	ctx context.Context,
+	didAddr string,
+	options ...DIDOption,
+) (*UpdateCapability, error) {
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
+	}
+
+	if cfg.IssuerSigner == nil {
+		return nil, fmt.Errorf("issuer signer is required")
+	}
+
+	issuerAddr := cfg.IssuerSigner.GetAddress()
+
+	payload := &issuer.UpdateCapabilityPayload{
+		ContractAddress: cfg.DIDSMCAddr,
+		IssuerAddress:   issuerAddr,
+		DidAddress:      didAddr,
+		CapID:           cfg.CapID,
+		Epoch:           cfg.Epoch,
+	}
+	if err := payload.Validate(); err != nil {
+		return nil, err
+	}
+
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncEpoch)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	if cfg.SyncEpoch {
+		epoch, err := contract.GetCapabilityEpoch(ctx, issuerAddr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get capability epoch: %w", err)
+		}
+
+		payload.Epoch = epoch
+	}
+
+	sig, err := issuer.GenerateUpdateCapabilitySignature(payload, cfg.IssuerSigner)
+	if err != nil {
+		return nil, err
+	}
+
+	return &UpdateCapability{
+		IssuerAddress: issuerAddr, DIDAddress: didAddr, CapID: cfg.CapID,
+		Registry: cfg.DIDSMCAddr, Epoch: payload.Epoch, Signature: sig,
+	}, nil
+}
+
+// GenerateSetAttributeTransaction signs the DID's own document update:
+//
+//	setAttribute(signer, name, value, docHash, capId, v, r, s)
+//
+// The tx is signed by cfg.DIDSigner, which must be the DID the capability was
+// signed for, and goes to cfg.DIDSMCAddr, which must be the capability's
+// Registry. name and value are the attribute an attribute.Update carries;
+// docHash is its DocHash.
+//
+// The nonce is cfg.Nonce, or the node's pending nonce when SyncNonce is set. A
+// registrar that reserves nonces may expect a higher one: take it from the
+// registrar when it reports one.
+func (d *DIDGenerator) GenerateSetAttributeTransaction(
+	ctx context.Context,
+	docHash, name string,
+	value []byte,
+	capability *UpdateCapability,
+	options ...DIDOption,
+) (*didcontract.Transaction, error) {
+	tx, err := d.setAttributeTx(ctx, docHash, name, value, capability, options...)
+	if err != nil {
+		return nil, fmt.Errorf("setAttribute Tx: %w", err)
+	}
+
+	return tx, nil
+}
+
+func (d *DIDGenerator) setAttributeTx(
+	ctx context.Context,
+	docHash, name string,
+	value []byte,
+	capability *UpdateCapability,
+	options ...DIDOption,
+) (*didcontract.Transaction, error) {
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
+	}
+
+	if cfg.DIDSigner == nil {
+		return nil, fmt.Errorf("did signer is required")
+	}
+
+	if capability == nil || capability.Signature == nil {
+		return nil, fmt.Errorf("update capability is required")
+	}
+
+	// The contract reads the DID from the tx sender, so a capability for
+	// another DID reverts on chain; refuse it here instead.
+	if !common.IsHexAddress(capability.DIDAddress) ||
+		common.HexToAddress(capability.DIDAddress) != common.HexToAddress(cfg.DIDSigner.GetAddress()) {
+		return nil, fmt.Errorf("update capability is for %s, the did signer is %s",
+			errtext.Quote(capability.DIDAddress), errtext.Quote(cfg.DIDSigner.GetAddress()))
+	}
+
+	// The signature covers the registry: sent to another, the contract
+	// recovers another signer and reverts.
+	if !common.IsHexAddress(capability.Registry) ||
+		common.HexToAddress(capability.Registry) != common.HexToAddress(cfg.DIDSMCAddr) {
+		return nil, fmt.Errorf("update capability is signed for registry %s, the transaction goes to %s",
+			errtext.Quote(capability.Registry), errtext.Quote(cfg.DIDSMCAddr))
+	}
+
+	req := &didcontract.SetAttributeRequest{
+		IssuerAddress: capability.IssuerAddress,
+		Name:          name,
+		Value:         value,
+		DocHash:       docHash,
+		CapID:         capability.CapID,
+		CapabilitySig: capability.Signature,
+		Nonce:         cfg.Nonce,
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid request: %w", err)
+	}
+
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	if cfg.SyncNonce {
+		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.DIDSigner.GetAddress()))
+		if err != nil {
+			return nil, err
+		}
+
+		req.Nonce = nonce
+	}
+
+	tx, err := contract.SetAttributeTx(ctx, req, cfg.DIDSigner)
+	if err != nil {
+		return nil, err
+	}
+
+	return tx, nil
+}
+
+// GenerateSetAttributeByIssuerTransaction signs the issuer's update of a DID it
+// issued:
+//
+//	setAttributeByIssuer(did, name, value, docHash)
+//
+// The tx is signed by cfg.IssuerSigner. The nonce is cfg.Nonce, or the node's
+// pending nonce when SyncNonce is set.
+func (d *DIDGenerator) GenerateSetAttributeByIssuerTransaction(
+	ctx context.Context,
+	docHash, didAddr, name string,
+	value []byte,
+	options ...DIDOption,
+) (*didcontract.Transaction, error) {
+	tx, err := d.setAttributeByIssuerTx(ctx, docHash, didAddr, name, value, options...)
+	if err != nil {
+		return nil, fmt.Errorf("setAttributeByIssuer Tx: %w", err)
+	}
+
+	return tx, nil
+}
+
+func (d *DIDGenerator) setAttributeByIssuerTx(
+	ctx context.Context,
+	docHash, didAddr, name string,
+	value []byte,
+	options ...DIDOption,
+) (*didcontract.Transaction, error) {
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
+	}
+
+	if cfg.IssuerSigner == nil {
+		return nil, fmt.Errorf("issuer signer is required")
+	}
+
+	req := &didcontract.SetAttributeByIssuerRequest{
+		DIDAddress: didAddr,
+		Name:       name,
+		Value:      value,
+		DocHash:    docHash,
+		Nonce:      cfg.Nonce,
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid request: %w", err)
+	}
+
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	if cfg.SyncNonce {
+		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.IssuerSigner.GetAddress()))
+		if err != nil {
+			return nil, err
+		}
+
+		req.Nonce = nonce
+	}
+
+	tx, err := contract.SetAttributeByIssuerTx(ctx, req, cfg.IssuerSigner)
+	if err != nil {
+		return nil, err
+	}
+
+	return tx, nil
 }
 
 // resolveConfig merges runtime options with the base configuration.

@@ -127,6 +127,6 @@ func main() {
 	fmt.Println("=== Note ===")
 	fmt.Println("SDK only creates raw transaction, does not submit to blockchain.")
 	fmt.Println("You need to submit transaction.TxHex to blockchain using:")
-	fmt.Println("  - Web3 client (eth_sendRawTransaction)")
+	fmt.Println("  - Web3 client (eth_sendRawTransaction; add 0x in front of TxHex)")
 	fmt.Println("  - Custom API BE")
 }

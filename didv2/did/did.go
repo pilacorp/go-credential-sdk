@@ -16,6 +16,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/vmid"
 )
 
 // Verification method types and contexts published by this package.
@@ -124,11 +125,7 @@ func GenerateDIDDocument(
 
 // canonicalVMID expands a "#fragment" reference into a full DID URL.
 func canonicalVMID(did, idOrFragment string) string {
-	if strings.HasPrefix(idOrFragment, "#") {
-		return did + idOrFragment
-	}
-
-	return idOrFragment
+	return vmid.Absolute(did, idOrFragment)
 }
 
 // checkMethodID refuses the full id of a method that is no DID URL by the

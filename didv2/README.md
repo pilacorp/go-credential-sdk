@@ -412,18 +412,234 @@ For complete working examples, see:
 
 ---
 
+## Updating a DID's verification methods
+
+A key reaches the chain only through an attribute: `setDocumentHash` anchors a hash, and nothing a resolver reading the chain can rebuild a key from. Change verification methods with the `attribute` package, which returns the new document, its hash and the attribute that writes the change:
+
+| What the update changes | Attribute |
+|---|---|
+| One method, with an id `#key-N` | `key/N`, that method's record |
+| Two methods or more | `vm`, the records of every method in the document |
+| One method with another id, such as `#auth` | `vm` |
+| No method, only metadata | `key/N` of any one `#key-N` method, or `vm` when there is none ([how](#publish-the-changed-document)) |
+
+The attribute follows from what changed, not from the helper. `RevokeVerificationMethod` revokes a key in every method that holds it, so it gives `vm` when two methods change. `RotateVerificationMethod` adds one method and revokes another, so it always gives `vm`. The other helpers are `AddVerificationMethod`, `AddVerificationMethodPurposes` and `RemoveVerificationMethodPurposes`.
+
+did-registrar refuses a document that changes a method its attribute does not write, so take the attribute from the same `Update` as the document.
+
+A helper makes one change, and returns an error when `Validate` still refuses the document after it, also for a method the change does not touch. Revoking one of two methods that [show a private key](#what-a-method-may-publish) is refused for the other. Make every change in the document, such as `doc.RevokeVerificationMethod` for each, then [publish it](#publish-the-changed-document) with `BundleAttribute`. Do not correct a method in the document and then call a helper: when the helper gives the `key/N` of another method, that attribute does not write your correction.
+
+Read the document right before each change, once the DID's previous update is confirmed. did-registrar does not refuse every update made from an older document: a `vm` attribute drops a method added in between, `AddVerificationMethod` can take the same `#key-N` and replace it, and purposes or metadata changed in between can go back to their old values. After `TARGET_BUSY`, read the document and make the change again; do not send the same request again.
+
+A `JsonWebKey` method cannot be published yet: a helper that has to write one returns `attribute.ErrJsonWebKeyNotAccepted`.
+
+Two signers can write it:
+
+- **The issuer**, holding its own key: `GenerateSetAttributeByIssuerTransaction` (`setAttributeByIssuer`).
+- **The DID itself**, holding its own key: the issuer signs a `CAP_UPDATE` with `GenerateUpdateCapability`, the DID signs `setAttribute` with `GenerateSetAttributeTransaction`. A `GenerateIssuerSignature` output is a `CAP_CREATE` and the contract refuses it for an update.
+
+did-registrar takes a `setAttribute` update from pilacorp/did-registrar#350 on. Before that is deployed, only `setAttributeByIssuer` works.
+
+A capability names no document and no nonce: it covers every later update of that DID until the issuer revokes its `capId` or bumps its epoch. A used capability is public in the transaction and stays valid; minting a new one does not end it. For approval per update, the issuer must also call `revokeCapability(capId)` on each chain's registry after use. This SDK builds no transaction for it.
+
+### One transaction per chain
+
+A DID anchored on several chains needs one transaction per chain, each with that chain's id, registry address and nonce, and all committing to the same `DocHash`. Build one generator per chain.
+
+#### What authen-service returns
+
+Three routes give what a transaction is signed with. They, and the route under [Submitting](#submitting), need an authen-service release that has them. They take the issuer's credential (`Authorization` or `x-api-key`) and answer only chains granted to it. `{code}` is the chain code from the catalog.
+
+| Route | Response body |
+|---|---|
+| `GET /api/v3/chains/{code}/signing-params` | `{"evm_chain_id":"704","did_registry":"0x5fbd…0aa3"}` |
+| `GET /api/v3/chains/{code}/accounts/{address}/nonce` | `{"nonce":"5"}` |
+| `GET /api/v3/chains/{code}/issuers/{address}/capability-epoch` | `{"capability_epoch":"0"}` |
+
+The gateway writes protobuf JSON: field names are snake_case, every 64-bit integer is a JSON **string**, and a zero is still written (`"0"`). Decode with `,string` tags. A struct with no tag, or one guessing `chainId` or `capabilityEpoch`, decodes to an error or to 0 and signs at nonce or epoch 0.
+
+The nonce is per address: read it for the address that **signs the transaction**. That is the DID's address when the DID signs (`setAttribute`) and the issuer's address when the issuer signs (`setAttributeByIssuer`). The capability epoch is always the issuer's.
+
+#### Submitting
+
+`POST /api/v3/did/{did}/document`, with the full DID (`did:nda:0x…`) in the path and the issuer's credential:
+
+```json
+{
+  "document": { "id": "did:nda:0x…", "verificationMethod": [ … ] },
+  "transactions": [
+    { "chain": "chain-a", "transaction": { "TxHex": "f9…", "TxHash": "0x8c…" } },
+    { "chain": "chain-b", "transaction": { "TxHex": "f9…", "TxHash": "0x41…" } }
+  ]
+}
+```
+
+- `document` is `update.Document`; one transaction per chain the DID is on.
+- `TxHex` and `TxHash` are spelled exactly so: that is how authen's proto names them, and `json.Marshal` of a `*didcontract.Transaction` writes them that way. The gateway drops unknown fields without an error. A body with `tx_hex` or `txHex` arrives with an empty transaction, and the registrar refuses it as `CHAIN_TX_UNDECODABLE` without naming the field.
+- `TxHash` may be left out. If it is sent, the registrar checks it against the hash of `TxHex`.
+- `kind` may be left out. The registrar reads it off the calldata and ignores a kind that is sent.
+
+#### Example
+
+```go
+import (
+    "bytes"
+    "context"
+    "encoding/json"
+    "fmt"
+    "io"
+    "net/http"
+
+    "github.com/pilacorp/go-credential-sdk/didv2"
+    "github.com/pilacorp/go-credential-sdk/didv2/attribute"
+    "github.com/pilacorp/go-credential-sdk/didv2/did"
+    "github.com/pilacorp/go-credential-sdk/didv2/didcontract"
+    "github.com/pilacorp/go-credential-sdk/didv2/signer"
+)
+
+const authenURL = "https://authen.example.com/api/v3"
+
+var apiKey string // the issuer's API key
+
+// The bodies of authen-service's signing routes. 64-bit integers are JSON strings.
+type signingParams struct {
+    EVMChainID  int64  `json:"evm_chain_id,string"`
+    DIDRegistry string `json:"did_registry"`
+}
+
+type nonceResp struct {
+    Nonce uint64 `json:"nonce,string"`
+}
+
+type epochResp struct {
+    CapabilityEpoch uint64 `json:"capability_epoch,string"`
+}
+
+type chainTx struct {
+    Chain       string                   `json:"chain"`
+    Transaction *didcontract.Transaction `json:"transaction"` // {"TxHex", "TxHash"}
+}
+
+type updateDocumentReq struct {
+    Document     *did.DIDDocument `json:"document"`
+    Transactions []chainTx        `json:"transactions"`
+}
+
+func call(ctx context.Context, method, path string, body []byte, out any) error {
+    req, err := http.NewRequestWithContext(ctx, method, authenURL+path, bytes.NewReader(body))
+    if err != nil {
+        return err
+    }
+    req.Header.Set("x-api-key", apiKey)
+    req.Header.Set("Content-Type", "application/json")
+
+    resp, err := http.DefaultClient.Do(req)
+    if err != nil {
+        return err
+    }
+    defer resp.Body.Close()
+
+    if resp.StatusCode != http.StatusOK {
+        // The body carries the reason, e.g. the nonce the registrar expects.
+        reason, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+        return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, reason)
+    }
+    if out == nil {
+        return nil
+    }
+
+    return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// publishUpdate signs one transaction per chain and submits them with the
+// document. With didSigner nil the issuer signs (setAttributeByIssuer);
+// otherwise the DID signs (setAttribute) under a CAP_UPDATE from the issuer.
+func publishUpdate(
+    ctx context.Context, didID, didAddr string, update *attribute.Update, chains []string,
+    issuerSigner, didSigner signer.SignerProvider,
+) error {
+    issuerAddr := issuerSigner.GetAddress()
+    body := updateDocumentReq{Document: update.Document}
+
+    for _, code := range chains {
+        var params signingParams
+        if err := call(ctx, http.MethodGet, "/chains/"+code+"/signing-params", nil, &params); err != nil {
+            return err
+        }
+
+        gen, err := didv2.NewDIDGenerator(
+            didv2.WithDIDChainID(params.EVMChainID),
+            didv2.WithDIDAddressSMC(params.DIDRegistry),
+            didv2.WithIssuerSignerProvider(issuerSigner),
+        )
+        if err != nil {
+            return err
+        }
+
+        var tx *didcontract.Transaction
+
+        if didSigner == nil {
+            // The issuer sends the transaction: its own nonce.
+            var nonce nonceResp
+            if err := call(ctx, http.MethodGet, "/chains/"+code+"/accounts/"+issuerAddr+"/nonce", nil, &nonce); err != nil {
+                return err
+            }
+
+            tx, err = gen.GenerateSetAttributeByIssuerTransaction(ctx, update.DocHash, didAddr, update.Name, update.Value,
+                didv2.WithNonce(nonce.Nonce))
+        } else {
+            // The DID sends the transaction: the DID's nonce, and a capability
+            // signed at the issuer's current epoch. Without WithEpoch it is
+            // signed at epoch 0, and once the issuer has bumped its epoch the
+            // contract recovers another signer and the update reverts.
+            var nonce nonceResp
+            if err := call(ctx, http.MethodGet, "/chains/"+code+"/accounts/"+didAddr+"/nonce", nil, &nonce); err != nil {
+                return err
+            }
+
+            var epoch epochResp
+            if err := call(ctx, http.MethodGet, "/chains/"+code+"/issuers/"+issuerAddr+"/capability-epoch", nil, &epoch); err != nil {
+                return err
+            }
+
+            capability, capErr := gen.GenerateUpdateCapability(ctx, didAddr, didv2.WithEpoch(epoch.CapabilityEpoch))
+            if capErr != nil {
+                return capErr
+            }
+
+            tx, err = gen.GenerateSetAttributeTransaction(ctx, update.DocHash, update.Name, update.Value, capability,
+                didv2.WithDIDSignerProvider(didSigner), didv2.WithNonce(nonce.Nonce))
+        }
+
+        if err != nil {
+            return err
+        }
+
+        body.Transactions = append(body.Transactions, chainTx{Chain: code, Transaction: tx})
+    }
+
+    raw, err := json.Marshal(body)
+    if err != nil {
+        return err
+    }
+
+    return call(ctx, http.MethodPost, "/did/"+didID+"/document", raw, nil)
+}
+```
+
+Call it with the `Update` from one of the helpers, for example `attribute.RevokeVerificationMethod(&doc, "#key-2", "keyCompromise", time.Time{})`.
+
+The capability is signed per chain because it binds the registry address (not the chain id), and it records that registry: `GenerateSetAttributeTransaction` refuses one signed for another registry address. Two chains whose registries share an address accept the same capability while the issuer's epoch is the same on both. Take the nonce from authen rather than `WithSyncNonce`: the node's pending nonce does not count transactions the registrar has reserved but not yet sent. Read the nonce once per signer per request. A second read before the first transaction is recorded returns the same number.
+
 ## Updating an existing DID Document (multi verification methods, metadata, etc.)
 
-To update a DID after it has been registered, you modify the DID Document JSON, hash it, then generate a raw transaction to update the on-chain `docHash`.
+To update a DID after it has been registered, change its document, then sign the attribute that writes the change. For one change to the verification methods, the helpers of `attribute` above do both. This section is for any other change, such as metadata, or several changes in one update.
 
-There are **two** supported on-chain update methods:
+`GenerateSetDocumentHashTransaction` and `GenerateSetDocumentHashByIssuerTransaction` are deprecated: did-registrar refuses their transactions for a document update.
 
-1) **Capability flow (DID owner tx + issuer signature)**: `setDocumentHash(did, docHash, capId, v, r, s)`
-2) **Issuer flow (issuer tx)**: `setDocumentHashByIssuer(did, docHash)`
+### Modify the DID Document
 
-### Step 1: Modify the DID Document
-
-Load the current DID Document (from your resolver/registrar), apply your changes, then compute the new `docHash`:
+Load the current DID Document (from your resolver/registrar) and apply your changes:
 
 ```go
 import "github.com/pilacorp/go-credential-sdk/didv2/did"
@@ -435,16 +651,6 @@ var doc did.DIDDocument
 if _, err := doc.AddVerificationMethod(did.VerificationMethod{
     PublicKeyHex: "0x...",
 }, []did.VerificationPurpose{did.PurposeAuthentication}); err != nil {
-    return err
-}
-
-// The loaded document was not checked yet.
-if err := doc.Validate(); err != nil {
-    return err
-}
-
-docHash, err := doc.Hash()
-if err != nil {
     return err
 }
 ```
@@ -542,68 +748,44 @@ for _, vm := range doc.VerificationMethod {
 }
 ```
 
-### Step 2A (Capability flow): build `setDocumentHash` tx
+Revoking a method does not stop a leaked DID key from sending updates under a capability it already has. The issuer must revoke each of those `capId`s, or call `bumpCapabilityEpoch`, which ends every capability that issuer has signed for that registry, used or not, including a `CAP_CREATE` signature not yet sent.
 
-This is used when the **DID owner** signs the transaction, and the **issuer** authorizes the change via capability signature (`issuerSig`).
+### Publish the changed document
 
-```go
-import (
-    "context"
-    "github.com/pilacorp/go-credential-sdk/didv2"
-    "github.com/pilacorp/go-credential-sdk/didv2/issuer"
-    "github.com/pilacorp/go-credential-sdk/didv2/signer"
-)
+Take the attribute from the changed document: `KeyAttribute` when at most one method changed and there is a `#key-N` method to write (the changed one, or any one when only metadata changed), `BundleAttribute` otherwise.
 
-ctx := context.Background()
+The record gives a revocation time in UTC. Put the `revoked` time of every method the attribute writes in UTC before `Hash`, so the document and the record state it in the same text.
 
-didSigner, _ := signer.NewDefaultProvider("0x...")    // DID private key (tx signer)
-issuerSigner, _ := signer.NewDefaultProvider("0x...") // Issuer private key (for issuerSig)
-
-gen, _ := didv2.NewDIDGenerator(didv2.WithIssuerSignerProvider(issuerSigner))
-
-didAddr := "0x..." // ethereum address part of the DID
-issuerAddr := issuerSigner.GetAddress()
-
-// issuerSig authorizes the DID update capability (capId/epoch can be synced/controlled via options)
-issuerSig, _ := gen.GenerateIssuerSignature(ctx, did.DIDTypePeople, didAddr, issuerAddr)
-
-tx, _ := gen.GenerateSetDocumentHashTransaction(
-    ctx,
-    docHash,
-    didAddr,
-    issuerSig,
-    didv2.WithDIDSignerProvider(didSigner),
-)
-
-// Submit tx.TxHex to the chain
-_ = tx
-```
-
-### Step 2B (Issuer flow): build `setDocumentHashByIssuer` tx
-
-This is used when the **issuer** signs the transaction and updates the DID’s `docHash` directly:
+To check a document against `DocHash`, hash the document that was submitted. One rebuilt from the attribute can hash differently: the hash also covers `@context`, `didDocumentMetadata` and the order of `authentication` and `assertionMethod`, which the record does not carry.
 
 ```go
-import (
-    "context"
-    "github.com/pilacorp/go-credential-sdk/didv2"
-    "github.com/pilacorp/go-credential-sdk/didv2/signer"
-)
+import "github.com/pilacorp/go-credential-sdk/didv2/attribute"
 
-ctx := context.Background()
+for i := range doc.VerificationMethod {
+    if vm := &doc.VerificationMethod[i]; vm.Revoked != nil {
+        at := vm.Revoked.UTC()
+        vm.Revoked = &at
+    }
+}
 
-issuerSigner, _ := signer.NewDefaultProvider("0x...") // Issuer private key (tx signer)
-gen, _ := didv2.NewDIDGenerator(didv2.WithIssuerSignerProvider(issuerSigner))
+name, value, err := attribute.BundleAttribute(&doc)
+if err != nil {
+    return err
+}
 
-didAddr := "0x..."
+docHash, err := doc.Hash()
+if err != nil {
+    return err
+}
 
-tx, _ := gen.GenerateSetDocumentHashByIssuerTransaction(ctx, docHash, didAddr)
-
-// Submit tx.TxHex to the chain
-_ = tx
+update := &attribute.Update{Document: &doc, DocHash: docHash, Name: name, Value: value}
 ```
 
-After submitting the raw tx, persist the **new DID Document JSON** off-chain (e.g., via your registrar) so resolvers can serve the updated document.
+`BundleAttribute` writes every method, so the loop above may touch them all. With `KeyAttribute`, put only that method's time in UTC. did-registrar compares the instants, so it accepts another method's time in a new text, but no record carries that text.
+
+A `vm` attribute replaces the whole list of methods. Read the document right before the change, as in [Updating a DID's verification methods](#updating-a-dids-verification-methods).
+
+Sign and submit `update` as in [One transaction per chain](#one-transaction-per-chain).
 
 ## Configuration Options
 
@@ -804,6 +986,10 @@ res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
     didv2.WithSecp256k1JsonWebKeyVerificationMethod())
 ```
 
+did-registrar refuses the attribute record of a `JsonWebKey` method for now. A
+new DID with `#key-3`, or an update that adds it, cannot go through it yet, and
+`attribute` returns `attribute.ErrJsonWebKeyNotAccepted` for the record.
+
 For an existing DID, add the same method and anchor the updated document:
 
 ```go
@@ -995,7 +1181,9 @@ type CustomSigner struct {
 
 func (cs *CustomSigner) Sign(payload []byte) ([]byte, error) {
     // Implement your signing logic
-    // Must return 65-byte signature: [v (1 byte)][r (32 bytes)][s (32 bytes)]
+    // Must return a 65-byte signature: [r (32 bytes)][s (32 bytes)][v (1 byte)], v 0/1 or 27/28.
+    // A high s is accepted: for transactions, issuer and capability signatures and Sub-DID
+    // signatures the SDK writes (r, n-s) with the other v, since the chain requires a low s.
     signature := yourSigningFunction(payload)
     return signature, nil
 }
@@ -1082,7 +1270,7 @@ if err != nil {
 ## Notes
 
 - **SDK does not submit transactions**: The SDK only creates raw transactions (`TxHex`). You must submit them to the blockchain using:
-  - Web3 client (`eth_sendRawTransaction`)
+  - Web3 client (`eth_sendRawTransaction`); `TxHex` is hex without `0x`, so add `0x` for this call
   - Custom API Backend
   - Blockchain explorer API
 
