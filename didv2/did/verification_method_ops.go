@@ -61,6 +61,9 @@ func (doc *DIDDocument) indexOfMethod(idOrFragment string) int {
 // If vm.Id is empty, it assigns the next sequential "did...#key-N" id; a
 // fragment id ("#key-3") is canonicalised to the full URL form.
 //
+// An empty vm.Controller becomes the document's id. It must be a DID (DID Core 1.0
+// §5.2), of this document or another.
+//
 // The VM must publish exactly one key material field: PublicKeyHex
 // (secp256k1), PublicKeyMultibase (P-256 Multikey) or PublicKeyJwk
 // (JsonWebKey). An empty Type is defaulted from that field; a Type that
@@ -122,6 +125,9 @@ func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []
 
 	if vm.Controller == "" {
 		vm.Controller = doc.Id
+	}
+	if err := checkDID(vm.Controller); err != nil {
+		return "", fmt.Errorf("verification method controller %w (DID Core 1.0 §5.2)", err)
 	}
 
 	if doc.FindVerificationMethod(vm.Id) != nil {

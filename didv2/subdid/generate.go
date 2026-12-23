@@ -32,7 +32,8 @@ type subDIDConfig struct {
 	extraVMs []did.VerificationMethodSpec
 }
 
-// WithSubDIDVerificationMethods adds secondary verification methods.
+// WithSubDIDVerificationMethods adds secondary verification methods. Each must have
+// its Controller set, normally to the Sub-DID: an empty one is refused, not filled in.
 func WithSubDIDVerificationMethods(specs ...did.VerificationMethodSpec) SubDIDOption {
 	return func(c *subDIDConfig) { c.extraVMs = append(c.extraVMs, specs...) }
 }

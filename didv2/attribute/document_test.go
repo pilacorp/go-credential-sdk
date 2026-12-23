@@ -140,7 +140,7 @@ func TestTheRestOfTheDocument(t *testing.T) {
 		refused bool
 	}{
 		"another controller":       {func(d *did.DIDDocument) { d.VerificationMethod[0].Controller = "did:nda:0xother" }, false},
-		"no controller":            {func(d *did.DIDDocument) { d.VerificationMethod[0].Controller = "" }, false},
+		"no controller":            {func(d *did.DIDDocument) { d.VerificationMethod[0].Controller = "" }, true},
 		"a padded key":             {func(d *did.DIDDocument) { d.VerificationMethod[0].PublicKeyHex += " " }, false},
 		"a method of another DID":  {func(d *did.DIDDocument) { rename(d, 0, "did:nda:0xother#key-1") }, true},
 		"a method of a longer DID": {func(d *did.DIDDocument) { rename(d, 0, fixedDID+"1#key-1") }, true},
@@ -302,6 +302,62 @@ func TestPurposesAreReadByTheWholeID(t *testing.T) {
 	}
 }
 
+// A published method without a controller stops the update of every key, revoked or
+// not, until it is filled in; the correction and the change go in one vm.
+func TestAMethodWithoutControllerIsCorrectedWithTheBundle(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		doc := fixedDocument()
+		if revoked {
+			withRevoked(doc, 0, "superseded", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+		}
+		doc.VerificationMethod[0].Controller = ""
+
+		_, err := attribute.RevokeVerificationMethod(doc, "#key-2", "keyCompromise", time.Time{})
+		if err == nil || !strings.Contains(err.Error(), "set it to the document's id") || !strings.Contains(err.Error(), "BundleAttribute") {
+			t.Errorf("revoked %v, before the correction: %v", revoked, err)
+		}
+
+		doc.VerificationMethod[0].Controller = doc.Id
+		if err := doc.RevokeVerificationMethod("#key-2", "keyCompromise", time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if name, _, err := attribute.BundleAttribute(doc); err != nil || name != attribute.VMBundleAttributeName {
+			t.Errorf("revoked %v, after the correction: %s, %v", revoked, name, err)
+		}
+	}
+}
+
+// BundleAttribute refuses a method that has another DID as its controller, so beside
+// one a correction goes out with KeyAttribute.
+func TestACorrectionBesideAForeignControllerUsesKeyAttribute(t *testing.T) {
+	for name, c := range map[string]struct{ damage, correct func(*did.DIDDocument) }{
+		"a method without controller": {
+			func(d *did.DIDDocument) { d.VerificationMethod[1].Controller = "" },
+			func(d *did.DIDDocument) { d.VerificationMethod[1].Controller = d.Id },
+		},
+		"an empty purpose list": {
+			func(d *did.DIDDocument) { d.Authentication = []string{} },
+			func(d *did.DIDDocument) { d.Authentication = nil },
+		},
+	} {
+		doc := fixedDocument()
+		doc.VerificationMethod[0].Controller = "did:other:1"
+		c.damage(doc)
+
+		if _, _, err := attribute.KeyAttribute(doc, "#key-2"); err == nil || !strings.Contains(err.Error(), "KeyAttribute when at most one method changed") {
+			t.Errorf("%s, before the correction: %v", name, err)
+		}
+
+		c.correct(doc)
+		if _, _, err := attribute.BundleAttribute(doc); err == nil || !strings.Contains(err.Error(), `controller "did:other:1"`) {
+			t.Errorf("%s, BundleAttribute: %v", name, err)
+		}
+		if key, _, err := attribute.KeyAttribute(doc, "#key-2"); err != nil || key != "key/2" {
+			t.Errorf("%s, KeyAttribute: %s, %v", name, key, err)
+		}
+	}
+}
+
 func TestADocumentItsOwnJSONCannotStateIsRefused(t *testing.T) {
 	noID := fixedDocument()
 	noID.Id = ""
@@ -323,9 +379,9 @@ func TestADocumentItsOwnJSONCannotStateIsRefused(t *testing.T) {
 		err  error
 		says string
 	}{
-		"no id, KeyAttribute":      {attr(attribute.KeyAttribute(noID, "#key-1")), "the document has no id"},
-		"no id, BundleAttribute":   {attr(attribute.BundleAttribute(noID)), "the document has no id"},
-		"no id, revoke":            {revokeErr, "the document has no id"},
+		"no id, KeyAttribute":      {attr(attribute.KeyAttribute(noID, "#key-1")), `id "" is not a DID`},
+		"no id, BundleAttribute":   {attr(attribute.BundleAttribute(noID)), `id "" is not a DID`},
+		"no id, revoke":            {revokeErr, `id "" is not a DID`},
 		"seconds, KeyAttribute":    {attr(attribute.KeyAttribute(seconds, "#key-1")), "zone offset with seconds"},
 		"seconds, BundleAttribute": {attr(attribute.BundleAttribute(seconds)), "zone offset with seconds"},
 	} {

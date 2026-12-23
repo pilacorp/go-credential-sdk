@@ -31,7 +31,8 @@ const reservedPrefix = "revoked-"
 // An operation makes one change, and refuses a document that is still refused by
 // DIDDocument.Validate after it, also for a method the change does not touch. To
 // correct such a published document, make every change in the document, with the
-// methods of did.DIDDocument where there is one, then call BundleAttribute.
+// methods of did.DIDDocument where there is one, then call BundleAttribute, or
+// KeyAttribute when at most one method changed.
 type Update struct {
 	// Document is the new document. The document passed in is not modified.
 	Document *did.DIDDocument

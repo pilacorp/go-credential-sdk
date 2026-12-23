@@ -427,7 +427,7 @@ The attribute follows from what changed, not from the helper. `RevokeVerificatio
 
 did-registrar refuses a document that changes a method its attribute does not write, so take the attribute from the same `Update` as the document.
 
-A helper makes one change, and returns an error when `Validate` still refuses the document after it, also for a method the change does not touch. Revoking one of two methods that [show a private key](#what-a-method-may-publish) is refused for the other. Make every change in the document, such as `doc.RevokeVerificationMethod` for each, then [publish it](#publish-the-changed-document) with `BundleAttribute`. Do not correct a method in the document and then call a helper: when the helper gives the `key/N` of another method, that attribute does not write your correction.
+A helper makes one change, and returns an error when `Validate` still refuses the document after it, also for a method the change does not touch. Revoking one of two methods that [show a private key](#what-a-method-may-publish) is refused for the other. Make every change in the document, such as `doc.RevokeVerificationMethod` for each, then [publish it](#publish-the-changed-document) with `BundleAttribute`, or with `KeyAttribute` when at most one method changed. Do not correct a method in the document and then call a helper: when the helper gives the `key/N` of another method, that attribute does not write your correction.
 
 Read the document right before each change, once the DID's previous update is confirmed. did-registrar does not refuse every update made from an older document: a `vm` attribute drops a method added in between, `AddVerificationMethod` can take the same `#key-N` and replace it, and purposes or metadata changed in between can go back to their old values. After `TARGET_BUSY`, read the document and make the change again; do not send the same request again.
 
@@ -688,6 +688,27 @@ Give a method with a wrong `id` another one, or revoke it when the `id` has a
 single `#`. `Validate` accepts a method once it is revoked, because did-registrar
 refuses a document that drops a revoked key. Never mark a key revoked to get a new
 document past `Validate`.
+
+The document's `id`, its `controller` and the `controller` of every method, revoked
+or not, must be DIDs (DID Core 1.0 §5.1.1, §5.1.2, §5.2; syntax in §3.1).
+`Validate` refuses anything else, so an update of a published document that has a
+wrong `controller` is refused until it is corrected; an update cannot change `id`.
+An empty `Controller` passed to `AddVerificationMethod` or
+`RotateVerificationMethod` becomes the document's `id`. A method passed to
+`GenerateDIDDocument`, or with `WithVerificationMethods` or
+`WithSubDIDVerificationMethods`, must have it set.
+
+- For a method, set its `controller` to the document's `id` and publish the document
+  with `BundleAttribute`, or with `KeyAttribute` of that method when no other method
+  changed. When another method has another DID as its `controller`, `BundleAttribute`
+  refuses the document and only `KeyAttribute` works.
+- For the document, set `controller` to the DID of the issuer that registered it, or
+  to the document's own `id` when the DID is its own issuer. did-registrar refuses
+  the document's `id` in an update that another issuer authorizes. No attribute
+  carries this member: whether an update may correct it is up to the service that
+  receives the document.
+- DID Core 1.0 §5.1.2 lets a document leave its `controller` out. `Validate` does
+  not: `DIDDocument` would write and hash it as `"controller":""`.
 
 CID 1.0 §2.3.1 and §2.3.2 ask for one or more methods in `authentication` and in
 `assertionMethod` when they are present. `GenerateDIDDocument` lists `#key-1` in
@@ -1069,7 +1090,7 @@ body := map[string]any{
 | `subSigner` | The key of `subPublicKeyHex`. It signs the document. |
 
 `subdid.WithSubDIDVerificationMethods(specs...)` publishes secondary keys next
-to `#key-1`.
+to `#key-1`. Set the `Controller` of each, normally to the Sub-DID.
 
 A key kept in an HSM or Vault works through your own `signer.SignerProvider`:
 `Sign` receives the 32-byte digest to sign as is and returns `r ‖ s ‖ v`. A

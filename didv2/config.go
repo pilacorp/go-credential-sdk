@@ -168,6 +168,8 @@ func WithCapID(capID string) DIDOption {
 }
 
 // WithVerificationMethods publishes extra verification methods in the DID document.
+// Each must have its Controller set, normally to the DID being created: an empty one
+// is refused, not filled in.
 func WithVerificationMethods(specs ...did.VerificationMethodSpec) DIDOption {
 	return func(c *DIDConfig) { c.ExtraVMs = append(c.ExtraVMs, specs...) }
 }

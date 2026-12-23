@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -87,7 +88,8 @@ func GenerateDualCurveKeyPair() (*KeyPair, error) {
 // The didType parameter specifies the type of DID (People, Item, Location, Activity).
 // The metadata parameter contains additional key-value pairs for the document.
 // The extraVMs parameter publishes extra verification methods with the id and
-// purposes each spec sets; "#key-1" is reserved for didPublicKey. A revoked time
+// purposes each spec sets; "#key-1" is reserved for didPublicKey. Each needs its
+// Controller: an empty one is not filled in, and Validate refuses it. A revoked time
 // in a spec is written as NewVerificationMethods says.
 func GenerateDIDDocument(
 	didPublicKey, did, hash, issuerDID string,
@@ -152,6 +154,19 @@ func checkMethodID(id string) error {
 		default:
 			return refuse("it has a character a URL cannot hold")
 		}
+	}
+
+	return nil
+}
+
+// didSyntax is the DID syntax of DID Core 1.0 §3.1. Segments before the last may be
+// empty.
+var didSyntax = regexp.MustCompile(`^did:[a-z0-9]+:(?:(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})*:)*(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+$`)
+
+// checkDID refuses a value that is no DID of any method.
+func checkDID(s string) error {
+	if !didSyntax.MatchString(s) {
+		return fmt.Errorf("%s is not a DID", errtext.Quote(s))
 	}
 
 	return nil

@@ -136,13 +136,19 @@ type KeyPair struct {
 	P256PublicKey *ecdsa.PublicKey `json:"p256PublicKey,omitempty"`
 }
 
-// Validate rejects a document whose verification methods cannot be published:
-// an empty or duplicate VM id, a VM whose key material is missing, ambiguous
+// Validate rejects a document that cannot be published:
+// an id, a controller or a controller of a VM that is no DID (DID Core 1.0
+// §3.1), an empty or duplicate VM id, a VM whose key material is missing, ambiguous
 // or contradicts its type, a publicKeyJwk of another shape than PublicKeyJwk
 // builds, one key in two JsonWebKey methods, or an authentication /
 // assertionMethod that is empty or refers to a VM the document does not carry.
 // It accepts a document without either list, and a key revoked in one form and
 // valid in another, which RevokeVerificationMethod repairs.
+//
+// DID Core 1.0 §5.1.2 lets a document leave its controller out; Validate does
+// not, because DIDDocument would write and hash it as "controller":"". Set it to
+// the DID of the issuer that registered the document, or to the document's id when
+// the DID is its own issuer.
 //
 // To repair a published document with an empty list, set the list to nil: no key
 // gets more authority. Or give the purpose to a method, before revoking or
@@ -161,6 +167,13 @@ func (doc *DIDDocument) Validate() error {
 	if doc == nil {
 		return fmt.Errorf("DID document is nil")
 	}
+	if err := checkDID(doc.Id); err != nil {
+		return fmt.Errorf("id %w (DID Core 1.0 §5.1.1)", err)
+	}
+	if err := checkDID(doc.Controller); err != nil {
+		return fmt.Errorf("controller %w: set it to the DID of the issuer that registered the document, or to the document's id when the DID is its own issuer (DID Core 1.0 §5.1.2)", err)
+	}
+
 	seen := make(map[string]struct{}, len(doc.VerificationMethod))
 	jwks := make(map[keyID]string) // the id of the JsonWebKey method of each key
 	for i, vm := range doc.VerificationMethod {
@@ -178,6 +191,9 @@ func (doc *DIDDocument) Validate() error {
 			if err := checkMethodID(canonicalVMID(doc.Id, vm.Id)); err != nil {
 				return fmt.Errorf("verificationMethod[%d]: %w", i, err)
 			}
+		}
+		if err := checkDID(vm.Controller); err != nil {
+			return fmt.Errorf("verificationMethod[%d] (%s): controller %w: set it to the document's id (DID Core 1.0 §5.2)", i, errtext.Quote(vm.Id), err)
 		}
 
 		// Same rule AddVerificationMethod enforces, applied here so a
