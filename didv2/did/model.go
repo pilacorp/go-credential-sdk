@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/didv2/did/jsoncanonicalizer"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 )
 
 // DIDType represents the type of DID being issued.
@@ -70,18 +71,21 @@ type DIDDocument struct {
 type VerificationMethod struct {
 	// Id is the unique identifier of this verification method (e.g., "did:nda:0x...#key-1").
 	Id string `json:"id"`
-	// Type specifies the cryptographic suite (e.g., "EcdsaSecp256k1VerificationKey2019",
-	// "JsonWebKey2020").
+	// Type specifies the verification method type, derived from the key
+	// material field: "EcdsaSecp256k1VerificationKey2019" (publicKeyHex),
+	// "Multikey" (publicKeyMultibase) or "JsonWebKey" (publicKeyJwk).
 	Type string `json:"type"`
 	// Controller is the DID that controls this verification method.
 	Controller string `json:"controller"`
 	// PublicKeyHex is the hex-encoded public key (compressed format).
 	// Mutually exclusive with PublicKeyJwk and PublicKeyMultibase.
 	PublicKeyHex string `json:"publicKeyHex,omitempty"`
-	// PublicKeyJwk is the JWK representation of the public key, used for
-	// non-secp256k1 keys (e.g. RSA CA keys with Type="JsonWebKey2020").
+	// PublicKeyJwk is the key of a JsonWebKey method: a public EC JWK with
+	// exactly kty, crv (secp256k1 or P-256), alg, x and y. VC-JOSE-COSE §4.2
+	// requires this field when the key comes from a DID document. PublicKeyJwk builds it
+	// from a point, and NewSecp256k1JsonWebKeyVM the whole method from the hex a
+	// secp256k1 method publishes.
 	// Mutually exclusive with PublicKeyHex and PublicKeyMultibase.
-	// Deprecated: Use PublicKeyMultibase for P-256 keys instead of JWK.
 	PublicKeyJwk map[string]any `json:"publicKeyJwk,omitempty"`
 	// PublicKeyMultibase is the Multikey encoding used for P-256 keys.
 	// Mutually exclusive with PublicKeyHex and PublicKeyJwk.
@@ -90,11 +94,14 @@ type VerificationMethod struct {
 	// retired (CID 1.0 §2.2). The verifiers of go-credential-sdk judge the key
 	// at the time of verifying: with no reason or keyCompromise it verifies
 	// nothing from this time on, whatever time the proof states. Empty for
-	// active keys.
+	// active keys. Every method that holds the same key has the same value:
+	// RevokeVerificationMethod and RotateVerificationMethod set all of them.
 	Revoked *time.Time `json:"revoked,omitempty"`
 	// RevocationReason carries the reason code (RFC 5280 §5.3.1) for the
-	// revocation. keyCompromise is the hard reason. Another reason keeps the
-	// key verifying until it expires; it never signs again either way.
+	// revocation. The verifiers of go-credential-sdk refuse a key revoked as
+	// exactly keyCompromise, or with no reason. Another reason keeps the key
+	// verifying until it expires, which departs from CID 1.0 §2.2 and is
+	// the SDK's choice; it never signs again either way.
 	// RevokeVerificationMethod can raise a soft reason to it later.
 	RevocationReason string `json:"revocationReason,omitempty"`
 }
@@ -131,42 +138,84 @@ type KeyPair struct {
 
 // Validate rejects a document whose verification methods cannot be published:
 // an empty or duplicate VM id, a VM whose key material is missing, ambiguous
-// or contradicts its type, or an authentication / assertionMethod reference
-// to a VM the document does not carry. GenerateDIDTX runs it before hashing
-// so such a document never reaches the chain; callers building documents with
-// GenerateDIDDocument directly, or unmarshalling one from a registrar or the
-// chain, should call it themselves.
+// or contradicts its type, a publicKeyJwk of another shape than PublicKeyJwk
+// builds, one key in two JsonWebKey methods, or an authentication /
+// assertionMethod that is empty or refers to a VM the document does not carry.
+// It accepts a document without either list, and a key revoked in one form and
+// valid in another, which RevokeVerificationMethod repairs.
+//
+// To repair a published document with an empty list, set the list to nil: no key
+// gets more authority. Or give the purpose to a method, before revoking or
+// rotating a key: a revoked key takes no purpose, and a new key gets only those
+// of the old one.
+//
+// A VM that is not revoked is also refused for the ids and the key text that
+// AddVerificationMethod refuses to publish. A revoked one passes, so that a DID
+// that published a private key can revoke it and go on. Never mark a key revoked
+// to get a new document past this check: it would be public.
+//
+// GenerateDIDTX runs it before hashing so such a document never reaches the
+// chain; callers building documents with GenerateDIDDocument directly, or
+// unmarshalling one from a registrar or the chain, should call it themselves.
 func (doc *DIDDocument) Validate() error {
 	if doc == nil {
 		return fmt.Errorf("DID document is nil")
 	}
 	seen := make(map[string]struct{}, len(doc.VerificationMethod))
+	jwks := make(map[keyID]string) // the id of the JsonWebKey method of each key
 	for i, vm := range doc.VerificationMethod {
 		if vm.Id == "" {
 			return fmt.Errorf("verificationMethod[%d]: id is empty", i)
 		}
 		if _, dup := seen[vm.Id]; dup {
-			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1 and #key-2 are reserved by GenerateDID)", vm.Id)
+			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1, #key-2 and #key-3 are reserved by GenerateDID)", errtext.Quote(vm.Id))
 		}
 		seen[vm.Id] = struct{}{}
+		// A revoked method is not held to checkMethodID and checkPublished:
+		// did-registrar refuses a document that drops it, so the DID could
+		// never be updated again.
+		if vm.Revoked == nil {
+			if err := checkMethodID(canonicalVMID(doc.Id, vm.Id)); err != nil {
+				return fmt.Errorf("verificationMethod[%d]: %w", i, err)
+			}
+		}
 
 		// Same rule AddVerificationMethod enforces, applied here so a
 		// document built or unmarshalled by any other route is held to it too.
 		expectedType, err := vmTypeFor(vm)
 		if err != nil {
-			return fmt.Errorf("verificationMethod[%d] (%s): %w", i, vm.Id, err)
+			return fmt.Errorf("verificationMethod[%d] (%s): %w", i, errtext.Quote(vm.Id), err)
 		}
 		if vm.Type != expectedType {
-			return fmt.Errorf("verificationMethod[%d] (%s): type %q does not match its key material: expected %s", i, vm.Id, vm.Type, expectedType)
+			return fmt.Errorf("verificationMethod[%d] (%s): type %s does not match its key material: expected %s",
+				i, errtext.Quote(vm.Id), errtext.Quote(vm.Type), expectedType)
+		}
+		if vm.Revoked == nil {
+			if err := checkPublished(vm); err != nil {
+				return fmt.Errorf("verificationMethod[%d] (%s): %w: remove the method or publish its public key in an accepted form; only if a published document shows a private key here, revoke the method instead with the reason keyCompromise",
+					i, errtext.Quote(vm.Id), err)
+			}
+		}
+		if formOf(vm) == formJWK {
+			key := keyOf(vm)
+			if other, dup := jwks[key]; dup {
+				return fmt.Errorf("verificationMethod[%d] (%s): %s is a JsonWebKey of the same public key",
+					i, errtext.Quote(vm.Id), errtext.Quote(other))
+			}
+			jwks[key] = vm.Id
 		}
 	}
 	for _, rel := range []struct {
-		name string
-		refs []string
-	}{{"authentication", doc.Authentication}, {"assertionMethod", doc.AssertionMethod}} {
+		name    string
+		section string // of CID 1.0
+		refs    []string
+	}{{"authentication", "§2.3.1", doc.Authentication}, {"assertionMethod", "§2.3.2", doc.AssertionMethod}} {
+		if rel.refs != nil && len(rel.refs) == 0 {
+			return fmt.Errorf("%s lists no verification method: set the list to nil to leave the property out, or give the purpose to a method (CID 1.0 %s)", rel.name, rel.section)
+		}
 		for _, ref := range rel.refs {
 			if _, ok := seen[canonicalVMID(doc.Id, ref)]; !ok {
-				return fmt.Errorf("%s references unknown verification method %q", rel.name, ref)
+				return fmt.Errorf("%s references unknown verification method %s", rel.name, errtext.Quote(ref))
 			}
 		}
 	}
