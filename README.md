@@ -1397,8 +1397,8 @@ cred, _ := vc.ParseJSONCredential(signed) // verifies like any other proof
 > (see [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey)) and a mismatched
 > signer is rejected at signing time.
 
-For a complete, runnable issuer → holder → derive → present → verify flow, see
-[`examples/ecdsasd`](examples/ecdsasd).
+For selective disclosure of a JSON-LD credential (issuer → holder → verifier), see
+[ecdsa-sd-2023](#ecdsa-sd-2023).
 
 #### Multiple proofs (proof set)
 
@@ -2334,7 +2334,6 @@ cred.ExtractField("credentialSubject.email") // -> nil
 - **Keys:** P-256 (secp256r1). VC DI-ECDSA §2.1.1 expresses the issuer's key as a `Multikey`; the SDK also accepts a P-256 `publicKeyJwk` (`kty: EC`, `crv: P-256`). The per-statement ephemeral key embedded in the proof is also P-256.
 - **Proof format:** `type: DataIntegrityProof`, `cryptosuite: ecdsa-sd-2023`. The `proofValue` is a multibase-base64url CBOR structure with a base (`0xd95d00`) or derived (`0xd95d01`) header.
 - **Blank nodes:** handled via the spec's HMAC blank-node label map. Internal `urn:bnid:` skolemization is only a canonicalization aid and does **not** appear in the issued or derived credential body.
-- A runnable end-to-end example (issue → derive → verify → VP, fully offline) is in [`examples/ecdsasd`](examples/ecdsasd/main.go). See also [`docs/ecdsa-sd-2023.md`](docs/ecdsa-sd-2023.md) for design details.
 
 #### Summary
 
