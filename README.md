@@ -817,7 +817,7 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   and `jwt` route that verifies, and when the key picked or pinned to sign with is revoked
   or carries the `keyCompromise` reason; v1.15.0 signed with a `keyCompromise` key that had
   no revoked time, and every SDK `vc` and `vp` verifier refused the result. When no key is pinned, such a key
-  is skipped and the next active one signs, and `verificationmethod.SelectLatestActiveVMForPurpose`
+  is skipped and another active one signs, and `verificationmethod.SelectLatestActiveVMForPurpose`
   and `SelectLatestActiveVMForKey` skip it too. When no listed key may sign, the error of
   these two selectors still starts with `no active`, now followed by the reason the latest
   listed key was refused, wrapping `ErrKeyRevoked` when that key was revoked or marked
@@ -871,6 +871,30 @@ before. `iat` is in whole seconds, so building the same contents in another seco
 another payload, and another token (and, for a credential,
 another `Hash()`) even with a deterministic signature such as the SDK's ES256K signer makes
 (RFC 6979).
+
+### The method that signs when none is pinned
+
+**Breaking change** for a DID that publishes a `JsonWebKey`, lists one key twice, or whose latest
+method cannot sign.
+A pinned method, and a DID with one form per key and no `JsonWebKey`, sign as before.
+
+- JOSE and COSE (`vc+jwt`, `vc+sd-jwt`, `vc+cose` and the `vp` ones) sign with the latest
+  `JsonWebKey`, while JSON-LD and VC-JWT 1.1 pass over a `JsonWebKey` that repeats a key published
+  in another form. The `kid`, `alg` and proof suite can change, and differ between formats. The
+  rules are under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey).
+- A DID whose latest method cannot sign (an unsupported or unreadable key, or another DID as its
+  controller) signs with the latest one that can, where signing failed.
+- A key that one method reports lost is taken from another method only when nothing else is left.
+- `verificationmethod.SelectLatestActiveVMForPurpose`, `SelectLatestActiveVMForKey`,
+  `SelectVMForPurpose` with an empty kid and `ResolveVerificationMethodURLForKey` apply the
+  preference of JSON-LD, so they can return another method for such a DID. A verifier that uses
+  them for a token without a `kid` can read another key.
+- A caller that signs JOSE or COSE itself uses the new
+  `verificationmethod.SelectDefaultJOSESigningVM` or `ResolveJOSESigningVM`, or
+  `jwt.ResolveJOSESigningKey`.
+
+Before you publish a `JsonWebKey`, pin the method wherever the signer holds one key of several,
+and when you replace a key, revoke every form of the old one.
 
 ### `didcomm` messages have a new format
 
@@ -1369,9 +1393,8 @@ cred, _ := vc.ParseJSONCredential(signed) // verifies like any other proof
 > NOT from the provider. If the issuer DID holds keys of different types (e.g. a
 > secp256k1 key and a P-256 key, which select different JSON-LD suites), pin the
 > right one
-> with `vc.WithVerificationMethodKey("key-2")`; otherwise the latest VM that may sign
-> now (no revoked time, a future one included, not expired, not marked
-> `keyCompromise`) is used and a mismatched
+> with `vc.WithVerificationMethodKey("key-2")`; otherwise the SDK picks one
+> (see [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey)) and a mismatched
 > signer is rejected at signing time.
 
 For a complete, runnable issuer → holder → derive → present → verify flow, see
@@ -1682,7 +1705,23 @@ credential, err := vc.ParseCredential(data, vc.WithBaseURL("https://custom-did-r
 
 #### **vc.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that may sign now: no revoked time, a future one included, not expired, and not marked `keyCompromise`.
+Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or else the latest one (the highest `#key-N`) listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that can sign: it may sign now (no revoked time, a future one included, not expired, not marked `keyCompromise`), its controller is the DID, and it holds one secp256k1 or P-256 key. When the DID publishes a `JsonWebKey` (`publicKeyJwk`), the format decides:
+
+| Format | Method used when none is pinned |
+|---|---|
+| `vc+jwt`, `vc+sd-jwt`, `vc+cose`, `vp+jwt`, `vp+sd-jwt`, `vp+cose` | the latest `JsonWebKey` that can sign (VC-JOSE-COSE §4.2 requires a `JsonWebKey` when the key comes from a controlled identifier document); without one, the method of the next row, which does not meet §4.2 |
+| JSON-LD, VC-JWT 1.1 | the latest method that can sign, passing over a `JsonWebKey` whose key another such method publishes in another form |
+
+No standard defines a default: this is the SDK's policy, VC-JWT 1.1 included. It has these consequences:
+
+- **Pin the method when the DID has keys on two curves.** Publishing a secp256k1 `JsonWebKey` moves unpinned JOSE and COSE from `ES256` to `ES256K`; a signer that holds the P-256 key then gets an error.
+- A new key does not sign JOSE or COSE by default while an older `JsonWebKey` can sign, unless it is published as a later `JsonWebKey`.
+- When the other form of a `JsonWebKey` is retired or expires, unpinned JSON-LD and VC-JWT 1.1 can move to that `JsonWebKey`.
+- A later `JsonWebKey` that holds another key signs unpinned JSON-LD even when an older `Multikey` can sign. With a P-256 key the proof (`ecdsa-rdfc-2019`, or `ecdsa-sd-2023` for an `ECDSASDCredential`) then names a `JsonWebKey`, while VC DI-ECDSA §2.1.1 expresses the keys of these suites as `Multikey`, so another verifier can refuse it. Pin the `Multikey`.
+- A P-256 `JsonWebKey` whose `use`, `alg` or `key_ops` rules signing out can still be the default; the SDK checks those members on secp256k1 only. Do not list such a key for the purpose.
+- A key that one method reports lost (`keyCompromise`, or revoked with no reason) is passed over in its other forms too, when the SDK can read that method's key, but its other form still signs when nothing else can. Revoke every form of a key you lose or replace: a `JsonWebKey` left active keeps signing JOSE and COSE.
+- The SDK compares curve and point. It cannot see that a P-256 key was made from the same secret as a secp256k1 key, as on a generated DID: when that secret is lost, revoke that method too.
+- Only the number right after `#key-` orders a method: `#key-2026-01` counts as 2026, and an id without such a number as 0. Pin a method whose id is not `#key-N`.
 
 For JSON credentials pass it when signing (`AddProofByProvider`); `NewJSONCredential` / `ParseJSONCredential` ignore it. For JWT credentials pass it to `NewJWTCredential`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 
@@ -2235,7 +2274,7 @@ What these routes enforce:
 
 ### <a name="ecdsa-sd-2023"></a>ecdsa-sd-2023 (Selective Disclosure for JSON-LD)
 
-While **SD-JWT** (above) provides selective disclosure for **JWT** credentials, the SDK also supports **`ecdsa-sd-2023`** — selective disclosure for **JSON-LD / Data Integrity** credentials. It follows the W3C [Data Integrity ECDSA Cryptosuites](https://www.w3.org/TR/vc-di-ecdsa/) `ecdsa-sd-2023` mechanism, signing with **P-256 (secp256r1)** as mandated by the spec — both the issuer base signature and the per-statement ephemeral key are P-256. The issuer's P-256 key is published as a `JsonWebKey2020` verification method (`publicKeyJwk`, `crv: P-256`) in its DID document. The implementation is **byte-exact conformant** with the W3C worked example — the canonical N-Quads, HMAC label map, `proofValue` (CBOR + base64url multibase), and base58btc `Multikey` encoding all match the published vectors — so proofs interoperate with conformant `ecdsa-sd-2023` verifiers, not just other instances of this SDK.
+While **SD-JWT** (above) provides selective disclosure for **JWT** credentials, the SDK also supports **`ecdsa-sd-2023`** — selective disclosure for **JSON-LD / Data Integrity** credentials. It follows the W3C [Data Integrity ECDSA Cryptosuites](https://www.w3.org/TR/vc-di-ecdsa/) `ecdsa-sd-2023` mechanism, signing with **P-256 (secp256r1)** as mandated by the spec — both the issuer base signature and the per-statement ephemeral key are P-256. The issuer's P-256 key is published in its DID document as a `Multikey` (VC DI-ECDSA §2.1.1); the SDK also reads a `publicKeyJwk` with `crv: P-256`. The implementation is **byte-exact conformant** with the W3C worked example — the canonical N-Quads, HMAC label map, `proofValue` (CBOR + base64url multibase), and base58btc `Multikey` encoding all match the published vectors — so proofs interoperate with conformant `ecdsa-sd-2023` verifiers, not just other instances of this SDK.
 
 **How it differs from SD-JWT:** SD-JWT uses salted-hash disclosures on a JWT; `ecdsa-sd-2023` produces a JSON-LD `DataIntegrityProof` and works by RDF-canonicalizing the credential into individual statements, signing each non-mandatory statement with an ephemeral key, and letting the Holder derive a proof that reveals only a chosen subset.
 
@@ -2292,7 +2331,7 @@ cred.ExtractField("credentialSubject.email") // -> nil
 **Notes:**
 
 - **Paths** use dot-notation (`"credentialSubject.name"`), the same style as SD-JWT.
-- **Keys:** P-256 (secp256r1). The issuer's verification method must be a `JsonWebKey2020` with a `publicKeyJwk` (`kty: EC`, `crv: P-256`). The per-statement ephemeral key embedded in the proof is also P-256.
+- **Keys:** P-256 (secp256r1). VC DI-ECDSA §2.1.1 expresses the issuer's key as a `Multikey`; the SDK also accepts a P-256 `publicKeyJwk` (`kty: EC`, `crv: P-256`). The per-statement ephemeral key embedded in the proof is also P-256.
 - **Proof format:** `type: DataIntegrityProof`, `cryptosuite: ecdsa-sd-2023`. The `proofValue` is a multibase-base64url CBOR structure with a base (`0xd95d00`) or derived (`0xd95d01`) header.
 - **Blank nodes:** handled via the spec's HMAC blank-node label map. Internal `urn:bnid:` skolemization is only a canonicalization aid and does **not** appear in the issued or derived credential body.
 - A runnable end-to-end example (issue → derive → verify → VP, fully offline) is in [`examples/ecdsasd`](examples/ecdsasd/main.go). See also [`docs/ecdsa-sd-2023.md`](docs/ecdsa-sd-2023.md) for design details.
@@ -2605,7 +2644,7 @@ err = presentation.Verify(vp.WithBaseURL("https://did-resolver.prod.company.com/
 
 #### **vp.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that may sign now: no revoked time, a future one included, not expired, and not marked `keyCompromise`.
+Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the holder's DID and picks a method listed for `authentication`, by the rules under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey).
 
 For JSON presentations pass it when signing (`AddProofByProvider`); `NewJSONPresentation` / `ParseJSONPresentation` ignore it. For JWT presentations pass it to `NewJWTPresentation`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 

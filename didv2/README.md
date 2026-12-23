@@ -655,10 +655,11 @@ For selective disclosure use `vc.ParseECDSASDCredential` and pass mandatory
 paths.
 
 For a JWT VC, **always pin the verification method to the signer's curve**.
-When no key is pinned the SDK picks the highest active `#key-N` in
-`assertionMethod`, which on a generated DID is `#key-2` (P-256). Signing with
-the secp256k1 `NewDefaultProvider` against that header produces `alg: ES256`
-/ `kid: #key-2` over an `ES256K` signature, and verification fails.
+When no key is pinned the SDK picks the highest `#key-N` in `assertionMethod`
+that can sign, which on a generated DID is `#key-2` (P-256), and signing with
+the secp256k1 `NewDefaultProvider` fails. On a DID that also publishes a
+`JsonWebKey`, the choice depends on the format: see
+`vc.WithVerificationMethodKey` in the SDK README.
 
 ```go
 // secp256k1 → #key-1, ES256K

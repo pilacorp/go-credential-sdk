@@ -24,14 +24,30 @@ type SigningKey struct {
 	PublicKey *ecdsa.PublicKey
 }
 
-// ResolveSigningKey resolves the verification method to sign with — the pinned
-// one, or by default verificationmethod.SelectDefaultSigningVM — and derives the JOSE
-// alg from the key it holds.
+// ResolveSigningKey resolves the verification method to sign a VC-JWT 1.1 with —
+// the pinned one, or by default verificationmethod.SelectDefaultSigningVM — and
+// derives the JOSE alg from the key it holds.
 func ResolveSigningKey(ctx context.Context, did, purpose, pinnedKey string, resolver verificationmethod.ResolverProvider) (SigningKey, error) {
 	vm, kid, err := verificationmethod.ResolveSigningVM(ctx, did, purpose, pinnedKey, resolver)
 	if err != nil {
 		return SigningKey{}, fmt.Errorf("resolve verification method: %w", err)
 	}
+	return signingKeyOf(vm, kid)
+}
+
+// ResolveJOSESigningKey is ResolveSigningKey for the JOSE and COSE formats of
+// VC-JOSE-COSE: without a pinned key it takes
+// verificationmethod.SelectDefaultJOSESigningVM.
+func ResolveJOSESigningKey(ctx context.Context, did, purpose, pinnedKey string, resolver verificationmethod.ResolverProvider) (SigningKey, error) {
+	vm, kid, err := verificationmethod.ResolveJOSESigningVM(ctx, did, purpose, pinnedKey, resolver)
+	if err != nil {
+		return SigningKey{}, fmt.Errorf("resolve verification method: %w", err)
+	}
+	return signingKeyOf(vm, kid)
+}
+
+// signingKeyOf reads the key of vm and the alg it signs with.
+func signingKeyOf(vm *verificationmethod.VerificationMethodEntry, kid string) (SigningKey, error) {
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
 		return SigningKey{}, fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(kid))

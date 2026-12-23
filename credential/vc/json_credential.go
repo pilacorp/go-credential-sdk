@@ -186,8 +186,8 @@ func (e *JSONCredential) AddProof(priv string, opts ...CredentialOpt) error {
 }
 
 // AddProofByProvider signs with a provider, bound to the VM
-// WithVerificationMethodKey pins, or by default the issuer's only VM / latest
-// active assertionMethod VM (verificationmethod.SelectDefaultSigningVM).
+// WithVerificationMethodKey pins, or by default the assertionMethod VM
+// verificationmethod.SelectDefaultSigningVM picks.
 //
 // The proof suite follows the verification method's key: a P-256 key produces
 // an ecdsa-rdfc-2019 proof, a secp256k1 key an EcdsaSecp256k1Signature2019 one.

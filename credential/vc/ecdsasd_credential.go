@@ -49,9 +49,8 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // can drop or trim them in Derive and the derived proof still verifies.
 //
 // The proof is bound to the VM WithVerificationMethodKey pins, or by default
-// the issuer's only VM / latest active assertionMethod VM
-// (verificationmethod.SelectDefaultSigningVM); it must hold a P-256
-// key. Verification still accepts the
+// the assertionMethod VM verificationmethod.SelectDefaultSigningVM picks; it must
+// hold a P-256 key. Verification still accepts the
 // secp256k1 base proofs earlier versions could issue.
 func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvider, mandatoryPaths []string, opts ...CredentialOpt) error {
 	if signerProvider == nil {
