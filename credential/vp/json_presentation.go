@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/contextgate"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ctxhint"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -424,21 +425,12 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// proof over the form an older SDK signed, once the @context is known.
 	legacyHex := liftsLegacyHex(options, e.presentationData)
 
-	// As for a credential: under WithLegacyDocuments the context is held to
-	// the bundled and approved ones before the proof and before the DID is
-	// resolved (VC Data Integrity 1.0 §4.6); without it the gate changes
-	// nothing.
-	jsonldLimits := options.jsonldLimits
-	var legacyOpts []jsonmap.ProofVerifyOpt
+	// As for a credential, the context validation of VC Data Integrity 1.0
+	// §4.6 runs before the proof, whose check resolves the holder's DID and
+	// loads the contexts the presentation and its credentials name.
+	legacyOpts, jsonldLimits := legacydoc.Options(options.acceptsLegacyDocuments(), legacyHex, options.jsonldLimits)
 	if options.isVerifyProof {
-		var err error
-		var carried []interface{}
-		if options.acceptsLegacyDocuments() {
-			carried = carriedContexts(options)
-		}
-		legacyOpts, jsonldLimits, err = legacydoc.Gate(options.acceptsLegacyDocuments(),
-			e.presentationData, legacyHex, options.knownContexts, carried, options.jsonldLimits)
-		if err != nil {
+		if err := contextgate.Check((*jsonmap.JSONMap)(&e.presentationData), options.knownContexts, carriedContexts(options), jsonldLimits); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", gateContextHint(err, options.isValidateVC))
 		}
 	}
@@ -469,7 +461,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// document says (see vpCompactedForm). As for a credential, a
 		// JwtProof2020 binds its body key by key, and the conformance check
 		// below holds a 2.0 document to its form.
-		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, jsonldLimits)
+		signsCanonical, err := e.verifyReceivedForm(jsonldLimits)
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it, as for a legacy hex credential.
 			err = nil
@@ -554,44 +546,35 @@ var vpCompactedForm = compactform.Rules{
 var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a presentation whose proof
-// is over its RDF and whose @context names a context neither bundled nor
-// approved (VC Data Integrity 1.0 §4.6; WithKnownContexts says which values
-// approve which nodes). It is
-// processor.ErrUnknownContext.
+// is over its RDF and which names, at its root or anywhere below, the
+// credentials it carries included, a @context neither bundled nor approved (VC
+// Data Integrity 1.0 §4.6; WithKnownContexts says which values approve which
+// nodes). It is returned before the DID is resolved or a context requested. It
+// is processor.ErrUnknownContext.
 var ErrUnknownContext = processor.ErrUnknownContext
 
-// ErrEmptyContext is the ErrUnknownContext of a presentation or a node with no
-// @context or an empty one, from the check WithLegacyDocuments runs before the
-// proof; without the option such a presentation fails canonicalization first.
-// It is processor.ErrEmptyContext.
+// ErrEmptyContext is the ErrUnknownContext of a presentation with no @context,
+// or of a @context anywhere in it that is null or an empty array, which
+// WithKnownContexts cannot approve. It is processor.ErrEmptyContext.
 var ErrEmptyContext = processor.ErrEmptyContext
 
 // ErrInvalidContextEntry is the ErrUnknownContext of a @context, not approved,
-// with an entry that is a number, a boolean or an array, from the check
-// WithLegacyDocuments runs before the proof; without the option such a node fails
-// canonicalization first. It is processor.ErrInvalidContextEntry.
+// with an entry that is a number, a boolean or an array. It is
+// processor.ErrInvalidContextEntry.
 var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 
 // verifyReceivedForm reports whether the presentation's proof is over its RDF
-// and, if so, holds it to its context and its compacted form as received
-// (compactform.CheckReceived).
-func (e *JSONPresentation) verifyReceivedForm(approved []interface{}, limits processor.JSONLDLimits) (signsCanonical bool, err error) {
+// and, if so, holds it to its compacted form as received. Its @context has
+// passed contextgate.Check, so the names mean what the verifier approved.
+func (e *JSONPresentation) verifyReceivedForm(limits processor.JSONLDLimits) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.presentationData)
 	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
-	body, err := m.ToMap()
-	if err != nil {
-		return true, fmt.Errorf("compact form check: serialize body: %w", err)
-	}
-	err = compactform.CheckReceived(body, vpCompactedForm, approved, limits)
-	if ctxhint.Approvable(err) {
-		err = fmt.Errorf("%w; if you trust what it defines, pass the presentation's @context as signed to vp.WithKnownContexts", err)
-	}
-	return true, err
+	return true, e.verifyCompactedForm(limits)
 }
 
-// gateContextHint tells the caller of a @context the legacy gate refused
+// gateContextHint tells the caller of a @context contextgate.Check refused
 // which option approves it; any other error, and a refusal approving cannot
 // help with (ctxhint.Approvable), is returned unchanged. The vp
 // list never reaches a carried credential's own check, so while the carried

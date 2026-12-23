@@ -475,12 +475,11 @@ func TestVC_LegacyDocumentsVerifiesAProofOverTheOldCanonicalForm(t *testing.T) {
 	if _, err := vc.ParseCredential([]byte(legacyJSONLiteralVC), vc.WithVerifyProof(), vc.WithResolver(resolver), known, vc.WithLegacyDocuments()); err != nil {
 		t.Fatalf("WithLegacyDocuments: %v", err)
 	}
-	// The inline context is not approved: the old processor must not run on
-	// it, so the proof fails as on the standard form rather than verifying
-	// and being refused afterwards for its context.
+	// The inline context is not approved: no processor, old or standard, runs
+	// on it.
 	_, err := vc.ParseCredential([]byte(legacyJSONLiteralVC), vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLegacyDocuments())
-	if err == nil || errors.Is(err, processor.ErrUnknownContext) {
-		t.Fatalf("WithLegacyDocuments, context not approved: got %v, want the standard form's proof failure", err)
+	if !errors.Is(err, vc.ErrUnknownContext) {
+		t.Fatalf("WithLegacyDocuments, context not approved: got %v, want ErrUnknownContext", err)
 	}
 }
 
@@ -892,7 +891,7 @@ func TestVC_LegacyDocumentsReadsTheOldContextSpellingsOffline(t *testing.T) {
 }
 
 // Under WithLegacyDocuments a hex proof skips the compacted form check, which
-// is what refuses a @context below the root. Each nested @context is held to
+// is what refuses a bundled or approved @context below the root. Each nested @context is held to
 // the bundled and approved ones before any proof runs, so none is fetched.
 func TestVC_LegacyDocumentsChecksNestedContextsBeforeTheProof(t *testing.T) {
 	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
@@ -958,9 +957,9 @@ func TestVC_LegacyHashNilCredentials(t *testing.T) {
 }
 
 // VC Data Integrity 1.0 §4.6 refuses a document when any subtree holds an
-// @context, a @json value included. The default path does not read one there
-// (the value is a literal), so it accepts the credential; under the option it
-// is refused before any DID is resolved.
+// @context, a @json value included. No processor reads one there (the value
+// is a literal), but the check cannot tell, so with and without the option it
+// is refused before any DID is resolved, until its value is approved.
 func TestVC_LegacyDocumentsRefusesAContextInsideAJSONValue(t *testing.T) {
 	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
 	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
@@ -976,12 +975,15 @@ func TestVC_LegacyDocumentsRefusesAContextInsideAJSONValue(t *testing.T) {
 			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "data": value},
 		})
 		verify := []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithKnownContexts(ctx)}
-		if _, err := vc.ParseCredential(raw, append(verify, vc.WithResolver(resolver))...); err != nil {
-			t.Errorf("%s without the option: %v, want accepted", name, err)
-		}
-		_, err := vc.ParseCredential(raw, append(verify, vc.WithResolver(vmpkg.NewStaticResolver()), vc.WithLegacyDocuments())...)
-		if !errors.Is(err, vc.ErrUnknownContext) {
-			t.Errorf("%s with the option: err = %v, want ErrUnknownContext before the DID is resolved", name, err)
+		for mode, extra := range map[string][]vc.CredentialOpt{"default": nil, "legacy": {vc.WithLegacyDocuments()}} {
+			_, err := vc.ParseCredential(raw, append(append(extra, verify...), vc.WithResolver(vmpkg.NewStaticResolver()))...)
+			if !errors.Is(err, vc.ErrUnknownContext) {
+				t.Errorf("%s, %s: err = %v, want ErrUnknownContext before the DID is resolved", name, mode, err)
+			}
+			approved := append(append(extra, verify...), vc.WithResolver(resolver), vc.WithKnownContexts("https://attacker.example/ctx"))
+			if _, err := vc.ParseCredential(raw, approved...); err != nil {
+				t.Errorf("%s, %s, value approved: %v, want accepted", name, mode, err)
+			}
 		}
 	}
 }
@@ -1153,7 +1155,7 @@ func TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList(t *te
 // is checked over that form only once every @context in the presentation
 // passed the gate (REQ-06). A carried credential's context approved for
 // credentials passes it, so such a presentation verifies; approved nowhere,
-// the old form is not tried and the presentation's proof fails.
+// the presentation is refused before its proof is checked.
 func TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext(t *testing.T) {
 	requests := 0
 	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesCarriedContext{&requests}})
@@ -1190,11 +1192,10 @@ func TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext(t *test
 	if _, err := vp.ParsePresentation(signed, append(verify, vp.WithVCValidation(approved))...); err != nil {
 		t.Errorf("carried context approved for credentials: %v, want accepted", err)
 	}
-	// Approved nowhere: the gate refuses, the old form is not tried, and the
-	// presentation's own proof fails over the standard form.
+	// Approved nowhere: refused before the presentation's proof is checked.
 	_, err = vp.ParsePresentation(signed, append(verify, vp.WithVCValidation())...)
-	if err == nil || errors.Is(err, vc.ErrUnknownContext) {
-		t.Errorf("carried context approved nowhere: err = %v, want the presentation's proof refused", err)
+	if !errors.Is(err, vc.ErrUnknownContext) {
+		t.Errorf("carried context approved nowhere: err = %v, want ErrUnknownContext", err)
 	}
 }
 
@@ -1287,10 +1288,10 @@ func TestVC_LegacyDocumentsApprovedContextInsideJSONValueVerifies(t *testing.T) 
 	}
 }
 
-// An empty @context inside a @json value is refused under the option even
-// when the verifier approves it, with no hint: the check cannot tell a @json
+// An empty @context inside a @json value is refused, with and without the
+// option, even when the verifier approves it, with no hint: the check cannot tell a @json
 // value from a node, and an approved empty @context would approve a context
-// reset at every node. Without the option the same credential verifies.
+// reset at every node.
 func TestVC_LegacyDocumentsEmptyContextInsideJSONValueIsRefused(t *testing.T) {
 	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
 	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
@@ -1302,12 +1303,11 @@ func TestVC_LegacyDocumentsEmptyContextInsideJSONValueIsRefused(t *testing.T) {
 			"validFrom":         "2025-01-01T00:00:00Z",
 			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "data": map[string]interface{}{"@context": inner, "a": 1.0}},
 		})
-		if _, err := vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithKnownContexts(ctx)); err != nil {
-			t.Fatalf("%v without the option: err = %v, want nil", inner, err)
-		}
-		_, err := vc.ParseCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLegacyDocuments(), vc.WithKnownContexts(ctx, inner))
-		if !errors.Is(err, vc.ErrEmptyContext) || strings.Contains(err.Error(), "WithKnownContexts") {
-			t.Fatalf("%v approved: err = %v, want ErrEmptyContext with no hint", inner, err)
+		for mode, extra := range map[string][]vc.CredentialOpt{"default": nil, "legacy": {vc.WithLegacyDocuments()}} {
+			_, err := vc.ParseCredential(raw, append(extra, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithKnownContexts(ctx, inner))...)
+			if !errors.Is(err, vc.ErrEmptyContext) || strings.Contains(err.Error(), "WithKnownContexts") {
+				t.Fatalf("%v approved, %s: err = %v, want ErrEmptyContext with no hint", inner, mode, err)
+			}
 		}
 	}
 }

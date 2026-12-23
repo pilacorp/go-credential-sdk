@@ -447,16 +447,18 @@ func WithLegacyStatusList() CredentialOpt {
 // bundles, for Verify of a credential whose proof is over its RDF (Data
 // Integrity, the legacy hex proofValue). Such a proof does not cover
 // @context, so Verify runs the context validation of VC Data Integrity 1.0
-// §4.6: a credential whose @context names anything but bundled contexts must
-// name exactly one of these values, compared as JSON, or Verify refuses it
-// with ErrUnknownContext. Pass a value only if you trust what it defines; a
+// §4.6 before it checks the proof, resolves a DID or loads a context: every
+// member named @context, at the root, in a proof and in @json values such as a
+// JSON Schema too, holds bundled contexts only or equals one of these values,
+// compared as JSON, or Verify refuses the credential with ErrUnknownContext.
+// Null and an empty array cannot be approved (ErrEmptyContext). Pass a value only if you trust what it defines; a
 // URL in it is fetched like any other context. Repeated calls add values.
 // Pass the @context as signed: a proof suite may add its own context when it
 // signs, so read it from the signed credential, not from the contents built.
 // With WithCheckRevocation the values are approved for the status lists the
 // credential names too. Build, sign and attach calls refuse it: §4.6 is a
 // verifier's step.
-// A proof over the JSON (JOSE, COSE, SD-JWT, JwtProof2020) covers @context,
+// A proof over the JSON (JOSE, COSE, SD-JWT, JwtProof2020) covers the body's @context,
 // so this does not gate such a credential itself; its status lists still use
 // these values.
 func WithKnownContexts(contexts ...interface{}) CredentialOpt {

@@ -517,24 +517,52 @@ contexts the SDK bundles, an inline context or another URL, is refused with
 `vc.ErrUnknownContext` or `vp.ErrUnknownContext`, unless it equals, as JSON, a value the
 verifier passes to `vc.WithKnownContexts` or `vp.WithKnownContexts`. Pass the `@context` as
 signed, after the proof suite added its own context, and only one whose definitions you trust.
-Under `vc.WithLegacyDocuments` or `vp.WithLegacyDocuments`, the check before the proof refuses
-an empty `@context` with `ErrEmptyContext`, and one not approved with an entry that is a number,
-a boolean or an array with `ErrInvalidContextEntry`, of `vc` or `vp`, both `ErrUnknownContext` too
-and neither with the hint to approve it; at a node such an entry is never a context (JSON-LD 1.1
-§9.16), inside a `@json` value it is data and an approved value passes. An empty `@context` is
-refused even inside a `@json` value, approved or not: the check cannot tell a `@json` value from a
-node, and approving an empty one would approve a context reset at every node. This applies to the
-nodes below a document's root; a credential's own root without `@context` fails the data model
-check first, and without the option any such document fails the data model check or
-canonicalization first.
-`vp.WithKnownContexts` covers the presentation only (under `vp.WithLegacyDocuments` it also
-passes a carried credential's nodes at the check before the proof, see below, but each carried
-credential's own check still needs `vc.WithKnownContexts`); pass `vc.WithKnownContexts` through
-`vp.WithVCValidation` for the credentials it carries. `WithLegacyDocuments` does not lift this.
+
+The check runs before the proof is checked, so no DID is resolved and no context is requested
+for a document that names one you have not approved. It covers what §4.6 names, the document's
+own `@context` and that of "any subtree": every member named `@context` below the root, in a
+proof, in `@json` values, and in the credentials a presentation carries, their proofs and
+envelopes included. Even with bundled contexts only at the root, `Verify` now refuses these
+until you approve the value the error names:
+
+- a `@json` value with a member named `@context`, such as a `JsonSchemaCredential` whose schema
+  describes `@context`: pass that member's value to `vc.WithKnownContexts`, or to
+  `vp.WithKnownContexts` when it is in a presentation's own node. The check cannot tell a `@json`
+  value from a node;
+- a `@context` in any root proof, its own or in a member of it, one you did not select with
+  `WithProofVerificationMethod` included: `vc.WithKnownContexts` for a credential,
+  `vp.WithKnownContexts` for a presentation. No proof the SDK verifies signs its own `@context`,
+  the members of a legacy hex proof are not signed, and anyone can add a second proof, so whoever
+  sent the document may have added it, not the signer. The proof suite does not use a proof's own
+  `@context`, but `Hash` and other calls you make after `Verify` load it;
+- a presentation verified with `vp.WithSkipVCValidation`, or parsed without
+  `vp.WithVCValidation`, whose credentials name other contexts: `vp.WithKnownContexts`;
+- a carried credential secured only by `JwtProof2020`, or the own `@context` of an
+  `EnvelopedVerifiableCredential`: `vc.WithKnownContexts` through `vp.WithVCValidation`, or
+  `vp.WithKnownContexts`;
+- a `@context` in a carried proof, its own or in a member of it, when the credential has a proof
+  over its RDF: `vc.WithKnownContexts` through `vp.WithVCValidation`; `vp.WithKnownContexts` is
+  enough only when the credentials are not verified;
+- a status list with a `@context` in its proof or in a `@json` value: `vc.WithKnownContexts` with
+  `WithCheckRevocation`.
+
+An empty `@context` (null or `[]`) is refused with `ErrEmptyContext`, approved or not, inside a
+`@json` value too: approving one would approve a context reset at every node. One not approved
+with an entry that is a number, a boolean or an array is refused with `ErrInvalidContextEntry`;
+at a node such an entry is never a context (JSON-LD 1.1 §9.16), inside a `@json` value it is data
+and an approved value passes. Both, of `vc` or `vp`, are `ErrUnknownContext` too, without the hint
+to approve the value. A credential's own root without `@context` fails the data model check first.
+
+Below the presentation's root member `verifiableCredential` the values passed to
+`vc.WithKnownContexts` through `vp.WithVCValidation` count beside those of
+`vp.WithKnownContexts`, while the carried credentials are verified. Each carried credential's own
+check needs `vc.WithKnownContexts`. `WithLegacyDocuments` does not lift any of this.
 With `WithCheckRevocation`, the values passed to `vc.WithKnownContexts` are approved for the
-status lists the credential names; a list otherwise names bundled contexts only. A JOSE, COSE,
-SD-JWT or `JwtProof2020` proof signs `@context`, so this does not apply to it. Build, sign and
-attach calls do not run it, and refuse `WithKnownContexts`: §4.6 is the verifier's step.
+status lists the credential names; a list otherwise names bundled contexts only, and is refused
+before its issuer's DID is resolved. A JOSE, COSE,
+SD-JWT or `JwtProof2020` proof signs the `@context` of the body, so this does not apply to it.
+Build, sign and attach calls do not run it, and refuse `WithKnownContexts`: §4.6 is the
+verifier's step.
 
 What this leaves to the verifier:
 
@@ -553,14 +581,24 @@ What this leaves to the verifier:
   whose client can serve pinned bytes for that URL. Fetched contexts are cached, at most 64,
   and an entry can be evicted and fetched again, so the cache pins nothing. A client set
   there drops the SDK's refusal of non-public addresses, so it must filter them itself.
-- Without `WithLegacyDocuments`, the compacted form check refuses a `@context` in the
-  document's own body, outside its root proofs and `@json` values, after the canonical form has
-  loaded it; a credential a presentation carries is checked only under `vp.WithVCValidation`,
-  which `Verify` adds unless `WithSkipVCValidation` is passed. A `@context` anywhere else is not
-  checked (#240): one in a member of the root proof (the proof suite replaces the root proof's
-  own `@context` with the document's) or anywhere in a carried credential, its proof's own
-  `@context` included, is loaded when the signed form reads it, and one in a `@json` value is
-  never loaded: the value is data.
+- Approving a `@context` in the document's own body, outside its root proofs and `@json`
+  values, is not enough: the compacted form check above still refuses it, unless
+  `WithLegacyDocuments` lifts that check for a legacy hex proof.
+- Only `Verify`, the calls that run it and the status list check approve contexts first. Every
+  other call that reads a document as JSON-LD loads whatever `@context` it names: `Hash`,
+  `LegacyHash`, `ParseRenderMethods`, `GetSigningInput`, `CreateProofSigning`, `AddCustomProof`,
+  `Derive`, signing (a presentation over credentials you received included), building a JOSE or
+  COSE document, and direct calls to the packages `jsonmap`, `ecdsasd` and `processor`. Once
+  `Verify` has accepted a document with a proof over its RDF, these calls load only contexts that
+  are bundled or approved, and what an approved one names in turn. One exception: a `.jsonld`
+  spelling accepted under `WithLegacyDocuments` is not bundled for these calls, so one that reads
+  it, such as `Hash`, requests it from w3.org; `LegacyHash` does not.
+- `Verify` gives no such assurance for a document that has no proof yet, one with `JwtProof2020`
+  proofs only, or a base proof you are about to `Derive` from, which it always refuses. Before a
+  call listed above on such a document from someone else, pass every member named `@context` in
+  it, at any depth and those in its proof included, to `processor.ValidateContext`.
+- `Verify` of a JOSE, COSE or `JwtProof2020` document can itself load a context you have not
+  approved, once the signature holds.
 
 **Breaking change.** `NewJSONCredential` and `NewECDSASDCredential` refuse contents whose
 `@context` does not start with `https://www.w3.org/ns/credentials/v2` (VC Data Model 2.0
@@ -1042,7 +1080,8 @@ holder can drop or trim methods and the derived proof still verifies.
 
 `Verify` runs the context validation of VC Data Integrity 1.0 §4.6 for a Data
 Integrity proof: `@context` names bundled contexts only or equals a value passed
-to `vc.WithKnownContexts`, and no node outside the proof contains `@context`.
+to `vc.WithKnownContexts`, in the proof too, and no node of the body contains `@context`
+outside a `@json` value.
 A URL in an approved value is fetched as any context is: pin its content
 yourself if it must not change. Then read the methods with
 `vc.ParseRenderMethods`.
@@ -1525,14 +1564,8 @@ issuer vouches for, and have the issuer re-issue such credentials. A credential 
 proof, beside the hex ones or alone, gets none of these three changes. Under
 `vp.WithLegacyDocuments` a presentation whose own proofs are all hex gets the last two, and a
 hex proof does not sign `challenge` or `domain`: anyone holding such a presentation can present
-it again under a new challenge. When every proof is hex, the `@context` is held to the bundled
-ones and those `WithKnownContexts` approves before any DID is resolved, at the root and in every
-node below it, the root proof's members included, but the root proof's own `@context`. Below
-the presentation's root member `verifiableCredential` the values `vc.WithKnownContexts`
-approves through `vp.WithVCValidation` count too, while the carried credentials are verified
-(not under `vp.WithSkipVCValidation`); the presentation's own nodes meet `vp.WithKnownContexts`
-only. Each carried credential's own check still needs `vc.WithKnownContexts`. With any other
-proof it is checked as without the option. The
+it again under a new challenge. Every `@context` is held to the bundled ones and those
+`WithKnownContexts` approves before the proof is checked, as without the option. The
 `credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and load
 offline. A signature over a form that holds no statement is refused under the option as
 without it. `processor.JSONLDLimits` bounds that canonical form; its engine
@@ -1565,10 +1598,7 @@ canonical form (the form of the legacy hex path above) without the proof options
 ES256, RS256/384/512 and PS256/384/512 and a PSS salt of any length. Its proof options
 (`created`, `proofPurpose`, `challenge`, `domain`) are then not signed either. Under
 `vp.WithLegacyDocuments` a presentation's own proof gets the same second check, so an old
-`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. Its
-`@context` is held as on the hex path above, the values `vc.WithKnownContexts` approves through
-`vp.WithVCValidation` counting below the root member `verifiableCredential` while the carried credentials are
-verified; a `@context` that fails that check gets no second check. An
+`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. An
 `ecdsa-sd-2023` proof gets no second check. The old forms (the hex path above and the second
 check) also do not keep a carried credential in its own graph, so anyone holding a presentation
 signed over one can move a member between the presentation and a credential it carries, or between
@@ -2323,6 +2353,7 @@ baseVC, _ := cred.Serialize()
 #### Holder: deriving a selective-disclosure credential
 
 ```go
+// Check every @context in baseVCBytes first: see "What this leaves to the verifier".
 base, _ := vc.ParseECDSASDCredential(baseVCBytes)
 
 // Reveal only name + dob (plus the issuer's mandatory claims); hide the rest.

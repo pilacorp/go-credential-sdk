@@ -51,14 +51,9 @@ import (
 // presentation. Treat a member missing from such a presentation or from a
 // credential it carries, and a carried credential missing from its list, as
 // unknown: the SDK does not refuse these moves, and a verifier that sets
-// this option takes that risk. Its @context, at the root and below, is held
-// to the bundled and approved ones as a credential's is, with the same two
-// old spellings counted as bundled. Before the proof is checked,
-// WithKnownContexts approves them everywhere; below the presentation's root
-// member verifiableCredential, vc.WithKnownContexts passed through
-// WithVCValidation approves them too, while the carried credentials are
-// verified (not under WithSkipVCValidation). Each carried credential's own
-// check still needs vc.WithKnownContexts.
+// this option takes that risk. Every @context in it is held to the bundled
+// and approved ones as WithKnownContexts says, with the same two old
+// spellings counted as bundled.
 //
 // It serves only documents of SDK v1.15.1 and earlier, and is removed in a
 // later minor release, together with what only it uses.

@@ -462,8 +462,10 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // are not checked here, since they depend on the verifier's leeway and
 // identity and on the document kind: vc Verify, vp Verify and the status list
 // check them. A direct caller checks them itself. A proof over the RDF does
-// not cover @context either: a direct caller runs the context validation of
-// VC Data Integrity 1.0 §4.6 (processor.ValidateContext), as they do.
+// not cover @context either, and checking one loads the contexts the
+// document names: before calling this, a direct caller runs the context
+// validation of VC Data Integrity 1.0 §4.6 (processor.ValidateContext) on
+// every @context in the document, as they do.
 func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targetVM string, opts ...ProofVerifyOpt) (bool, error) {
 	if m == nil {
 		return false, fmt.Errorf("JSONMap is nil")

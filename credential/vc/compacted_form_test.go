@@ -599,15 +599,15 @@ func editJSON(t *testing.T, raw []byte, edit func(doc map[string]interface{})) [
 }
 
 // requireRefused requires Verify to refuse raw with ErrNotCompactedForm for
-// key. raw's own @context is approved, as a verifier that knows it would, so
-// the context validation passes and the compacted form check is what refuses.
+// key. Every @context in raw is approved, as a verifier that knows them would,
+// so the context validation passes and the compacted form check refuses.
 func requireRefused(t *testing.T, raw []byte, opts []CredentialOpt, key string) {
 	t.Helper()
 	cred, err := ParseJSONCredential(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = cred.Verify(append(opts, approveSigned(t, raw), WithCheckExpiration())...)
+	err = cred.Verify(append(opts, approveSigned(t, raw), approveNested(t, raw), WithCheckExpiration())...)
 	if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), key) {
 		t.Fatalf("err = %v, want ErrNotCompactedForm for %s", err, key)
 	}
@@ -1268,4 +1268,34 @@ func approveSigned(t *testing.T, raw []byte) CredentialOpt {
 		t.Fatal(err)
 	}
 	return WithKnownContexts(doc["@context"])
+}
+
+// approveNested approves every @context below the root of raw.
+func approveNested(t *testing.T, raw []byte) CredentialOpt {
+	t.Helper()
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var found []interface{}
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		switch v := v.(type) {
+		case []interface{}:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]interface{}:
+			for k, member := range v {
+				if k == "@context" {
+					found = append(found, member)
+				} else {
+					walk(member)
+				}
+			}
+		}
+	}
+	delete(doc, "@context")
+	walk(doc)
+	return WithKnownContexts(found...)
 }

@@ -116,6 +116,11 @@ func TestJSONPresentation_RefusesAReplayUnderARewrittenContext(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := append([]vp.PresentationOpt{vp.WithVerifyProof(), vp.WithResolver(resolver)}, tc.accepted...)
+			if _, err := vp.ParsePresentation(raw, opts...); !errors.Is(err, vp.ErrUnknownContext) {
+				t.Fatalf("context not approved: err = %v, want ErrUnknownContext", err)
+			}
+			// Approving the rewritten context does not let the names lie.
+			opts = append(opts, vp.WithKnownContexts(doc["@context"]))
 			if _, err := vp.ParsePresentation(raw, opts...); !errors.Is(err, vp.ErrNotCompactedForm) {
 				t.Fatalf("err = %v, want ErrNotCompactedForm", err)
 			}

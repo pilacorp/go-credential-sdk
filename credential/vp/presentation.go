@@ -314,15 +314,14 @@ func WithVerifyProof() PresentationOpt {
 // WithKnownContexts approves @context values beyond the contexts the SDK
 // bundles, for Verify of a presentation whose proof is over its RDF, as
 // vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6).
-// It applies to the presentation only: pass vc.WithKnownContexts through
-// WithVCValidation for the credentials it carries. Under WithLegacyDocuments
-// a carried credential's nodes (below the presentation's root member
-// verifiableCredential) are approved, before the proof is checked, by this
-// list and, while the carried credentials are verified (not under
-// WithSkipVCValidation), by vc.WithKnownContexts passed through
-// WithVCValidation; each carried credential's own check still needs the vc
-// list. Pass the @context as
-// signed, after the proof suite added its own context. Build, sign and attach
+// Before the presentation's proof is checked, every @context in it is held to
+// this list, the carried credentials, their proofs and envelopes included,
+// since that proof covers them. Below the presentation's root member
+// verifiableCredential the values of vc.WithKnownContexts passed through
+// WithVCValidation approve too, while the carried credentials are verified
+// (not under WithSkipVCValidation). Each carried credential's own check needs
+// the vc list, so for a credential's @context pass it there. Pass the
+// @context as signed, after the proof suite added its own context. Build, sign and attach
 // calls refuse it: §4.6 is a verifier's step.
 func WithKnownContexts(contexts ...interface{}) PresentationOpt {
 	return func(p *presentationOptions) {

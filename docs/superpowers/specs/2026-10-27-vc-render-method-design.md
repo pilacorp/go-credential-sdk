@@ -428,7 +428,7 @@ func (m RenderMethod) Dereference(ctx context.Context, fetcher Fetcher) (RenderM
 
 Each renderer refuses a method of another suite.
 
-A consumer calls `Verify` first, then runs the context validation of VC Data Integrity 1.0 §4.6, then reads the methods with `ParseRenderMethods`. It returns them in document order. That order is not the issuer's preference: the VC context does not declare `renderMethod` as `@list`, so a Data Integrity proof does not cover it.
+A consumer calls `Verify` first, which runs the context validation of VC Data Integrity 1.0 §4.6 for a proof over the RDF, then reads the methods with `ParseRenderMethods`. A credential with `JwtProof2020` proofs only gets no such check, so the consumer first passes every member named `@context` in it, at any depth, to `processor.ValidateContext`. `ParseRenderMethods` returns the methods in document order. That order is not the issuer's preference: the VC context does not declare `renderMethod` as `@list`, so a Data Integrity proof does not cover it.
 
 ### 8.1 Processing algorithm
 

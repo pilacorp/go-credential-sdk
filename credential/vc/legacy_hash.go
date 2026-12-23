@@ -29,6 +29,9 @@ import (
 // limits with a lower MaxValues, as for WithJSONLDLimits, when your
 // credentials are smaller.
 //
+// It loads the contexts the credential names as Hash does, whose godoc says
+// what to check first.
+//
 // c must be a credential of this package: a type of your own that wraps one is
 // refused, since its Hash may be the new value.
 //
