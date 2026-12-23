@@ -103,7 +103,7 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 		return nil, fmt.Errorf("the SDK cannot parse back this credential: %w", err)
 	}
 
-	signingKey, err := jwt.ResolveSigningKey(context.Background(), vcc.Issuer,
+	signingKey, err := jwt.ResolveJOSESigningKey(context.Background(), vcc.Issuer,
 		credentialCOSE.Purpose.String(), options.verificationMethodKey, options.resolver)
 	if err != nil {
 		return nil, err

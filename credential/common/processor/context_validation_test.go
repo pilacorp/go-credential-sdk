@@ -148,3 +148,106 @@ func TestLegacyContextSpellings_ZeroTokenTurnsNothingOn(t *testing.T) {
 		t.Fatalf("zero token: err = %v, want ErrUnknownContext", err)
 	}
 }
+
+// An empty @context is ErrEmptyContext, still an ErrUnknownContext: no
+// approved value turns it into a context.
+func TestValidateContext_EmptyIsErrEmptyContext(t *testing.T) {
+	for _, ctx := range []interface{}{nil, []interface{}{}} {
+		err := ValidateContext(ctx, []interface{}{ctx})
+		if !errors.Is(err, ErrEmptyContext) || !errors.Is(err, ErrUnknownContext) {
+			t.Fatalf("%v: err = %v, want ErrEmptyContext wrapping ErrUnknownContext", ctx, err)
+		}
+		if err.Error() != "document names a context the verifier has not approved: the @context is empty or missing" {
+			t.Fatalf("%v: error text: %s", ctx, err)
+		}
+	}
+}
+
+// A number, boolean or array is never a @context entry (JSON-LD 1.1 §9.16):
+// unapproved, it is refused wherever it stands and the error names it;
+// approved, it passes as before (inside a @json value it is data).
+func TestValidateContext_InvalidEntry(t *testing.T) {
+	const (
+		v2    = "https://www.w3.org/ns/credentials/v2"
+		other = "https://example.org/ctx"
+	)
+	inline := map[string]interface{}{"ex": "https://example.org/"}
+	for _, tc := range []struct {
+		name string
+		ctx  []interface{}
+		kind string
+		at   int
+	}{
+		{"number after a bundled context", []interface{}{v2, 42.0}, "a number", 1},
+		{"boolean after a bundled context", []interface{}{v2, true}, "a boolean", 1},
+		{"array after a bundled context", []interface{}{v2, []interface{}{v2}}, "an array", 1},
+		{"number after an unbundled URL", []interface{}{other, 42.0}, "a number", 1},
+		{"boolean after an inline context", []interface{}{inline, true}, "a boolean", 1},
+		{"number first", []interface{}{42.0, v2}, "a number", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, approved := range [][]interface{}{nil, {[]interface{}{v2}}} {
+				err := ValidateContext(tc.ctx, approved)
+				if !errors.Is(err, ErrInvalidContextEntry) || !errors.Is(err, ErrUnknownContext) || errors.Is(err, ErrEmptyContext) {
+					t.Fatalf("approved %v: err = %v, want ErrInvalidContextEntry", approved != nil, err)
+				}
+				want := fmt.Sprintf("document names a context the verifier has not approved: the @context holds an entry that is not a context: @context entry %d is %s; an entry is a URL, an object or null", tc.at, tc.kind)
+				if err.Error() != want {
+					t.Fatalf("error text:\n got %s\nwant %s", err, want)
+				}
+			}
+			if err := ValidateContext(tc.ctx, []interface{}{tc.ctx}); err != nil {
+				t.Fatalf("approved: err = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// A null entry is a valid one: approved, it passes as today.
+func TestValidateContext_NullEntryApprovedPasses(t *testing.T) {
+	ctx := []interface{}{nil, "https://www.w3.org/ns/credentials/v2"}
+	if err := ValidateContext(ctx, []interface{}{ctx}); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if err := ValidateContext(ctx, nil); errors.Is(err, ErrInvalidContextEntry) || !errors.Is(err, ErrUnknownContext) {
+		t.Fatalf("err = %v, want ErrUnknownContext only", err)
+	}
+}
+
+// A @context passed as []string, as a Go caller may build it, is compared
+// as the JSON it encodes, as before; it is not taken for an array entry.
+func TestValidateContext_StringSliceIsNotAnArrayEntry(t *testing.T) {
+	ctx := []string{"https://www.w3.org/ns/credentials/v2", "https://example.org/ctx"}
+	if err := ValidateContext(ctx, []interface{}{ctx}); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+}
+
+// The unknown-entry refusal names no section: the hint of each caller says
+// what to do, and the godoc cites the standard.
+func TestValidateContext_UnknownEntryTextHasNoSection(t *testing.T) {
+	err := ValidateContext([]interface{}{"https://www.w3.org/ns/credentials/v2", "https://example.org/ctx"}, nil)
+	if !errors.Is(err, ErrUnknownContext) || strings.Contains(err.Error(), "§") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A @context built in Go is judged as the JSON it encodes to: a []string of
+// bundled URLs passes like the decoded list, and an empty one is
+// ErrEmptyContext, approved or not.
+func TestValidateContext_GoTypedContextIsReadAsJSON(t *testing.T) {
+	v2 := "https://www.w3.org/ns/credentials/v2"
+	if err := ValidateContext([]string{v2}, nil); err != nil {
+		t.Fatalf("[]string{v2}: err = %v, want nil", err)
+	}
+	for _, approved := range [][]interface{}{nil, {[]interface{}{}}, {[]string{}}} {
+		if err := ValidateContext([]string{}, approved); !errors.Is(err, ErrEmptyContext) {
+			t.Fatalf("[]string{} approved %v: err = %v, want ErrEmptyContext", approved, err)
+		}
+	}
+	typed := []interface{}{v2, map[string]interface{}{"ex": []string{"a", "b"}, "n": 3}}
+	decoded := []interface{}{v2, map[string]interface{}{"ex": []interface{}{"a", "b"}, "n": float64(3)}}
+	if err := ValidateContext(typed, []interface{}{decoded}); err != nil {
+		t.Fatalf("typed inline context approved as decoded JSON: err = %v, want nil", err)
+	}
+}

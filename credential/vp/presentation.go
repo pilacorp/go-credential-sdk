@@ -279,13 +279,13 @@ func WithBaseURL(baseURL string) PresentationOpt {
 
 // WithVerificationMethodKey sets the verification method fragment used when
 // signing — e.g. "key-2". When omitted, the SDK resolves the holder DID and
-// picks its only VM, or the latest VM in the authentication relationship
-// array that may sign now: no revoked time, a future one included, not
-// expired, and no hard reason (keyCompromise).
+// picks one listed for authentication: the choice of
+// verificationmethod.SelectDefaultSigningVM, and for JOSE and COSE
+// verificationmethod.SelectDefaultJOSESigningVM.
 //
-// The cryptosuite is chosen from the bound VM's key type. If the DID holds
-// keys of DIFFERENT types, you MUST pin the VM here, otherwise the selected
-// VM may not match your signer.
+// The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
+// on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
+// VM may not be your signer's, and signing fails.
 //
 // For JSON presentations pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on
@@ -315,7 +315,13 @@ func WithVerifyProof() PresentationOpt {
 // bundles, for Verify of a presentation whose proof is over its RDF, as
 // vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6).
 // It applies to the presentation only: pass vc.WithKnownContexts through
-// WithVCValidation for the credentials it carries. Pass the @context as
+// WithVCValidation for the credentials it carries. Under WithLegacyDocuments
+// a carried credential's nodes (below the presentation's root member
+// verifiableCredential) are approved, before the proof is checked, by this
+// list and, while the carried credentials are verified (not under
+// WithSkipVCValidation), by vc.WithKnownContexts passed through
+// WithVCValidation; each carried credential's own check still needs the vc
+// list. Pass the @context as
 // signed, after the proof suite added its own context. Build, sign and attach
 // calls refuse it: §4.6 is a verifier's step.
 func WithKnownContexts(contexts ...interface{}) PresentationOpt {

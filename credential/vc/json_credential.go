@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ctxhint"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
@@ -185,8 +186,8 @@ func (e *JSONCredential) AddProof(priv string, opts ...CredentialOpt) error {
 }
 
 // AddProofByProvider signs with a provider, bound to the VM
-// WithVerificationMethodKey pins, or by default the issuer's only VM / latest
-// active assertionMethod VM (verificationmethod.SelectDefaultSigningVM).
+// WithVerificationMethodKey pins, or by default the assertionMethod VM
+// verificationmethod.SelectDefaultSigningVM picks.
 //
 // The proof suite follows the verification method's key: a P-256 key produces
 // an ecdsa-rdfc-2019 proof, a secp256k1 key an EcdsaSecp256k1Signature2019 one.
@@ -461,9 +462,9 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	if options.isVerifyProof {
 		var err error
 		legacyOpts, jsonldLimits, err = legacydoc.Gate(options.acceptsLegacyDocuments(),
-			e.credentialData, legacyHex, options.knownContexts, options.jsonldLimits)
+			e.credentialData, legacyHex, options.knownContexts, nil, options.jsonldLimits)
 		if err != nil {
-			return fmt.Errorf("credential verification failed: %w", err)
+			return fmt.Errorf("credential verification failed: %w", contextHint(err))
 		}
 	}
 
@@ -595,6 +596,17 @@ var ErrNotCompactedForm = processor.ErrNotCompactedForm
 // processor.ErrUnknownContext.
 var ErrUnknownContext = processor.ErrUnknownContext
 
+// ErrEmptyContext is the ErrUnknownContext of a node with no @context or an
+// empty one, from the check WithLegacyDocuments runs before the proof; a credential
+// without @context fails an earlier check. It is processor.ErrEmptyContext.
+var ErrEmptyContext = processor.ErrEmptyContext
+
+// ErrInvalidContextEntry is the ErrUnknownContext of a @context, not approved,
+// with an entry that is a number, a boolean or an array, from the check
+// WithLegacyDocuments runs before the proof; without the option such a node fails
+// canonicalization first. It is processor.ErrInvalidContextEntry.
+var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
+
 // verifyReceivedForm reports whether the credential's proof is over its RDF
 // and, if so, holds it to its context and its compacted form as received
 // (compactform.CheckReceived).
@@ -607,11 +619,17 @@ func (e *JSONCredential) verifyReceivedForm(approved []interface{}, limits proce
 	if err != nil {
 		return true, fmt.Errorf("compact form check: serialize body: %w", err)
 	}
-	err = compactform.CheckReceived(body, vcCompactedForm, approved, limits)
-	if errors.Is(err, ErrUnknownContext) {
-		err = fmt.Errorf("%w; if you trust what it defines, pass the @context as signed to vc.WithKnownContexts, through vp.WithVCValidation for a credential in a presentation", err)
+	return true, contextHint(compactform.CheckReceived(body, vcCompactedForm, approved, limits))
+}
+
+// contextHint tells the caller of a refused @context which option approves
+// it; any other error, and a refusal approving cannot help with
+// (ctxhint.Approvable), is returned unchanged.
+func contextHint(err error) error {
+	if !ctxhint.Approvable(err) {
+		return err
 	}
-	return true, err
+	return fmt.Errorf("%w; if you trust what it defines, pass the @context as signed to vc.WithKnownContexts, through vp.WithVCValidation for a credential in a presentation", err)
 }
 
 // verifyCompactedForm refuses a credential whose JSON, for a property in

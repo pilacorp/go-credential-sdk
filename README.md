@@ -5,7 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/pilacorp/go-credential-sdk?include_prereleases&style=flat-square)](https://github.com/pilacorp/go-credential-sdk/releases)
 [![License](https://img.shields.io/github/license/pilacorp/go-credential-sdk.svg?style=flat-square)](https://github.com/pilacorp/go-credential-sdk/blob/main/LICENSE)
 
-This repository provides a Go SDK for working with W3C Verifiable Credentials (VCs), Verifiable Presentations (VPs), and DIDComm cryptographic utilities. It enables you to create, manage, and verify Verifiable Credentials and Presentations, as well as encrypt and decrypt messages using DIDComm standards.
+This repository provides a Go SDK for working with W3C Verifiable Credentials (VCs), Verifiable Presentations (VPs), and encrypted messages. It enables you to create, manage, and verify Verifiable Credentials and Presentations, as well as encrypt and decrypt messages between two secp256k1 key holders as JWE.
 
 ## Table of Contents
 
@@ -42,7 +42,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 
 - **Verifiable Credential (VC) Package**: Create, sign, serialize, and verify W3C Verifiable Credentials in Go.
 - **Verifiable Presentation (VP) Package**: Create, sign, serialize, and verify W3C Verifiable Presentations containing one or more VCs.
-- **DIDComm Package**: Cryptographic utilities for key derivation, message encryption, and decryption using DIDComm and JWE standards.
+- **DIDComm Package**: Key agreement between secp256k1 keys and message encryption and decryption as JWE (RFC 7516, `dir` with `A256GCM`).
 - **DID keys for digital credentials (didkeys) Package**: Turns a `verificationmethod.ResolverProvider` into the `issuerkey.Resolver` the `digitalcredential` module verifies with, reading the document by `didresolver`'s rules.
 - **On-Chain VC Verification (vccontract) Package**: Read-only client to verify that a VC hash is anchored on-chain in the Credential Registry smart contract (no private key, no gas).
 
@@ -471,7 +471,11 @@ credential into a second object with the credential's `id`, and `Verify` then re
 expired or revoked credential as good. These are now refused with `ErrNotCompactedForm`,
 when signed and when verified, and no option lifts it, except `WithLegacyDocuments` on a
 credential or a presentation whose every proof is a legacy hex one
-([below](#vcwithlegacydocuments--vpwithlegacydocuments)):
+([below](#vcwithlegacydocuments--vpwithlegacydocuments)).
+In a presentation these rules hold for its own body; a carried credential meets them in its own
+check, so only while the carried credentials are verified (`Verify` does unless
+`vp.WithSkipVCValidation` is passed, `ParsePresentation` only with `vp.WithVCValidation`), and
+never in the JSON of an `EnvelopedVerifiableCredential` entry (vc reads the token):
 
 - `@included` or `@reverse` anywhere in the document, also under a name of your own. VC Data
   Model has no use for either, so this is the SDK's own rule;
@@ -510,7 +514,19 @@ contexts the SDK bundles, an inline context or another URL, is refused with
 `vc.ErrUnknownContext` or `vp.ErrUnknownContext`, unless it equals, as JSON, a value the
 verifier passes to `vc.WithKnownContexts` or `vp.WithKnownContexts`. Pass the `@context` as
 signed, after the proof suite added its own context, and only one whose definitions you trust.
-`vp.WithKnownContexts` covers the presentation only; pass `vc.WithKnownContexts` through
+Under `vc.WithLegacyDocuments` or `vp.WithLegacyDocuments`, the check before the proof refuses
+an empty `@context` with `ErrEmptyContext`, and one not approved with an entry that is a number,
+a boolean or an array with `ErrInvalidContextEntry`, of `vc` or `vp`, both `ErrUnknownContext` too
+and neither with the hint to approve it; at a node such an entry is never a context (JSON-LD 1.1
+§9.16), inside a `@json` value it is data and an approved value passes. An empty `@context` is
+refused even inside a `@json` value, approved or not: the check cannot tell a `@json` value from a
+node, and approving an empty one would approve a context reset at every node. This applies to the
+nodes below a document's root; a credential's own root without `@context` fails the data model
+check first, and without the option any such document fails the data model check or
+canonicalization first.
+`vp.WithKnownContexts` covers the presentation only (under `vp.WithLegacyDocuments` it also
+passes a carried credential's nodes at the check before the proof, see below, but each carried
+credential's own check still needs `vc.WithKnownContexts`); pass `vc.WithKnownContexts` through
 `vp.WithVCValidation` for the credentials it carries. `WithLegacyDocuments` does not lift this.
 With `WithCheckRevocation`, the values passed to `vc.WithKnownContexts` are approved for the
 status lists the credential names; a list otherwise names bundled contexts only. A JOSE, COSE,
@@ -535,8 +551,9 @@ What this leaves to the verifier:
   and an entry can be evicted and fetched again, so the cache pins nothing. A client set
   there drops the SDK's refusal of non-public addresses, so it must filter them itself.
 - Without `WithLegacyDocuments`, the compacted form check refuses a `@context` in the
-  document's own body, outside its root proofs and `@json` values; a credential a presentation
-  carries is checked only under `vp.WithVCValidation`. A `@context` anywhere else is not
+  document's own body, outside its root proofs and `@json` values, after the canonical form has
+  loaded it; a credential a presentation carries is checked only under `vp.WithVCValidation`,
+  which `Verify` adds unless `WithSkipVCValidation` is passed. A `@context` anywhere else is not
   checked (#240): one in a member of the root proof (the proof suite replaces the root proof's
   own `@context` with the document's) or anywhere in a carried credential, its proof's own
   `@context` included, is loaded when the signed form reads it, and one in a `@json` value is
@@ -800,7 +817,7 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   and `jwt` route that verifies, and when the key picked or pinned to sign with is revoked
   or carries the `keyCompromise` reason; v1.15.0 signed with a `keyCompromise` key that had
   no revoked time, and every SDK `vc` and `vp` verifier refused the result. When no key is pinned, such a key
-  is skipped and the next active one signs, and `verificationmethod.SelectLatestActiveVMForPurpose`
+  is skipped and another active one signs, and `verificationmethod.SelectLatestActiveVMForPurpose`
   and `SelectLatestActiveVMForKey` skip it too. When no listed key may sign, the error of
   these two selectors still starts with `no active`, now followed by the reason the latest
   listed key was refused, wrapping `ErrKeyRevoked` when that key was revoked or marked
@@ -854,6 +871,50 @@ before. `iat` is in whole seconds, so building the same contents in another seco
 another payload, and another token (and, for a credential,
 another `Hash()`) even with a deterministic signature such as the SDK's ES256K signer makes
 (RFC 6979).
+
+### The method that signs when none is pinned
+
+**Breaking change** for a DID that publishes a `JsonWebKey`, lists one key twice, or whose latest
+method cannot sign.
+A pinned method, and a DID with one form per key and no `JsonWebKey`, sign as before.
+
+- JOSE and COSE (`vc+jwt`, `vc+sd-jwt`, `vc+cose` and the `vp` ones) sign with the latest
+  `JsonWebKey`, while JSON-LD and VC-JWT 1.1 pass over a `JsonWebKey` that repeats a key published
+  in another form. The `kid`, `alg` and proof suite can change, and differ between formats. The
+  rules are under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey).
+- A DID whose latest method cannot sign (an unsupported or unreadable key, or another DID as its
+  controller) signs with the latest one that can, where signing failed.
+- A key that one method reports lost is taken from another method only when nothing else is left.
+- `verificationmethod.SelectLatestActiveVMForPurpose`, `SelectLatestActiveVMForKey`,
+  `SelectVMForPurpose` with an empty kid and `ResolveVerificationMethodURLForKey` apply the
+  preference of JSON-LD, so they can return another method for such a DID. A verifier that uses
+  them for a token without a `kid` can read another key.
+- A caller that signs JOSE or COSE itself uses the new
+  `verificationmethod.SelectDefaultJOSESigningVM` or `ResolveJOSESigningVM`, or
+  `jwt.ResolveJOSESigningKey`.
+
+Before you publish a `JsonWebKey`, pin the method wherever the signer holds one key of several,
+and when you replace a key, revoke every form of the old one.
+
+### `didcomm` messages have a new format
+
+**Breaking change, security fix.** `didcomm` now writes and reads a flattened JWE JSON message
+with `{"alg":"dir","enc":"A256GCM"}` (RFC 7516, RFC 7518 §4.5). The header is authenticated and
+checked, and each direction has its own key. v1.15.1 and earlier wrote `"alg":"ECDH-ES"` for a
+key not derived that way, authenticated no header, and used one key for both directions.
+
+- **Messages.** One written by v1.15.1 or earlier does not decrypt with this version, nor the
+  other way round. Both parties upgrade together, and decrypt what they stored before they do.
+- **Functions.** `GetFromKeys` is replaced by `SenderKey` and `RecipientKey`. `Encrypt`,
+  `crypto.EncryptAESGCM` and `jwe.BuildJWE` have new signatures. Two inputs that ended the
+  process or panicked are now errors: an `Encrypt` key that is not 16, 24 or 32 bytes, and a
+  message for `DecryptJWE` whose `iv`, `ciphertext` or `tag` is not base64url or whose `iv` is
+  missing or not 12 bytes.
+- **Limits.** Now refused: a plaintext over 1 MiB, a message over 2 MiB, an encryption key that is
+  not 32 bytes, a private key that is not 32 bytes or is out of range, and the caller's own public
+  key.
+- **Other languages.** An SDK in another language must move to this format and key derivation
+  first; see [DIDComm Package](#didcomm-package).
 
 ### Audience (`aud`) is checked on every JWT and CWT
 
@@ -1332,9 +1393,8 @@ cred, _ := vc.ParseJSONCredential(signed) // verifies like any other proof
 > NOT from the provider. If the issuer DID holds keys of different types (e.g. a
 > secp256k1 key and a P-256 key, which select different JSON-LD suites), pin the
 > right one
-> with `vc.WithVerificationMethodKey("key-2")`; otherwise the latest VM that may sign
-> now (no revoked time, a future one included, not expired, not marked
-> `keyCompromise`) is used and a mismatched
+> with `vc.WithVerificationMethodKey("key-2")`; otherwise the SDK picks one
+> (see [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey)) and a mismatched
 > signer is rejected at signing time.
 
 For a complete, runnable issuer → holder → derive → present → verify flow, see
@@ -1464,8 +1524,12 @@ proof, beside the hex ones or alone, gets none of these three changes. Under
 hex proof does not sign `challenge` or `domain`: anyone holding such a presentation can present
 it again under a new challenge. When every proof is hex, the `@context` is held to the bundled
 ones and those `WithKnownContexts` approves before any DID is resolved, at the root and in every
-node below it, the root proof's members included, but the root proof's own `@context`; with any
-other proof it is checked as without the option. The
+node below it, the root proof's members included, but the root proof's own `@context`. Below
+the presentation's root member `verifiableCredential` the values `vc.WithKnownContexts`
+approves through `vp.WithVCValidation` count too, while the carried credentials are verified
+(not under `vp.WithSkipVCValidation`); the presentation's own nodes meet `vp.WithKnownContexts`
+only. Each carried credential's own check still needs `vc.WithKnownContexts`. With any other
+proof it is checked as without the option. The
 `credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and load
 offline. A signature over a form that holds no statement is refused under the option as
 without it. `processor.JSONLDLimits` bounds that canonical form; its engine
@@ -1485,10 +1549,29 @@ canonical form (the form of the legacy hex path above) without the proof options
 ES256, RS256/384/512 and PS256/384/512 and a PSS salt of any length. Its proof options
 (`created`, `proofPurpose`, `challenge`, `domain`) are then not signed either. Under
 `vp.WithLegacyDocuments` a presentation's own proof gets the same second check, so an old
-`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. An
-`ecdsa-sd-2023` proof gets no second check. The old forms (the hex
-path above and the second check) run piprate/json-gold v0.7.0, whose time grows with the square
-of the values one property holds:
+`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. Its
+`@context` is held as on the hex path above, the values `vc.WithKnownContexts` approves through
+`vp.WithVCValidation` counting below the root member `verifiableCredential` while the carried credentials are
+verified; a `@context` that fails that check gets no second check. An
+`ecdsa-sd-2023` proof gets no second check. The old forms (the hex path above and the second
+check) also do not keep a carried credential in its own graph, so anyone holding a presentation
+signed over one can move a member between the presentation and a credential it carries, or between
+two carried credentials (under `@included`, for example), and its proof still verifies: `holder`
+or `termsOfUse` into a carried credential, a carried credential's `credentialSubject` or `issuer`
+into another one, and, on the hex path only, out to the presentation (the second check still holds
+the presentation's own members to their compacted form). A whole carried credential can be moved
+the same way, into another one or, on the hex path, out to the presentation, so the presentation
+lists fewer credentials than its holder signed. `Verify` then passes when the carried credentials
+are not verified (`vp.WithSkipVCValidation`, or `ParsePresentation` with `WithVerifyProof` and
+without `WithVCValidation`). When they are verified, it still passes for a presentation member or
+a whole carried credential moved into an `EnvelopedVerifiableCredential` entry, since vc checks
+the token, not the entry's JSON, and on the hex path for a whole carried credential moved out to
+the presentation. An embedded credential that is verified and lost or gained a member is refused:
+it no longer parses or fails its own proof. Under `vp.WithLegacyDocuments`, treat a member missing
+from a presentation or from a credential it carries, and a credential missing from its
+`verifiableCredential`, as unknown, not as absent. The SDK does not refuse these moves: a verifier
+that turns the option on takes that risk for the old documents it accepts. They run
+piprate/json-gold v0.7.0, whose time grows with the square of the values one property holds:
 10,000 values, the most they accept, cost about 2 s there against about 20 ms on the standard
 form. They refuse a credential of more than `processor.LegacyMaxValues` (10,000) values with
 `processor.ErrLegacyTooManyValues`, whatever limits you pass: under the option such a
@@ -1622,7 +1705,23 @@ credential, err := vc.ParseCredential(data, vc.WithBaseURL("https://custom-did-r
 
 #### **vc.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that may sign now: no revoked time, a future one included, not expired, and not marked `keyCompromise`.
+Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or else the latest one (the highest `#key-N`) listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that can sign: it may sign now (no revoked time, a future one included, not expired, not marked `keyCompromise`), its controller is the DID, and it holds one secp256k1 or P-256 key. When the DID publishes a `JsonWebKey` (`publicKeyJwk`), the format decides:
+
+| Format | Method used when none is pinned |
+|---|---|
+| `vc+jwt`, `vc+sd-jwt`, `vc+cose`, `vp+jwt`, `vp+sd-jwt`, `vp+cose` | the latest `JsonWebKey` that can sign (VC-JOSE-COSE §4.2 requires a `JsonWebKey` when the key comes from a controlled identifier document); without one, the method of the next row, which does not meet §4.2 |
+| JSON-LD, VC-JWT 1.1 | the latest method that can sign, passing over a `JsonWebKey` whose key another such method publishes in another form |
+
+No standard defines a default: this is the SDK's policy, VC-JWT 1.1 included. It has these consequences:
+
+- **Pin the method when the DID has keys on two curves.** Publishing a secp256k1 `JsonWebKey` moves unpinned JOSE and COSE from `ES256` to `ES256K`; a signer that holds the P-256 key then gets an error.
+- A new key does not sign JOSE or COSE by default while an older `JsonWebKey` can sign, unless it is published as a later `JsonWebKey`.
+- When the other form of a `JsonWebKey` is retired or expires, unpinned JSON-LD and VC-JWT 1.1 can move to that `JsonWebKey`.
+- A later `JsonWebKey` that holds another key signs unpinned JSON-LD even when an older `Multikey` can sign. With a P-256 key the proof (`ecdsa-rdfc-2019`, or `ecdsa-sd-2023` for an `ECDSASDCredential`) then names a `JsonWebKey`, while VC DI-ECDSA §2.1.1 expresses the keys of these suites as `Multikey`, so another verifier can refuse it. Pin the `Multikey`.
+- A P-256 `JsonWebKey` whose `use`, `alg` or `key_ops` rules signing out can still be the default; the SDK checks those members on secp256k1 only. Do not list such a key for the purpose.
+- A key that one method reports lost (`keyCompromise`, or revoked with no reason) is passed over in its other forms too, when the SDK can read that method's key, but its other form still signs when nothing else can. Revoke every form of a key you lose or replace: a `JsonWebKey` left active keeps signing JOSE and COSE.
+- The SDK compares curve and point. It cannot see that a P-256 key was made from the same secret as a secp256k1 key, as on a generated DID: when that secret is lost, revoke that method too.
+- Only the number right after `#key-` orders a method: `#key-2026-01` counts as 2026, and an id without such a number as 0. Pin a method whose id is not `#key-N`.
 
 For JSON credentials pass it when signing (`AddProofByProvider`); `NewJSONCredential` / `ParseJSONCredential` ignore it. For JWT credentials pass it to `NewJWTCredential`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 
@@ -2175,7 +2274,7 @@ What these routes enforce:
 
 ### <a name="ecdsa-sd-2023"></a>ecdsa-sd-2023 (Selective Disclosure for JSON-LD)
 
-While **SD-JWT** (above) provides selective disclosure for **JWT** credentials, the SDK also supports **`ecdsa-sd-2023`** — selective disclosure for **JSON-LD / Data Integrity** credentials. It follows the W3C [Data Integrity ECDSA Cryptosuites](https://www.w3.org/TR/vc-di-ecdsa/) `ecdsa-sd-2023` mechanism, signing with **P-256 (secp256r1)** as mandated by the spec — both the issuer base signature and the per-statement ephemeral key are P-256. The issuer's P-256 key is published as a `JsonWebKey2020` verification method (`publicKeyJwk`, `crv: P-256`) in its DID document. The implementation is **byte-exact conformant** with the W3C worked example — the canonical N-Quads, HMAC label map, `proofValue` (CBOR + base64url multibase), and base58btc `Multikey` encoding all match the published vectors — so proofs interoperate with conformant `ecdsa-sd-2023` verifiers, not just other instances of this SDK.
+While **SD-JWT** (above) provides selective disclosure for **JWT** credentials, the SDK also supports **`ecdsa-sd-2023`** — selective disclosure for **JSON-LD / Data Integrity** credentials. It follows the W3C [Data Integrity ECDSA Cryptosuites](https://www.w3.org/TR/vc-di-ecdsa/) `ecdsa-sd-2023` mechanism, signing with **P-256 (secp256r1)** as mandated by the spec — both the issuer base signature and the per-statement ephemeral key are P-256. The issuer's P-256 key is published in its DID document as a `Multikey` (VC DI-ECDSA §2.1.1); the SDK also reads a `publicKeyJwk` with `crv: P-256`. The implementation is **byte-exact conformant** with the W3C worked example — the canonical N-Quads, HMAC label map, `proofValue` (CBOR + base64url multibase), and base58btc `Multikey` encoding all match the published vectors — so proofs interoperate with conformant `ecdsa-sd-2023` verifiers, not just other instances of this SDK.
 
 **How it differs from SD-JWT:** SD-JWT uses salted-hash disclosures on a JWT; `ecdsa-sd-2023` produces a JSON-LD `DataIntegrityProof` and works by RDF-canonicalizing the credential into individual statements, signing each non-mandatory statement with an ephemeral key, and letting the Holder derive a proof that reveals only a chosen subset.
 
@@ -2232,7 +2331,7 @@ cred.ExtractField("credentialSubject.email") // -> nil
 **Notes:**
 
 - **Paths** use dot-notation (`"credentialSubject.name"`), the same style as SD-JWT.
-- **Keys:** P-256 (secp256r1). The issuer's verification method must be a `JsonWebKey2020` with a `publicKeyJwk` (`kty: EC`, `crv: P-256`). The per-statement ephemeral key embedded in the proof is also P-256.
+- **Keys:** P-256 (secp256r1). VC DI-ECDSA §2.1.1 expresses the issuer's key as a `Multikey`; the SDK also accepts a P-256 `publicKeyJwk` (`kty: EC`, `crv: P-256`). The per-statement ephemeral key embedded in the proof is also P-256.
 - **Proof format:** `type: DataIntegrityProof`, `cryptosuite: ecdsa-sd-2023`. The `proofValue` is a multibase-base64url CBOR structure with a base (`0xd95d00`) or derived (`0xd95d01`) header.
 - **Blank nodes:** handled via the spec's HMAC blank-node label map. Internal `urn:bnid:` skolemization is only a canonicalization aid and does **not** appear in the issued or derived credential body.
 - A runnable end-to-end example (issue → derive → verify → VP, fully offline) is in [`examples/ecdsasd`](examples/ecdsasd/main.go). See also [`docs/ecdsa-sd-2023.md`](docs/ecdsa-sd-2023.md) for design details.
@@ -2545,7 +2644,7 @@ err = presentation.Verify(vp.WithBaseURL("https://did-resolver.prod.company.com/
 
 #### **vp.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or the latest one listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that may sign now: no revoked time, a future one included, not expired, and not marked `keyCompromise`.
+Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the holder's DID and picks a method listed for `authentication`, by the rules under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey).
 
 For JSON presentations pass it when signing (`AddProofByProvider`); `NewJSONPresentation` / `ParseJSONPresentation` ignore it. For JWT presentations pass it to `NewJWTPresentation`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 
@@ -2737,9 +2836,42 @@ func main() {
 
 ## <a name="didcomm-features"></a>Features
 
-- Key derivation from sender public and recipient private keys
-- Encryption of messages using a shared secret
-- Decryption of JWE messages
+- Key derivation from two secp256k1 key pairs: ECDH, then the Concat KDF laid out as in RFC 7518 §4.6.2 with the sender and the recipient named in their roles, so each direction has its own key
+- Encryption to a flattened JWE JSON serialization (RFC 7516 §7.2.2) with `{"alg":"dir","enc":"A256GCM"}`
+- Decryption that checks the protected header and authenticates it as AAD (RFC 7516 §5.2)
+
+This is not DIDComm v2 encryption (ECDH-ES+A256KW or ECDH-1PU+A256KW with `recipients`).
+
+**Other libraries.** A library that supports the flattened JWE JSON serialization with `dir` and `A256GCM` reads
+these messages, given the key. The key derivation is this SDK's own, since RFC 7518 §4.5 leaves the origin of a `dir`
+key to the application. Another library must therefore be given the 32-byte key. A message names neither its sender
+nor its key, so a recipient with several senders has to learn from elsewhere whose key to use.
+
+**Key pairs.** Both key pairs are static, so the key is the same for every message from one sender to one recipient:
+
+- Whoever gets either private key reads every message between the two, past ones included, and can write messages in
+  either direction.
+- One key encrypts at most 2^32 messages (RFC 7518 §8.4). The SDK does not count them: change a key pair before
+  reaching that number.
+- Use a key pair made for this, not one that signs, such as the key of a DID. SP 800-56A Rev. 3 §5.6.3.2 forbids
+  sharing a static key pair between the two uses. The derivation is not an SP 800-56A scheme, which requires a nonce in
+  every agreement that uses only static keys (§6.3).
+- Make sure that a public key belongs to the other party. The SDK cannot check it, and the key proves who wrote a
+  message only if it does.
+- A caller's own public key is refused as the other party's: both directions would share one key.
+
+**Replay.** The key for the other direction is different, so a message sent back to its author does not decrypt. The
+SDK does not detect a message delivered twice. If that matters, put an identifier in the plaintext and check it.
+
+**Compression.** `DecryptJWE` reads a message compressed with `"zip":"DEF"`, as RFC 7516 §4.1.3 requires, and refuses
+one that inflates to more than `MaxPlaintextBytes`. That limit does not limit the time: whoever holds the key can make a
+message with a small result that is slow to read. Only the size of the ciphertext bounds the time. `Encrypt` never
+compresses, since RFC 8725 §3.6 advises against it.
+
+**Limits of this SDK**, which are not rules of RFC 7516: a plaintext is at most `MaxPlaintextBytes` (1 MiB), a message
+at most `MaxJWEBytes` (2 MiB) and its encoded protected header 4,096 characters. A message with an `unprotected`,
+`header` or `aad` member, or the general syntax with `recipients`, is refused. A protected header that repeats a name
+inside a parameter's value or nests deeper than 64 levels is refused too.
 
 ## <a name="didcomm-usage"></a>Usage Example
 
@@ -2767,24 +2899,27 @@ func main() {
 		log.Fatalf("Failed to generate recipient key: %v", err)
 	}
 
-	// Each side derives the same shared secret from its own private key and the
-	// other side's public key (ECDH).
-	senderSecret, err := didcomm.GetFromKeys(
+	// Each side derives the key for this direction (sender to recipient) from
+	// its own private key and the other side's public key.
+	senderSecret, err := didcomm.SenderKey(
 		hex.EncodeToString(recipientKey.PubKey().SerializeCompressed()),
 		hex.EncodeToString(senderKey.Serialize()))
 	if err != nil {
-		log.Fatalf("Failed to derive sender secret: %v", err)
+		log.Fatalf("Failed to derive sender key: %v", err)
 	}
-	recipientSecret, err := didcomm.GetFromKeys(
+	recipientSecret, err := didcomm.RecipientKey(
 		hex.EncodeToString(senderKey.PubKey().SerializeCompressed()),
 		hex.EncodeToString(recipientKey.Serialize()))
 	if err != nil {
-		log.Fatalf("Failed to derive recipient secret: %v", err)
+		log.Fatalf("Failed to derive recipient key: %v", err)
 	}
 
 	message := `{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiableCredential"]}`
 
-	jweOutput := didcomm.Encrypt(senderSecret, message)
+	jweOutput, err := didcomm.Encrypt(senderSecret, message)
+	if err != nil {
+		log.Fatalf("Failed to encrypt: %v", err)
+	}
 	fmt.Printf("JWE Output: %s\n", jweOutput)
 
 	plaintext, err := didcomm.DecryptJWE(jweOutput, recipientSecret)
@@ -2797,13 +2932,12 @@ func main() {
 
 ## <a name="didcomm-api"></a>API
 
-- `GetFromKeys(senderPubHex, receiverPrivHex string) ([]byte, error)`: Derives a shared secret (secp256k1 ECDH) from the other side's public key and your own private key, both hex-encoded.
-- `Encrypt(sharedSecret []byte, message string) string`: Encrypts a message using the shared secret and returns a JWE string.
-- `DecryptJWE(jwe string, sharedSecret []byte) (string, error)`: Decrypts a JWE string using the shared secret and returns the plaintext message.
+- `SenderKey(recipientPubHex, senderPrivHex string) ([]byte, error)`: Returns the 32-byte key a sender encrypts with for one recipient. The public key is hex without `0x`, compressed, uncompressed or hybrid; the private key is 32 bytes of hex in [1, n-1]. The caller's own public key is refused.
+- `RecipientKey(senderPubHex, recipientPrivHex string) ([]byte, error)`: Returns the same key on the recipient's side, from the sender's public key and the recipient's private key, under the same rules.
+- `Encrypt(key []byte, plaintext string) (string, error)`: Encrypts plaintext (at most `MaxPlaintextBytes`) under a 32-byte key and returns the JWE JSON.
+- `DecryptJWE(jwe string, key []byte) (string, error)`: Decrypts a JWE (at most `MaxJWEBytes`) written by `Encrypt`, or by another library with `dir` and `A256GCM` under the same key. It refuses any other `alg` or `enc`, a `crit` header parameter, a `zip` other than `DEF`, the `encrypted_key`, `aad`, `unprotected`, `header` and `recipients` members, and a tag that is not 128 bits.
 
-**Notes:**
-
-- The package assumes you are familiar with DIDComm and JWE standards.
+**Note:** messages written by earlier versions (header `"alg":"ECDH-ES"`) do not decrypt, and `GetFromKeys` is replaced by `SenderKey` and `RecipientKey`: its one key for both directions let a message be sent back to its author as if the other party had written it.
 
 ---
 
