@@ -90,6 +90,18 @@ Non-goals:
     the option takes the risk. A consumer treats a member missing from such a presentation or from
     a credential it carries, and a carried credential missing from its `verifiableCredential`, as
     unknown.
+  - D11 (2026-12-23): the lossy form does not hold how a name is spelled, and drops an `issuer`
+    and a `credentialSubject` under a `type` without `VerifiableCredential`. So anyone holding a
+    presentation with hex proofs can write its `type` as the full IRI (or an alias an approved
+    `@context` gives it), write `holder` and `verifiableCredential` in the equivalent expanded form
+    (full IRI keys, the holder as an object with an `id`, the credentials inside `@graph`), add a
+    `credentialSubject` and an `issuer` naming any DID, and set `proofPurpose`, which a hex proof
+    does not sign, to `assertionMethod`. The result verifies as a credential with the holder's
+    key: `Verify` does not compare `issuer` with the signer. v1.14.0 and v1.15.0 accepted it too.
+    Refusing by the signed form would refuse old credentials that embed a presentation, for
+    example in `evidence`, which verify under the option, so the rule of D1 applies: documented,
+    not refused. A verifier compares the DID of `proof.verificationMethod` with `issuer` and
+    requires the `type` it expects.
 - The old engine reads at most `processor.LegacyMaxValues` (10,000) values, whatever limits the
   caller passes. Reason: its time grows with the square of the values one property holds (about
   2 s at 10,000 against 34 ms on the standard engine), and a verifier must not need a limit to stay
@@ -100,7 +112,7 @@ Non-goals:
   (`processor.Legacy*`, `vc.LegacyHash`), and unexported jsonmap code: `legacyView`, `orLegacy`,
   `orLegacyForm`, `verifyLegacyJWSProof`, `legacyProofHashData`.
 
-Largest risk: under D1, D3, D6 and D10 an attacker can change content that still verifies. The
+Largest risk: under D1, D3, D6, D10 and D11 an attacker can change content that still verifies. The
 release notes tell consumers to have issuers re-issue and holders' clients upgrade, and until
 then to compare a credential with the issuer's stored copy and to treat a member missing from a
 presentation or from a credential it carries, and a carried credential missing from the
@@ -136,14 +148,19 @@ the hex forms do not count the root proof.
 - REQ-03: With the option, `Verify` skips the data-model conformance check of JSON-LD, VC 1.1
   JWT (a VC 2.0 credential in the `vc` claim included), `vc+jwt`, `vc+sd-jwt`, `vc+cose` and
   derived `ecdsa-sd-2023` credentials. Every signature check still runs, and so do the checks
-  made at parse: the required members `@context`, `type`, `issuer` and `credentialSubject`, and
-  the v2 context and type of `vc+jwt`, `vc+sd-jwt` and `vc+cose`.
+  made at parse: the required members `@context`, `type`, `issuer` and `credentialSubject` of a
+  JSON-LD credential, a `type` that names no presentation, and the v2 context and type of
+  `vc+jwt`, `vc+sd-jwt` and `vc+cose`. With or without the option, a parse that verifies nothing
+  reads a JSON-LD or VC 1.1 JWT credential whose `type` lacks `VerifiableCredential` (changed
+  2026-12-23: parse refused it before, so the option was needed to hash an old credential);
+  `Verify` refuses it, except as REQ-04 and REQ-05 say, and `Derive` refuses an `ecdsa-sd-2023`
+  base with such a `type`, since `Verify` refuses the result with or without the option.
 - REQ-04: With the option, a VC 1.1 JWT whose `type` lacks `VerifiableCredential`, or that has no
   `type`, verifies. A `type` that names `VerifiablePresentation`, alone or beside
   `VerifiableCredential`, is still refused.
 - REQ-05: With the option, when every proof is hex, each is checked over the standard form, then
-  over the v1.15.1 lossy form; parse accepts a `type` without `VerifiableCredential` (D1, not an
-  empty one, D2); and the compacted form check (`ErrNotCompactedForm`) is skipped. A hex proof
+  over the v1.15.1 lossy form; `Verify` accepts a `type` without `VerifiableCredential` (D1, not an
+  empty one, D2, nor one whose JSON names a presentation, D11); and the compacted form check (`ErrNotCompactedForm`) is skipped. A hex proof
   beside any other proof gets none of these.
 - REQ-06: With the option, `EcdsaSecp256k1Signature2019` and multibase `ecdsa-rdfc-2019` proofs
   that fail over the standard form are checked over the v1.11.0–v1.15.1 form, only when every
@@ -169,8 +186,8 @@ the hex forms do not count the root proof.
   its skip of the compacted form check, and REQ-06 to REQ-08; its parse rules stay those of a
   presentation. It passes the option to every carried credential. With
   `vp.WithVCValidation(vc.WithLegacyDocuments())` alone, the carried credentials get the option
-  except REQ-05's `type` rule, which runs when the presentation parses them, and the
-  presentation's own proofs get nothing.
+  and the presentation's own proofs get nothing. D1 and D11 hold for a carried credential either
+  way.
 - REQ-10: A signature over a form with no statement is refused on every verify path, with or
   without the option, with `vc.ErrEmptyCanonicalForm` once that form is made; `vc.LegacyHash` and
   `Hash()` return `vc.ErrEmptyCanonicalForm` for it.
@@ -205,7 +222,7 @@ the hex forms do not count the root proof.
   - anything that widens what the option accepts beyond INV-03;
   - anything that lets the option refuse a document the default path accepts (INV-02);
   - the scope of REQ-08 and the 10,000 cap;
-  - D1, D2, D3, D6, D8, D9 and D10;
+  - D1, D2, D3, D6, D8, D9, D10 and D11;
   - turning the `.jsonld` spellings on outside the option.
 - Start reading at: `credential/vc/legacy_documents.go`, `credential/internal/legacydoc`,
   `Verify` in `credential/vc/json_credential.go`.
@@ -219,10 +236,12 @@ Unit tests in this repository unless the row says manual.
 | AC-01 | REQ-01, INV-01 | credential or presentation breaking a data-model MUST; JSON credential not in compacted form; VC 2.0 contents to `NewJWTCredential` | build, then sign | `ErrNonConformingDocument`; `ErrNotCompactedForm` for the second; `ErrNonConformingDocument` for the third | `TestBuild_RefusesANonConformingCredential`, `TestBuildAndParse_TheFirstChecksNameTheDocumentNonConforming`, `TestBuild_RefusesANonConformingPresentation`, `TestSign_HoldsTheDocumentToItsDataModel`, `TestJSONPresentation_SignAndVerifyHoldTheDocumentToTheDataModel`, `TestIssuanceAfterJoseMove_SameButIat` |
 | AC-02 | REQ-02, REQ-03 | non-conforming `vc+jwt`, `vc+cose` | verify without, then with the option | refused, then accepted | `TestToken_TheDocumentIsInCompactedForm`, `TestCOSECredential_VerifyHoldsThePayloadToTheDataModel` |
 | AC-03 | REQ-03 | derived ecdsa-sd credential an old SDK's base proof allowed | verify with the option | accepted | `TestDerive_KeepsWhatTheDataModelRequires` |
+| AC-03b | REQ-03 | JSON-LD or VC 1.1 JWT credential whose `type` lacks `VerifiableCredential` | parse with no proof check; verify; on JSON-LD also sign, and derive from an ecdsa-sd-2023 base | parsed; `ErrNonConformingDocument` for the rest | `TestParse_ReadsAnUntypedCredentialAndVerifyRefusesIt`, `TestParse_AnUntypedCredentialIsNotSigned`, `TestDerive_RefusesAnUntypedBase` |
 | AC-04 | REQ-03 | JSON-LD VC 1.1 credential with no `issuanceDate` | verify without, then with | refused, then accepted | `TestVerify_StoredCredentialWithoutIssuanceDateNeedsLegacyDocuments` |
 | AC-05 | REQ-03 | VC 1.1 JWT carrying a VC 2.0 credential in `vc`, as main issued before the JOSE move | verify without, then with | `ErrNonConformingDocument`, then accepted with bytes and `Hash()` unchanged | `TestTokensSignedBeforeJoseMove_KeepBytesAndHash` |
 | AC-06 | REQ-04 | VC 1.1 JWT without `VerifiableCredential`, without `type`, typed as a presentation | verify with the option | first two accepted, last refused | `TestUntypedJWT_TypeUnderLegacyDocuments` |
 | AC-07 | REQ-05 | JSON-LD hex credential typed as a presentation | verify with the option | refused | `TestVC_LegacyDocumentsRefusesAPresentationType` |
+| AC-07b | REQ-05, REQ-09, D11 | hex presentation, `type` and `holder` written as full IRIs, another DID's `issuer` and a `credentialSubject` added, `proofPurpose` changed | verify without; with the option on the credential, through `vp.WithLegacyDocuments()`, through `vp.WithVCValidation(vc.WithLegacyDocuments())` | `ErrNonConformingDocument`; accepted all three times | `TestVerify_LegacyDocumentsAcceptsARetypedHexPresentation` |
 | AC-08 | REQ-05, INV-02 | hex credential of 10,009 values that verifies over the standard form | verify with the option | accepted | `TestVC_LegacyDocumentsChecksAHexProofOverTheStandardFormFirst` |
 | AC-09 | REQ-05 | hex credential typed without `VerifiableCredential`; hex with no `type` | verify with the option | first accepted (D1), second refused (D2) | `TestVC_LegacyHexUntypedUndefinedTermsVerifyUnderLegacyDocuments`, `TestVC_LegacyHexMissingTypeRefusedUnderLegacyDocuments` |
 | AC-10 | REQ-05 | hex proof beside a multibase proof, or beside a proof with no `proofValue` | verify with the option | hex checked over the standard form only | `TestVC_LegacyDocumentsLeavesAMultibaseCredentialStrict`, `TestJSONCredential_ALegacyHexProofLeavesNoTermUndefined` |
@@ -236,7 +255,7 @@ Unit tests in this repository unless the row says manual.
 | AC-14e | REQ-06, REQ-08 | multibase presentation proof over the v1.11.0–v1.15.1 form carrying a credential with C | verify with the option, C in the vc list; then in no list | accepted; `ErrUnknownContext` | `TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext` |
 | AC-14f | REQ-08, INV-02 | hex credential whose `@json` value holds `"@context": null` or `[]` | verify with and without the option, that value in the vc list | `ErrEmptyContext`, no hint | `TestVC_LegacyDocumentsEmptyContextInsideJSONValueIsRefused` |
 | AC-15 | REQ-08 | hex credential whose only unknown `@context` is the root proof's own; then one equal to a bundled or approved value | verify with and without the option | `ErrUnknownContext`, no request; then accepted | `TestVerify_RefusesAnUnapprovedContextBeforeActingOnIt`, `TestCheck_RefusesARootProofsOwnContext`, `TestVerify_AnApprovedContextInTheRootProofPasses`, `TestVerify_LeavesNoUnapprovedContextForLaterCalls` |
-| AC-16 | REQ-09 | presentation carrying an old credential | verify with `vp.WithLegacyDocuments()`; with `WithVCValidation(vc.WithLegacyDocuments())` only | accepted both times; a carried credential typed without `VerifiableCredential` is accepted only in the first | `TestWithLegacyDocuments_ReachesTheCarriedCredentials`, `TestVP_CarriedLegacyHexUntypedCredential` |
+| AC-16 | REQ-09 | presentation carrying an old credential | verify with `vp.WithLegacyDocuments()`; with `WithVCValidation(vc.WithLegacyDocuments())` only | accepted both times, a carried credential typed without `VerifiableCredential` included; without the option its `Verify` refuses it | `TestWithLegacyDocuments_ReachesTheCarriedCredentials`, `TestVP_CarriedLegacyHexUntypedCredential` |
 | AC-17 | REQ-09 | presentation with an old own proof | verify with `vp.WithLegacyDocuments()`; with `WithVCValidation(vc.WithLegacyDocuments())` only | accepted; refused | `TestVP_LegacyDocumentsVerifiesAnOldOwnProof` |
 | AC-18 | REQ-10 | hex credential whose form has no statement; derived ecdsa-sd proof revealing none | verify without and with the option; `LegacyHash`, `Hash()` | refused; `ErrEmptyCanonicalForm` once the form is made (jws-2020 context, option), from `LegacyHash` and `Hash()`, and for the derived proof | `TestVC_EmptySignedFormRefused`, `TestVC_EmptySignedFormError`, `TestVerifyDerivedProof_RefusesAnEmptyRevealedForm` |
 | AC-19 | REQ-11 | credentials hashed by v1.15.1 | `LegacyHash`, `Hash()` | the v1.15.1 value; `Hash()` names the cause | `TestLegacyHash_IsTheHashOfV1_15_1`, `TestVC_LegacyHexUntypedHash` |

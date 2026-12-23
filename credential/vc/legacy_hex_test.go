@@ -222,7 +222,7 @@ func TestVC_LegacyHexMissingTypeRefusedUnderLegacyDocuments(t *testing.T) {
 // SHA-256 of nothing, which every such credential would share. LegacyHash
 // gives the value SDK v1.14.0's Hash() gave and stored.
 func TestVC_LegacyHexUntypedHash(t *testing.T) {
-	cred, err := vc.ParseCredential([]byte(legacyHexUntypedVC), vc.WithLegacyDocuments())
+	cred, err := vc.ParseCredential([]byte(legacyHexUntypedVC))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,17 +335,9 @@ func TestVC_LegacyDocumentsLeavesAMultibaseCredentialStrict(t *testing.T) {
 	}
 }
 
-// Under WithLegacyDocuments a type that names a presentation is still refused:
-// a signed presentation is not read as a credential.
-// A document that is no credential gets no credential back, as before the
-// type check moved into executeOptions.
-func TestVC_ParseJSONCredentialReturnsNilForAnUntypedCredential(t *testing.T) {
-	cred, err := vc.ParseJSONCredential([]byte(legacyHexUntypedVC))
-	if !errors.Is(err, vc.ErrNonConformingDocument) || cred != nil {
-		t.Fatalf("cred = %v, err = %v; want nil and ErrNonConformingDocument", cred, err)
-	}
-}
-
+// Under WithLegacyDocuments a type whose JSON names a presentation is still
+// refused. Another spelling of it is not (spec D11):
+// TestVerify_LegacyDocumentsAcceptsARetypedHexPresentation.
 func TestVC_LegacyDocumentsRefusesAPresentationType(t *testing.T) {
 	var doc map[string]interface{}
 	if err := json.Unmarshal([]byte(legacyHexUntypedVC), &doc); err != nil {
@@ -418,7 +410,8 @@ func TestVC_LegacyDocumentsGateBadApprovedValueGetsNoHint(t *testing.T) {
 }
 
 // A presentation carrying a legacy credential verifies it under
-// vp.WithLegacyDocuments, and refuses it otherwise.
+// vp.WithLegacyDocuments or vc.WithLegacyDocuments through WithVCValidation,
+// and refuses it otherwise.
 func TestVP_CarriedLegacyHexUntypedCredential(t *testing.T) {
 	const did = "did:example:legacy-untyped"
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vmpkg.NewSecp256k1VM(did, "key-1",
@@ -436,17 +429,12 @@ func TestVP_CarriedLegacyHexUntypedCredential(t *testing.T) {
 	}
 	carried := []vc.CredentialOpt{vc.WithResolver(resolver), vc.WithKnownContexts([]interface{}{contextV2})}
 
-	// Without the option the type is refused when the credential is parsed,
-	// before any carried credential is verified.
 	_, err = vp.ParsePresentation(raw, vp.WithVCValidation(carried...))
-	if !errors.Is(err, vc.ErrNonConformingDocument) || !strings.Contains(err.Error(), "failed to parse credential at index 0") {
-		t.Fatalf("without WithLegacyDocuments: err = %v, want a parse refusal", err)
+	if !errors.Is(err, vc.ErrNonConformingDocument) || !strings.Contains(err.Error(), "failed to verify credential at index 0") {
+		t.Fatalf("without WithLegacyDocuments: err = %v, want the credential's Verify to refuse it", err)
 	}
-	// vc.WithLegacyDocuments through WithVCValidation reaches Verify, not the
-	// parse of the carried credentials, which is the presentation's own step.
-	_, err = vp.ParsePresentation(raw, vp.WithVCValidation(append(carried, vc.WithLegacyDocuments())...))
-	if !errors.Is(err, vc.ErrNonConformingDocument) || !strings.Contains(err.Error(), "failed to parse credential at index 0") {
-		t.Fatalf("vc.WithLegacyDocuments through WithVCValidation: err = %v, want a parse refusal", err)
+	if _, err := vp.ParsePresentation(raw, vp.WithVCValidation(append(carried, vc.WithLegacyDocuments())...)); err != nil {
+		t.Fatalf("vc.WithLegacyDocuments through WithVCValidation: %v", err)
 	}
 	if _, err := vp.ParsePresentation(raw, vp.WithLegacyDocuments(), vp.WithVCValidation(carried...)); err != nil {
 		t.Fatalf("vp.WithLegacyDocuments: %v", err)

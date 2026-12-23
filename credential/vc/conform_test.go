@@ -606,9 +606,9 @@ func TestBuildAndParse_TheFirstChecksNameTheDocumentNonConforming(t *testing.T) 
 		_, err = vc.ParseJSONCredential(raw)
 		wantSentinel(t, err)
 	})
-	t.Run("parse of a type that names no credential", func(t *testing.T) {
+	t.Run("verify of a type that names no credential", func(t *testing.T) {
 		raw := dataModelDoc(t, did, []string{contextV2}, map[string]interface{}{"type": []string{"AlumniCredential"}})
-		_, err := vc.ParseJSONCredential(raw)
+		_, err := vc.ParseJSONCredential(raw, vc.WithVerifyProof(), vc.WithResolver(resolver))
 		wantSentinel(t, err)
 	})
 	t.Run("a vc+jwt under the 1.1 context", func(t *testing.T) {

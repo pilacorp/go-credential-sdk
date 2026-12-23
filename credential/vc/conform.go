@@ -28,9 +28,10 @@ var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
 
 // verifiesConformance reports whether this call is a Verify that holds the
 // credential to its data model: every Verify unless the caller passed
-// WithLegacyDocuments. A bare Parse holds it only to the members every
-// credential carries (requireCredentialProperties): it reads a document, it
-// does not vouch for it. A build always holds it to the whole data model.
+// WithLegacyDocuments. A bare Parse of a JSON credential holds it only to the
+// members every credential carries (requireCredentialMembers) and, as that of a
+// VC 1.1 JWT, to a type that names no presentation (refusePresentationType): it
+// reads a document, it does not vouch for it. A build always holds it to the whole data model.
 // Signing does for a JSON credential (requireConformingToSign), the one
 // route that signs a parsed document; a token signs the bytes its build
 // checked.

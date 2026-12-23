@@ -20,9 +20,8 @@ import (
 // an @json array, so two credentials can share one. A hex credential whose
 // type lacks VerifiableCredential under the bare VC 2.0 or 1.1 context keeps
 // only its id and type, and not its proof: changing its subject, issuer, dates
-// or the members of its proof leaves LegacyHash as it was (such a credential
-// parses only with WithLegacyDocuments). Verify decides, and it refuses some of the
-// credentials whose Hash changed.
+// or the members of its proof leaves LegacyHash as it was. Verify
+// decides, and it refuses some of the credentials whose Hash changed.
 //
 // The time taken grows with the square of the values one property holds, so a
 // credential of more than processor.LegacyMaxValues values is refused. Pass

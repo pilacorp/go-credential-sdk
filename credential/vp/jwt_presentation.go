@@ -30,6 +30,10 @@ type JWTPresentation struct {
 
 var _ Presentation = (*JWTPresentation)(nil)
 
+// NewJWTPresentation builds a VC Data Model 1.1 presentation to secure as a JWT.
+// It does not check the credentials it carries, and Verify refuses a
+// presentation with one that does not verify: Verify each first, or pass
+// WithVCValidation.
 func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWTPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.JWT11)
 	if err != nil {

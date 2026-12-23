@@ -143,8 +143,7 @@ func encodeJWTHeader(key jwt.SigningKey) (string, error) {
 }
 
 func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, error) {
-	options, err := checkOptions(opts, optrules.Verify, optrules.JWT11)
-	if err != nil {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
 		return nil, err
 	}
 	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
@@ -209,7 +208,9 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 		return nil, fmt.Errorf("vc claim is not a valid JSON object: %w", jose.ErrMalformed)
 	}
 
-	if err := jwtCredentialTypeRule(options)(vcMap["type"]); err != nil {
+	// A type without VerifiableCredential is left to Verify
+	// (requireConformingJWT11), as on JSON-LD.
+	if err := refusePresentationType(vcMap["type"]); err != nil {
 		return nil, err
 	}
 

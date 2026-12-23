@@ -36,6 +36,10 @@ var _ Presentation = (*JSONPresentation)(nil)
 // here, unless a 2.0 @context names undefined-terms/v2 elsewhere than last: such
 // a presentation is expanded here, which fetches any context the SDK does not
 // bundle.
+//
+// It does not check the credentials it carries, and Verify refuses a
+// presentation with one that does not verify: Verify each first, or pass
+// WithVCValidation.
 func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JSONPresentation, error) {
 	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
 		return nil, err

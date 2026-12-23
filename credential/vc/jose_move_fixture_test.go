@@ -180,11 +180,15 @@ func TestUntypedJWTFromOldRelease_VerifiesOnlyUnderLegacyDocuments(t *testing.T)
 	_, _, resolver := fixture152Keys(t)
 	for _, fx := range fixtureUntypedJWTs {
 		t.Run(fx.name, func(t *testing.T) {
-			// A parse that verifies nothing still runs the type rule, and
-			// nothing else in it refuses this token, so the error names the type.
-			if _, err := ParseCredential([]byte(fx.token)); !errors.Is(err, ErrNonConformingDocument) ||
-				!strings.Contains(err.Error(), "must include VerifiableCredential") {
-				t.Fatalf("without WithLegacyDocuments: err = %v, want the type refusal", err)
+			read, err := ParseCredential([]byte(fx.token))
+			if err != nil {
+				t.Fatalf("a parse that verifies nothing: %v", err)
+			}
+			if h, err := read.Hash(); err != nil || h != fx.hash {
+				t.Fatalf("Hash() without the option = %s, %v; want %s", h, err, fx.hash)
+			}
+			if err := read.Verify(WithResolver(resolver)); !errors.Is(err, ErrNonConformingDocument) {
+				t.Fatalf("Verify without WithLegacyDocuments: err = %v, want ErrNonConformingDocument", err)
 			}
 			cred, err := ParseCredential([]byte(fx.token), WithResolver(resolver), WithVerifyProof(), WithLegacyDocuments())
 			if err != nil {
