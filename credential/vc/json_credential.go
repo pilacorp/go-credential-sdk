@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/contextgate"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ctxhint"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -371,6 +372,13 @@ func (e *JSONCredential) Serialize() (any, error) {
 // piprate/json-gold"; LegacyHash returns the earlier digest. Only the first
 // proof decides.
 //
+// Hash loads every @context the credential names, approved or not. For a
+// credential you received, call Verify first: with a proof over its RDF it
+// refuses one that names a @context you have not approved. With JwtProof2020
+// proofs only it does not, and a holder can add a @context to the proof:
+// first pass every member named @context, at any depth, to
+// processor.ValidateContext.
+//
 // A legacy hex proof signs the body only, with or without WithLegacyDocuments.
 // Whoever holds the credential can change or add members of the proof such as
 // created and nonce, list the proof twice or re-spell proofValue, and it still
@@ -467,18 +475,12 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
-	// The old forms run a processor on whatever context they are given, so
-	// under WithLegacyDocuments the context is held to the bundled and
-	// approved ones before the proof and before the DID is resolved; the
-	// check after the proof would come too late (VC Data Integrity 1.0 §4.6).
-	// Without the option the gate changes nothing.
-	jsonldLimits := options.jsonldLimits
-	var legacyOpts []jsonmap.ProofVerifyOpt
+	// The context validation of VC Data Integrity 1.0 §4.6 runs before the
+	// proof: checking the proof resolves the DID and loads the contexts the
+	// credential names, and until then anyone may have written it.
+	legacyOpts, jsonldLimits := legacydoc.Options(options.acceptsLegacyDocuments(), legacyHex, options.jsonldLimits)
 	if options.isVerifyProof {
-		var err error
-		legacyOpts, jsonldLimits, err = legacydoc.Gate(options.acceptsLegacyDocuments(),
-			e.credentialData, legacyHex, options.knownContexts, nil, options.jsonldLimits)
-		if err != nil {
+		if err := contextgate.Check((*jsonmap.JSONMap)(&e.credentialData), options.knownContexts, nil, jsonldLimits); err != nil {
 			return fmt.Errorf("credential verification failed: %w", contextHint(err))
 		}
 	}
@@ -524,7 +526,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// from what the keys say. A JwtProof2020 binds its body key by key, so
 		// under it the form is a matter of the data model alone: the
 		// conformance check below holds a 2.0 document to it.
-		signsCanonical, err := e.verifyReceivedForm(options.knownContexts, jsonldLimits)
+		signsCanonical, err := e.verifyReceivedForm(jsonldLimits)
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it. Checking the form only in part would
 			// not help: one undefined type added to the document stops the
@@ -606,35 +608,31 @@ var vcCompactedForm = compactform.Rules{
 var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a credential whose proof
-// is over its RDF and whose @context names a context neither bundled nor
-// approved with WithKnownContexts (VC Data Integrity 1.0 §4.6). It is
-// processor.ErrUnknownContext.
+// is over its RDF and which names, at its root or anywhere below, a @context
+// neither bundled nor approved with WithKnownContexts (VC Data Integrity 1.0
+// §4.6). It is returned before the DID is resolved or a context requested. It
+// is processor.ErrUnknownContext.
 var ErrUnknownContext = processor.ErrUnknownContext
 
-// ErrEmptyContext is the ErrUnknownContext of a node with no @context or an
-// empty one, from the check WithLegacyDocuments runs before the proof; a credential
+// ErrEmptyContext is the ErrUnknownContext of a @context below the root that is
+// null or an empty array, which WithKnownContexts cannot approve; a credential
 // without @context fails an earlier check. It is processor.ErrEmptyContext.
 var ErrEmptyContext = processor.ErrEmptyContext
 
 // ErrInvalidContextEntry is the ErrUnknownContext of a @context, not approved,
-// with an entry that is a number, a boolean or an array, from the check
-// WithLegacyDocuments runs before the proof; without the option such a node fails
-// canonicalization first. It is processor.ErrInvalidContextEntry.
+// with an entry that is a number, a boolean or an array. It is
+// processor.ErrInvalidContextEntry.
 var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 
 // verifyReceivedForm reports whether the credential's proof is over its RDF
-// and, if so, holds it to its context and its compacted form as received
-// (compactform.CheckReceived).
-func (e *JSONCredential) verifyReceivedForm(approved []interface{}, limits processor.JSONLDLimits) (signsCanonical bool, err error) {
+// and, if so, holds it to its compacted form as received. Its @context has
+// passed contextgate.Check, so the names mean what the verifier approved.
+func (e *JSONCredential) verifyReceivedForm(limits processor.JSONLDLimits) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.credentialData)
 	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
-	body, err := m.ToMap()
-	if err != nil {
-		return true, fmt.Errorf("compact form check: serialize body: %w", err)
-	}
-	return true, contextHint(compactform.CheckReceived(body, vcCompactedForm, approved, limits))
+	return true, e.verifyCompactedForm(limits)
 }
 
 // contextHint tells the caller of a refused @context which option approves

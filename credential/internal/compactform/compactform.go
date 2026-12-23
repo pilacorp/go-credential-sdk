@@ -43,7 +43,7 @@
 // mapped outside its vocabulary by a context that is not bundled, does): the
 // own form comes from the document's context and binds nothing more. Verify
 // validates that context first (VC Data Integrity 1.0 §4.6,
-// processor.ValidateContext): it is bundled or the verifier approved it.
+// contextgate.Check): it is bundled or the verifier approved it.
 //
 // What remains: RDF conversion also drops the @direction of a text, which VC
 // Data Model 2.0 §11.1 lets an issuer write, so one can be added, changed or

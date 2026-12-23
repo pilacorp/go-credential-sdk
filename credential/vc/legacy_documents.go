@@ -64,11 +64,8 @@ import (
 // and earlier did; a type naming a presentation is still refused. The JWT
 // signature covers the whole payload, so nothing goes unsigned.
 //
-// "Bundled or approved" holds for every @context in the credential, below
-// the root and in the proof's members too, but the root proof's own, which the
-// suite replaces with the document's: under this option a credential with any other is refused with
-// ErrUnknownContext before its proof is checked, when its proofs are hex, and
-// otherwise is checked over the standard form only. The spellings
+// "Bundled or approved" holds for every @context in the credential, as
+// WithKnownContexts says, with or without this option. Under it the spellings
 // credentials/v2.jsonld and credentials/examples/v2.jsonld, which v1.15.1 and
 // earlier bundled and w3.org does not serve, count as bundled and load
 // offline. A signature over a form that holds no statement is refused with

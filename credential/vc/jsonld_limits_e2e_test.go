@@ -165,7 +165,8 @@ func TestWithJSONLDLimits_VC_ScopedContextUses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = forged.Verify(vc.WithResolver(resolver), vc.WithJSONLDLimits(processor.JSONLDLimits{MaxScopedContextUses: 20}))
+	err = forged.Verify(vc.WithResolver(resolver), vc.WithKnownContexts(doc["@context"]),
+		vc.WithJSONLDLimits(processor.JSONLDLimits{MaxScopedContextUses: 20}))
 	if !errors.Is(err, processor.ErrTooManyScopedContextUses) {
 		t.Fatalf("err = %v, want ErrTooManyScopedContextUses", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/contextgate"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ctxhint"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -114,7 +115,8 @@ func WithLegacyStatusList() Option {
 // bundles for a status list whose proof is over its RDF, as
 // vc.WithKnownContexts does for a credential (VC Data Integrity 1.0 §4.6);
 // vc Verify passes its own approved values here. Without it a list must
-// name bundled contexts only. Repeated calls add values.
+// name bundled contexts only, anywhere in it; any other is refused before the
+// issuer's DID is resolved. Repeated calls add values.
 func WithKnownContexts(contexts ...interface{}) Option {
 	return func(c *Client) { c.knownContexts = append(c.knownContexts, contexts...) }
 }
@@ -409,6 +411,9 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err != nil {
 		return nil, err
 	}
+	if err := c.checkListContext(vcMap); err != nil {
+		return nil, withKind(ErrStatusVerification, err)
+	}
 	if err := c.verifyListProofs(vcMap); err != nil {
 		return nil, err
 	}
@@ -525,17 +530,32 @@ var listForm = compactform.Rules{
 	NamedVCDMTerms: true,
 }
 
+// checkListContext refuses a list that names, anywhere in it, a @context
+// neither bundled nor approved with WithKnownContexts (VC Data Integrity 1.0
+// §4.6), before its issuer's DID is resolved or that context requested: until
+// the proof is checked, whoever serves the list wrote it. vc and vp Verify run
+// the same check.
+func (c *Client) checkListContext(vcMap jsonmap.JSONMap) error {
+	err := contextgate.Check(&vcMap, c.knownContexts, nil, processor.JSONLDLimits{})
+	if ctxhint.Approvable(err) {
+		return fmt.Errorf("status list credential: %w; if you trust what it defines, pass the list's @context as signed to vc.WithKnownContexts (credentialstatus.WithKnownContexts when calling credentialstatus directly)", err)
+	}
+	if err != nil {
+		return fmt.Errorf("status list credential: %w", err)
+	}
+	return nil
+}
+
 // checkListForm refuses a list whose JSON does not say what its proof signs,
 // for a property in listForm. The proof covers the list's RDF, and whoever
-// serves the list writes its @context, so they could keep the signed
-// encodedList under another name and put one of their own in its place
-// (VC Data Integrity 1.0 §2.4.1, §4.6). vc and vp Verify hold a document to the
-// same rule. A list names bundled contexts or a @context approved with
-// WithKnownContexts.
+// serves the list can write that RDF another way, so they could keep the
+// signed encodedList under another name and put one of their own in its place
+// (VC Data Integrity 1.0 §2.4.1). vc and vp Verify hold a document to the same
+// rule. checkListContext has approved the @context the names are read by.
 //
-// Its errors keep ErrUnknownContext and ErrNotCompactedForm: they name a fault
-// of the document that failed, and the remedy for a list is the one for a
-// credential. The vcdm sentinels, which speak of the credential the caller
+// Its error keeps ErrNotCompactedForm, as checkListContext's keeps
+// ErrUnknownContext: they name a fault of the document that failed, and the
+// remedy for a list is the one for a credential. The vcdm sentinels, which speak of the credential the caller
 // handed in, are not passed on (readStatusList, listDateError). The kinds in
 // errors.go say which document failed.
 func (c *Client) checkListForm(vcMap jsonmap.JSONMap) error {
@@ -547,11 +567,8 @@ func (c *Client) checkListForm(vcMap jsonmap.JSONMap) error {
 	if err != nil {
 		return fmt.Errorf("status list credential: %w", err)
 	}
-	err = compactform.CheckReceived(body, listForm, c.knownContexts, processor.JSONLDLimits{})
-	if ctxhint.Approvable(err) {
-		return fmt.Errorf("status list credential: %w; if you trust what it defines, pass the list's @context as signed to vc.WithKnownContexts (credentialstatus.WithKnownContexts when calling credentialstatus directly)", err)
-	}
-	if err != nil {
+	delete(body, "proof")
+	if err := compactform.Check(body, listForm, processor.JSONLDLimits{}); err != nil {
 		return fmt.Errorf("status list credential: %w", err)
 	}
 	return nil

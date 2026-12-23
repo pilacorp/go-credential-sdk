@@ -180,9 +180,8 @@ func (r *ownProofCountingResolver) ResolveDocument(ctx context.Context, did stri
 }
 
 // The old forms run the old processor, so under vp.WithLegacyDocuments they
-// run only on a bundled or approved @context: a hex presentation with another
-// one is refused before its holder's DID is resolved, and any other old proof
-// fails as on the standard form rather than verifying first.
+// run only on a bundled or approved @context: a presentation with another one
+// is refused before its holder's DID is resolved, whatever its proof.
 func TestVP_LegacyDocumentsChecksTheContextBeforeTheOldForms(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(legacyOwnProofVPs["hex, undefined term"]), &doc); err != nil {
@@ -201,9 +200,9 @@ func TestVP_LegacyDocumentsChecksTheContextBeforeTheOldForms(t *testing.T) {
 
 	// The inline context of this one is not approved.
 	_, err = vp.ParsePresentation([]byte(legacyOwnProofVPs["ecdsa-rdfc-2019 multibase @json"]),
-		vp.WithVerifyProof(), vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments())
-	if err == nil || errors.Is(err, vp.ErrUnknownContext) {
-		t.Fatalf("multibase: err = %v, want the standard form's proof failure", err)
+		vp.WithVerifyProof(), vp.WithResolver(resolver), vp.WithLegacyDocuments())
+	if !errors.Is(err, vp.ErrUnknownContext) || resolver.calls != 0 {
+		t.Fatalf("multibase: err = %v after %d resolutions, want ErrUnknownContext before any", err, resolver.calls)
 	}
 }
 

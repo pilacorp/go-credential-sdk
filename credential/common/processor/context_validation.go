@@ -13,21 +13,17 @@ import (
 // a @context the verifier has not approved (VC Data Integrity 1.0 §4.6).
 var ErrUnknownContext = errors.New("document names a context the verifier has not approved")
 
-// ErrEmptyContext is the ErrUnknownContext of a node with no @context or an
-// empty one: approving a value does not help, there is no context to approve.
-// A caller meets it through vc.WithLegacyDocuments or vp.WithLegacyDocuments,
-// which run ValidateContext before the proof, or by calling ValidateContext;
-// a credential with no @context fails the data model check first.
+// ErrEmptyContext is the ErrUnknownContext of a document with no @context, or
+// of a @context that is null or an empty array: approving a value does not
+// help, there is no context to approve. A credential with no @context at its
+// root fails the data model check of vc Verify first.
 var ErrEmptyContext = fmt.Errorf("%w: the @context is empty or missing", ErrUnknownContext)
 
 // ErrInvalidContextEntry is the ErrUnknownContext of a @context, not
 // approved, with an entry that is a number, a boolean or an array. At a node
 // such an entry is never a context (JSON-LD 1.1 §9.16, @context), so
 // approving it would not help: the document fails canonicalization. Inside a
-// @json value, which no processor reads, approving it does help. A caller
-// meets it through vc.WithLegacyDocuments or vp.WithLegacyDocuments or by
-// calling ValidateContext; without the option such a node fails
-// canonicalization first.
+// @json value, which no processor reads, approving it does help.
 var ErrInvalidContextEntry = fmt.Errorf("%w: the @context holds an entry that is not a context", ErrUnknownContext)
 
 // ValidateContext is the context validation of VC Data Integrity 1.0 §4.6,
@@ -47,14 +43,15 @@ var ErrInvalidContextEntry = fmt.Errorf("%w: the @context holds an entry that is
 // approve a context reset wherever it stands. A @context built in Go
 // ([]string, typed maps) is judged as the JSON it encodes to.
 //
-// What it leaves to others: a @context in the document's own body, outside
-// its root proof and @json values, is refused by the compacted form check
-// (ErrNotCompactedForm); one elsewhere is not checked on that path (#240).
-// Under vc.WithLegacyDocuments and vp.WithLegacyDocuments, which skip that
-// check for a hex proof, every one is checked first by running
-// ValidateContext on it, in the root proof's members, carried credentials and
-// @json values too; the root proof's own @context is replaced by the suite
-// with the document's. Bundled contexts are served from embedded copies,
+// It judges one @context. vc Verify, vp Verify and the status list check run
+// it on every @context of a document before they check its proof, in proofs,
+// carried credentials and @json values too; a direct caller walks the document
+// itself. An approved @context in the
+// document's own body, outside its root proof and @json values, is then still
+// refused by the compacted form check (ErrNotCompactedForm), which
+// WithLegacyDocuments lifts for a hex proof.
+//
+// What it leaves to others: bundled contexts are served from embedded copies,
 // but a URL in an approved value is loaded like any context: pinning what it
 // serves (§4.6, the check of each context file) is the caller's, through the
 // HTTP client of SetDocumentLoaderHTTPClient. Bundled contexts pass in any

@@ -93,9 +93,11 @@ func renderMethodError(err error) error {
 // document order. That order is not the issuer's preference: the VC context does
 // not declare renderMethod as @list, so a Data Integrity proof does not cover it.
 // Call it after Verify, which runs the context validation of VC Data Integrity
-// 1.0 §4.6 for a Data Integrity proof (see WithKnownContexts); pinning what an
+// 1.0 §4.6 for a proof over the RDF (see WithKnownContexts); pinning what an
 // approved context URL serves is the caller's. It checks neither the proof
-// nor the contexts.
+// nor the contexts. A credential with JwtProof2020 proofs only gets no such
+// check from Verify: first pass every member named @context in it, at any
+// depth, to processor.ValidateContext.
 //
 // An entry without a type, or a SuiteRenderMethod without a string
 // renderSuite, does not conform (WD-20261013 §2.1, §2.2) and is an error.

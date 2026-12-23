@@ -22,7 +22,6 @@ issuers have re-issued.
 Non-goals:
 - The release that removes the option. It is not named in code, godoc or README.
 - Old status-list credentials. `WithLegacyStatusList` covers them separately.
-- Fetching an unapproved `@context` before refusing it on the default path. That is #240.
 - Changing what `processor.CanonicalizeDocument` returns. authen-service relies on its result.
 
 ## Decisions
@@ -35,21 +34,21 @@ Non-goals:
   with a release by version. Where that release signed less than the document shows, the option
   signs no more. README section
   "vc.WithLegacyDocuments() / vp.WithLegacyDocuments()" lists what stays unsigned.
-- The option refuses no document the default path accepts, but for the §4.6 exceptions of INV-02.
+- The option refuses no document the default path accepts (INV-02).
   A hex proof is checked over the standard form first, and over the old lossy form only when
   that fails (D5).
 - The guards of the standard path hold on the old paths too:
   - proof members are compared on the old form as on the standard one;
   - every `@context` is checked before any DID is resolved, over every JSON node VC Data
-    Integrity 1.0 §4.6 names ("any subtree"): the root, every node below it, the root proof's
-    members, `@json` values, and the credentials a presentation carries, their proofs and the
-    proofs' own `@context` included. Only the root proof's own `@context` is exempt, since the suite replaces
-    it with the document's. The check is laxer than §4.6 read literally in two ways: a bundled
-    or approved `@context` below the root passes, and the root proof's own is exempt. §2.4.1
-    allows equivalent protection, so refusing where no engine reads (a hex proof's members, a
-    `@json` value) is a choice: the #240 decision, which keeps the literal §4.6 scope. With hex
-    proofs a failure refuses the document; with any other proof it only stops the second check
-    of REQ-06 and REQ-07.
+    Integrity 1.0 §4.6 names ("any subtree"): the root, every node below it, the root proofs,
+    `@json` values, and the credentials a presentation carries, their proofs included. A root
+    proof's own `@context` counts: the suite replaces it, but the document keeps the proof, and
+    `Hash()` and the other calls after `Verify` load it (§2.4.1: the contexts of the secured
+    document). The check is laxer than §4.6 read literally: bundled contexts pass in any
+    combination, a bundled or approved `@context` below the root passes, and what an approved
+    URL serves is not checked against a known value. §2.4.1 allows equivalent protection, so refusing where no engine reads (a hex proof's members, a
+    `@json` value) is a choice: the #240 decision, which keeps the literal §4.6 scope. A
+    failure refuses the document whatever its proof, with or without the option.
 - Decided cases, each with its reason:
   - D1: a hex credential whose `type` lacks `VerifiableCredential` verifies, as v1.8.0–v1.15.0
     did. Its issuer, subject and dates are not signed.
@@ -113,21 +112,8 @@ presentation's list, as unknown (D10).
 
 - INV-01: Without the option, `Verify` of `vc` and `vp` accepts no document that breaks its data
   model, never uses the old forms and never loads the `.jsonld` spellings.
-- INV-02: With the option, every document accepted without it is still accepted, except a hex
-  document REQ-08 refuses for an unapproved `@context` the default path does not check, and one
-  with an empty `@context` (null or `[]`) inside a `@json` value, which no approval passes: the
-  check cannot tell a `@json` value from a node, and an approved empty `@context` would approve a
-  context reset at every node (REQ-08). The
-  default path checks the root `@context` and, through the compacted form check, the nodes of the
-  document's own body outside its proofs and `@json` values; it checks a carried credential while
-  the carried credentials are verified: `Verify` does unless the caller passes
-  `vp.WithSkipVCValidation`, `ParsePresentation` and the constructors only with
-  `vp.WithVCValidation`. So the exception covers a `@context` in a member of the root proof, in a
-  `@json` value, in a carried credential's proof (its own `@context` included), and, while the
-  carried credentials are not verified, at a carried credential's root or in its body.
-  It also covers an envelope's own `@context` (an `EnvelopedVerifiableCredential` a presentation
-  carries), which the default path never checks: vc reads the token, not the envelope. #240
-  brings the default path to the same scope.
+- INV-02: With the option, every document accepted without it is still accepted: the `@context`
+  check of REQ-08 is the same on both paths, but for the two `.jsonld` spellings the option adds.
 - INV-03: With the option, no document is accepted that the release which signed it refused.
 - INV-04: Build, sign and attach given the option return an error and no signed document.
 
@@ -167,8 +153,9 @@ the hex forms do not count the root proof.
   over the digest of the lossy form of REQ-05 without the proof options, with ES256, RS256/384/512
   or PS256/384/512 and a PSS salt of any length. Its proof options (`created`, `proofPurpose`,
   `challenge`, `domain`) are then not signed.
-- REQ-08: With the option and only hex proofs, a `@context` in the scope listed in Decisions that
-  is neither bundled nor approved is refused with `ErrUnknownContext` before any DID is resolved.
+- REQ-08: With or without the option, on a document with a proof over its RDF, a `@context` in the
+  scope listed in Decisions that is neither bundled nor approved is refused with
+  `ErrUnknownContext` before any DID is resolved or any context requested.
   A presentation's own nodes are approved by `vp.WithKnownContexts`; a node below its root member
   `verifiableCredential` (a carried credential, its proofs, an envelope) by that list or by
   `vc.WithKnownContexts` passed through `vp.WithVCValidation`, which counts only while the carried
@@ -210,8 +197,8 @@ the hex forms do not count the root proof.
 ## Implementer freedom and review boundary
 
 - Free: internal function names, the order of checks that refuse anyway, test file layout.
-- Reuse: the `@context` check is `processor.ValidateContext` behind `internal/legacydoc.Gate`;
-  a second gate in `vc` or `vp` is refused. The old engine is piprate/json-gold v0.7.0 behind
+- Reuse: the `@context` check is `processor.ValidateContext` behind `internal/contextgate.Check`,
+  which the status list check calls too; a second gate in `vc` or `vp` is refused. The old engine is piprate/json-gold v0.7.0 behind
   `processor.LegacyCanonicalize` and `processor.LegacyCanonicalizeDocument`; the standard engine
   stays the `pilacorp/json-gold` fork.
 - Back to review first:
@@ -242,20 +229,20 @@ Unit tests in this repository unless the row says manual.
 | AC-11 | REQ-06 | Secp256k1Signature2019 and multibase rdfc proofs over the v1.15.1 form | verify without, then with | refused, then accepted | `TestVC_LegacyDocumentsVerifiesAProofOverTheOldCanonicalForm`, `TestVC_LegacyDocumentsVerifiesAMultibaseProofOverTheOldCanonicalForm` |
 | AC-12 | REQ-07 | old JsonWebSignature2020 proof | verify without, then with | refused, then accepted | `TestVC_LegacyDocumentsVerifiesALegacyJWS2020Proof` |
 | AC-13 | REQ-06, INV-03 | proof member `expires` moved under `@nest`, old form | verify with the option | refused | `TestVC_LegacyDocumentsChecksTheProofMembersOverTheOldForm` |
-| AC-14 | REQ-08, INV-02 | hex credential or presentation with an unknown `@context` at the root, below it, in a root proof member, or inside the value of a term typed `@json`; a resolver that knows no DID; a transport refusing every request | verify with the option | `ErrUnknownContext`; without the option the `@json` case is accepted | `TestVC_LegacyDocumentsChecksTheContextBeforeTheProof`, `TestVC_LegacyDocumentsChecksNestedContextsBeforeTheProof`, `TestVC_LegacyDocumentsRefusesAContextInsideAJSONValue`, `TestVP_LegacyDocumentsNestedContextsAndOldSpellings`, `TestGate_HexRefusedOnAnUnknownContext`, `TestGate_HexRefusedOnAnUnknownContextInsideTheProof` |
-| AC-14b | REQ-08, INV-02 | hex presentation carrying a hex credential with an unknown `@context` in its proof (the proof's own, or in `@included`), at its root, or in its body; with and without `vp.WithVCValidation`; a resolver that knows no DID; a transport refusing every request | verify with `vp.WithLegacyDocuments()` | `ErrUnknownContext`, no request (without the option it is accepted when the URL loads, the default path fetching it, #240; with this transport it fails on the fetch: Verified facts) | `TestVP_LegacyDocumentsRefusesAnUnknownContextInACarriedProof` |
-| AC-14c | REQ-08 | hex presentation carrying a hex credential with `@context` C at its root, in its body, in a proof member (`@included`), as a list or one object, or an envelope with `@context` [v2, C]; C approved only through `vp.WithVCValidation(vc.WithKnownContexts(..))` | verify with `vp.WithLegacyDocuments()` | accepted | `TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList`, `TestJSONPresentation_LegacyDocumentsApprovesAnEnvelopeContextThroughTheCredentialList`, `TestGate_CarriedCredentialsMeetTheCarriedList` |
-| AC-14d | REQ-08 | as AC-14c with `vp.WithSkipVCValidation()`; C in a presentation's own node, or under a `verifiableCredential` that is not the root member | verify with the option | `ErrUnknownContext`, no request | `TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList`, `TestGate_CarriedListDoesNotReachThePresentation`, `TestGate_CarriedListAppliesAtTheRootMemberOnly` |
-| AC-14e | REQ-06, REQ-08 | multibase presentation proof over the v1.11.0–v1.15.1 form carrying a credential with C | verify with the option, C in the vc list; then in no list | accepted; refused by the presentation's proof | `TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext` |
-| AC-14f | REQ-08, INV-02 | hex credential whose `@json` value holds `"@context": null` or `[]` | verify without the option; with it, that value in the vc list | accepted; `ErrEmptyContext`, no hint | `TestVC_LegacyDocumentsEmptyContextInsideJSONValueIsRefused` |
-| AC-15 | REQ-08 | hex credential whose only unknown `@context` is the root proof's own | verify with the option | not refused for it | `TestGate_SkipsEachRootProofsOwnContext` |
+| AC-14 | REQ-08, INV-02 | hex credential or presentation with an unknown `@context` at the root, below it, in a root proof member, or inside the value of a term typed `@json`; a resolver that knows no DID; a transport refusing every request | verify with and without the option | `ErrUnknownContext`; the `@json` case is accepted once its value is approved | `TestVerify_RefusesAnUnapprovedContextBeforeActingOnIt`, `TestVC_LegacyDocumentsChecksTheContextBeforeTheProof`, `TestVC_LegacyDocumentsChecksNestedContextsBeforeTheProof`, `TestVC_LegacyDocumentsRefusesAContextInsideAJSONValue`, `TestVP_LegacyDocumentsNestedContextsAndOldSpellings`, `TestCheck_RefusedOnAnUnknownContext`, `TestCheck_RefusedOnAnUnknownContextInsideTheProof` |
+| AC-14b | REQ-08, INV-02 | hex presentation carrying a hex credential with an unknown `@context` in its proof (the proof's own, or in `@included`), at its root, or in its body; with and without `vp.WithVCValidation`; a resolver that knows no DID; a transport refusing every request | verify with and without `vp.WithLegacyDocuments()` | `ErrUnknownContext`, no request | `TestVP_LegacyDocumentsRefusesAnUnknownContextInACarriedProof`, `TestVerifyPresentation_RefusesAnUnapprovedContextBeforeActingOnIt` |
+| AC-14c | REQ-08 | hex presentation carrying a hex credential with `@context` C at its root, in its body, in a proof member (`@included`), as a list or one object, or an envelope with `@context` [v2, C]; C approved only through `vp.WithVCValidation(vc.WithKnownContexts(..))` | verify with `vp.WithLegacyDocuments()` | accepted | `TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList`, `TestJSONPresentation_LegacyDocumentsApprovesAnEnvelopeContextThroughTheCredentialList`, `TestVerifyPresentation_ACarriedContextIsApprovedThroughTheCredentialList`, `TestCheck_CarriedCredentialsMeetTheCarriedList` |
+| AC-14d | REQ-08 | as AC-14c with `vp.WithSkipVCValidation()`; C in a presentation's own node, or under a `verifiableCredential` that is not the root member | verify with the option | `ErrUnknownContext`, no request | `TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList`, `TestCheck_CarriedListDoesNotReachThePresentation`, `TestCheck_CarriedListAppliesAtTheRootMemberOnly` |
+| AC-14e | REQ-06, REQ-08 | multibase presentation proof over the v1.11.0–v1.15.1 form carrying a credential with C | verify with the option, C in the vc list; then in no list | accepted; `ErrUnknownContext` | `TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext` |
+| AC-14f | REQ-08, INV-02 | hex credential whose `@json` value holds `"@context": null` or `[]` | verify with and without the option, that value in the vc list | `ErrEmptyContext`, no hint | `TestVC_LegacyDocumentsEmptyContextInsideJSONValueIsRefused` |
+| AC-15 | REQ-08 | hex credential whose only unknown `@context` is the root proof's own; then one equal to a bundled or approved value | verify with and without the option | `ErrUnknownContext`, no request; then accepted | `TestVerify_RefusesAnUnapprovedContextBeforeActingOnIt`, `TestCheck_RefusesARootProofsOwnContext`, `TestVerify_AnApprovedContextInTheRootProofPasses`, `TestVerify_LeavesNoUnapprovedContextForLaterCalls` |
 | AC-16 | REQ-09 | presentation carrying an old credential | verify with `vp.WithLegacyDocuments()`; with `WithVCValidation(vc.WithLegacyDocuments())` only | accepted both times; a carried credential typed without `VerifiableCredential` is accepted only in the first | `TestWithLegacyDocuments_ReachesTheCarriedCredentials`, `TestVP_CarriedLegacyHexUntypedCredential` |
 | AC-17 | REQ-09 | presentation with an old own proof | verify with `vp.WithLegacyDocuments()`; with `WithVCValidation(vc.WithLegacyDocuments())` only | accepted; refused | `TestVP_LegacyDocumentsVerifiesAnOldOwnProof` |
 | AC-18 | REQ-10 | hex credential whose form has no statement; derived ecdsa-sd proof revealing none | verify without and with the option; `LegacyHash`, `Hash()` | refused; `ErrEmptyCanonicalForm` once the form is made (jws-2020 context, option), from `LegacyHash` and `Hash()`, and for the derived proof | `TestVC_EmptySignedFormRefused`, `TestVC_EmptySignedFormError`, `TestVerifyDerivedProof_RefusesAnEmptyRevealedForm` |
 | AC-19 | REQ-11 | credentials hashed by v1.15.1 | `LegacyHash`, `Hash()` | the v1.15.1 value; `Hash()` names the cause | `TestLegacyHash_IsTheHashOfV1_15_1`, `TestVC_LegacyHexUntypedHash` |
 | AC-20 | REQ-12 | old form above 10,000 values; `LegacyHash` under a caller `MaxValues` of 9 | old engine; `LegacyHash` | `ErrLegacyTooManyValues`; `ErrTooManyValues` | `TestLegacyCanonicalize_RefusesMoreThanTenThousandValues`, `TestLegacyHash_StopsAtMaxValues` |
 | AC-21 | INV-04 | option passed to build, sign, attach of vc and vp | call | error, one row per call | `TestCredentialOptionRefusedWhereItCannotApply`, `TestPresentationOptionRefusedWhereItCannotApply` |
-| AC-22 | D9, INV-01 | `.jsonld` spellings, transport refusing every request | verify with, then without the option; zero-value token | accepted offline, then refused (no offline copy; the default path tries to load them, #240); zero token turns nothing on | `TestVC_LegacyDocumentsReadsTheOldContextSpellingsOffline`, `TestLegacyContextSpellings_ZeroTokenTurnsNothingOn` |
+| AC-22 | D9, INV-01 | `.jsonld` spellings, transport refusing every request | verify with, then without the option; zero-value token | accepted offline, then refused as unapproved; zero token turns nothing on | `TestVC_LegacyDocumentsReadsTheOldContextSpellingsOffline`, `TestLegacyContextSpellings_ZeroTokenTurnsNothingOn` |
 | AC-23 | INV-02, INV-03 | credentials issued by each release (manual) | verify with this branch, with and without the option | see Verified facts | manual |
 
 ## Verified facts
@@ -267,8 +254,8 @@ Unit tests in this repository unless the row says manual.
 | Every bundled context, alone or with one other, under a v1 or v2 base, and the two `.jsonld` spellings, load with zero network requests on the standard and the old engines, but the two `.jsonld` spellings load offline only under the option (the old engines, or `vc`/`vp` with `WithLegacyDocuments`): the standard engines called directly make one request for them | probe with a transport that refuses and counts requests; an unknown URL as control made one request | the commit that adds this text, 2026-12-21 |
 | No bundled context uses `@import` or a remote scoped context | scan of `credential/common/processor/w3c.*.json` | the commit that adds this text, 2026-12-21 |
 | authen-service `refuseUnloadableContexts` relies on `CanonicalizeDocument` returning nil for an empty form | read code, not run | 2026-12-12 |
-| A hex presentation carrying a hex credential whose proof holds an unknown `@context` is accepted without the option when the URL is served, and refused on the fetch when it is not; each makes 1 request. With the option it is refused with `ErrUnknownContext` and makes none | probes with a serving transport and a refusing one, fresh loader cache each run | the commit that adds this text, 2026-12-21 |
-| Without the option, a hex credential with an unknown `@context` in a root proof member (`@included`) is accepted with no request, and a hex presentation carrying a credential with an unknown `@context` at its root or in its body is accepted when the URL is served and the carried credentials are not verified (1 request); with `WithVCValidation` it is refused. With the option each is refused with `ErrUnknownContext` and no request | probes with serving and refusing transports, fresh loader cache each run | the commit that adds this text, 2026-12-21 |
+| Before #240: a hex presentation carrying a hex credential whose proof holds an unknown `@context` is accepted without the option when the URL is served, and refused on the fetch when it is not; each makes 1 request. With the option it is refused with `ErrUnknownContext` and makes none | probes with a serving transport and a refusing one, fresh loader cache each run | the commit that adds this text, 2026-12-21 |
+| Before #240: without the option, a hex credential with an unknown `@context` in a root proof member (`@included`) is accepted with no request, and a hex presentation carrying a credential with an unknown `@context` at its root or in its body is accepted when the URL is served and the carried credentials are not verified (1 request); with `WithVCValidation` it is refused. With the option each is refused with `ErrUnknownContext` and no request | probes with serving and refusing transports, fresh loader cache each run | the commit that adds this text, 2026-12-21 |
 | Under the option, a presentation signed over an old form (hex; second check of `EcdsaSecp256k1Signature2019`, multibase `ecdsa-rdfc-2019`, `JsonWebSignature2020` ES256) with `holder` (also `termsOfUse`, a member from an inline context) moved into `@included` of a carried credential verifies with `vp.WithSkipVCValidation`, with `ParsePresentation` and `WithVerifyProof` alone, and under `Verify`'s default for an envelope entry. An embedded credential that is verified refuses it (`invalid proof`). Without the option, or over the standard form, it is refused. v1.15.1 `Verify` accepts the moved hex presentation (D10) | probes on this change; the v1.15.1 part on tag v1.15.1 | the commit that adds this text, 2026-12-21; v1.15.1 part 2026-12-20 |
 | Under the option, with `vp.WithSkipVCValidation`, a hex presentation verifies when a carried credential's `credentialSubject` or `issuer` is moved out to the presentation's `@included`, or `credentialSubject` into another carried credential's `@included`; `Verify`'s default refuses both (the credential no longer parses or fails its proof). Adding a member that was not signed, or changing a value, fails (`invalid proof`). v1.15.1 `Verify` accepts the subject moved out (D10) | probes on this change; the v1.15.1 part on tag v1.15.1 | the commit that adds this text, 2026-12-21; v1.15.1 part 2026-12-20 |
 | Under the option, a hex presentation, and one with a `JsonWebSignature2020` second-check proof, carrying an embedded hex credential and an `EnvelopedVerifiableCredential` entry verifies under `Verify`'s default when the embedded credential is moved into the entry's `@included` inside a node that restates the presentation (`{"id": <presentation id>, "type": "VerifiablePresentation", "verifiableCredential": [<credential>]}`; the presentation then lists one credential); so does a hex one carrying two entries with one moved into the other the same way. Moved bare, without that node, the old form changes and the proof is refused. Over the standard form (hex, the embedded credential moved into the entry) it is refused with and without the option (`invalid proof`). Under the second check of `JsonWebSignature2020` and `EcdsaSecp256k1Signature2019`, a carried credential's member moved out to the presentation (root `@included`, `@included` under `holder`) is refused (not in compacted form); put on the `holder` node itself, it changes the old form and the proof is refused; moved into another carried credential it verifies under `vp.WithSkipVCValidation`. A carried credential's `type` moved out alone changes the old form, and the presentation's proof is refused (hex and `JsonWebSignature2020`; an error while the form is built). Its `proof` moved alone, on a node that repeats `"type":"VerifiableCredential"`, to the presentation's root `@included` (hex) or into another carried credential (hex and `JsonWebSignature2020`), leaves the old form unchanged and verifies with `vp.WithSkipVCValidation` and with `ParsePresentation` and `WithVerifyProof`; `Verify`'s default refuses it, because the credential left behind fails its check; an entry whose `type` was moved out is refused at parse | probes on this change | the commit that adds this text, 2026-12-21 |
