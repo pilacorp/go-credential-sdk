@@ -373,7 +373,7 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 // NewJOSEPresentation before GetSigningInput.
 //
 // A high-S signature is attached as its low-S twin (s replaced by n-s): both
-// verify, and one form keeps one Hash().
+// verify, and the SDK writes one form.
 func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")

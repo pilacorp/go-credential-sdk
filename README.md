@@ -221,7 +221,10 @@ some of these documents another one than before (see
 refuses a member whose name no context defines, but still verifies a holder's edit that adds
 a node with a relative `id`, so a verifier that accepts these proofs should upgrade.
 
-The 65th byte of such a signature, when present, must be 0, 1, 27 or 28, as in v1.15.1. Each
+An `EcdsaSecp256k1Signature2019` proof with s above n/2 now verifies; v1.13.0 to v1.15.1
+refuse it. The SDK still signs low S.
+
+The 65th byte of a legacy hex signature, when present, must be 0, 1, 27 or 28, as in v1.15.1. Each
 segment of a detached JWS or of a `JwtProof2020` must be unpadded base64url with no other
 character, line breaks included, and no stray bits; v1.15.1 checks the stray bits of the
 signature only.
@@ -1534,6 +1537,19 @@ proof it is checked as without the option. The
 offline. A signature over a form that holds no statement is refused under the option as
 without it. `processor.JSONLDLimits` bounds that canonical form; its engine
 is slower, as the paragraph below says.
+
+A legacy hex proof signs the body only, with or without `WithLegacyDocuments`. Whoever holds the
+credential can change or add members of the proof such as `created` and `nonce`, list the proof
+twice or re-spell `proofValue`, and it still verifies, often with another `Hash()`. A `Hash()`
+that matches a stored one vouches only for the body statements the proof signs, and only when
+`Verify` passes without `WithLegacyDocuments`: it leaves out whatever the `@context` does not
+define, in the body and in the proof (`created`, under `credentials/v1` alone).
+
+Other credentials can have more than one `Hash()` too. An ECDSA signature (r, s) has a valid twin
+(r, n-s), and the SDK's verifiers accept both on every credential suite. A holder can also list a
+proof of a JSON-LD credential twice, and a `JwtProof2020` signs no member of the proof but `jwt`,
+so `created` can be added or changed. So for no credential take a `Hash()` that matches no stored
+one for a different credential.
 
 On any credential, an `EcdsaSecp256k1Signature2019` or multibase `ecdsa-rdfc-2019` proof that
 does not verify over the standard canonical form is checked once more over the form SDK v1.11.0

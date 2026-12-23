@@ -1891,9 +1891,8 @@ func (highSP256Signer) Sign([]byte) ([]byte, error) {
 	return sig, nil
 }
 
-// #99 item 14: a high-S signature and its low-S twin both verify, so a proof
-// that kept the signer's high-S form would give the credential a second
-// Hash(). Every Data Integrity suite writes s = n-(n-1) = 1.
+// #99 item 14: a high-S signature and its low-S twin both verify; the SDK
+// writes the low one. Every Data Integrity suite writes s = n-(n-1) = 1.
 func TestDataIntegrityP256_WritesLowSWhateverTheSigner(t *testing.T) {
 	for _, tc := range []struct {
 		name string

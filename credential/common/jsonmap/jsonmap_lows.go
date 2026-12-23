@@ -15,11 +15,11 @@ import (
 )
 
 // lowSProof returns p with its ECDSA signature folded to low-S
-// (signer.LowSSignature), so a proof signed outside the SDK has one form and
-// the credential one Hash(), as for the proofs the SDK signs itself (#99 item
-// 14). The signature covers the document and proof configuration, not the
-// proofValue or jws bytes, so the folded proof verifies as the original did.
-// A value it cannot read is left as given for the verifier to refuse.
+// (signer.LowSSignature), so a proof signed outside the SDK is written in
+// the form of the proofs the SDK signs itself (#99 item 14). The signature
+// covers the document and proof configuration, not the proofValue or jws
+// bytes, so the folded proof verifies as the original did. A value it cannot
+// read is left as given for the verifier to refuse.
 func lowSProof(p dto.Proof) dto.Proof {
 	switch {
 	case p.Type == DataIntegrityProof && p.Cryptosuite == ECDSARDFC2019:

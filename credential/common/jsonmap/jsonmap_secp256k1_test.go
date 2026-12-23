@@ -18,7 +18,6 @@ import (
 
 	btcec "github.com/btcsuite/btcd/btcec/v2"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -79,11 +78,10 @@ func signedSecp256k1Proof(t *testing.T) (JSONMap, *verificationmethod.DIDDocumen
 	return m, doc, proof
 }
 
-// A credential must have one byte form, because Hash() covers the proof and
-// that hash is a Merkle leaf. 64 bytes occupy 86 base64url characters — 516
-// bits for 512 — so the final character carries four bits nobody signed, and
-// all 16 values of those bits decode to the same signature. Strict() is what
-// keeps one of them.
+// A JWS signature is base64url as RFC 7515 §2 defines it. 64 bytes occupy 86
+// characters, 516 bits for 512, so the final character carries four bits that
+// the encoding sets to zero; a decoder that is not strict takes all 16 values
+// of them.
 func TestSecp256k1Suite_RejectsNonCanonicalBase64(t *testing.T) {
 	m, doc, proof := signedSecp256k1Proof(t)
 
@@ -116,11 +114,10 @@ func TestSecp256k1Suite_RejectsNonCanonicalBase64(t *testing.T) {
 	}
 }
 
-// The same rule one layer down: (r, s) and (r, n-s) are both valid ECDSA
-// signatures over the same digest under the same key, and crypto/ecdsa accepts
-// both. Two byte forms again, two hashes again — so the verifier keeps low-S
-// only.
-func TestSecp256k1Suite_RejectsHighS(t *testing.T) {
+// (r, s) and (r, n-s) are both valid ECDSA signatures: FIPS 186-5 §6.4.2 step 1
+// takes any s in [1, n-1], and neither the suite nor RFC 8812 §3.2 narrows it.
+// r has the same range; outside it there is no signature.
+func TestSecp256k1Suite_AcceptsEveryValidS(t *testing.T) {
 	m, doc, proof := signedSecp256k1Proof(t)
 
 	encHeader, encSig, ok := splitDetachedJWS(proof.JWS)
@@ -133,35 +130,36 @@ func TestSecp256k1Suite_RejectsHighS(t *testing.T) {
 	}
 
 	n := ethcrypto.S256().Params().N
-	flipped := make([]byte, 64)
-	copy(flipped[:32], signature[:32])
-	new(big.Int).Sub(n, new(big.Int).SetBytes(signature[32:])).FillBytes(flipped[32:])
-	if bytes.Equal(flipped, signature) {
-		t.Fatal("n-s equals s; the fixture is not usable for this test")
+	r, low := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
+	high := new(big.Int).Sub(n, low)
+	if high.Cmp(low) <= 0 {
+		t.Fatal("the signer wrote a high s; the fixture is not usable for this test")
 	}
 
-	// Without the guard this would be enough to pass: plain ECDSA says yes.
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
-	if err != nil {
-		t.Fatalf("vm: %v", err)
-	}
-	pub, err := verificationmethod.ECPubFromVM(vm)
-	if err != nil {
-		t.Fatalf("pub: %v", err)
-	}
-	signingInput, err := m.secp256k1SigningInput(proof, encHeader, nil)
-	if err != nil {
-		t.Fatalf("signing input: %v", err)
-	}
-	digest := sha256.Sum256(signingInput)
-	if !crypto.VerifyECDSA(pub, digest[:], flipped) {
-		t.Fatal("plain ECDSA rejected (r, n-s); this test no longer tests malleability")
-	}
+	for _, tc := range []struct {
+		name string
+		r, s *big.Int
+		want bool
+	}{
+		{"low s, as signed", r, low, true},
+		{"high s, n-s", r, high, true},
+		{"s = 0", r, new(big.Int), false},
+		{"s = n", r, n, false},
+		{"s = n+1", r, new(big.Int).Add(n, big.NewInt(1)), false},
+		{"r = 0", new(big.Int), low, false},
+		{"r = n", n, low, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := append([]byte(nil), signature...)
+			tc.r.FillBytes(sig[:32])
+			tc.s.FillBytes(sig[32:])
+			proof.JWS = encHeader + ".." + base64.RawURLEncoding.EncodeToString(sig)
 
-	proof.JWS = encHeader + ".." + base64.RawURLEncoding.EncodeToString(flipped)
-	ok, err = m.verifyEcdsaSecp256k1Proof(doc, proof, nil)
-	if ok || err == nil || !strings.Contains(err.Error(), "low-S") {
-		t.Fatalf("the (r, n-s) form of the same signature was accepted: ok=%v err=%v", ok, err)
+			ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, nil)
+			if ok != tc.want || (tc.want && err != nil) {
+				t.Fatalf("ok=%v err=%v, want ok=%v", ok, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -208,8 +206,7 @@ func TestSecp256k1Suite_RejectsRevokedKey(t *testing.T) {
 	}
 }
 
-// And the signer never writes the form the verifier refuses, whatever the
-// provider hands back.
+// The signer always writes low S, whatever the provider hands back.
 func TestJoseSecp256k1Signature_FoldsHighS(t *testing.T) {
 	n := ethcrypto.S256().Params().N
 

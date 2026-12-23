@@ -291,7 +291,7 @@ func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([
 // The proof is attached as given, apart from two things: this release issues
 // base58btc ("z") ecdsa-rdfc-2019 values only, and the legacy hex form is
 // refused; and a high-S ECDSA signature is attached as its low-S twin (s
-// replaced by n-s), since both verify and one form keeps one Hash().
+// replaced by n-s), since both verify and the SDK writes one form.
 //
 // Pass WithVerifyProof to have the proof checked before it is attached: the DID
 // in proof.verificationMethod is resolved and the signature checked against
@@ -364,12 +364,27 @@ func (e *JSONCredential) Serialize() (any, error) {
 }
 
 // Hash returns the SHA-256 hash (hex-encoded) of the JSON-LD canonicalized (URDNA2015)
-// full credential, including the proof field — the identity of a signed
-// credential (Merkle leaf). A multibase proof ("z" / "u", Data Integrity) is
+// full credential, including the proof field — the value anchored as a Merkle
+// leaf. A multibase proof ("z" / "u", Data Integrity) is
 // hashed with processor.Canonicalize; any other proof keeps CanonicalizeFull,
 // so its digest changes only for the cases README lists under "Upgrading from
 // piprate/json-gold"; LegacyHash returns the earlier digest. Only the first
 // proof decides.
+//
+// A legacy hex proof signs the body only, with or without WithLegacyDocuments.
+// Whoever holds the credential can change or add members of the proof such as
+// created and nonce, list the proof twice or re-spell proofValue, and it still
+// verifies, often with another Hash. A Hash that matches a stored one vouches
+// only for the body statements the proof signs, and only when Verify passes
+// without WithLegacyDocuments: it leaves out whatever the @context does not
+// define, in the body and in the proof (created, under credentials/v1 alone).
+//
+// Other credentials can have more than one Hash too. An ECDSA signature (r, s)
+// has a valid twin (r, n-s), and the SDK's verifiers accept both on every
+// credential suite. A holder can also list a proof twice, and a JwtProof2020
+// signs no member of the proof but jwt, so created can be added or changed. So
+// for no credential take a Hash that matches no stored one for a different
+// credential.
 func (e *JSONCredential) Hash() (string, error) {
 	if e.credentialData["proof"] == nil {
 		return "", fmt.Errorf("credential must have proof before hashing")

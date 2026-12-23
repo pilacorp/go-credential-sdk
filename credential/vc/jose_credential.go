@@ -289,7 +289,7 @@ func (j *JOSECredential) GetSigningInput() ([]byte, error) {
 // attaches.
 //
 // A high-S signature is attached as its low-S twin (s replaced by n-s): both
-// verify, and one form keeps one Hash().
+// verify, and the SDK writes one form.
 func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
