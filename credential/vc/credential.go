@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcknown"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -213,6 +214,20 @@ type credentialOptions struct {
 func init() {
 	didmemo.CredentialOption = func(t *didmemo.Table) any {
 		return CredentialOpt(func(c *credentialOptions) { c.didTable = t })
+	}
+	vcknown.Contexts = func(vcOpts any) []interface{} {
+		opts, ok := vcOpts.([]CredentialOpt)
+		if !ok {
+			return nil
+		}
+		// Not getOptions: it builds a resolver, and only this one field is read.
+		var c credentialOptions
+		for _, opt := range opts {
+			if opt != nil {
+				opt(&c)
+			}
+		}
+		return c.knownContexts
 	}
 }
 

@@ -13,6 +13,23 @@ import (
 // a @context the verifier has not approved (VC Data Integrity 1.0 §4.6).
 var ErrUnknownContext = errors.New("document names a context the verifier has not approved")
 
+// ErrEmptyContext is the ErrUnknownContext of a node with no @context or an
+// empty one: approving a value does not help, there is no context to approve.
+// A caller meets it through vc.WithLegacyDocuments or vp.WithLegacyDocuments,
+// which run ValidateContext before the proof, or by calling ValidateContext;
+// a credential with no @context fails the data model check first.
+var ErrEmptyContext = fmt.Errorf("%w: the @context is empty or missing", ErrUnknownContext)
+
+// ErrInvalidContextEntry is the ErrUnknownContext of a @context, not
+// approved, with an entry that is a number, a boolean or an array. At a node
+// such an entry is never a context (JSON-LD 1.1 §9.16, @context), so
+// approving it would not help: the document fails canonicalization. Inside a
+// @json value, which no processor reads, approving it does help. A caller
+// meets it through vc.WithLegacyDocuments or vp.WithLegacyDocuments or by
+// calling ValidateContext; without the option such a node fails
+// canonicalization first.
+var ErrInvalidContextEntry = fmt.Errorf("%w: the @context holds an entry that is not a context", ErrUnknownContext)
+
 // ValidateContext is the context validation of VC Data Integrity 1.0 §4.6,
 // without recompaction, for a document whose proof is over its RDF: such a
 // proof does not cover @context, so whoever holds the document can rewrite it
@@ -22,6 +39,13 @@ var ErrUnknownContext = errors.New("document names a context the verifier has no
 // when it is equal, as JSON, to one of approved: the @context values the
 // application knows. Anything else, no @context, an inline context or a URL
 // the SDK does not bundle, is refused with ErrUnknownContext.
+// No @context is ErrEmptyContext, and a @context not approved with an entry
+// that is a number, a boolean or an array is ErrInvalidContextEntry, both
+// ErrUnknownContext too. Approval is judged before the type of the entries:
+// an approved value passes whatever they are. An empty @context (null or [])
+// is refused before approval, inside a @json value too: approving one would
+// approve a context reset wherever it stands. A @context built in Go
+// ([]string, typed maps) is judged as the JSON it encodes to.
 //
 // What it leaves to others: a @context in the document's own body, outside
 // its root proof and @json values, is refused by the compacted form check
@@ -45,27 +69,26 @@ var ErrUnknownContext = errors.New("document names a context the verifier has no
 // limits, when given, may count the spellings of
 // JSONLDLimits.LegacyContextSpellings as bundled; nothing else in it is read.
 func ValidateContext(ctx interface{}, approved []interface{}, limits ...JSONLDLimits) error {
-	entries := contextEntries(ctx)
-	if len(entries) == 0 {
-		return fmt.Errorf("%w: the document has no @context (VC Data Integrity 1.0 §4.6)", ErrUnknownContext)
-	}
 	legacySpellings := false
 	for _, l := range limits {
 		legacySpellings = legacySpellings || l.legacyContextSpellings
 	}
-	unknown := -1
-	for i, e := range entries {
-		if !isBundled(e, legacySpellings) {
-			unknown = i
-			break
-		}
-	}
-	if unknown < 0 {
+	if firstUnbundled(contextEntries(ctx), legacySpellings) < 0 {
 		return nil
 	}
+	// A @context built in Go ([]string, typed maps) is judged as the JSON it
+	// encodes to, so every step below reads the decoded value.
 	got, err := normalizeJSON(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnknownContext, err)
+	}
+	entries := contextEntries(got)
+	if len(entries) == 0 {
+		return ErrEmptyContext
+	}
+	unknown := firstUnbundled(entries, legacySpellings)
+	if unknown < 0 {
+		return nil
 	}
 	for _, a := range approved {
 		want, err := normalizeJSON(a)
@@ -76,8 +99,47 @@ func ValidateContext(ctx interface{}, approved []interface{}, limits ...JSONLDLi
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: @context entry %d (%s) is not a context the SDK bundles, and the whole @context is not one approved (VC Data Integrity 1.0 §4.6)",
+	if err := invalidEntry(got); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: @context entry %d (%s) is not a context the SDK bundles, and the whole @context is not one approved",
 		ErrUnknownContext, unknown, errtext.Value(entries[unknown]))
+}
+
+// firstUnbundled returns the index of the first entry that is not a context
+// the SDK bundles, or -1 when there is at least one entry and all are bundled.
+func firstUnbundled(entries []interface{}, legacySpellings bool) int {
+	if len(entries) == 0 {
+		return 0
+	}
+	for i, e := range entries {
+		if !isBundled(e, legacySpellings) {
+			return i
+		}
+	}
+	return -1
+}
+
+// invalidEntry returns ErrInvalidContextEntry for the first entry of the
+// decoded @context got that is a number, a boolean or an array. It reads every
+// entry of got, which encoding/json made, so a Go []string is already a list of
+// strings and not taken for an array entry.
+func invalidEntry(got interface{}) error {
+	for i, e := range contextEntries(got) {
+		var kind string
+		switch e.(type) {
+		case float64:
+			kind = "a number"
+		case bool:
+			kind = "a boolean"
+		case []interface{}:
+			kind = "an array"
+		default:
+			continue
+		}
+		return fmt.Errorf("%w: @context entry %d is %s; an entry is a URL, an object or null", ErrInvalidContextEntry, i, kind)
+	}
+	return nil
 }
 
 // isBundled reports whether a @context entry is the URL of a context this SDK

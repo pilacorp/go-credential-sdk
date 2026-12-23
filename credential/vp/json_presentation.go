@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ctxhint"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
@@ -431,10 +432,14 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	var legacyOpts []jsonmap.ProofVerifyOpt
 	if options.isVerifyProof {
 		var err error
+		var carried []interface{}
+		if options.acceptsLegacyDocuments() {
+			carried = carriedContexts(options)
+		}
 		legacyOpts, jsonldLimits, err = legacydoc.Gate(options.acceptsLegacyDocuments(),
-			e.presentationData, legacyHex, options.knownContexts, options.jsonldLimits)
+			e.presentationData, legacyHex, options.knownContexts, carried, options.jsonldLimits)
 		if err != nil {
-			return fmt.Errorf("failed to verify presentation: %w", err)
+			return fmt.Errorf("failed to verify presentation: %w", gateContextHint(err, options.isValidateVC))
 		}
 	}
 
@@ -550,9 +555,22 @@ var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a presentation whose proof
 // is over its RDF and whose @context names a context neither bundled nor
-// approved with WithKnownContexts (VC Data Integrity 1.0 §4.6). It is
+// approved (VC Data Integrity 1.0 §4.6; WithKnownContexts says which values
+// approve which nodes). It is
 // processor.ErrUnknownContext.
 var ErrUnknownContext = processor.ErrUnknownContext
+
+// ErrEmptyContext is the ErrUnknownContext of a presentation or a node with no
+// @context or an empty one, from the check WithLegacyDocuments runs before the
+// proof; without the option such a presentation fails canonicalization first.
+// It is processor.ErrEmptyContext.
+var ErrEmptyContext = processor.ErrEmptyContext
+
+// ErrInvalidContextEntry is the ErrUnknownContext of a @context, not approved,
+// with an entry that is a number, a boolean or an array, from the check
+// WithLegacyDocuments runs before the proof; without the option such a node fails
+// canonicalization first. It is processor.ErrInvalidContextEntry.
+var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 
 // verifyReceivedForm reports whether the presentation's proof is over its RDF
 // and, if so, holds it to its context and its compacted form as received
@@ -567,10 +585,26 @@ func (e *JSONPresentation) verifyReceivedForm(approved []interface{}, limits pro
 		return true, fmt.Errorf("compact form check: serialize body: %w", err)
 	}
 	err = compactform.CheckReceived(body, vpCompactedForm, approved, limits)
-	if errors.Is(err, ErrUnknownContext) {
+	if ctxhint.Approvable(err) {
 		err = fmt.Errorf("%w; if you trust what it defines, pass the presentation's @context as signed to vp.WithKnownContexts", err)
 	}
 	return true, err
+}
+
+// gateContextHint tells the caller of a @context the legacy gate refused
+// which option approves it; any other error, and a refusal approving cannot
+// help with (ctxhint.Approvable), is returned unchanged. The vp
+// list never reaches a carried credential's own check, so while the carried
+// credentials are verified a node under the root member verifiableCredential
+// is approved through vc.WithKnownContexts.
+func gateContextHint(err error, carriedVerified bool) error {
+	if !ctxhint.Approvable(err) {
+		return err
+	}
+	if carriedVerified {
+		return fmt.Errorf("%w; if you trust what it defines, pass the @context as signed to vp.WithKnownContexts; for one under /verifiableCredential, to vc.WithKnownContexts through vp.WithVCValidation", err)
+	}
+	return fmt.Errorf("%w; if you trust what it defines, pass the @context as signed to vp.WithKnownContexts", err)
 }
 
 // verifyCompactedForm refuses a presentation whose JSON, for a property in
