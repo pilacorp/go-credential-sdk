@@ -21,7 +21,7 @@ func TestAMethodIDThatIsNoDIDURLIsRefused(t *testing.T) {
 	t.Run("a fragment under a document id with a space", func(t *testing.T) {
 		doc := docWith(VerificationMethod{Id: "#key-1", Type: secp256k1VMType, PublicKeyHex: kHex})
 		doc.Id = "did:nda:0xab cd"
-		if err := doc.Validate(); err == nil || !strings.Contains(err.Error(), "use a DID URL such as did:nda:0xabc#key-4") {
+		if err := doc.Validate(); err == nil || !strings.HasPrefix(err.Error(), `id "did:nda:0xab cd" is not a DID (`) {
 			t.Errorf("Validate: %v", err)
 		}
 		err := wantRefused(t, doc, func() error {

@@ -99,19 +99,15 @@ func BundleAttribute(doc *did.DIDDocument) (string, []byte, error) {
 }
 
 // checkDocument holds a whole document, whichever methods the attribute writes, to
-// DIDDocument.Validate and to what did-registrar refuses in one: no id (DID Core
-// 1.0 §5.1.1), a method of another DID, two methods with one id, and a revocation
-// time that it or the document's JSON cannot state. It compares ids without case,
-// as did-registrar does.
+// DIDDocument.Validate and to what did-registrar refuses in one: a method of
+// another DID, two methods with one id, and a revocation time that it or the
+// document's JSON cannot state. It compares ids without case, as did-registrar
+// does.
 func checkDocument(doc *did.DIDDocument) error {
 	if err := doc.Validate(); err != nil {
 		// Validate can refuse a method the call does not touch, and an operation
 		// makes one change only.
-		return fmt.Errorf("%w; to correct a published document, make every change it needs, then publish it with BundleAttribute", err)
-	}
-
-	if doc.Id == "" {
-		return errors.New("the document has no id")
+		return fmt.Errorf("%w; to correct a verification method or a purpose list of a published document, make every change it needs, then publish it with BundleAttribute, or with KeyAttribute when at most one method changed", err)
 	}
 
 	prefix := strings.ToLower(doc.Id) + "#"

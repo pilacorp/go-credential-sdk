@@ -149,6 +149,7 @@ func containsKidRef(refs []string, kid, did string) bool {
 func TestAddVerificationMethod_AdviceForAListNamingAMissingMethod(t *testing.T) {
 	doc := &DIDDocument{
 		Id:                 keysDID,
+		Controller:         keysDID,
 		VerificationMethod: []VerificationMethod{NewSecp256k1VM(keysDID, "#key-1", kHex)},
 		Authentication:     []string{keysDID + "#key-2"},
 		AssertionMethod:    []string{keysDID + "#key-1"},
@@ -167,5 +168,39 @@ func TestAddVerificationMethod_AdviceForAListNamingAMissingMethod(t *testing.T) 
 	}
 	if err := doc.Validate(); err != nil {
 		t.Errorf("Validate: %v", err)
+	}
+}
+
+// A controller that is no DID is not written, also when it comes from the document's id.
+func TestAMethodControllerThatIsNoDIDIsRefused(t *testing.T) {
+	for name, c := range map[string]struct{ docID, controller string }{
+		"no DID":                       {keysDID, "nda"},
+		"a DID URL":                    {keysDID, keysDID + "#key-1"},
+		"a document id that is no DID": {"nda", ""},
+	} {
+		vm := VerificationMethod{Controller: c.controller, PublicKeyHex: otherHex}
+
+		for call, publish := range map[string]func(*DIDDocument) error{
+			"add": func(d *DIDDocument) error {
+				_, err := d.AddVerificationMethod(vm, nil)
+				return err
+			},
+			"rotate": func(d *DIDDocument) error {
+				_, err := d.RotateVerificationMethod(d.VerificationMethod[0].Id, vm, "", t1)
+				return err
+			},
+		} {
+			doc := docWith(hexVM("#key-1", kHex))
+			doc.Id = c.docID
+			err := wantRefused(t, doc, func() error { return publish(doc) })
+			if err == nil || !strings.Contains(err.Error(), "is not a DID (DID Core 1.0 §5.2)") {
+				t.Errorf("%s, %s: %v", name, call, err)
+			}
+		}
+	}
+
+	doc := docWith(hexVM("#key-1", kHex))
+	if _, err := doc.AddVerificationMethod(VerificationMethod{Controller: "did:other:1", PublicKeyHex: otherHex}, nil); err != nil {
+		t.Errorf("a controller that is another DID: %v", err)
 	}
 }

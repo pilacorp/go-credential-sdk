@@ -3,6 +3,7 @@ package did
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -16,44 +17,49 @@ func TestDIDDocument_Validate(t *testing.T) {
 		wantErr string // empty means valid
 	}{
 		{"nil document", nil, "nil"},
-		{"empty document", &DIDDocument{}, ""},
+		{"empty document", &DIDDocument{}, `id "" is not a DID`},
+		{"a DID alone", &DIDDocument{Id: testDID, Controller: testDID}, ""},
 		{"single vm with both purposes",
 			&DIDDocument{
+				Id: testDID, Controller: testDID,
 				VerificationMethod: []VerificationMethod{vm("#key-1")},
 				Authentication:     []string{testDID + "#key-1"},
 				AssertionMethod:    []string{testDID + "#key-1"},
 			}, ""},
 		{"two distinct vms",
 			&DIDDocument{
+				Id: testDID, Controller: testDID,
 				VerificationMethod: []VerificationMethod{vm("#key-1"), vm("#key-2")},
 				Authentication:     []string{testDID + "#key-1", testDID + "#key-2"},
 			}, ""},
 		{"empty vm id",
-			&DIDDocument{VerificationMethod: []VerificationMethod{{Type: "EcdsaSecp256k1VerificationKey2019"}}},
+			&DIDDocument{Id: testDID, Controller: testDID, VerificationMethod: []VerificationMethod{{Type: "EcdsaSecp256k1VerificationKey2019"}}},
 			"verificationMethod[0]: id is empty"},
 		{"duplicate vm id",
-			&DIDDocument{VerificationMethod: []VerificationMethod{vm("#key-1"), vm("#key-1")}},
+			&DIDDocument{Id: testDID, Controller: testDID, VerificationMethod: []VerificationMethod{vm("#key-1"), vm("#key-1")}},
 			`duplicate id "` + testDID + `#key-1" (#key-1, #key-2 and #key-3 are reserved by GenerateDID)`},
 		{"relationships use relative fragment references",
 			&DIDDocument{
-				Id:                 testDID,
+				Id: testDID, Controller: testDID,
 				VerificationMethod: []VerificationMethod{vm("#key-1"), vm("#key-2")},
 				Authentication:     []string{"#key-1", testDID + "#key-2"},
 				AssertionMethod:    []string{"#key-2"},
 			}, ""},
 		{"relative fragment references unknown vm",
 			&DIDDocument{
-				Id:                 testDID,
+				Id: testDID, Controller: testDID,
 				VerificationMethod: []VerificationMethod{vm("#key-1")},
 				Authentication:     []string{"#ghost"},
 			}, `authentication references unknown verification method "#ghost"`},
 		{"authentication references unknown vm",
 			&DIDDocument{
+				Id: testDID, Controller: testDID,
 				VerificationMethod: []VerificationMethod{vm("#key-1")},
 				Authentication:     []string{testDID + "#ghost"},
 			}, `authentication references unknown verification method "` + testDID + `#ghost"`},
 		{"assertionMethod references unknown vm",
 			&DIDDocument{
+				Id: testDID, Controller: testDID,
 				VerificationMethod: []VerificationMethod{vm("#key-1")},
 				AssertionMethod:    []string{testDID + "#ghost"},
 			}, `assertionMethod references unknown verification method "` + testDID + `#ghost"`},
@@ -77,10 +83,61 @@ func TestDIDDocument_Validate(t *testing.T) {
 	}
 }
 
+// DID Core 1.0 §5.1.1, §5.1.2 and §5.2: the document's id, its controller and the
+// controller of each method are DIDs, by the syntax of §3.1.
+func TestDIDDocument_Validate_DIDs(t *testing.T) {
+	places := map[string]func(*DIDDocument, string){
+		`id `:         func(d *DIDDocument, s string) { d.Id = s },
+		`controller `: func(d *DIDDocument, s string) { d.Controller = s },
+		`verificationMethod[1] ("` + keysDID + `#key-2"): controller `: func(d *DIDDocument, s string) {
+			d.VerificationMethod[1].Controller = s
+		},
+	}
+
+	for did, valid := range map[string]bool{
+		"did:nda:0x11": true, "did:nda:testnet:0xAb": true, "did:web:a.example": true, "did:web:a::b": true,
+		"did:x::a": true, "did:x:%3a": true, "did:9:a": true, "did:x:-._": true,
+
+		"": false, "nda": false, "did:x": false, "did:x:": false, "did:x:a:": false, "did::a": false, "did:X:a": false,
+		"DID:x:a": false, "did:x-y:a": false, "did:x:%zz": false, "did:x:%2": false, "did:x:a\n": false, " did:x:a": false,
+		"did:x:a b": false, "did:x:a#k": false, "did:x:a/p": false, "did:x:a?q": false, "did:x:é": false,
+	} {
+		for place, set := range places {
+			for _, revoked := range []bool{false, true} {
+				doc := docWith(hexVM("#key-1", kHex), hexVM("#key-2", otherHex))
+				if revoked {
+					doc.VerificationMethod[1].Revoked = &t1
+				}
+				set(doc, did)
+
+				err := doc.Validate()
+				if valid && err != nil {
+					t.Errorf("%s%q: %v", place, did, err)
+				}
+				if !valid && (err == nil || !strings.HasPrefix(err.Error(), place+strconv.Quote(did)+" is not a DID")) {
+					t.Errorf("%s%q, revoked %v: %v", place, did, revoked, err)
+				}
+			}
+		}
+	}
+}
+
+// The type writes the member even when it is empty, so a document that leaves its
+// optional controller out is refused before it is hashed as "controller":"".
+func TestDIDDocument_Validate_NoController(t *testing.T) {
+	var doc DIDDocument
+	if err := json.Unmarshal([]byte(`{"id":"`+keysDID+`"}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.Validate(); err == nil || !strings.Contains(err.Error(), "set it to the DID of the issuer") {
+		t.Errorf("Validate: %v", err)
+	}
+}
+
 // CID 1.0 §2.3.1 and §2.3.2: a purpose list may be left out; one that is present
 // has one or more methods.
 func TestDIDDocument_Validate_PurposeListWithoutMethod(t *testing.T) {
-	const method = `"id":"` + keysDID + `","verificationMethod":[{"id":"` + keysDID + `#key-1","type":"EcdsaSecp256k1VerificationKey2019","controller":"` + keysDID + `","publicKeyHex":"` + kHex + `"}]`
+	const method = `"id":"` + keysDID + `","controller":"` + keysDID + `","verificationMethod":[{"id":"` + keysDID + `#key-1","type":"EcdsaSecp256k1VerificationKey2019","controller":"` + keysDID + `","publicKeyHex":"` + kHex + `"}]`
 
 	for lists, refused := range map[string]string{
 		`"authentication":[],"assertionMethod":["#key-1"]`:   "authentication §2.3.1",
@@ -182,9 +239,9 @@ func TestDIDDocument_Validate_KeyMaterial(t *testing.T) {
 
 	for name, vm := range tests {
 		t.Run(name, func(t *testing.T) {
-			doc := &DIDDocument{Id: testDID, VerificationMethod: []VerificationMethod{vm}}
-			if err := doc.Validate(); err == nil {
-				t.Fatalf("expected Validate to reject %s", name)
+			doc := &DIDDocument{Id: testDID, Controller: testDID, VerificationMethod: []VerificationMethod{vm}}
+			if err := doc.Validate(); err == nil || strings.Contains(err.Error(), "is not a DID") {
+				t.Fatalf("expected Validate to reject %s for its key material, got %v", name, err)
 			}
 		})
 	}
