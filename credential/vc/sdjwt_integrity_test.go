@@ -24,17 +24,9 @@ import (
 )
 
 // The disclosure list is outside the signature, so the signature says nothing
-// about how many disclosures arrived or whether they belong. Without a rule, one
-// credential has many byte forms that all verify — and Hash() covers those bytes
-// and is used as a Merkle leaf. Measured before the fix: five token forms, all
-// Verify=<nil>, four distinct hashes.
-//
-// Three rules close it, and all three live in sdjwt.Reconstruct so the build side
-// gets them by running the same function:
-//
-//	a disclosure matching no digest  — fabricated, or a key binding JWT
-//	the same disclosure twice        — same value, second byte form
-//	a key binding JWT                — refused outright until it is verified
+// about how many disclosures arrived or whether they belong. RFC 9901 does: a
+// disclosure no digest references is refused (§7.1 step 5), and so is one sent
+// twice (§4). Before the fix both verified.
 func TestJOSECredential_DisclosureListIntegrity(t *testing.T) {
 	const did = "did:example:sd-integrity"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

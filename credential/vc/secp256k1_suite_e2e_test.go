@@ -772,9 +772,8 @@ func TestSecp256k1Suite_JWSHeaderIsCoveredBySignature(t *testing.T) {
 	}
 }
 
-// RFC 7518 fixes an ES256K signature at 64 bytes. A 65th byte is a byte nobody
-// signed, so accepting it would give one credential many byte forms that all
-// verify, and many different hashes.
+// RFC 8812 §3.2 fixes an ES256K signature at 64 bytes. A 65th byte is a byte
+// nobody signed.
 func TestSecp256k1Suite_JWSSignatureMustBe64Bytes(t *testing.T) {
 	const did = "did:example:secp-suite-siglen"
 	resolver := secpResolver(t, did)

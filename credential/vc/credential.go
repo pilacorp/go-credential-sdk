@@ -69,9 +69,11 @@ type Credential interface {
 	// including proof/signature. Hash identifies these exact token bytes; for
 	// a vc+sd-jwt that is the SD-JWT it carries, without a KB-JWT, so adding
 	// one leaves the hash unchanged.
-	// ECDSA lets anyone holding the token derive a second valid signature,
-	// so a verifier must not treat Hash() as a unique identifier for a
-	// credential it did not issue.
+	// The holder of a credential can often write it so that it still verifies
+	// and has another Hash (an ECDSA signature has a second valid form, for
+	// example), so do not take a Hash that matches no stored one for a
+	// different credential, one you issued included. JSONCredential.Hash
+	// gives the JSON-LD cases.
 	// LegacyHash returns the value SDK v1.15.1 and earlier gave.
 	Hash() (string, error)
 

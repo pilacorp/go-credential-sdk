@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"math/big"
 	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -223,36 +222,24 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 			EcdsaSecp256k1Signature2019, algES256K, alg)
 	}
 
-	// jose.DecodeSegment refuses a final character whose unused bits are not
-	// zero, and the CR and LF that Strict() still skips. 64 bytes encode to 86
-	// characters with 4 bits left over, so without this one signature has
-	// many spellings that all decode to the same bytes and all verify, while
-	// Hash() sees as many different credentials.
+	// jose.DecodeSegment takes base64url as RFC 7515 § 2 defines it: no
+	// padding, no line break (Strict() alone skips CR and LF), and zero in the
+	// 4 unused bits of the 86th character.
 	signature, err := jose.DecodeSegment(encSig)
 	if err != nil {
 		return false, fmt.Errorf("decode jws signature: %w", err)
 	}
 	// RFC 8812 § 3.2: an ES256K signature in a JWS is exactly 64 bytes. The
 	// signing side trims go-ethereum's recovery byte; here a 65th byte is a
-	// byte nobody signed, and accepting it would give one credential many
-	// byte forms that all verify — and many different hashes.
+	// byte nobody signed.
 	if l := len(signature); l != 64 {
 		return false, fmt.Errorf(
 			"%s: jws signature is %d bytes, want 64 (r||s)",
 			EcdsaSecp256k1Signature2019, l)
 	}
-	// The third door to the same room: (r, s) and (r, n-s) both verify under
-	// the same key, so every signature has two numeric forms. Low-S is the one
-	// the signer writes, and the one BIP-62 and BIP-146 settled on. Neither the
-	// suite nor RFC 8812 requires it; refusing high-S is this SDK's profile
-	// rule, because a credential's hash is its anchor key and two byte forms of
-	// one credential would be two credentials. A signer that does not
-	// normalise S is refused here.
-	halfN := new(big.Int).Rsh(pub.Curve.Params().N, 1)
-	if new(big.Int).SetBytes(signature[32:]).Cmp(halfN) > 0 {
-		return false, fmt.Errorf(
-			"%s: jws signature is not low-S", EcdsaSecp256k1Signature2019)
-	}
+	// (r, s) and (r, n-s) both verify, as on the other suites: FIPS 186-5
+	// §6.4.2 step 1 takes any s in [1, n-1], and RFC 8812 §3.2 adds no limit.
+	// The SDK itself signs the low one (joseSecp256k1Signature).
 
 	// RFC 7797 signs the header that travels with the proof, so the one from
 	// the jws is what goes back into the signing input — not a freshly built
@@ -293,9 +280,9 @@ func (m *JSONMap) secp256k1SigningInput(proof *dto.Proof, encHeader string, cach
 // joseSecp256k1Signature normalizes a secp256k1 signature to the one 64-byte
 // r||s form JOSE expects: go-ethereum's trailing recovery byte is dropped, and
 // s is folded into the low half of the order. go-ethereum already signs low-S,
-// so the fold normally changes nothing. It is here for a provider that does not:
-// without it, such a provider would produce a proof this SDK's own verifier
-// refuses.
+// so the fold normally changes nothing. It is here for a provider that does not,
+// so that a proof the SDK writes has one form. SDK v1.13.0 to v1.15.1 refuse
+// high S.
 func joseSecp256k1Signature(sig []byte) ([]byte, error) {
 	switch len(sig) {
 	case 65:

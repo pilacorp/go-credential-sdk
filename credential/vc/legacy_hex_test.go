@@ -82,6 +82,66 @@ func TestVC_LegacyHexProofStillVerifies(t *testing.T) {
 	}
 }
 
+// A hex proof signs the body only: Hash and README tell the caller that these
+// edits of the proof verify and change the hash.
+func TestVC_LegacyHexProofMembersAreUnsignedAndChangeHash(t *testing.T) {
+	const did = "did:example:legacy-issuer"
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vmpkg.NewSecp256k1VM(did, "key-1",
+		"04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")))
+
+	verifiedHash := func(t *testing.T, edit func(doc, proof map[string]interface{})) string {
+		t.Helper()
+		var doc map[string]interface{}
+		if err := json.Unmarshal([]byte(legacyHexVC), &doc); err != nil {
+			t.Fatal(err)
+		}
+		edit(doc, doc["proof"].(map[string]interface{}))
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred, err := vc.ParseJSONCredential(raw)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
+			t.Fatalf("verify: %v", err)
+		}
+		hash, err := cred.Hash()
+		if err != nil {
+			t.Fatalf("hash: %v", err)
+		}
+		return hash
+	}
+	signed := verifiedHash(t, func(_, _ map[string]interface{}) {})
+
+	for name, edit := range map[string]func(doc, proof map[string]interface{}){
+		"created changed": func(_, proof map[string]interface{}) { proof["created"] = "2026-09-14T08:51:58Z" },
+		"nonce added":     func(_, proof map[string]interface{}) { proof["nonce"] = "x" },
+		"proof listed twice": func(doc, proof map[string]interface{}) {
+			doc["proof"] = []interface{}{proof, proof}
+		},
+		"proofValue in upper case": func(_, proof map[string]interface{}) {
+			proof["proofValue"] = strings.ToUpper(proof["proofValue"].(string))
+		},
+		"s replaced by n-s": func(_, proof map[string]interface{}) {
+			sig, err := hex.DecodeString(proof["proofValue"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			twin := new(big.Int).Sub(gcrypto.S256().Params().N, new(big.Int).SetBytes(sig[32:64]))
+			twin.FillBytes(sig[32:64])
+			proof["proofValue"] = hex.EncodeToString(sig)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if verifiedHash(t, edit) == signed {
+				t.Fatal("the hash did not change")
+			}
+		})
+	}
+}
+
 // Signed by SDK v1.14.0's legacy hex path (jsonmap.LegacyHexCanonicalize of
 // that release) with a test key. Its type lacks VerifiableCredential and its
 // subject uses terms no context defines: the lossy canonical form dropped what

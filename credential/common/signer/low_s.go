@@ -7,8 +7,8 @@ import (
 
 // LowSSignature returns sig, an r||s ECDSA signature on curve (64 bytes on
 // P-256 and secp256k1, 96 on P-384), with s in the low half of the order. A
-// signature and its high-S twin both verify, so without this one signed
-// document has two signatures and two Hash() values. The credential module
+// signature and its high-S twin both verify; the SDK writes the low one, which
+// verifiers that refuse high S accept too. The credential module
 // calls it wherever it attaches a signature it did not make: from a
 // SignerProvider (Vault, KMS) or from AddCustomProof. Two paths do not: the
 // deprecated jwt.JWTSigner, which does not know the key's curve, and module

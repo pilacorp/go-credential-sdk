@@ -213,7 +213,7 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 
 // LowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
 // value, with its ECDSA signatures folded to low-S (signer.LowSSignature), so
-// a proof attached from outside the SDK has one form and one Hash(). The
+// a proof attached from outside the SDK is written in one form. The
 // per-statement signatures are made with a P-256 ephemeral key, so they are
 // always folded on P-256. The base signature is folded only when baseCurve, the
 // curve of the issuer's key, is given: a 64-byte base signature may be P-256 or

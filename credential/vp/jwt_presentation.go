@@ -253,7 +253,7 @@ func (j *JWTPresentation) GetSigningInput() ([]byte, error) {
 // It is held to the same check as every signing path: the signature must be
 // 64-byte r||s and verify against the verification method the header names.
 // A high-S signature is attached as its low-S twin (s replaced by n-s): both
-// verify, and one form keeps one Hash().
+// verify, and the SDK writes one form.
 func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")

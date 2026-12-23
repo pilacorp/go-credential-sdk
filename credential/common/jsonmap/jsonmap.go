@@ -648,10 +648,9 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *dig
 		return m.verifyECDSASpecConformant(pub, proof, cache)
 	}
 
-	// Legacy hex proofs (SDK <= v1.10.0) sign the body only, so challenge and
-	// domain are not covered by the signature; verifiers must prevent replay
-	// themselves. TODO(after the 14-day grace period): reject hex proofs that
-	// carry challenge or domain.
+	// Legacy hex proofs (SDK <= v1.10.0) sign the body only. No proof member is
+	// covered by the signature, challenge and domain included, so verifiers must
+	// prevent replay themselves.
 
 	// Under WithLossyLegacyHex a proof that does not verify over the standard
 	// form is checked again over the lossy one. The standard form goes first:
