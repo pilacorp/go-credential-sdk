@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcknown"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -214,6 +215,20 @@ func init() {
 	didmemo.CredentialOption = func(t *didmemo.Table) any {
 		return CredentialOpt(func(c *credentialOptions) { c.didTable = t })
 	}
+	vcknown.Contexts = func(vcOpts any) []interface{} {
+		opts, ok := vcOpts.([]CredentialOpt)
+		if !ok {
+			return nil
+		}
+		// Not getOptions: it builds a resolver, and only this one field is read.
+		var c credentialOptions
+		for _, opt := range opts {
+			if opt != nil {
+				opt(&c)
+			}
+		}
+		return c.knownContexts
+	}
 }
 
 // WithReplaceProof (signing) lets a signing call replace a signature the
@@ -326,14 +341,13 @@ func WithBaseURL(baseURL string) CredentialOpt {
 
 // WithVerificationMethodKey sets the verification method fragment used when
 // signing — e.g. "key-2". When omitted, the SDK resolves the issuer DID and
-// picks its only VM, or the latest VM listed in the assertionMethod
-// relationship array (authentication for VPs) that may sign now: no revoked
-// time, a future one included, not expired, and no hard reason (keyCompromise).
+// picks one listed for assertionMethod: the choice of
+// verificationmethod.SelectDefaultSigningVM, and for JOSE and COSE
+// verificationmethod.SelectDefaultJOSESigningVM.
 //
-// The cryptosuite is chosen from the bound VM's key type. If the DID holds
-// keys of DIFFERENT types (e.g. secp256k1 and RSA), you MUST pin the VM here:
-// otherwise the selected VM's key type may not match your signer, producing a
-// proof that fails verification.
+// The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
+// on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
+// VM may not be your signer's, and signing fails.
 //
 // For JSON credentials pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on CredentialOpt).

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"strings"
@@ -68,7 +69,8 @@ func legacyOwnProofResolver(t *testing.T) vmpkg.ResolverProvider {
 
 // A presentation's own proof made by an older SDK verifies under
 // vp.WithLegacyDocuments, as a credential's does under vc.WithLegacyDocuments,
-// and stays refused without it or with vc.WithLegacyDocuments alone. A changed presentation is refused either way.
+// and stays refused without it or with vc.WithLegacyDocuments alone. A changed
+// presentation is refused either way.
 func TestVP_LegacyDocumentsVerifiesAnOldOwnProof(t *testing.T) {
 	resolver := legacyOwnProofResolver(t)
 	for name, raw := range legacyOwnProofVPs {
@@ -250,4 +252,109 @@ type refuseNetwork struct{}
 
 func (refuseNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, errors.New("network access is forbidden: " + r.URL.String())
+}
+
+// legacyHexVPWith returns the hex presentation of legacyOwnProofVPs with one
+// member replaced; the gate refuses it before the signature is checked.
+func legacyHexVPWith(t *testing.T, member string, value any) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(legacyOwnProofVPs["hex, undefined term"]), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc[member] = value
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// A gate refusal names the option that approves the refused @context: while
+// the carried credentials are verified a node under /verifiableCredential is
+// approved through vc.WithKnownContexts, so the hint names both lists, and
+// only vp.WithKnownContexts otherwise.
+func TestVP_LegacyDocumentsGateRefusalNamesTheOption(t *testing.T) {
+	raw := legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder, "@context": "https://attacker.example/ctx"})
+	pres, err := vp.ParsePresentation(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := []vp.PresentationOpt{vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments()}
+
+	err = pres.Verify(verify...)
+	if !errors.Is(err, vp.ErrUnknownContext) || !strings.Contains(err.Error(), "vp.WithKnownContexts") ||
+		!strings.Contains(err.Error(), "for one under /verifiableCredential, to vc.WithKnownContexts through vp.WithVCValidation") {
+		t.Errorf("carried verified: err = %v, want ErrUnknownContext naming vp.WithKnownContexts and vc.WithKnownContexts through vp.WithVCValidation", err)
+	}
+
+	err = pres.Verify(append(verify, vp.WithSkipVCValidation())...)
+	if !errors.Is(err, vp.ErrUnknownContext) || !strings.Contains(err.Error(), "vp.WithKnownContexts") ||
+		strings.Contains(err.Error(), "vc.WithKnownContexts") {
+		t.Errorf("carried not verified: err = %v, want ErrUnknownContext naming vp.WithKnownContexts only", err)
+	}
+}
+
+// An approved value JSON cannot encode is the caller's error, not a refused
+// @context, so it gets no hint to approve one.
+func TestVP_LegacyDocumentsGateBadApprovedValueGetsNoHint(t *testing.T) {
+	raw := legacyHexVPWith(t, "evidence", map[string]any{"@context": "https://attacker.example/ctx", "name": "x"})
+	pres, err := vp.ParsePresentation(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithKnownContexts(func() {}))
+	if err == nil || errors.Is(err, vp.ErrUnknownContext) || !strings.Contains(err.Error(), "approved context: json: unsupported type") ||
+		strings.Contains(err.Error(), "if you trust what it defines") {
+		t.Fatalf("err = %v, want an approved-context error with no hint", err)
+	}
+}
+
+// A nested @context that approving cannot help, empty or with an entry that
+// is not a context, is refused with no hint to approve it, whether or not the
+// carried credentials are verified.
+func TestVP_LegacyDocumentsGateRefusalWithNothingToApproveGetsNoHint(t *testing.T) {
+	for _, tc := range []struct {
+		ctx  any
+		want error
+	}{
+		{[]any{}, vp.ErrEmptyContext},
+		{[]any{"https://www.w3.org/ns/credentials/v2", 42}, vp.ErrInvalidContextEntry},
+	} {
+		raw := legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder, "@context": tc.ctx})
+		pres, err := vp.ParsePresentation(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := []vp.PresentationOpt{vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments()}
+		for name, opts := range map[string][]vp.PresentationOpt{
+			"carried verified":     verify,
+			"carried not verified": append(append([]vp.PresentationOpt{}, verify...), vp.WithSkipVCValidation()),
+		} {
+			err = pres.Verify(opts...)
+			if !errors.Is(err, tc.want) || !errors.Is(err, vp.ErrUnknownContext) || strings.Contains(err.Error(), "if you trust what it defines") {
+				t.Errorf("%v, %s: err = %v, want %v with no hint", tc.ctx, name, err, tc.want)
+			}
+		}
+	}
+}
+
+// vp.WithVCValidation(nil) under WithLegacyDocuments is refused or ignored
+// like any nil option, not a panic.
+func TestVP_LegacyDocumentsNilVCOptionDoesNotPanic(t *testing.T) {
+	raw := legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder})
+	pres, err := vp.ParsePresentation(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("panic: %v", r)
+		}
+	}()
+	got := pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation(nil))
+	want := pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation())
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("with a nil option: err = %v, want as without it: %v", got, want)
+	}
 }

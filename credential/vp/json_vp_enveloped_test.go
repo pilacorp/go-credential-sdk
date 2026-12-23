@@ -3,12 +3,19 @@ package vp_test
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
+	gcrypto "github.com/ethereum/go-ethereum/crypto"
+
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
@@ -515,5 +522,68 @@ func TestJSONPresentation_ReadingChecksTheContextFirst(t *testing.T) {
 				t.Fatalf("err = %v, want ErrCredentialNotCarried", err)
 			}
 		})
+	}
+}
+
+const envelopeContext = "https://issuer-ctx.example/v1"
+
+// servesEnvelopeContext serves envelopeContext and refuses any other URL.
+type servesEnvelopeContext struct{}
+
+func (servesEnvelopeContext) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.String() != envelopeContext {
+		return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/ld+json"}},
+		Body: io.NopCloser(strings.NewReader(`{"@context":{"issuerTerm":"https://issuer-ctx.example/issuerTerm"}}`)), Request: r}, nil
+}
+
+// An envelope is a node below verifiableCredential: under WithLegacyDocuments
+// its own @context meets the contexts approved for credentials, as a carried
+// credential's does, though vc reads the token and never the envelope.
+func TestJSONPresentation_LegacyDocumentsApprovesAnEnvelopeContextThroughTheCredentialList(t *testing.T) {
+	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesEnvelopeContext{}})
+	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+	resolver, prov := joseVPFixture(t, envelopeDID)
+	cred := signedJOSECredential(t, resolver, prov, "urn:uuid:enveloped-legacy")
+	doc := signedJSONVP(t, resolver, prov, envelopedVPContents(cred))
+	delete(doc, "proof")
+	doc["holder"] = legacyOwnProofHolder
+	envelopeCtx := []interface{}{"https://www.w3.org/ns/credentials/v2", envelopeContext}
+	doc["verifiableCredential"].([]interface{})[0].(map[string]interface{})["@context"] = envelopeCtx
+
+	// A hex proof, as SDK v1.10.0 and earlier made: the gate refuses it
+	// outright when a @context is not approved.
+	key, err := gcrypto.HexToECDSA(fixture152VPKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := processor.CanonicalizeDocumentLossless(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := processor.ComputeDigest(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := gcrypto.Sign(digest, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc["proof"] = map[string]interface{}{
+		"type": "DataIntegrityProof", "cryptosuite": "ecdsa-rdfc-2019", "proofPurpose": "authentication",
+		"created": "2025-01-01T00:00:00Z", "verificationMethod": legacyOwnProofHolder + "#key-1",
+		"proofValue": hex.EncodeToString(sig),
+	}
+	raw := mustMarshal(t, doc)
+	verify := []vp.PresentationOpt{vp.WithVerifyProof(), vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments()}
+
+	approved := vp.WithVCValidation(vc.WithResolver(resolver), vc.WithKnownContexts(envelopeCtx))
+	if _, err := vp.ParsePresentation(raw, append(verify, approved)...); err != nil {
+		t.Errorf("envelope context approved for credentials: %v, want accepted", err)
+	}
+	_, err = vp.ParsePresentation(raw, append(verify, vp.WithVCValidation(vc.WithResolver(resolver)))...)
+	if !errors.Is(err, vc.ErrUnknownContext) {
+		t.Errorf("envelope context approved nowhere: err = %v, want ErrUnknownContext", err)
 	}
 }

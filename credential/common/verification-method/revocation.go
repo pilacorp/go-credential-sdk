@@ -38,6 +38,15 @@ func IsHardRevocationReason(reason string) bool {
 	return reason == ReasonKeyCompromise
 }
 
+// isLost reports whether vm says its key is lost, at any time: keyCompromise,
+// or a revoked time, past or future, with no reason. It is the second tier
+// above, read as a statement about the key, so a method that publishes the same
+// key in another form can be judged by it. The SDK reads a soft reason as
+// retiring the method, not as a statement against the key.
+func isLost(vm *VerificationMethodEntry) bool {
+	return IsHardRevocationReason(vm.RevocationReason) || vm.Revoked != nil && vm.RevocationReason == ""
+}
+
 // usableToVerifyAt refuses vm as the key of a proof verified at now, by the
 // rule of didresolver.DefaultAcceptKey: expired at now, or revoked at or
 // before now for keyCompromise or for no reason. A revocation is reported

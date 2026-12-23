@@ -986,6 +986,10 @@ res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
     didv2.WithSecp256k1JsonWebKeyVerificationMethod())
 ```
 
+did-registrar refuses the attribute record of a `JsonWebKey` method for now. A
+new DID with `#key-3`, or an update that adds it, cannot go through it yet, and
+`attribute` returns `attribute.ErrJsonWebKeyNotAccepted` for the record.
+
 For an existing DID, add the same method and anchor the updated document:
 
 ```go
