@@ -37,7 +37,16 @@ import (
 // type lacks VerifiableCredential it drops issuer, the dates and
 // credentialSubject too, so only the id and type are signed. LegacyHash does not
 // change with them either. Read such values only from a source the issuer
-// vouches for, and have the issuer re-issue such credentials.
+// vouches for, and have the issuer re-issue such credentials. A type whose JSON
+// names VerifiablePresentation is refused, but that form does not cover how a
+// name is spelled: anyone holding a presentation with a hex proof can write its
+// type as the full IRI, and holder and verifiableCredential in the equivalent
+// expanded form (full IRI keys, the holder as an object with an id, the
+// credentials inside @graph), add a credentialSubject and an issuer naming any
+// DID, and set proofPurpose to assertionMethod. Verify then passes
+// with the holder's key, since it does not compare issuer with the signer.
+// Compare the DID of the proof's verificationMethod with issuer, and require
+// the type you expect.
 //
 // On a credential whose @context is bundled or approved, an
 // EcdsaSecp256k1Signature2019 or multibase ecdsa-rdfc-2019 proof that does not
@@ -72,9 +81,12 @@ import (
 // ErrEmptyCanonicalForm, as without the option: it would fit every such
 // credential.
 //
-// It applies to Verify and the Parse functions. A build or a sign refuses it:
-// the SDK signs conforming documents only. Pass it while the issuers you
-// accept still hold credentials issued before they moved.
+// It applies to Verify, and to a Parse function that verifies
+// (WithVerifyProof). Parsing alone needs no option: it reads the same
+// credentials with and without this one, so Hash and LegacyHash need none
+// either. A build or a sign refuses it: the SDK signs conforming documents
+// only. Pass it while the issuers you accept still hold credentials issued
+// before they moved.
 //
 // It serves only documents of SDK v1.15.1 and earlier, and is removed in a
 // later minor release, together with what only it uses.
@@ -86,55 +98,11 @@ func WithLegacyDocuments() CredentialOpt {
 
 func (o *credentialOptions) acceptsLegacyDocuments() bool { return o.legacyDocuments }
 
-// requireParsedCredentialProperties is requireCredentialProperties for a
-// credential that already exists. For a legacy hex credential under
-// WithLegacyDocuments (legacyHex) a type without VerifiableCredential passes,
-// as it did on v1.14.0 and earlier, which issued such credentials; a type that
-// names a presentation is still refused, so a signed presentation is never
-// read as a credential.
-func requireParsedCredentialProperties(m CredentialData, legacyHex bool) error {
-	if !legacyHex {
-		return requireCredentialProperties(m)
-	}
-	for _, p := range requiredCredentialProperties {
-		if isEmptyValue(m[p]) {
-			return fmt.Errorf("credential is missing %s: %w", p, ErrNonConformingDocument)
-		}
-	}
-	return requireLegacyCredentialType(m["type"])
-}
-
-// requireLegacyCredentialType is the type check WithLegacyDocuments leaves on a
-// credential an older release issued: a type without VerifiableCredential,
-// or none, passes, as releases up to v1.15.1 let it, but one that names a
-// presentation is refused, so a signed presentation is never read as a
-// credential. A JSON-LD caller checks for a missing type before this.
-func requireLegacyCredentialType(typ interface{}) error {
-	_, isPresentation, err := vcdm.TypeKind(typ)
-	if err != nil {
-		return err
-	}
-	if isPresentation {
-		return fmt.Errorf("credential type names a presentation: %w", ErrNonConformingDocument)
-	}
-	return nil
-}
-
 // liftsLegacyHex reports whether WithLegacyDocuments lifts what v1.14.0 did
 // not check for m: only when every proof is a legacy hex one, so a holder
 // cannot strip the issuer's multibase proof of its checks by adding one.
 func liftsLegacyHex(o *credentialOptions, m CredentialData) bool {
 	return o.acceptsLegacyDocuments() && (*jsonmap.JSONMap)(&m).OnlyLegacyHexProofs()
-}
-
-// jwtCredentialTypeRule is the type check a VC 1.1 JWT gets. One signature
-// covers the whole payload, so unlike a JSON-LD credential (liftsLegacyHex)
-// no proof a holder adds can ride on the lifted check.
-func jwtCredentialTypeRule(o *credentialOptions) func(interface{}) error {
-	if o.acceptsLegacyDocuments() {
-		return requireLegacyCredentialType
-	}
-	return vcdm.RequireCredentialType
 }
 
 // ErrEmptyCanonicalForm is returned, wrapped, when the form a call signs or

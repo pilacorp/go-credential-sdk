@@ -811,7 +811,13 @@ func TestVerify_TypeAlias(t *testing.T) {
 			}}})
 		doc["type"] = []interface{}{"VC"}
 	})
-	if _, err := ParseJSONCredential(raw, append(opts, WithVerifyProof())...); !errors.Is(err, jose.ErrMalformed) {
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	// Approved, so that the type is what is left to refuse.
+	opts = append(opts, WithVerifyProof(), WithKnownContexts(doc["@context"]))
+	if _, err := ParseJSONCredential(raw, opts...); !errors.Is(err, jose.ErrMalformed) {
 		t.Fatalf("err = %v, want the aliased type refused", err)
 	}
 }

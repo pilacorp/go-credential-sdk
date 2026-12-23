@@ -25,9 +25,8 @@ import (
 // type lacks VerifiableCredential, its subject, issuer and dates. It applies to Verify and
 // the Parse functions. A build or a sign refuses it: the SDK signs conforming
 // documents only; a holder that checks old credentials while it signs passes
-// WithVCValidation(vc.WithLegacyDocuments()), which still refuses a carried
-// credential whose type lacks VerifiableCredential: only this option lets
-// that one past parsing.
+// WithVCValidation(vc.WithLegacyDocuments()), which covers the carried
+// credentials alone.
 //
 // It also checks the presentation's own proof as vc.WithLegacyDocuments checks
 // a credential's: one whose every proof has the hex proofValue of SDK v1.10.0

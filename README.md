@@ -172,10 +172,10 @@ renamed := legacyErr == nil && (err != nil || legacy != hash)
 - It runs `piprate/json-gold` v0.7.0, the version those releases used; another version can
   give another hash. If `go list -m github.com/piprate/json-gold` in your module shows another
   one, because a dependency asks for it, pin v0.7.0 with a `replace` line.
-- It needs a credential this version parses. v1.15.1 also hashed a JSON-LD credential without
-  the type `VerifiableCredential`: parse it with `vc.WithLegacyDocuments()`, which accepts such
-  a type only when every proof is a legacy hex one; with any other proof it is refused. A missing
-  or empty `type` is refused with any proof, so `LegacyHash` cannot reach such a credential.
+- It needs a credential this version parses. One whose `type` lacks `VerifiableCredential`
+  parses, with any proof and without an option. One whose `type` names
+  `VerifiablePresentation`, or a JSON-LD credential with a missing or empty `type`, does not, so
+  `LegacyHash` cannot reach it.
   It also hashed an SD-JWT with an empty part or without the final `~`; these are now refused.
 - `Hash()` refuses a JSON-LD credential whose first proof has no multibase `proofValue` and
   whose canonical form holds no statement, such as one under the `credentials/v2` context alone whose `type` lacks
@@ -349,16 +349,22 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   wrapping `jose.ErrMalformed`.
 - A JSON-LD or VC 1.1 JWT credential whose `type` does not include `VerifiableCredential`,
   or presentation whose `type` does not include `VerifiablePresentation`, is refused with
-  `jose.ErrMalformed`, both when it is built (`vc.NewJSONCredential`, `vc.NewJWTCredential`,
-  `vp.NewJSONPresentation`, `vp.NewJWTPresentation`) and when it is parsed (VC Data Model
-  1.1 §4.3, 2.0 §4.5 and §4.13). v1.15.0 held only `vc+jwt`, `vc+sd-jwt` and `vp+jwt` to
+  `jose.ErrMalformed` when it is built (`vc.NewJSONCredential`, `vc.NewJWTCredential`,
+  `vp.NewJSONPresentation`, `vp.NewJWTPresentation`) and when it is verified; a presentation
+  also when it is parsed (VC Data Model 1.1 §4.3, 2.0 §4.5 and §4.13). Parsing such a credential
+  without `WithVerifyProof` still succeeds, as on v1.15.1, so its hash can be computed, unless
+  the `type` names a presentation or, on JSON-LD, is missing or empty: call `Verify` before you
+  rely on it. `vp.NewJSONPresentation` and `vp.NewJWTPresentation` do not check the credentials they
+  carry, so to put one you received in a presentation, `Verify` it first or build with
+  `vp.WithVCValidation()`; otherwise the verifier refuses the presentation. v1.15.0 held only `vc+jwt`, `vc+sd-jwt` and `vp+jwt` to
   it, and built, signed and verified the others under any `type`. A status list credential
   is held to it as well, beside `BitstringStatusListCredential`. A `type` that names both
   kinds is refused the same way on every route, when the document is built or parsed; v1.15.0
   took it for a credential or a presentation, whichever the caller asked for, on JSON-LD and
   the VC 1.1 JWT. A service that passes on
-  the types its client sends must check them, and a document issued without the type is
-  read only with `vc.WithLegacyDocuments()`.
+  the types its client sends must check them. A credential issued without the type verifies
+  only with `vc.WithLegacyDocuments()`, and a JSON-LD one only when all its proofs have the hex
+  `proofValue` of v1.10.0 and earlier; have the issuer re-issue any other.
 - A JWT whose `iss` is present but is not a non-empty string (a number, null, an array,
   an object, `""`) is refused with `jose.ErrMalformed`: RFC 7519 §4.1.1 makes `iss` a
   StringOrURI, VC-JOSE-COSE §4.1.2 has it match `issuer`, and VC Data Model 1.1 §6.3.1
@@ -597,6 +603,11 @@ What this leaves to the verifier:
   proofs only, or a base proof you are about to `Derive` from, which it always refuses. Before a
   call listed above on such a document from someone else, pass every member named `@context` in
   it, at any depth and those in its proof included, to `processor.ValidateContext`.
+- `Verify` refuses a credential whose `type` lacks `VerifiableCredential`, which parse reads so that
+  its hash can be computed. With a proof over its RDF, the error says whether `Hash` and
+  `LegacyHash` load an unapproved context: `vc.ErrUnknownContext` means a `@context` in it did
+  not pass, and `vc.ErrNonConformingDocument` means every one passed, since `Verify` checks them
+  first. Any other error says nothing about its contexts.
 - `Verify` of a JOSE, COSE or `JwtProof2020` document can itself load a context you have not
   approved, once the signature holds.
 
@@ -789,7 +800,8 @@ Who has to change:
   JWT or presentation under the 2.0 context when asked to. Tokens built that way by eleven
   of them (v1.2.1, v1.4.1, v1.5.1, v1.5.8, v1.6.0, v1.7.0, v1.9.1, v1.12.0, v1.13.1,
   v1.14.0, v1.15.1) verify with the option and are refused without it. What else the same
-  releases could build, when its ids are URLs:
+  releases could build, when its ids are URLs and its `type` names `VerifiableCredential` or
+  `VerifiablePresentation`:
   - a JSON-LD credential under the 2.0 context verifies without the option, unless it has the
     hex `proofValue` of v1.10.0 and earlier and a term its contexts do not define, which
     needs it;
@@ -808,20 +820,20 @@ Who has to change:
   that drops it earlier refuses tokens that are still valid.
 - **Holders.** A holder who presents a VC 1.1 JWT with `NewJWTPresentation` names the VC 1.1
   context in the presentation. `Derive` refuses to leave out a member the data model requires,
-  such as `credentialSubject` or the `issuanceDate` of a 1.1 credential: reveal it. `Present`
+  such as `credentialSubject` or the `issuanceDate` of a 1.1 credential: reveal it. It also refuses
+  a base whose `type` lacks `VerifiableCredential`: have it re-issued. `Present`
   does not judge what it produces; a presentation that withholds such a member is refused when
   it is parsed or verified.
 
 A parse that verifies nothing (`ParseCredential`, `ParsePresentation` without
 `WithVerifyProof`) checks less, and a document it refuses for a member below wraps
 `ErrNonConformingDocument`. A JSON credential and a `vc+jwt`, `vc+sd-jwt` or `vc+cose` must
-hold `@context`, `type`, `issuer` and `credentialSubject`, and a JSON credential's `type`
-must name `VerifiableCredential` (a type without it parses only under
-`vc.WithLegacyDocuments()` when every proof is a legacy hex one). A VC 1.1 JWT must name
-`VerifiableCredential` or `VerifiablePresentation` in the `type` of its `vc` or `vp` claim
-(a `vc` claim only without `vc.WithLegacyDocuments()`),
-and a presentation of any format must name `VerifiablePresentation`. Every format of
-VC-JOSE-COSE must also name the 2.0 context first. Every other rule waits for `Verify`.
+hold `@context`, `type`, `issuer` and `credentialSubject`. The `type` of a JSON credential and
+of a VC 1.1 JWT's `vc` claim must not name `VerifiablePresentation`; that it names
+`VerifiableCredential` waits for `Verify`. A presentation of any format must name
+`VerifiablePresentation`. Every format of VC-JOSE-COSE must also name its type and the 2.0
+context first. Every other rule waits for `Verify`: a parsed credential is read, not checked,
+so do not act on its content before `Verify` accepts it.
 A status list credential fetched for a revocation check is verified by the status
 check's own rules and is not held to this check.
 
@@ -1532,12 +1544,10 @@ credentials issued as a VC 1.1 JWT under the 2.0 context.
 For a JSON-LD credential whose every proof is a `DataIntegrityProof` with cryptosuite
 `ecdsa-rdfc-2019` and the hex `proofValue` of SDK v1.10.0 and earlier,
 `vc.WithLegacyDocuments` (directly, through `vp.WithLegacyDocuments` or through
-`vp.WithVCValidation`) also verifies what v1.14.0 verified; for a carried credential the first
-change below comes only with `vp.WithLegacyDocuments`, since the presentation parses the
-credentials it carries without the `vp.WithVCValidation` options:
+`vp.WithVCValidation`) also verifies what v1.14.0 verified:
 
-- parsing accepts a `type` without `VerifiableCredential`, though not a missing or empty one,
-  nor one naming `VerifiablePresentation`;
+- `Verify` accepts a `type` without `VerifiableCredential`, though not a missing or empty one,
+  nor one whose JSON names `VerifiablePresentation`;
 - a proof that does not verify over the standard canonical form is checked once more against
   the form v1.15.1 and earlier hashed, which drops a term, a type or a relative `id` no context
   defines instead of refusing it;
@@ -1546,8 +1556,7 @@ credentials it carries without the `vp.WithVCValidation` options:
   `VerifiableCredential`, a member named `_:…`, or `validUntil` or `credentialStatus` moved
   into another node, passes as in v1.14.0.
 
-A carried credential whose `type` lacks `VerifiableCredential` gets past parsing only with
-`vp.WithLegacyDocuments`.
+Parsing alone, and computing `Hash()` or `LegacyHash`, needs no option.
 
 The signature does not cover what that form drops, so anyone holding the credential can add or
 change it and `Verify` still passes: with the option, read only what your own issuer contract
@@ -1560,8 +1569,14 @@ only under that type: the signature then covers the credential's `id` and type a
 (only the type when it has no `id`). Anyone holding such a credential can rewrite its subject,
 issuer and dates and `Verify` still passes, and `vc.LegacyHash` gives the same value, so a
 record found by it does not vouch for them either. Read those values only from a source the
-issuer vouches for, and have the issuer re-issue such credentials. A credential with any other
-proof, beside the hex ones or alone, gets none of these three changes. Under
+issuer vouches for, and have the issuer re-issue such credentials. The signature does not cover
+how a name is spelled either: anyone holding a presentation with a hex proof can write its `type`
+as the full IRI `https://www.w3.org/2018/credentials#VerifiablePresentation`, write `holder` and
+`verifiableCredential` in the equivalent expanded form (full IRI keys, the holder as an object with
+an `id`, the credentials inside `@graph`), add a `credentialSubject` and an `issuer` naming any DID, and set `proofPurpose` to `assertionMethod`.
+`Verify` then passes with the holder's key, since it does not compare `issuer` with the signer.
+Compare the DID of `proof.verificationMethod` with `issuer`, and require the `type` you expect. A
+credential with any other proof, beside the hex ones or alone, gets none of these three changes. Under
 `vp.WithLegacyDocuments` a presentation whose own proofs are all hex gets the last two, and a
 hex proof does not sign `challenge` or `domain`: anyone holding such a presentation can present
 it again under a new challenge. Every `@context` is held to the bundled ones and those

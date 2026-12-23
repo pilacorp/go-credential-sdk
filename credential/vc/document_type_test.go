@@ -11,23 +11,25 @@ import (
 
 // VCDM 1.1 §4.3 and 2.0 §4.5: a credential's type includes
 // VerifiableCredential, on the JSON-LD and VC 1.1 JWT routes as on the others.
-func TestParseCredential_TypeNamesACredential(t *testing.T) {
+// Verify holds it to that; a parse that verifies nothing refuses only a type
+// that names a presentation.
+func TestVerify_TypeNamesACredential(t *testing.T) {
 	s := newAudSigner(t, "did:example:document-type")
-	header := map[string]interface{}{"typ": "JWT", "alg": "ES256K"}
 	for _, tc := range []struct {
 		name   string
 		typ    interface{}
-		accept bool
+		names  bool // the type names a credential
+		parses bool
 	}{
-		{"array", []string{"VerifiableCredential"}, true},
-		{"string", "VerifiableCredential", true},
-		{"beside a narrower type", []string{"EmployeeCredential", "VerifiableCredential"}, true},
-		{"narrower type alone", []string{"EmployeeCredential"}, false},
-		{"another case", []string{"verifiableCredential"}, false},
-		{"a presentation", []string{"VerifiablePresentation"}, false},
-		{"both kinds", []string{"VerifiableCredential", "VerifiablePresentation"}, false},
-		{"a number", 1, false},
-		{"an object", map[string]string{"VerifiableCredential": ""}, false},
+		{"array", []string{"VerifiableCredential"}, true, true},
+		{"string", "VerifiableCredential", true, true},
+		{"beside a narrower type", []string{"EmployeeCredential", "VerifiableCredential"}, true, true},
+		{"narrower type alone", []string{"EmployeeCredential"}, false, true},
+		{"another case", []string{"verifiableCredential"}, false, true},
+		{"a presentation", []string{"VerifiablePresentation"}, false, false},
+		{"both kinds", []string{"VerifiableCredential", "VerifiablePresentation"}, false, false},
+		{"a number", 1, false, true},
+		{"an object", map[string]string{"VerifiableCredential": ""}, false, true},
 	} {
 		payload := vc11Payload("did:example:document-type")
 		body := payload["vc"].(map[string]interface{})
@@ -36,19 +38,25 @@ func TestParseCredential_TypeNamesACredential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, jsonErr := vc.ParseJSONCredential(raw)
-		_, jwtErr := vc.ParseJWTCredential(s.signWithHeader(t, header, payload))
-		for route, err := range map[string]error{"JSON-LD": jsonErr, "VC 1.1 JWT": jwtErr} {
-			if tc.accept != (err == nil) || !tc.accept && !errors.Is(err, jose.ErrMalformed) {
-				t.Errorf("%s, %s: err = %v, want accepted = %v", tc.name, route, err, tc.accept)
+		token := []byte(s.jws(t, "JWT", payload))
+		for route, doc := range map[string][]byte{"JSON-LD": raw, "VC 1.1 JWT": token} {
+			_, err := vc.ParseCredential(doc)
+			if tc.parses != (err == nil) || !tc.parses && !errors.Is(err, vc.ErrNonConformingDocument) {
+				t.Errorf("%s, %s: parse err = %v, want parsed = %v", tc.name, route, err, tc.parses)
+			}
+			// The JSON-LD document has no proof, so it never verifies: the type
+			// must not be the reason when it names a credential.
+			_, err = vc.ParseCredential(doc, vc.WithVerifyProof(), vc.WithResolver(s.resolver))
+			if tc.names == errors.Is(err, vc.ErrNonConformingDocument) || (err == nil) != (tc.names && route == "VC 1.1 JWT") {
+				t.Errorf("%s, %s: verify err = %v, want a type refusal = %v", tc.name, route, err, !tc.names)
 			}
 		}
 	}
 
 	payload := vc11Payload("did:example:document-type")
 	delete(payload["vc"].(map[string]interface{}), "type")
-	if _, err := vc.ParseJWTCredential(s.signWithHeader(t, header, payload)); !errors.Is(err, jose.ErrMalformed) {
-		t.Errorf("VC 1.1 JWT without a type: err = %v, want jose.ErrMalformed", err)
+	if _, err := vc.ParseJWTCredential(s.jws(t, "JWT", payload), vc.WithVerifyProof(), vc.WithResolver(s.resolver)); !errors.Is(err, vc.ErrNonConformingDocument) {
+		t.Errorf("VC 1.1 JWT without a type: err = %v, want ErrNonConformingDocument", err)
 	}
 }
 

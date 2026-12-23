@@ -98,7 +98,8 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 // selectivePaths (JSON Pointers or dot paths, as for AddProofByProvider); the
 // rest are removed. Leaving out a member the data model requires (issuanceDate
 // under VC 1.1, credentialSubject) is refused with ErrNonConformingDocument:
-// Verify would refuse the result. The receiver is unchanged. The result is a plain
+// Verify would refuse the result. So is a base whose type lacks
+// VerifiableCredential, with any paths. The receiver is unchanged. The result is a plain
 // *JSONCredential — a derived SD credential cannot be derived again.
 func (e *ECDSASDCredential) Derive(selectivePaths []string) (*JSONCredential, error) {
 	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(dotPathsToPointers(selectivePaths))
@@ -115,8 +116,13 @@ func (e *ECDSASDCredential) Derive(selectivePaths []string) (*JSONCredential, er
 
 // checkDerived refuses a derived credential that misses a member the data model
 // requires. A base credential that did not conform itself, as earlier versions
-// could issue, still derives: WithLegacyDocuments reads the result.
+// could issue, still derives, since WithLegacyDocuments reads the result; one
+// whose type lacks VerifiableCredential does not, since Verify refuses it with
+// or without that option.
 func checkDerived(base, derived CredentialData) error {
+	if err := vcdm.RequireCredentialType(derived["type"]); err != nil {
+		return fmt.Errorf("cannot derive, Verify would refuse the result, under WithLegacyDocuments too: %w", err)
+	}
 	byName := func(m CredentialData) error {
 		doc, err := wireForm(m)
 		if err != nil {

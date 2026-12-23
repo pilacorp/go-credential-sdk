@@ -224,6 +224,9 @@ func (s *server) handleDerive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Derive loads every @context the client names. Outside a test server, pass
+	// each to processor.ValidateContext first (README, "Only Verify, the calls
+	// that run it and the status list check approve contexts first").
 	derived, err := base.Derive(body.Options.SelectivePointers)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("derive: %w", err))

@@ -63,8 +63,7 @@ func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCred
 }
 
 func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential, error) {
-	options, err := checkOptions(opts, optrules.Verify, optrules.JSONLD)
-	if err != nil {
+	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
 		return nil, err
 	}
 	if !isJSONCredential(rawJSON) {
@@ -79,9 +78,14 @@ func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal credential: %w", err)
 	}
-	// executeOptions checks this again for Verify; here a document that is no
-	// credential gets no credential back.
-	if err := requireParsedCredentialProperties(m, liftsLegacyHex(options, m)); err != nil {
+	// executeOptions checks the members again; here a document refused for one
+	// gets no credential back. A type without VerifiableCredential is left to
+	// Verify, so that a credential an older release issued can be read and
+	// hashed.
+	if err := requireCredentialMembers(m); err != nil {
+		return nil, err
+	}
+	if err := refusePresentationType(m["type"]); err != nil {
 		return nil, err
 	}
 	e := &JSONCredential{credentialData: m}
@@ -97,12 +101,36 @@ var requiredCredentialProperties = []string{"@context", "type", "issuer", "crede
 // credential. The v2 @context URL is not among them: it would reject the
 // VC 1.1 documents this SDK still signs when parsed.
 func requireCredentialProperties(m CredentialData) error {
+	if err := requireCredentialMembers(m); err != nil {
+		return err
+	}
+	return vcdm.RequireCredentialType(m["type"])
+}
+
+// requireCredentialMembers refuses a credential without one of
+// requiredCredentialProperties, or with an empty one.
+func requireCredentialMembers(m CredentialData) error {
 	for _, p := range requiredCredentialProperties {
 		if isEmptyValue(m[p]) {
 			return fmt.Errorf("credential is missing %s: %w", p, ErrNonConformingDocument)
 		}
 	}
-	return vcdm.RequireCredentialType(m["type"])
+	return nil
+}
+
+// refusePresentationType refuses a type that names a presentation, alone or
+// beside a credential, whatever the options. It reads the JSON: under
+// WithLegacyDocuments a hex signature does not cover how the type is spelled,
+// so a presentation retyped with its full IRI is not refused here.
+func refusePresentationType(typ interface{}) error {
+	_, isPresentation, err := vcdm.TypeKind(typ)
+	if err != nil {
+		return err
+	}
+	if isPresentation {
+		return fmt.Errorf("credential type names a presentation: %w", ErrNonConformingDocument)
+	}
+	return nil
 }
 
 // credentialsV2Context is the @context VC Data Model 2.0 §4.3 requires first on
@@ -374,8 +402,12 @@ func (e *JSONCredential) Serialize() (any, error) {
 //
 // Hash loads every @context the credential names, approved or not. For a
 // credential you received, call Verify first: with a proof over its RDF it
-// refuses one that names a @context you have not approved. With JwtProof2020
-// proofs only it does not, and a holder can add a @context to the proof:
+// refuses one that names a @context you have not approved, with
+// ErrUnknownContext, before it reads the type: when it refuses a credential
+// whose type lacks VerifiableCredential with ErrNonConformingDocument, the
+// contexts have passed. Any other error says nothing about them. With
+// JwtProof2020 proofs only, Verify does not refuse a credential for its
+// contexts, and a holder can add a @context to the proof:
 // first pass every member named @context, at any depth, to
 // processor.ValidateContext.
 //
@@ -448,9 +480,10 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	// reorder proofs, but cannot take the issuer's multibase one away.
 	legacyHex := liftsLegacyHex(options, e.credentialData)
 
-	// Here, not only in the Parse functions: Verify holds a credential parsed
-	// under WithLegacyDocuments to its own options.
-	if err := requireParsedCredentialProperties(e.credentialData, legacyHex); err != nil {
+	// Here too, not only in a build and a parse: Derive returns a credential
+	// neither has read, and WithLegacyDocuments skips the conformance check
+	// that would miss the member.
+	if err := requireCredentialMembers(e.credentialData); err != nil {
 		return err
 	}
 
@@ -482,6 +515,20 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	if options.isVerifyProof {
 		if err := contextgate.Check((*jsonmap.JSONMap)(&e.credentialData), options.knownContexts, nil, jsonldLimits); err != nil {
 			return fmt.Errorf("credential verification failed: %w", contextHint(err))
+		}
+		// The gate passes a proof list it cannot read. Report it here, or the type
+		// error below would say that the contexts passed.
+		if _, err := (*jsonmap.JSONMap)(&e.credentialData).Proofs(); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: failed to parse proof: %w", err)
+		}
+		// The type after the contexts: a caller who hashes a credential refused
+		// for its type has to learn first that it names a context to be loaded.
+		// Here as well as in the conformance check, which WithLegacyDocuments
+		// skips: under it only a legacy hex credential may lack the type.
+		if !legacyHex {
+			if err := vcdm.RequireCredentialType(e.credentialData["type"]); err != nil {
+				return err
+			}
 		}
 	}
 
