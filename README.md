@@ -471,7 +471,11 @@ credential into a second object with the credential's `id`, and `Verify` then re
 expired or revoked credential as good. These are now refused with `ErrNotCompactedForm`,
 when signed and when verified, and no option lifts it, except `WithLegacyDocuments` on a
 credential or a presentation whose every proof is a legacy hex one
-([below](#vcwithlegacydocuments--vpwithlegacydocuments)):
+([below](#vcwithlegacydocuments--vpwithlegacydocuments)).
+In a presentation these rules hold for its own body; a carried credential meets them in its own
+check, so only while the carried credentials are verified (`Verify` does unless
+`vp.WithSkipVCValidation` is passed, `ParsePresentation` only with `vp.WithVCValidation`), and
+never in the JSON of an `EnvelopedVerifiableCredential` entry (vc reads the token):
 
 - `@included` or `@reverse` anywhere in the document, also under a name of your own. VC Data
   Model has no use for either, so this is the SDK's own rule;
@@ -510,7 +514,19 @@ contexts the SDK bundles, an inline context or another URL, is refused with
 `vc.ErrUnknownContext` or `vp.ErrUnknownContext`, unless it equals, as JSON, a value the
 verifier passes to `vc.WithKnownContexts` or `vp.WithKnownContexts`. Pass the `@context` as
 signed, after the proof suite added its own context, and only one whose definitions you trust.
-`vp.WithKnownContexts` covers the presentation only; pass `vc.WithKnownContexts` through
+Under `vc.WithLegacyDocuments` or `vp.WithLegacyDocuments`, the check before the proof refuses
+an empty `@context` with `ErrEmptyContext`, and one not approved with an entry that is a number,
+a boolean or an array with `ErrInvalidContextEntry`, of `vc` or `vp`, both `ErrUnknownContext` too
+and neither with the hint to approve it; at a node such an entry is never a context (JSON-LD 1.1
+§9.16), inside a `@json` value it is data and an approved value passes. An empty `@context` is
+refused even inside a `@json` value, approved or not: the check cannot tell a `@json` value from a
+node, and approving an empty one would approve a context reset at every node. This applies to the
+nodes below a document's root; a credential's own root without `@context` fails the data model
+check first, and without the option any such document fails the data model check or
+canonicalization first.
+`vp.WithKnownContexts` covers the presentation only (under `vp.WithLegacyDocuments` it also
+passes a carried credential's nodes at the check before the proof, see below, but each carried
+credential's own check still needs `vc.WithKnownContexts`); pass `vc.WithKnownContexts` through
 `vp.WithVCValidation` for the credentials it carries. `WithLegacyDocuments` does not lift this.
 With `WithCheckRevocation`, the values passed to `vc.WithKnownContexts` are approved for the
 status lists the credential names; a list otherwise names bundled contexts only. A JOSE, COSE,
@@ -535,8 +551,9 @@ What this leaves to the verifier:
   and an entry can be evicted and fetched again, so the cache pins nothing. A client set
   there drops the SDK's refusal of non-public addresses, so it must filter them itself.
 - Without `WithLegacyDocuments`, the compacted form check refuses a `@context` in the
-  document's own body, outside its root proofs and `@json` values; a credential a presentation
-  carries is checked only under `vp.WithVCValidation`. A `@context` anywhere else is not
+  document's own body, outside its root proofs and `@json` values, after the canonical form has
+  loaded it; a credential a presentation carries is checked only under `vp.WithVCValidation`,
+  which `Verify` adds unless `WithSkipVCValidation` is passed. A `@context` anywhere else is not
   checked (#240): one in a member of the root proof (the proof suite replaces the root proof's
   own `@context` with the document's) or anywhere in a carried credential, its proof's own
   `@context` included, is loaded when the signed form reads it, and one in a `@json` value is
@@ -1484,8 +1501,12 @@ proof, beside the hex ones or alone, gets none of these three changes. Under
 hex proof does not sign `challenge` or `domain`: anyone holding such a presentation can present
 it again under a new challenge. When every proof is hex, the `@context` is held to the bundled
 ones and those `WithKnownContexts` approves before any DID is resolved, at the root and in every
-node below it, the root proof's members included, but the root proof's own `@context`; with any
-other proof it is checked as without the option. The
+node below it, the root proof's members included, but the root proof's own `@context`. Below
+the presentation's root member `verifiableCredential` the values `vc.WithKnownContexts`
+approves through `vp.WithVCValidation` count too, while the carried credentials are verified
+(not under `vp.WithSkipVCValidation`); the presentation's own nodes meet `vp.WithKnownContexts`
+only. Each carried credential's own check still needs `vc.WithKnownContexts`. With any other
+proof it is checked as without the option. The
 `credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and load
 offline. A signature over a form that holds no statement is refused under the option as
 without it. `processor.JSONLDLimits` bounds that canonical form; its engine
@@ -1505,10 +1526,29 @@ canonical form (the form of the legacy hex path above) without the proof options
 ES256, RS256/384/512 and PS256/384/512 and a PSS salt of any length. Its proof options
 (`created`, `proofPurpose`, `challenge`, `domain`) are then not signed either. Under
 `vp.WithLegacyDocuments` a presentation's own proof gets the same second check, so an old
-`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. An
-`ecdsa-sd-2023` proof gets no second check. The old forms (the hex
-path above and the second check) run piprate/json-gold v0.7.0, whose time grows with the square
-of the values one property holds:
+`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. Its
+`@context` is held as on the hex path above, the values `vc.WithKnownContexts` approves through
+`vp.WithVCValidation` counting below the root member `verifiableCredential` while the carried credentials are
+verified; a `@context` that fails that check gets no second check. An
+`ecdsa-sd-2023` proof gets no second check. The old forms (the hex path above and the second
+check) also do not keep a carried credential in its own graph, so anyone holding a presentation
+signed over one can move a member between the presentation and a credential it carries, or between
+two carried credentials (under `@included`, for example), and its proof still verifies: `holder`
+or `termsOfUse` into a carried credential, a carried credential's `credentialSubject` or `issuer`
+into another one, and, on the hex path only, out to the presentation (the second check still holds
+the presentation's own members to their compacted form). A whole carried credential can be moved
+the same way, into another one or, on the hex path, out to the presentation, so the presentation
+lists fewer credentials than its holder signed. `Verify` then passes when the carried credentials
+are not verified (`vp.WithSkipVCValidation`, or `ParsePresentation` with `WithVerifyProof` and
+without `WithVCValidation`). When they are verified, it still passes for a presentation member or
+a whole carried credential moved into an `EnvelopedVerifiableCredential` entry, since vc checks
+the token, not the entry's JSON, and on the hex path for a whole carried credential moved out to
+the presentation. An embedded credential that is verified and lost or gained a member is refused:
+it no longer parses or fails its own proof. Under `vp.WithLegacyDocuments`, treat a member missing
+from a presentation or from a credential it carries, and a credential missing from its
+`verifiableCredential`, as unknown, not as absent. The SDK does not refuse these moves: a verifier
+that turns the option on takes that risk for the old documents it accepts. They run
+piprate/json-gold v0.7.0, whose time grows with the square of the values one property holds:
 10,000 values, the most they accept, cost about 2 s there against about 20 ms on the standard
 form. They refuse a credential of more than `processor.LegacyMaxValues` (10,000) values with
 `processor.ErrLegacyTooManyValues`, whatever limits you pass: under the option such a

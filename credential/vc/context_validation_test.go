@@ -2,6 +2,7 @@ package vc
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -21,8 +22,8 @@ func TestVerify_ContextValidation(t *testing.T) {
 	if err := verifyJSON(t, raw, approved); err != nil {
 		t.Fatalf("as signed, context approved: %v", err)
 	}
-	if err := verifyJSON(t, raw, resolverOnly); !errors.Is(err, ErrUnknownContext) {
-		t.Fatalf("as signed, context not approved: err = %v, want ErrUnknownContext", err)
+	if err := verifyJSON(t, raw, resolverOnly); !errors.Is(err, ErrUnknownContext) || !strings.Contains(err.Error(), "vc.WithKnownContexts") {
+		t.Fatalf("as signed, context not approved: err = %v, want ErrUnknownContext naming vc.WithKnownContexts", err)
 	}
 
 	swapped := editJSON(t, raw, func(doc map[string]interface{}) {

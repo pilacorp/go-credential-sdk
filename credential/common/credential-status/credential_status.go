@@ -19,6 +19,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ctxhint"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
@@ -547,7 +548,7 @@ func (c *Client) checkListForm(vcMap jsonmap.JSONMap) error {
 		return fmt.Errorf("status list credential: %w", err)
 	}
 	err = compactform.CheckReceived(body, listForm, c.knownContexts, processor.JSONLDLimits{})
-	if errors.Is(err, processor.ErrUnknownContext) {
+	if ctxhint.Approvable(err) {
 		return fmt.Errorf("status list credential: %w; if you trust what it defines, pass the list's @context as signed to vc.WithKnownContexts (credentialstatus.WithKnownContexts when calling credentialstatus directly)", err)
 	}
 	if err != nil {
