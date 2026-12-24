@@ -362,30 +362,9 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 	}
 
-	// The enclosed credentials after the proof: each costs a DID resolution and
-	// a proof check, so a presentation the holder's own proof refuses costs none.
-	if options.isValidateVC {
-		if err := verifyCredentials(PresentationData(j.payloadData), options); err != nil {
-			return fmt.Errorf("failed to verify presentation: %w", err)
-		}
-	}
-
-	// Expiry after the proof, as on the other formats: a forged presentation is
-	// reported as a proof failure, not as an expired one.
-	if options.isCheckExpiration {
-		if err := checkExpiration(PresentationData(j.payloadData), options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
-		}
-		// Without a proof check, nothing above read the JWT's exp and nbf,
-		// and WithCheckExpiration has always included them.
-		if !options.isVerifyProof {
-			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-				return fmt.Errorf("failed to check expiration: %w", err)
-			}
-		}
-	}
-
-	return nil
+	return checkAfterProof(PresentationData(j.payloadData), options, "failed to verify presentation", func() error {
+		return jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway)
+	})
 }
 
 // pendingChallengeDomain returns the claims and signing input that this call's

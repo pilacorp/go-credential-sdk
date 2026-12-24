@@ -504,37 +504,13 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 	}
 
-	// The embedded credentials and the presentation's dates are checked after
-	// its proof.
-	if options.isValidateVC {
-		if err := verifyCredentials(PresentationData(e.presentationData), options); err != nil {
-			return fmt.Errorf("failed to verify presentation: %w", err)
+	return checkAfterProof(PresentationData(e.presentationData), options, "failed to verify presentation", func() error {
+		proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+		if err != nil {
+			return err
 		}
-	}
-
-	// Expiry runs after the proof, as for a credential: a forged document is
-	// reported as a proof failure, not as an expired one.
-	if options.isCheckExpiration {
-		// Without a proof check, the document's own window is reported
-		// first, as before. With one, the JWT's exp and nbf already refused
-		// in the proof step above.
-		if err := checkExpiration(PresentationData(e.presentationData), options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
-		}
-		// Without a proof check, nothing above read the JWT's exp and nbf,
-		// so WithCheckExpiration reads them here, as on the VC 1.1 JWT route.
-		if !options.isVerifyProof {
-			proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
-			if err == nil {
-				err = jwtproof.CheckTimes(proofs, options.leeway)
-			}
-			if err != nil {
-				return fmt.Errorf("failed to check expiration: %w", err)
-			}
-		}
-	}
-
-	return nil
+		return jwtproof.CheckTimes(proofs, options.leeway)
+	})
 }
 
 // vpCompactedForm lists the properties SDK checks take from a presentation by

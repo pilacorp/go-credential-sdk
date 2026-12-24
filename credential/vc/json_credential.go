@@ -489,8 +489,8 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		return err
 	}
 
-	if options.isCheckRevocation && !options.isVerifyProof {
-		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
+	if err := options.requireProofBeforeStatus(); err != nil {
+		return err
 	}
 
 	// The value limit walks the JSON, before any JSON-LD processing; the
@@ -599,45 +599,14 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	}
 
 	// Step 3: the remaining checks read the credential by name, which step 2
-	// proved says what the signed document says. Schema validation runs after
-	// the proof, so an unsigned credential costs no schema fetch.
-	if options.isValidateSchema {
-		if err := validateCredential(e.credentialData, options); err != nil {
-			return fmt.Errorf("credential verification failed: validate credential: %w", err)
+	// proved says what the signed document says.
+	return checkAfterProof(e.credentialData, options, afterProof{tokenTimes: func() error {
+		proofs, err := (*jsonmap.JSONMap)(&e.credentialData).VerifiedProofs(options.proofVerificationMethod)
+		if err != nil {
+			return err
 		}
-	}
-
-	// Revocation check runs after the proof is verified: an unsigned or
-	// forged credential must not trigger a GET to the statusListCredential
-	// URL the attacker chose.
-	if options.isCheckRevocation {
-		if err := checkRevocation(e.credentialData, options); err != nil {
-			return fmt.Errorf("credential verification failed: check revocation: %w", err)
-		}
-	}
-
-	// checkExpiration always runs sequentially after parallel validations
-	if options.isCheckExpiration {
-		// Without a proof check, the document's own window is reported
-		// first, as before. With one, the JWT's exp and nbf already refused
-		// in the proof step above.
-		if err := checkExpiration(e.credentialData, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
-		}
-		// Without a proof check, nothing above read the JWT's exp and nbf,
-		// so WithCheckExpiration reads them here, as on the VC 1.1 JWT route.
-		if !options.isVerifyProof {
-			proofs, err := (*jsonmap.JSONMap)(&e.credentialData).VerifiedProofs(options.proofVerificationMethod)
-			if err == nil {
-				err = jwtproof.CheckTimes(proofs, options.leeway)
-			}
-			if err != nil {
-				return fmt.Errorf("failed to check expiration: %w", err)
-			}
-		}
-	}
-
-	return nil
+		return jwtproof.CheckTimes(proofs, options.leeway)
+	}})
 }
 
 // vcCompactedForm lists the properties SDK checks and readers take from a
