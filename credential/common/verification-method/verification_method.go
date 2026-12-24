@@ -28,9 +28,9 @@ type JWK struct {
 	// others holds, as a JSON object, the members the decoded JWK carried
 	// besides the six above, so a JWK written back, to a cache or to
 	// digitalcredential's didresolver, says what it said: alg, use and
-	// key_ops decide whether jose uses a secp256k1 key (RFC 8812 §3.2). They
-	// are written as decoded, whatever is done to the typed fields since. A
-	// string keeps JWK comparable.
+	// key_ops decide whether didresolver uses the key (RFC 7517 §4.2 to §4.4,
+	// RFC 8812 §3.2). They are written as decoded, whatever is done to the
+	// typed fields since. A string keeps JWK comparable.
 	others string
 	// hasPrivate records that the decoded JWK carried a member of the JWK
 	// private information class (jose/jwk.IsPrivateMember), so the key
@@ -227,7 +227,7 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 // method is kept with its relationship and read as written, so it stands for
 // its id within that relationship only, whatever verificationMethod holds for
 // the same id: CID §3.4 leaves two methods of one id undefined, and this is
-// the reading didresolver takes, so the VC and DC paths give one key. Its id
+// the reading didresolver takes, so the VC and DC paths read one method. Its id
 // is kept in the []string list; look a method up for a purpose with MethodFor.
 // An id may be written relative ("#k1"), in verificationMethod or in a
 // relationship; it is read as the document id followed by "#k1", as

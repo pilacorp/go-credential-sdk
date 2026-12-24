@@ -79,7 +79,9 @@ type SDJWTResult struct {
 //
 // When something is concealed, ProcessedVC is read back as JSON: numbers are
 // float64, as encoding/json decodes them, but an integer literal past ±2^53
-// stays a json.Number so the signed digits do not change.
+// stays a json.Number so the signed digits do not change. A string or an
+// object key that is not UTF-8 is then jose.ErrInvalidArgument, in the Go
+// types jose.EncodeJSON looks into.
 //
 // With no path and no decoy, VC is returned as a copy, unchanged. Otherwise
 // digests a caller built earlier and left in VC (_sd, array placeholders) are

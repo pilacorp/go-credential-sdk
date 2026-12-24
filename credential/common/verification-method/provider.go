@@ -174,7 +174,10 @@ const maxDocumentBytes = 1 << 20
 //     (§4.3) and NOT_FOUND are ErrDIDNotFound, the error types of 400 and 501
 //     ErrDIDNotSupported, any other a failed retrieval, and a body it refuses
 //     (invalid UTF-8, a name given twice, more than one value, a metadata or
-//     didDocument that is not an object) ErrInvalidDocument;
+//     didDocument that is not an object, a deactivated that is not a boolean)
+//     ErrInvalidDocument. didDocumentMetadata is read at the top level and
+//     inside a result's didDocument, and an error of the result answers before
+//     a fault in either;
 //   - a document whose id is not did is ErrInvalidDocument;
 //   - didresolver.CheckDocument checks the document's structure and each
 //     verification method (CID 1.0 §2.2, §2.3, §1.3, §3.3);

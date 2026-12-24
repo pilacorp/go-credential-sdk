@@ -247,9 +247,8 @@ func TestKeys_RefusesAKeyWithAPrivatePart(t *testing.T) {
 	}
 }
 
-// The members of a JWK that decide whether jose uses a secp256k1 key (RFC
-// 8812 §3.2) reach didresolver: the key verifies with use sig, not with use
-// enc.
+// The members of a JWK that decide whether the key verifies (RFC 7517 §4.2,
+// RFC 8812 §3.2) reach didresolver: it does with use sig, not with use enc.
 func TestKeys_KeepsTheJWKMembersDidresolverReads(t *testing.T) {
 	priv, err := secp256k1.GeneratePrivateKey()
 	if err != nil {
@@ -257,16 +256,25 @@ func TestKeys_KeepsTheJWKMembersDidresolverReads(t *testing.T) {
 	}
 	// Full-size coordinates (RFC 8812 §3.1); big.Int.Bytes drops leading zeros.
 	x, y := priv.PubKey().X().FillBytes(make([]byte, 32)), priv.PubKey().Y().FillBytes(make([]byte, 32))
-	for use, want := range map[string]int{"sig": 1, "enc": 0} {
-		t.Run(use, func(t *testing.T) {
+	p256 := p256VM(testDID, "k").PublicKeyJwk
+	for _, tt := range []struct {
+		crv, x, y, use string
+		want           int
+	}{
+		{"secp256k1", base64.RawURLEncoding.EncodeToString(x), base64.RawURLEncoding.EncodeToString(y), "sig", 1},
+		{"secp256k1", base64.RawURLEncoding.EncodeToString(x), base64.RawURLEncoding.EncodeToString(y), "enc", 0},
+		{"P-256", p256.X, p256.Y, "sig", 1},
+		{"P-256", p256.X, p256.Y, "enc", 0},
+	} {
+		t.Run(tt.crv+" "+tt.use, func(t *testing.T) {
 			body := fmt.Sprintf(`{"id":%q,"verificationMethod":[{"id":"%s#k","type":"JsonWebKey2020","controller":%q,
-				"publicKeyJwk":{"kty":"EC","crv":"secp256k1","x":%q,"y":%q,"use":%q}}],"assertionMethod":["%s#k"]}`,
-				testDID, testDID, testDID, base64.RawURLEncoding.EncodeToString(x[:]), base64.RawURLEncoding.EncodeToString(y[:]), use, testDID)
+				"publicKeyJwk":{"kty":"EC","crv":%q,"x":%q,"y":%q,"use":%q}}],"assertionMethod":["%s#k"]}`,
+				testDID, testDID, testDID, tt.crv, tt.x, tt.y, tt.use, testDID)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
 			defer srv.Close()
 			keys, err := keysOf(t, verificationmethod.NewHTTPResolver(srv.URL))
-			if err != nil || len(keys) != want {
-				t.Fatalf("keys = %v, err = %v; want %d", kids(keys), err, want)
+			if err != nil || len(keys) != tt.want {
+				t.Fatalf("keys = %v, err = %v; want %d", kids(keys), err, tt.want)
 			}
 		})
 	}

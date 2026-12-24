@@ -166,6 +166,12 @@ func TestHTTPResolver_ReadsAResolutionResult(t *testing.T) {
 	result := func(errJSON string) string {
 		return `{"didDocument":null,"didResolutionMetadata":{"error":` + errJSON + `}}`
 	}
+	badMetadata := func(errType string) string {
+		return `{"didDocument":null,"didDocumentMetadata":[],"didResolutionMetadata":{"error":{"type":"https://www.w3.org/ns/did#` + errType + `"}}}`
+	}
+	withDeactivated := func(value string) string {
+		return `{"id":"` + did + `","didDocumentMetadata":{"deactivated":` + value + `}}`
+	}
 	for _, tc := range []struct {
 		name string
 		body string
@@ -178,6 +184,15 @@ func TestHTTPResolver_ReadsAResolutionResult(t *testing.T) {
 		{"another namespace", result(`{"type":"https://evil.example/NOT_FOUND"}`), nil},
 		{"no namespace", result(`{"type":"NOT_FOUND"}`), nil},
 		{"bare keyword", result(`"notFound"`), nil},
+		// The resolver's own error answers before a fault in the document metadata.
+		{"NOT_FOUND, bad metadata", badMetadata("NOT_FOUND"), ErrDIDNotFound},
+		{"INVALID_DID, bad metadata", badMetadata("INVALID_DID"), ErrDIDNotSupported},
+		{"INTERNAL_ERROR, bad metadata", badMetadata("INTERNAL_ERROR"), nil},
+		{"deactivated is a string", withDeactivated(`"true"`), ErrInvalidDocument},
+		{"deactivated is a number", withDeactivated(`1`), ErrInvalidDocument},
+		{"deactivated is null", withDeactivated(`null`), ErrInvalidDocument},
+		{"deactivated in the didDocument", `{"didDocument":` + withDeactivated(`true`) + `}`, ErrDIDNotFound},
+		{"a string in the didDocument", `{"didDocument":` + withDeactivated(`"true"`) + `}`, ErrInvalidDocument},
 	} {
 		_, err := serve(t, tc.body).ResolveDocument(context.Background(), did)
 		if err == nil {
@@ -188,10 +203,6 @@ func TestHTTPResolver_ReadsAResolutionResult(t *testing.T) {
 				t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
 			}
 		}
-	}
-	doc, err = serve(t, `{"id":"`+did+`","didDocumentMetadata":{"deactivated":"true"}}`).ResolveDocument(context.Background(), did)
-	if err != nil || doc.ID != did {
-		t.Fatalf("deactivated as a string: doc = %+v, err = %v; want the document", doc, err)
 	}
 }
 

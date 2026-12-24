@@ -43,7 +43,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - **Verifiable Credential (VC) Package**: Create, sign, serialize, and verify W3C Verifiable Credentials in Go.
 - **Verifiable Presentation (VP) Package**: Create, sign, serialize, and verify W3C Verifiable Presentations containing one or more VCs.
 - **DIDComm Package**: Key agreement between secp256k1 keys and message encryption and decryption as JWE (RFC 7516, `dir` with `A256GCM`).
-- **DID keys for digital credentials (didkeys) Package**: Turns a `verificationmethod.ResolverProvider` into the `issuerkey.Resolver` the `digitalcredential` module verifies with, reading the document by `didresolver`'s rules.
+- **DID keys for digital credentials (didkeys) Package**: Turns a `verificationmethod.ResolverProvider` into the `issuerkey.Resolver` the `digitalcredential` module verifies with, reading the document by `didresolver`'s rules. A `publicKeyJwk` on P-256 or secp256k1 whose `use`, `alg` or `key_ops` does not allow verifying gives no key.
 - **On-Chain VC Verification (vccontract) Package**: Read-only client to verify that a VC hash is anchored on-chain in the Credential Registry smart contract (no private key, no gas).
 
 ## Prerequisites
@@ -421,6 +421,10 @@ the fraction, read null as absent and refused zero and negative values as invali
 A verification method's `expires` (W3C CID 1.0 §2.2) is now read. A proof is refused once
 the key is at or past its `expires`, and such a key is never used to sign; the latest-active
 selectors skip it. v1.15.0 ignored the property.
+
+A DID that the HTTP resolver reports with `deactivated: true` in `didDocumentMetadata` is
+`verificationmethod.ErrDIDNotFound`, and a `deactivated` that is not a boolean, null
+included, is `verificationmethod.ErrInvalidDocument`. v1.15.0 did not read the member.
 
 A revoked verification method (W3C CID 1.0 §2.2) is judged at the time of verifying, on
 every `vc`, `vp` and `jsonmap` route, as `digitalcredential/didresolver.DefaultAcceptKey`
@@ -1029,6 +1033,11 @@ before. `iat` is in whole seconds, so building the same contents in another seco
 another payload, and another token (and, for a credential,
 another `Hash()`) even with a deterministic signature such as the SDK's ES256K signer makes
 (RFC 6979).
+
+Building an SD-JWT with selective paths or decoys refuses a string or an object key that is
+not UTF-8 with `jose.ErrInvalidArgument`; v1.15.0 signed it, with U+FFFD in place of the
+bytes. Inside a Go type that `jose.EncodeJSON` does not look into, such as a struct or a
+`map[string][]string`, it is still signed that way.
 
 ### The method that signs when none is pinned
 
@@ -1945,6 +1954,12 @@ which reads the HTTP(S) binding of DID Resolution v1.0 (CRD 28 November 2026) §
   resolver that repeats the URL there shows it. A transport of your own that names
   the URL in its own text is not reworded. A base URL without a scheme, such as
   `localhost:8080`, is refused.
+- In the body of a 200 answer, `deactivated: true` answers before an error in
+  `didResolutionMetadata`. It is read in the `didDocumentMetadata` at the top level and in
+  one inside a result's `didDocument`, where some resolvers put it. Then the error answers
+  by its type, even when a `didDocumentMetadata` is malformed. Then a `didDocumentMetadata`, in
+  either place, that is neither an object nor null, or whose `deactivated` is not a
+  boolean, null included, is `ErrInvalidDocument`.
 - A body that breaks the rule of `didresolver.CheckDocument` (CID 1.0 §2.2,
   §2.3: each method with `id`, `type` and `controller` strings, `revoked` and
   `expires` as XML Schema dateTimeStamps but for 24:00:00 and years outside
@@ -1981,7 +1996,7 @@ No standard defines a default: this is the SDK's policy, VC-JWT 1.1 included. It
 - A new key does not sign JOSE or COSE by default while an older `JsonWebKey` can sign, unless it is published as a later `JsonWebKey`.
 - When the other form of a `JsonWebKey` is retired or expires, unpinned JSON-LD and VC-JWT 1.1 can move to that `JsonWebKey`.
 - A later `JsonWebKey` that holds another key signs unpinned JSON-LD even when an older `Multikey` can sign. With a P-256 key the proof (`ecdsa-rdfc-2019`, or `ecdsa-sd-2023` for an `ECDSASDCredential`) then names a `JsonWebKey`, while VC DI-ECDSA §2.1.1 expresses the keys of these suites as `Multikey`, so another verifier can refuse it. Pin the `Multikey`.
-- A P-256 `JsonWebKey` whose `use`, `alg` or `key_ops` rules signing out can still be the default; the SDK checks those members on secp256k1 only. Do not list such a key for the purpose.
+- A P-256 `JsonWebKey` whose `use`, `alg` or `key_ops` rules signing out can still be the default; `vc` and `vp` check those members on secp256k1 only, `didkeys` on P-256 too. Do not list such a key for the purpose.
 - A key that one method reports lost (`keyCompromise`, or revoked with no reason) is passed over in its other forms too, when the SDK can read that method's key, but its other form still signs when nothing else can. Revoke every form of a key you lose or replace: a `JsonWebKey` left active keeps signing JOSE and COSE.
 - The SDK compares curve and point. It cannot see that a P-256 key was made from the same secret as a secp256k1 key, as on a generated DID: when that secret is lost, revoke that method too.
 - Only the number right after `#key-` orders a method: `#key-2026-01` counts as 2026, and an id without such a number as 0. Pin a method whose id is not `#key-N`.
