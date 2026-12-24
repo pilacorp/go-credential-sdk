@@ -586,3 +586,21 @@ func TestBuildDisclosures_ZeroCountDecoySkipped(t *testing.T) {
 		t.Fatalf("err = %v, want a Count 0 decoy skipped", err)
 	}
 }
+
+// A string that is not UTF-8 is refused, not signed with U+FFFD in place of
+// its bytes, in the Go types jose.EncodeJSON looks into (RFC 8259 §8.1 has
+// JSON text in UTF-8).
+func TestBuildDisclosures_RefusesTextThatIsNotUTF8(t *testing.T) {
+	vc := map[string]interface{}{"credentialSubject": map[string]interface{}{"name": "A\xffB", "city": "Hue"}}
+	for name, input := range map[string]BuildDisclosuresInput{
+		"in the concealed value": {VC: vc, SelectivePaths: []string{"credentialSubject.name"}},
+		"beside it":              {VC: vc, SelectivePaths: []string{"credentialSubject.city"}},
+		"with decoys only":       {VC: vc, Decoys: []DecoyConfig{{Path: "credentialSubject", Count: 1}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := BuildDisclosures(input); !errors.Is(err, jose.ErrInvalidArgument) {
+				t.Fatalf("err = %v, want jose.ErrInvalidArgument", err)
+			}
+		})
+	}
+}

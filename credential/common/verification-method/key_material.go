@@ -73,7 +73,7 @@ func ECPubFromJWK(jwk *JWK) (*ecdsa.PublicKey, error) {
 
 	// Key members decode as module jose decodes them (RFC 7515 §2): no line
 	// break, padding or non-zero pad bits, which encoding/base64 lets through,
-	// so a JWK the DC path refuses is not read here either.
+	// so coordinates the DC path refuses are not read here either.
 	xBytes, err := jose.DecodeSegment(jwk.X)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode X coordinate: %w", err)

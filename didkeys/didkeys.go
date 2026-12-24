@@ -7,7 +7,8 @@
 // handed to didresolver, which reads it as W3C DID Resolution and CID 1.0
 // say: the document id must equal the DID, a deactivated DID has no key, and
 // a key verifies when it is under assertionMethod, belongs to the document,
-// holds material module jose can verify with, and is accepted by
+// holds material module jose can verify with and, in a publicKeyJwk, whose
+// use, alg and key_ops, if present, allow it, and is accepted by
 // Config.AcceptKey (didresolver.DefaultAcceptKey by default). The rule has
 // one copy, versioned with the digitalcredential module.
 //
