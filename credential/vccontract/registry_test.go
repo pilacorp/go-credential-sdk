@@ -2,6 +2,7 @@ package vccontract
 
 import (
 	"encoding/hex"
+	"strings"
 	"testing"
 )
 
@@ -108,6 +109,26 @@ func TestVerifyByTxRequestValidate(t *testing.T) {
 	missingTx.TxHash = ""
 	if err := missingTx.Validate(); err == nil {
 		t.Fatal("expected error for empty tx hash")
+	}
+}
+
+// Validate says it checks the request before the chain is asked, so 64 characters
+// that are not hex are refused there and not one step later.
+func TestValidateRefusesAHashThatIsNotHex(t *testing.T) {
+	notHex := "0x" + strings.Repeat("zz", 32)
+	good := hexOf(mkLeaf(0x01))
+	issuer := "0x1111111111111111111111111111111111111111"
+
+	for name, request := range map[string]interface{ Validate() error }{
+		"leaf":               &VerifyRequest{IssuerAddress: issuer, Leaf: notHex},
+		"proof":              &VerifyRequest{IssuerAddress: issuer, Leaf: good, Proof: []string{good, notHex}},
+		"by tx, leaf":        &VerifyByTxRequest{IssuerAddress: issuer, Leaf: notHex, TxHash: good},
+		"by tx, proof":       &VerifyByTxRequest{IssuerAddress: issuer, Leaf: good, Proof: []string{notHex}, TxHash: good},
+		"by tx, the tx hash": &VerifyByTxRequest{IssuerAddress: issuer, Leaf: good, TxHash: notHex},
+	} {
+		if err := request.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 

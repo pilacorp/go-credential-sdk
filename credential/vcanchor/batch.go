@@ -55,10 +55,18 @@ func BuildBatch(input BatchInput) (*Batch, error) {
 	}, nil
 }
 
+// Receipt returns the proof that vcHash is in this batch. txHash is the
+// transaction that anchored the root, 32 bytes of hex, or empty while there is
+// none yet; Receipt writes it into the receipt and does not look it up.
 func (b *Batch) Receipt(vcHash, txHash string) (*Receipt, error) {
 	normalized, raw, err := normalizeHash32(vcHash)
 	if err != nil {
 		return nil, err
+	}
+	if txHash != "" {
+		if txHash, err = normalizeTxHash(txHash); err != nil {
+			return nil, err
+		}
 	}
 
 	var key [32]byte

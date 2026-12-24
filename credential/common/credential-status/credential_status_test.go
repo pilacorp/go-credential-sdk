@@ -9,12 +9,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -718,6 +721,59 @@ func TestDefaultHTTPClient_BoundsWholeRequest(t *testing.T) {
 	SetDefaultHTTPClient(&http.Client{})
 	SetDefaultHTTPClient(nil)
 	assert.Equal(t, 10*time.Second, defaultHTTPClient.Load().Timeout)
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Whoever serves the list writes the status line and the reason a body breaks
+// off, a trailer that does not parse for one, and callers log both.
+func TestFetchStatusList_ErrorsStayShortAndOnOneLine(t *testing.T) {
+	long := strings.Repeat("x", 1<<20)
+	broken := errors.New("malformed trailer " + long)
+	for name, resp := range map[string]*http.Response{
+		"status line": {StatusCode: http.StatusBadGateway, Status: "502 bad\nlevel=error " + long, Body: http.NoBody},
+		"body":        {StatusCode: http.StatusOK, Body: io.NopCloser(iotest.ErrReader(broken))},
+	} {
+		client := NewClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+			return resp, nil
+		})}))
+		_, err := client.FetchStatusListCredential("https://status.example.test/1")
+		require.ErrorIs(t, err, ErrStatusRetrieval, name)
+		assert.Less(t, len(err.Error()), 1<<10, name)
+		assert.NotContains(t, err.Error(), "\n", name)
+		if name == "body" {
+			assert.ErrorIs(t, err, broken)
+		}
+	}
+
+	refused := errors.New("proxy said\nlevel=error " + long)
+	client := NewClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return nil, refused
+	})}))
+	_, err := client.FetchStatusListCredential("https://status.example.test/1")
+	require.ErrorIs(t, err, refused)
+	assert.Less(t, len(err.Error()), 1<<10)
+	assert.NotContains(t, err.Error(), "\n")
+
+	// encoding/json quotes a number it cannot hold in full, and from Go 1.27 the
+	// names of the members above it.
+	for _, value := range []string{strings.Repeat("9", 1<<20), `{"a\nb\u001b[31m":1e999}`} {
+		client := NewClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+			body := `{"@context":["x"],"data":{"proof":` + value + `}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}), WithResolver(verificationmethod.NewStaticResolver(&verificationmethod.DIDDocument{ID: "did:example:issuer"})))
+		_, fetchErr := client.FetchStatusListCredential("https://status.example.test/1")
+		_, verifyErr := client.VerifyStatusList("https://status.example.test/1", "revocation", "did:example:issuer")
+		for name, err := range map[string]error{"FetchStatusListCredential": fetchErr, "VerifyStatusList": verifyErr} {
+			require.ErrorIs(t, err, ErrStatusRetrieval, name)
+			require.ErrorContains(t, err, "failed to unmarshal", name)
+			assert.Less(t, len(err.Error()), 1<<10, name)
+			assert.NotContains(t, err.Error(), "\n", name)
+			assert.NotContains(t, err.Error(), "\x1b", name)
+		}
+	}
 }
 
 func TestWithHTTPClient_OverridesClient(t *testing.T) {

@@ -79,6 +79,9 @@ An empty trusted set is for a local experiment, or for exploring a chain whose
 deployments you are still discovering — cases where a `true` does not have to mean
 anything.
 
+The emitter is what the RPC node reports. The node itself is believed: one that lies
+can make up a receipt. Use a node you trust, over `https` or `wss`.
+
 ## Inputs
 
 You supply the proof components directly (this package does not call the
@@ -128,10 +131,18 @@ hand over a perfectly valid proof. `true` then means "that address anchored this
 — which is true and worthless. The address has to be the one the VC names, and
 one you recognise.
 
-`TxHash`, `Proof` and `ContractAddress` are safe to take from the bundle: they
-cannot make a false claim verify. A bad one yields `false`, or an error —
-`ErrTxNotFound` for an unknown hash, `ErrUntrustedContract` for an untrusted
-pin — so cap retries on `ErrTxNotFound` when the hash came from the holder.
+`TxHash` and `ContractAddress` are safe to take from the bundle: they cannot make
+a false claim verify. A bad one yields `false`, or an error — `ErrTxNotFound` for
+an unknown hash, `ErrUntrustedContract` for an untrusted pin — so cap retries on
+`ErrTxNotFound` when the hash came from the holder.
+
+`Proof` is as safe as the way the issuer made its leaves. An issuer that anchors a
+hash someone handed it may be anchoring `keccak256(a, b)`: `a` then verifies, with
+`b` as its first sibling, though the issuer never saw it. The contract records no
+leaf count, so this package cannot tell. An issuer prevents it by computing every
+leaf from the credential it signed. A verifier that has the tree's leaf count from
+the issuer, not from the holder, can check it too: `IsRootAnchored`, then
+[`vcanchor.VerifyReceiptForVC`](../vcanchor/README.md#receipt), which refuses a proof of the wrong length.
 
 ## Usage
 
@@ -228,6 +239,32 @@ case !anchored:
 }
 ```
 
+### Timeouts and error texts
+
+A call is given 30 seconds when its context has no deadline, and connecting to a
+`ws` or IPC endpoint takes no longer than that either. A deadline of your own, shorter or
+longer, is used as it is.
+
+An error text leaves out the path, the query and the credentials of the RPC URL,
+where providers put API keys, and the body of an HTTP error response. The scheme
+and host can appear, and so can text the node wrote itself, such as the message
+of a JSON-RPC error, cut to 256 bytes; a node that repeats the URL there shows
+it. The cause stays in the chain for `errors.Is` and `errors.As`, so a reporter
+that prints each error of the chain prints the URL.
+
+### Behaviour changes
+
+- `NewCredentialRegistry` with a `ws` or IPC URL fails after 30 seconds instead
+  of waiting for good, and a call whose context has no deadline ends after 30
+  seconds. A `ws` reconnect without a deadline ends after 30 seconds too, not 10.
+- `NewCredentialRegistry` refuses a URL that starts with a scheme other than
+  `http`, `https`, `ws`, `wss` and `stdio` without naming it; it was refused before, by
+  a text that printed it.
+- Error texts leave out what is listed above. The sentinels and `errors.Is` and
+  `errors.As` give what they gave.
+- `VerifyByTxRequest.Validate` and `VerifyRequest.Validate` refuse 64 characters
+  that are not hex. The verify calls already refused them, later on.
+
 ## API
 
 ### Which contract each function works against
@@ -268,7 +305,8 @@ Serving both the view functions and log reading needs **two `CredentialRegistry`
 instances**, one per deployment.
 
 - `NewCredentialRegistry(rpcURL, contractAddress string, alsoTrust ...string) (*CredentialRegistry, error)` —
-  connect to the chain (RPC connection is required). The two address parameters
+  a `ws` or IPC endpoint is connected here; an `http` one is contacted by the
+  first call, so a wrong address shows up there. The two address parameters
   answer two different questions: `contractAddress` is **who to call**, needed
   only by the three view functions, and `alsoTrust` is **whose logs to believe** —
   those addresses are never called. Both feed the trusted set and position in it

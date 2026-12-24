@@ -3,11 +3,14 @@ package vc
 import (
 	"bufio"
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // Values taken from a credential or a fetched document have no size limit,
@@ -79,6 +82,20 @@ func TestRenderErrorsQuoteOnlyTheStartOfAValue(t *testing.T) {
 		_, err = HTTPFetcher{Client: http.DefaultClient, MaxResponseSize: 64}.Fetch(context.Background(), TemplateReference{ID: "http://" + listener.Addr().String()})
 		return err
 	}
+	cases["id that is no URL"] = func() error {
+		_, err := HTTPFetcher{Client: http.DefaultClient, MaxResponseSize: 64}.Fetch(context.Background(), TemplateReference{ID: "http://%zz/" + long})
+		return err
+	}
+	cases["body that breaks off with a long reason"] = func() error {
+		client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{}, Request: r,
+				Body: io.NopCloser(iotest.ErrReader(errors.New("malformed trailer " + long))),
+			}, nil
+		})}
+		_, err := HTTPFetcher{Client: client, MaxResponseSize: 64}.Fetch(context.Background(), TemplateReference{ID: "https://example.test/t"})
+		return err
+	}
 	cases["unknown multibyte summary template member"] = func() error {
 		template := `{"name":"n","description":"d","fields":[],"` + strings.Repeat("中", 1<<18) + `":1}`
 		return RenderMethod{Type: "SuiteRenderMethod", RenderSuite: "summary", Template: &Template{Embedded: &EmbeddedTemplate{MediaType: "application/json", Bytes: []byte(template)}}}.Validate()
@@ -98,3 +115,7 @@ func TestRenderErrorsQuoteOnlyTheStartOfAValue(t *testing.T) {
 		}
 	}
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

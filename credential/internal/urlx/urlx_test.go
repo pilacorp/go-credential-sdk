@@ -72,3 +72,11 @@ func TestCheckAnyLength_EveryURLCodePoint(t *testing.T) {
 		t.Errorf("err = %v, want the string as the document holds it", err)
 	}
 }
+
+// The parser quotes the string it was given, which a fetched document can hold.
+func TestParse_TheErrorIsOneLine(t *testing.T) {
+	_, err := urlx.Parse("a\nb\x1b[31m", "id")
+	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("err = %q, want one line without control characters", err)
+	}
+}

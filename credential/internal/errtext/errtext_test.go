@@ -49,6 +49,20 @@ func TestValue(t *testing.T) {
 	}
 }
 
+func TestLine(t *testing.T) {
+	for in, want := range map[string]string{
+		`502 "Bad" \ Gateway é`: `502 "Bad" \ Gateway é`,
+		"a\r\nb\x1b[31m\u202e":  `a\u000d\u000ab\u001b[31m\u202e`,
+	} {
+		if got := Line(in); got != want {
+			t.Errorf("Line(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Line(strings.Repeat("\n", 1<<20)); len(got) > MaxValue+len("...") {
+		t.Errorf("a long text is %d bytes", len(got))
+	}
+}
+
 // encoding/json writes DEL, the C1 controls and the format characters raw; a
 // terminal or log viewer acts on them. Value escapes what %q escapes.
 func TestValue_EscapesWhatIsNotPrintable(t *testing.T) {

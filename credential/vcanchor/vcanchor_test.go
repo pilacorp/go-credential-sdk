@@ -33,7 +33,7 @@ func TestBuildBatchGeneratesVerifiableReceipt(t *testing.T) {
 		t.Fatalf("root should be 0x-prefixed 32-byte hex, got %q", batch.Root)
 	}
 
-	receipt, err := batch.Receipt(hashes[2], "0xtx")
+	receipt, err := batch.Receipt(hashes[2], testTxHash)
 	if err != nil {
 		t.Fatalf("Receipt returned error: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestVerifyReceiptLocalRejectsTamperedLeaf(t *testing.T) {
 		t.Fatalf("BuildBatch returned error: %v", err)
 	}
 
-	receipt, err := batch.Receipt("0x0000000000000000000000000000000000000000000000000000000000000002", "0xtx")
+	receipt, err := batch.Receipt("0x0000000000000000000000000000000000000000000000000000000000000002", testTxHash)
 	if err != nil {
 		t.Fatalf("Receipt returned error: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestReceiptCarriesLeafCountAndVerifies(t *testing.T) {
 		t.Fatalf("BuildBatch returned error: %v", err)
 	}
 
-	receipt, err := batch.Receipt(hashes[1], "0xtx")
+	receipt, err := batch.Receipt(hashes[1], testTxHash)
 	if err != nil {
 		t.Fatalf("Receipt returned error: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestVerifyReceiptLocalRejectsInternalNodeAsLeaf(t *testing.T) {
 	}
 
 	// Everything below is derived from the published receipt alone.
-	receipt, err := batch.Receipt(hashes[0], "0xtx")
+	receipt, err := batch.Receipt(hashes[0], testTxHash)
 	if err != nil {
 		t.Fatalf("Receipt returned error: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestVerifyReceiptLocalRejectsReceiptFromAForeignTree(t *testing.T) {
 		t.Fatalf("BuildBatch returned error: %v", err)
 	}
 
-	receipt, err := forged.Receipt(forgedHashes[0], "0xtx")
+	receipt, err := forged.Receipt(forgedHashes[0], testTxHash)
 	if err != nil {
 		t.Fatalf("Receipt returned error: %v", err)
 	}
@@ -350,5 +350,107 @@ func TestVerifyReceiptLocalRejectsReceiptFromAForeignTree(t *testing.T) {
 	lying.Root = anchored.Root
 	if ok, err := VerifyReceiptLocal(lying, anchored.Root, len(hashes)); err != nil || ok {
 		t.Fatalf("a proof that does not fold to the anchored root must not verify, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestBatchReceiptChecksTheTxHash(t *testing.T) {
+	batch := mustBuildBatch(t, "app-tree-001", []string{testTxHash})
+
+	for name, txHash := range badTxHashes {
+		if _, err := batch.Receipt(testTxHash, txHash); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	// Before the root is anchored there is no transaction to name.
+	receipt, err := batch.Receipt(testTxHash, "")
+	if err != nil || receipt.TxHash != "" {
+		t.Errorf("without a tx hash: receipt = %+v, err = %v", receipt, err)
+	}
+
+	receipt, err = batch.Receipt(testTxHash, strings.Repeat("AB", 32))
+	if err != nil {
+		t.Fatalf("Receipt: %v", err)
+	}
+	if want := "0x" + strings.Repeat("ab", 32); receipt.TxHash != want {
+		t.Errorf("tx hash = %q, want %q", receipt.TxHash, want)
+	}
+}
+
+func TestVerifyErrorsCutLongValues(t *testing.T) {
+	long := strings.Repeat("z", 1<<20)
+	batch := mustBuildBatch(t, "app-tree-001", []string{testTxHash})
+	good, err := batch.Receipt(testTxHash, "")
+	if err != nil {
+		t.Fatalf("Receipt: %v", err)
+	}
+
+	for name, change := range map[string]func(*Receipt){
+		"hash_scheme":        func(r *Receipt) { r.HashScheme = long },
+		"vc_hash":            func(r *Receipt) { r.VCHash = long },
+		"root, not 32 bytes": func(r *Receipt) { r.Root = strings.Repeat("ab", 1<<19) },
+	} {
+		receipt := *good
+		change(&receipt)
+		_, err := VerifyReceiptLocal(receipt, batch.Root, 1)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if n := len(err.Error()); n > 2<<10 {
+			t.Errorf("%s: the error has %d bytes", name, n)
+		}
+	}
+}
+
+func TestVerifyReceiptForVC(t *testing.T) {
+	// Two leaves, one of them keccak256(a, b): the inner-node claim below shows a
+	// as anchored one step under it.
+	a, b := make([]byte, 32), make([]byte, 32)
+	a[31], b[31] = 0x0a, 0x0b
+	hashes := []string{hexHash(mergeSorted(a, b)), fmt.Sprintf("0x%064x", 2)}
+	batch := mustBuildBatch(t, "app-tree-001", hashes)
+	receipts := make([]Receipt, len(hashes))
+	for i, hash := range hashes {
+		receipt, err := batch.Receipt(hash, testTxHash)
+		if err != nil {
+			t.Fatalf("Receipt: %v", err)
+		}
+		receipts[i] = *receipt
+	}
+
+	innerNode := receipts[0]
+	innerNode.VCHash = hexHash(a)
+	innerNode.Proof = append([]string{hexHash(b)}, innerNode.Proof...)
+	innerNodeCount := innerNode
+	innerNodeCount.LeafCount = 4
+	badReceipt := receipts[0]
+	badReceipt.VCHash = "0xtx"
+
+	for _, tc := range []struct {
+		name    string
+		vcHash  string
+		receipt Receipt
+		want    bool
+		wantErr bool
+	}{
+		{"its own credential", hashes[0], receipts[0], true, false},
+		{"its own credential, no 0x and upper case", strings.ToUpper(hashes[0][2:]), receipts[0], true, false},
+		{"another credential of the same tree", hashes[1], receipts[0], false, false},
+		{"a value that is no leaf", hexHash(a), innerNode, false, false},
+		{"a value that is no leaf, count to fit", hexHash(a), innerNodeCount, false, false},
+		{"a hash that is not one", "0xtx", receipts[0], false, true},
+		{"no hash", "", receipts[0], false, true},
+		{"a receipt whose hash is not one", hashes[0], badReceipt, false, true},
+	} {
+		got, err := VerifyReceiptForVC(tc.vcHash, tc.receipt, batch.Root, len(hashes))
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("%s: (%v, %v), want (%v, error %v)", tc.name, got, err, tc.want, tc.wantErr)
+		}
+	}
+
+	// The setup is a real claim: with the count the sender needs, it verifies.
+	if ok, err := VerifyReceiptForVC(hexHash(a), innerNodeCount, batch.Root, 4); err != nil || !ok {
+		t.Errorf("test setup: the inner-node claim gives (%v, %v) with the count that fits it", ok, err)
 	}
 }

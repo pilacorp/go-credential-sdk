@@ -459,9 +459,16 @@ func TestIsRootAnchoredReceiptOutcomes(t *testing.T) {
 func TestIsRootAnchoredWithoutAReceiptSource(t *testing.T) {
 	registry := &CredentialRegistry{}
 
-	if _, err := registry.IsRootAnchored(
-		context.Background(), common.Hash{}, issuerAddress, mkLeaf(0xbb)); err == nil {
-		t.Fatal("a lookup without a receipt source was accepted")
+	// The zero root is answered without a lookup, but not by a client that has
+	// nothing to look with.
+	for _, root := range [][32]byte{mkLeaf(0xbb), {}} {
+		if _, err := registry.IsRootAnchored(
+			context.Background(), common.Hash{}, issuerAddress, root); err == nil {
+			t.Errorf("root %x: a lookup without a receipt source was accepted", root)
+		}
+	}
+	if _, err := registry.GetAnchoredRoot(context.Background(), common.Hash{}, issuerAddress, 1); err == nil {
+		t.Error("GetAnchoredRoot answered without a receipt source")
 	}
 }
 
@@ -554,6 +561,18 @@ func TestGetAnchoredRootStillServesLegacyAnchorings(t *testing.T) {
 
 	if got != want {
 		t.Fatalf("got root %x, want %x", got, want)
+	}
+}
+
+// GetAnchoredRoot reads the receipt with its own loop, so it needs its own proof
+// that a log from a contract nobody named is not believed.
+func TestGetAnchoredRootRejectsForeignEmitter(t *testing.T) {
+	forged := legacyBatchLog(t, attackerAddress, []common.Address{issuerAddress}, [][32]byte{mkLeaf(0xbb)})
+	registry := newTestRegistry(t, stubReceipts{receipt: successReceipt(forged)})
+
+	root, err := registry.GetAnchoredRoot(context.Background(), common.Hash{}, issuerAddress, legacyTreeIndex)
+	if !errors.Is(err, ErrRootNotAnchored) {
+		t.Fatalf("root = %x, err = %v, want ErrRootNotAnchored", root, err)
 	}
 }
 

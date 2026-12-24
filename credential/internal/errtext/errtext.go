@@ -31,16 +31,22 @@ func Clip(s string) string {
 
 // Value returns v, a value decoded from JSON, written back as JSON and cut as
 // Clip cuts, so an error shows 5 or {"id":5} as the token carried it, not Go
-// syntax. Characters %q escapes, which encoding/json writes raw (DEL, the C1
-// controls, the bidi marks), are written as \uXXXX: a log viewer would act on
-// them. A value JSON cannot encode is shown by its Go type.
+// syntax. Line escapes what encoding/json writes raw (DEL, the C1 controls, the
+// bidi marks). A value JSON cannot encode is shown by its Go type.
 func Value(v interface{}) string {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Sprintf("a %T", v)
 	}
+	return Line(string(b))
+}
+
+// Line returns s cut as Clip cuts, with every character that does not print, a
+// line break among them, written as \uXXXX. It is for text another party
+// chose, which could otherwise forge a line in a log.
+func Line(s string) string {
 	var out strings.Builder
-	for _, r := range string(b) {
+	for _, r := range s {
 		if out.Len() > MaxValue {
 			break // Clip cuts here; the rest of a long value is not walked.
 		}

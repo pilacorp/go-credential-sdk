@@ -235,7 +235,7 @@ func (c *Client) FetchStatusListCredential(statusListCredentialURL string) (*Sta
 
 	var result StatusListCredentialResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, withKind(ErrStatusRetrieval, fmt.Errorf("failed to unmarshal status list credential JSON: %w", err))
+		return nil, withKind(ErrStatusRetrieval, fmt.Errorf("failed to unmarshal status list credential JSON: %w", clippedError{err}))
 	}
 
 	return &result, nil
@@ -250,11 +250,11 @@ func (c *Client) fetchStatusListBody(url string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status list credential API returned non-200 status: %s", errtext.Clip(resp.Status))
+		return nil, fmt.Errorf("status list credential API returned non-200 status: %s", errtext.Line(resp.Status))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize+1))
 	if err != nil {
-		return nil, fmt.Errorf("failed to read status list credential response body: %w", err)
+		return nil, fmt.Errorf("failed to read status list credential response body: %w", clippedError{err})
 	}
 	if int64(len(body)) > maxResponseBodySize {
 		return nil, fmt.Errorf("%w: status list response exceeds %d bytes", ErrStatusListTooLarge, maxResponseBodySize)
@@ -262,18 +262,19 @@ func (c *Client) fetchStatusListBody(url string) ([]byte, error) {
 	return body, nil
 }
 
-// clippedError prints its error clipped and unwraps to it, so a long URL,
-// scheme or host from the credential, which *url.Error and its causes print
-// in full, stays bounded while errors.As still finds *url.Error and the
-// net.Error under it.
+// clippedError prints its error on one bounded line and unwraps to it, so a
+// long URL, scheme or host from the credential, which *url.Error and its causes
+// print in full, or a number or member name of the list, which encoding/json
+// quotes, stays short and cannot start a line of a log, while errors.As still
+// finds *url.Error and the net.Error under it.
 type clippedError struct{ err error }
 
 func (e clippedError) Error() string {
 	var ue *neturl.Error
 	if errors.As(e.err, &ue) {
-		return fmt.Sprintf("%s %q: %s", ue.Op, errtext.Clip(ue.URL), errtext.Clip(ue.Err.Error()))
+		return fmt.Sprintf("%s %q: %s", ue.Op, errtext.Clip(ue.URL), errtext.Line(ue.Err.Error()))
 	}
-	return errtext.Clip(e.err.Error())
+	return errtext.Line(e.err.Error())
 }
 func (e clippedError) Unwrap() error { return e.err }
 
@@ -630,7 +631,7 @@ func (c *Client) checkListForm(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOpt
 func statusListFromBody(body []byte) (jsonmap.JSONMap, error) {
 	var m map[string]interface{}
 	if err := json.Unmarshal(body, &m); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal status list credential response: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal status list credential response: %w", clippedError{err})
 	}
 	if _, isCredential := m["@context"]; isCredential {
 		return jsonmap.JSONMap(m), nil

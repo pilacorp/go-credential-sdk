@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
@@ -133,11 +134,11 @@ func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDoc
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build HTTP request: %w", err)
+		return nil, fmt.Errorf("failed to build HTTP request: %w", errtext.WithoutURL(err))
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to make HTTP request to DID resolver: %w", err)
+		return nil, fmt.Errorf("failed to make HTTP request to DID resolver: %w", errtext.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -145,14 +146,14 @@ func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDoc
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("DID resolver API returned non-200 status: %s", resp.Status)
+		return nil, fmt.Errorf("DID resolver API returned non-200 status: %s", errtext.Line(resp.Status))
 	}
 
 	// The document comes from outside: read at most maxDocumentBytes, as
 	// digitalcredential's didresolver does.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDocumentBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body from DID resolver: %w", err)
+		return nil, fmt.Errorf("failed to read response body from DID resolver: %w", errtext.WithoutURL(err))
 	}
 	if len(body) > maxDocumentBytes {
 		// A failed retrieval, as for didresolver's ErrBodyTooLarge: the
