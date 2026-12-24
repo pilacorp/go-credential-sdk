@@ -1133,7 +1133,10 @@ What clients change:
   that claim (RFC 9901 §9.7): `exp`, `nbf` and `aud`, and under `WithCheckExpiration`
   each of `validFrom`, `validUntil`, `issuanceDate` and `expirationDate`. A `vc+sd-jwt`
   is also held to `credentialStatus` under `vc.WithCheckRevocation` and to
-  `credentialSchema` under `vc.WithSchemaValidation`. A `vp+sd-jwt` verified with
+  `credentialSchema` under `vc.WithSchemaValidation`, and a `vp+sd-jwt` to
+  `verifiableCredential` unless `vp.WithSkipVCValidation` is passed (on a parse, only
+  under `vp.WithVCValidation`). An entry withheld inside a `verifiableCredential` that
+  holds others is not refused: `Verify` checks the entries it sees. A `vp+sd-jwt` verified with
   `vp.WithExpectedDomain` is not held to `aud`: one that lacks `aud` and no other claim
   listed here gets `vp.ErrDomainMismatch` from the table above. The refusal has no sentinel yet. A
   credential or presentation the SDK builds never conceals a top-level claim.
@@ -2347,12 +2350,9 @@ window, `credentialStatus`, `credentialSchema`, `relatedResource`), and so is a
 top-level path: the builder writes no `exp` or `nbf`. A parsed token is
 refused when a disclosure supplies `type`, `holder`, `iss` or `cnf`, which the proof and
 key-binding checks read from the signed payload. A token from another holder may
-conceal top-level claims; a withheld top-level digest cannot be told from `exp`, `nbf`
-or `aud`, so `Verify` then refuses a presentation that lacks any of them, and under
-`WithCheckExpiration` one that lacks any of `validFrom`, `validUntil`, `issuanceDate`
-and `expirationDate`, whatever its `@context`. The refusal has no sentinel yet, except
-that under `vp.WithExpectedDomain` a presentation that lacks `aud` and no other claim
-listed here is refused with `vp.ErrDomainMismatch`. The holder reveals a subset with
+conceal top-level claims; a withheld top-level digest cannot be told from a claim
+`Verify` checks, so `Verify` refuses a presentation that lacks one, as listed under
+[Behaviour changes](#behaviour-changes-since-v1150). The holder reveals a subset with
 `pres.Present(disclosures)`.
 A verifier requires a KB-JWT with `vp.WithKBJWT(audience, nonce)`, checked against the
 `cnf.jwk` in the signed payload; the SDK has no option to write that `cnf` nor a call
@@ -2818,7 +2818,8 @@ after the holder's proof; `vp.WithSkipVCValidation()` turns that off. On
 `ParsePresentation` and the `New*Presentation` constructors they are verified
 only when `WithVCValidation` is passed. A presentation without
 `verifiableCredential` is accepted (VCDM 2.0 §4.13: the property MAY be
-present); `"verifiableCredential": []` or `null` is refused when parsed, since
+present), except a `vp+sd-jwt` that leaves a top-level digest undisclosed, which may
+hide it; `"verifiableCredential": []` or `null` is refused when parsed, since
 a present value MUST hold one or more credentials. `vp.WithMaxCredentials`
 bounds how many are verified.
 

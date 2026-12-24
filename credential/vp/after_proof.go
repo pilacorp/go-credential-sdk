@@ -12,9 +12,7 @@ import "fmt"
 // nil on a form that leaves them to its proof step.
 //
 // A check here that reads one more member of the presentation needs that member
-// in JOSEPresentation.requireClaimsNotWithheld too. verifiableCredential is not
-// listed there: a vp+sd-jwt that withholds it verifies as one that carries no
-// credential.
+// in JOSEPresentation.requireClaimsNotWithheld too.
 func checkAfterProof(doc PresentationData, options *presentationOptions, credentialsFailed string, tokenTimes func() error) error {
 	if options.isValidateVC {
 		if err := verifyCredentials(doc, options); err != nil {
