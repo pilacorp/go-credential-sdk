@@ -324,16 +324,17 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   `vc+sd-jwt`, `vp+jwt`, `vp+sd-jwt`, `vc+cose` and `vp+cose` such a parse reads
   neither, since there `exp` is the signature's expiration, not the document's
   (VC-JOSE-COSE REC-20250515 §3.3.3 for COSE; §3.1.3 says the same of JOSE in a
-  non-normative section); `Verify` checks them. On a VC 1.1 JWT credential and on a
-  `JwtProof2020` credential or presentation, a `Verify` of a JWT past its `exp` now
-  fails in the proof step (`credential verification failed: verify proof: ...`,
-  `failed to verify presentation: ...`) wrapping `jwt.ErrExpired`, even with
-  `WithCheckExpiration` and an expired body; on a body past its `validUntil` v1.15.0
-  reported `failed to check expiration: credential is expired` (or `presentation is
-  expired`) with no sentinel. A
-  VC 1.1 JWT presentation checks its dates before its proof, so with
-  `WithCheckExpiration` an expired body is still reported first, as v1.15.0 did for
-  `validUntil`.
+  non-normative section); `Verify` checks them. On a VC 1.1 JWT and on a `JwtProof2020`
+  proof, credential or presentation, a `Verify` of a JWT past its `exp` now fails in the
+  proof step (`credential verification failed: verify proof: ...`, `failed to verify
+  presentation: ...`) wrapping `jwt.ErrExpired`, even with `WithCheckExpiration` and an
+  expired body; on a body past its `validUntil` v1.15.0 reported `failed to check
+  expiration: credential is expired` (or `presentation is expired`) with no sentinel.
+  v1.15.0 checked the dates of a VC 1.1 JWT presentation and of a JSON-LD one before the
+  proof. They are now checked after the proof and the credentials, as on `vp+jwt`, so a
+  forged presentation is reported as forged. A VC 1.1 JWT presentation built with
+  `ValidUntil` or `ValidFrom` outside the window fails `Verify` in the proof step with
+  `jwt.ErrExpired` or `jwt.ErrNotYetValid`.
 - A VC 1.1 JWT whose header `typ` is present and is not `JWT` is refused, wrapping
   `jws.ErrUnsupportedHeader` (VC Data Model 1.1 §6.3.1: "typ, if present, MUST be set to
   JWT"). The value is compared as a media type (RFC 7515 §4.1.9), so `jwt` and
