@@ -43,7 +43,7 @@ func signedSecp256k1Proof(t *testing.T) (JSONMap, *verificationmethod.DIDDocumen
 		did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey))))
 
 	m := testCredential()
-	if err := (&m).ensureSecp256k1SuiteContext(); err != nil {
+	if err := (&m).ensureSuiteContext(secp256k1Suite); err != nil {
 		t.Fatalf("context: %v", err)
 	}
 	proof := &dto.Proof{
@@ -167,7 +167,7 @@ func TestSecp256k1Suite_AcceptsEveryValidS(t *testing.T) {
 // A valid signature is not a licence. The key below really did sign the
 // document — the signature is untouched — but the DID document grants it
 // authentication only, and this proof claims assertionMethod. This is the test
-// that goes red if the strictPurposeCheck call is ever dropped from the
+// that goes red if the RequireAllowedKey call is ever dropped from the
 // secp256k1 verifier.
 func TestSecp256k1Suite_RejectsVMWithoutTheClaimedPurpose(t *testing.T) {
 	m, doc, proof := signedSecp256k1Proof(t)
@@ -240,7 +240,7 @@ func TestSecp256k1Suite_AcceptsAHeaderWithExtraFields(t *testing.T) {
 		did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey))))
 
 	m := testCredential()
-	if err := (&m).ensureSecp256k1SuiteContext(); err != nil {
+	if err := (&m).ensureSuiteContext(secp256k1Suite); err != nil {
 		t.Fatalf("context: %v", err)
 	}
 	proof := &dto.Proof{
@@ -293,8 +293,8 @@ func TestSecp256k1Suite_AcceptsJsonldSpellingOfTheV11Context(t *testing.T) {
 				"name": "https://schema.org/name",
 			}}
 
-			if !m.definesSecp256k1Suite() {
-				t.Fatalf("%s already defines the suite, but definesSecp256k1Suite said no", ctx)
+			if !m.definesSuite(secp256k1Suite) {
+				t.Fatalf("%s already defines the suite, but definesSuite said no", ctx)
 			}
 			if err := (&m).addSuiteContextWithoutChangingMeaning(secp256k1Suite, processor.JSONLDOptions{}); err != nil {
 				t.Fatalf("a 1.1 document written as %s became unsignable: %v", ctx, err)
@@ -450,7 +450,7 @@ func TestEnsureSecp256k1SuiteContext_Shapes(t *testing.T) {
 			if tc.ctx != nil {
 				m["@context"] = tc.ctx
 			}
-			err := (&m).ensureSecp256k1SuiteContext()
+			err := (&m).ensureSuiteContext(secp256k1Suite)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
@@ -530,7 +530,7 @@ func TestEnsureSecp256k1SuiteContext_InsertsBeforeUndefinedTerms(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := JSONMap{"id": "urn:uuid:undefined-terms"}
 			m["@context"] = tc.ctx
-			if err := (&m).ensureSecp256k1SuiteContext(); err != nil {
+			if err := (&m).ensureSuiteContext(secp256k1Suite); err != nil {
 				t.Fatalf("ensure: %v", err)
 			}
 			got, _ := m["@context"].([]interface{})

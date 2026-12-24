@@ -15,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -171,7 +172,7 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, hashData), sig, crypto.VerifyRSAJWS); err != nil {
 		return false, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
+	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -199,7 +200,7 @@ func (m *JSONMap) verifyLegacyJWSProof(doc *verificationmethod.DIDDocument, proo
 	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, payload), sig, crypto.VerifyRSAJWSAnySalt); err != nil {
 		return false, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
+	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil

@@ -986,9 +986,12 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   `jws.ErrUnsupportedHeader`, and an `alg`, `cty` or `kid` that is not a string wraps
   `jose.ErrMalformed`;
 - a key the DID document does not list, or does not list for the purpose it signs or is
-  checked under, wraps `verificationmethod.ErrMethodNotFound`, and so does a signature that
-  names no key when the document lists none for that purpose; when the document lists
-  several and none verifies, the cause of each key's refusal is wrapped;
+  checked under, wraps `verificationmethod.ErrMethodNotFound`, and so do a
+  `verificationMethod` that is not a DID URL or has no fragment (not in `JwtProof2020`,
+  whose JWT names the signer), a listed method whose own `id` has no fragment, and a
+  `JwtProof2020` proof that names no key when the document lists none for that purpose;
+  when the document lists several and none verifies, the cause of each key's refusal is
+  wrapped;
 - a proof under another purpose than `WithExpectedProofPurpose` names wraps
   `jsonmap.ErrProofPurposeMismatch`;
 - an `iss` that is not the document's `issuer` or `holder`, a token that names neither, and

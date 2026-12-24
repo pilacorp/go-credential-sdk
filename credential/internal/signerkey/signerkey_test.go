@@ -329,53 +329,6 @@ func TestVerify_IatIsCheckedButDoesNotJudgeTheKey(t *testing.T) {
 	}
 }
 
-// TC-03 (JWT and COSE paths): a verification method whose Expires is at or before the
-// verification time is refused; one still ahead is accepted.
-func TestStrictPurposeCheckExpiredVM(t *testing.T) {
-	did := "did:example:purpose"
-	vmID := did + "#key-1"
-
-	for _, tc := range []struct {
-		name    string
-		expires string
-		wantErr string
-	}{
-		{"expired VM is refused", "2020-01-01T00:00:00Z", "expired at"},
-		{"VM not yet expired is accepted", "2099-01-01T00:00:00Z", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			exp, err := time.Parse(time.RFC3339, tc.expires)
-			if err != nil {
-				t.Fatal(err)
-			}
-			vm := verificationmethod.VerificationMethodEntry{
-				ID:         vmID,
-				Type:       "EcdsaSecp256k1VerificationKey2019",
-				Controller: did,
-				Expires:    &exp,
-			}
-			doc := &verificationmethod.DIDDocument{
-				ID:                 did,
-				VerificationMethod: []verificationmethod.VerificationMethodEntry{vm},
-				AssertionMethod:    []string{"#key-1"},
-			}
-			err = strictPurposeCheck(doc, &vm, AssertionMethod)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("accepted proof was refused: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("accepted, want an error mentioning %q", tc.wantErr)
-			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
 // countingResolver counts lookups, so a test can show a refusal came before
 // any DID was resolved.
 type countingResolver struct {

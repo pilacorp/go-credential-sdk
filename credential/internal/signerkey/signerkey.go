@@ -132,7 +132,7 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	}
 	// Strict-purpose check (always on): credentials use proofPurpose =
 	// assertionMethod, presentations use authentication.
-	return strictPurposeCheck(doc, vm, s.Purpose)
+	return RequireAllowedKey(doc, vm, s.Purpose.String())
 }
 
 // keyFor checks the signature with the key the document lists under kid for
@@ -459,12 +459,13 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 	return iss + kid, nil
 }
 
-// strictPurposeCheck runs, after the signature verifies, the key checks
-// jsonmap.VerifyProof runs for embedded proofs: the key usable at the current
-// time (RequireUsableToVerify) and listed for the purpose.
-func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose Purpose) error {
+// RequireAllowedKey runs the key checks every route makes after the signature
+// verifies: the key usable at the current time (RequireUsableToVerify), and
+// listed by doc for purpose. The key is not judged by a time the signer writes,
+// such as proof.created or iat.
+func RequireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string) error {
 	if err := vm.RequireUsableToVerify(); err != nil {
 		return err
 	}
-	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose.String())
+	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose)
 }

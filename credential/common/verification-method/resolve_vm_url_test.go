@@ -510,3 +510,66 @@ func TestResolveSigningVM_HardReasonWithoutTime(t *testing.T) {
 		}
 	})
 }
+
+func TestDIDFromVerificationMethodURL(t *testing.T) {
+	for url, want := range map[string]string{
+		"did:nda:0xabc#key-1":       "did:nda:0xabc",
+		"did:example:issuer#a#b":    "did:example:issuer",
+		"did:nda:0xabc":             "",
+		"":                          "",
+		"#key-1":                    "",
+		"0x02b4632d":                "",
+		"https://issuer.example/#1": "",
+	} {
+		did, err := DIDFromVerificationMethodURL(url)
+		if did != want || (err == nil) != (want != "") || (err != nil && !errors.Is(err, ErrMethodNotFound)) {
+			t.Errorf("%q: %q, %v, want %q", url, did, err, want)
+		}
+	}
+}
+
+type countingResolver struct {
+	inner ResolverProvider
+	dids  []string
+}
+
+func (r *countingResolver) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
+	r.dids = append(r.dids, did)
+	return r.inner.ResolveDocument(ctx, did)
+}
+
+// What the pinned kid names decides which DID is resolved, and a kid that names
+// no key is refused before any is.
+func TestResolveSigningVM_TheDIDResolvedForAPinnedKid(t *testing.T) {
+	const did = "did:example:issuer"
+	key := NewSecp256k1VM(did, "key-1", "04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")
+	odd := key
+	odd.ID = did + "#frag#key-1"
+
+	for _, tc := range []struct {
+		name, did, kid, resolved string
+		want                     error
+	}{
+		{"relative", did, "key-1", did, nil},
+		{"absolute", "did:example:other", did + "#key-1", did, nil},
+		{"absolute, no fragment", did, did, "", ErrMethodNotFound},
+		{"an issuer with a fragment", did + "#frag", "key-1", did, nil},
+		{"an issuer that is no DID", "https://issuer.example", "key-1", "https://issuer.example", ErrDIDNotFound},
+	} {
+		r := &countingResolver{inner: NewStaticResolver(NewDIDDocument(did, key, odd))}
+		_, _, err := ResolveSigningVM(context.Background(), tc.did, "assertionMethod", tc.kid, r)
+		if !errors.Is(err, tc.want) || strings.Join(r.dids, " ") != tc.resolved {
+			t.Errorf("%s: err = %v after resolving %q, want %v after %q", tc.name, err, r.dids, tc.want, tc.resolved)
+		}
+	}
+}
+
+// CID 1.0 §3.3 reads the DID from the method's own id: one without a fragment
+// names no key, though the document lists it.
+func TestRequireController_AMethodIDWithoutAFragment(t *testing.T) {
+	const did = "did:example:issuer"
+	err := RequireController(&DIDDocument{ID: did}, &VerificationMethodEntry{ID: did, Controller: did})
+	if !errors.Is(err, ErrMethodNotFound) {
+		t.Errorf("err = %v, want ErrMethodNotFound", err)
+	}
+}

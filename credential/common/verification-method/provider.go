@@ -24,9 +24,13 @@ var ErrDIDNotFound = errors.New("verificationmethod: DID not found or deactivate
 // ErrMethodNotFound is returned when the DID document does not list the key
 // asked for, to sign or to verify: the key named is not in it or not under the
 // verification relationship used (assertionMethod for a credential,
-// authentication for a presentation), or no key is named and the relationship
-// lists none. A listed key that may not be used is another error, as
-// ErrKeyRevoked. Use errors.Is to test.
+// authentication for a presentation), or a signing call or a JwtProof2020 proof
+// names no key and the relationship lists none. It is also returned when the
+// verificationMethod of a proof is not a DID URL or has no fragment, before the
+// DID is resolved; a JwtProof2020 proof names its signer in its JWT, so its
+// verificationMethod is not read that way. And it is returned when the id of the
+// listed method has no fragment. A listed key that may not be used is another
+// error, as ErrKeyRevoked. Use errors.Is to test.
 var ErrMethodNotFound = errors.New("verificationmethod: no such verification method")
 
 // ErrDIDNotSupported is returned by a ResolverProvider when the DID resolver

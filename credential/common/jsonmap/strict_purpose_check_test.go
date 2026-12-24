@@ -1,6 +1,8 @@
 package jsonmap
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"maps"
 	"strings"
@@ -8,172 +10,128 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
 
-// strictPurposeCheck is what separates "this signature is valid" from "this key
-// was allowed to make it". Every JSON-LD verifier in the package ends on it —
-// ecdsa-rdfc-2019, ecdsa-sd-2023, JsonWebSignature2020 and
-// EcdsaSecp256k1Signature2019 — and so does the JWT one. A key listed only
-// under authentication must not be able to issue a credential, and a revoked
-// key must stop working on the terms its revocation reason sets.
-//
-// The table drives the function directly so every branch is reachable without
-// signing anything; the two tests below it prove one verifier is actually
-// wired to it.
+// A good signature is not a licence: each suite whose proof names its key ends
+// on signerkey.RequireAllowedKey, whose own table is in that package. Here a key
+// signs, the signature is left as it is, and only the DID document changes.
+// EcdsaSecp256k1Signature2019 has its two tests in jsonmap_secp256k1_test.go.
+func TestEverySuite_RefusesAKeyThatMayNotSign(t *testing.T) {
+	const did = "did:example:allowed"
+	sp, pub := p256Signer(t)
 
-const (
-	purposeDID = "did:example:purpose"
-	purposeVM  = purposeDID + "#key-1"
-)
-
-func mustTime(t *testing.T, value string) *time.Time {
-	t.Helper()
-
-	parsed, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		t.Fatalf("fixture timestamp %q: %v", value, err)
-	}
-
-	return &parsed
-}
-
-func TestStrictPurposeCheck(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		assertionMethod []string
-		authentication  []string
-		revoked         string
-		expires         string
-		reason          string
-		proofPurpose    string
-		wantErr         string
+	for name, suite := range map[string]struct {
+		sign   func(m *JSONMap) error
+		verify func(m *JSONMap, doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error)
 	}{
-		{
-			name:            "a key granted the purpose it claims",
-			assertionMethod: []string{"#key-1"},
-			proofPurpose:    "assertionMethod",
+		"ecdsa-rdfc-2019": {
+			func(m *JSONMap) error { return m.AddECDSAProof(sp, did+"#key-1", "assertionMethod") },
+			(*JSONMap).verifyDataIntegrityProof,
 		},
-		{
-			// The relationship check accepts either spelling, as a DID document may
-			// write the relationship as a fragment or as the full URL.
-			name:            "the same grant written as a full URL",
-			assertionMethod: []string{purposeVM},
-			proofPurpose:    "assertionMethod",
+		"ecdsa-sd-2023": {
+			func(m *JSONMap) error {
+				if err := m.AddECDSASDBaseProof(sp, did+"#key-1", "assertionMethod", []string{"/issuer"}); err != nil {
+					return err
+				}
+				derived, err := m.DeriveECDSASD([]string{"/credentialSubject"})
+				*m = derived
+				return err
+			},
+			(*JSONMap).verifyECDSASDProof,
 		},
-		{
-			name:           "a login key may not issue a credential",
-			authentication: []string{"#key-1"},
-			proofPurpose:   "assertionMethod",
-			wantErr:        "is not granted purpose \"assertionMethod\"",
+		"JsonWebSignature2020": {
+			func(m *JSONMap) error { return m.AddJWSProof(sp, did+"#key-1", "assertionMethod") },
+			(*JSONMap).verifyJWSProof,
 		},
-		{
-			name:            "an issuing key may not authenticate",
-			assertionMethod: []string{"#key-1"},
-			proofPurpose:    "authentication",
-			wantErr:         "is not granted purpose \"authentication\"",
-		},
-		{
-			// capabilityInvocation and capabilityDelegation are deliberately
-			// not modelled; an unknown purpose is refused rather than waved
-			// through on an empty relationship array.
-			name:            "a purpose this SDK does not model",
-			assertionMethod: []string{"#key-1"},
-			proofPurpose:    "capabilityInvocation",
-			wantErr:         "unsupported purpose \"capabilityInvocation\"",
-		},
-		{
-			name:            "expired VM is refused",
-			assertionMethod: []string{"#key-1"},
-			expires:         "2020-01-01T00:00:00Z",
-			proofPurpose:    "assertionMethod",
-			wantErr:         "expired at",
-		},
-		{
-			name:            "VM not yet expired is accepted",
-			assertionMethod: []string{"#key-1"},
-			expires:         "2099-01-01T00:00:00Z",
-			proofPurpose:    "assertionMethod",
-		},
-		{
-			// The case that matters most for the people already holding
-			// credentials: retiring a key must not invalidate what it signed
-			// while it was live.
-			name:            "revoked as superseded",
-			assertionMethod: []string{"#key-1"},
-			revoked:         "2026-06-01T00:00:00Z",
-			reason:          verificationmethod.ReasonSuperseded,
-			proofPurpose:    "assertionMethod",
-		},
-		{
-			// CID 1.0 §2.2: a key revoked with no reason verifies no proof at
-			// or after its revoked time.
-			name:            "revoked with no reason",
-			assertionMethod: []string{"#key-1"},
-			revoked:         "2026-06-01T00:00:00Z",
-			proofPurpose:    "assertionMethod",
-			wantErr:         "was revoked at 2026-06-01T00:00:00Z",
-		},
-		{
-			// A compromised key is assumed to have been in the wrong hands
-			// before anyone noticed, so the signing time proves nothing.
-			name:            "keyCompromise invalidates even earlier signatures",
-			assertionMethod: []string{"#key-1"},
-			revoked:         "2026-06-01T00:00:00Z",
-			reason:          verificationmethod.ReasonKeyCompromise,
-			proofPurpose:    "assertionMethod",
-			wantErr:         `was revoked at 2026-06-01T00:00:00Z as "keyCompromise"`,
-		},
-		{
-			// CID 1.0 §2.2: revoked holds the time of revocation; a reason
-			// with no time does not revoke the key.
-			name:            "keyCompromise with no revoked time",
-			assertionMethod: []string{"#key-1"},
-			reason:          verificationmethod.ReasonKeyCompromise,
-			proofPurpose:    "assertionMethod",
+		"JsonWebSignature2020 of SDK v1.15.1 and earlier": {
+			func(m *JSONMap) error { return addLegacyJWSProof(m, sp, did+"#key-1") },
+			(*JSONMap).verifyLegacyJWSProof,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			vm := verificationmethod.VerificationMethodEntry{
-				ID:               purposeVM,
-				Type:             "EcdsaSecp256k1VerificationKey2019",
-				Controller:       purposeDID,
-				RevocationReason: tc.reason,
+		t.Run(name, func(t *testing.T) {
+			m := testCredential()
+			if err := suite.sign(&m); err != nil {
+				t.Fatal(err)
 			}
-			if tc.revoked != "" {
-				vm.Revoked = mustTime(t, tc.revoked)
+			proofs, err := m.Proofs()
+			if err != nil || len(proofs) != 1 {
+				t.Fatalf("%d proofs, %v, want one", len(proofs), err)
 			}
-			if tc.expires != "" {
-				vm.Expires = mustTime(t, tc.expires)
+			vm, err := verificationmethod.NewP256VM(did, "key-1", pub)
+			if err != nil {
+				t.Fatal(err)
 			}
-			doc := &verificationmethod.DIDDocument{
-				ID:                 purposeDID,
-				VerificationMethod: []verificationmethod.VerificationMethodEntry{vm},
-				AssertionMethod:    tc.assertionMethod,
-				Authentication:     tc.authentication,
+			verify := func(change func(doc *verificationmethod.DIDDocument)) error {
+				doc := verificationmethod.NewDIDDocument(did, vm)
+				change(doc)
+				ok, err := suite.verify(&m, doc, &proofs[0], new(digestCache))
+				if ok != (err == nil) {
+					t.Errorf("ok = %v with err = %v", ok, err)
+				}
+				return err
 			}
 
-			err := strictPurposeCheck(doc, &vm, tc.proofPurpose)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("a proof that should be accepted was refused: %v", err)
-				}
-
-				return
+			if err := verify(func(*verificationmethod.DIDDocument) {}); err != nil {
+				t.Fatalf("a listed key in use is refused, the test would prove nothing: %v", err)
 			}
-			if err == nil {
-				t.Fatalf("accepted, want an error mentioning %q", tc.wantErr)
+			if err := verify(func(doc *verificationmethod.DIDDocument) {
+				doc.Authentication, doc.AssertionMethod = doc.AssertionMethod, nil
+			}); !errors.Is(err, verificationmethod.ErrMethodNotFound) {
+				t.Errorf("a key listed for authentication only: err = %v, want ErrMethodNotFound", err)
 			}
-			if tc.revoked != "" || tc.reason == verificationmethod.ReasonKeyCompromise {
-				if !errors.Is(err, verificationmethod.ErrKeyRevoked) {
-					t.Fatalf("err = %v, want one wrapping verificationmethod.ErrKeyRevoked", err)
-				}
-			}
-			// The error names the field and the value once (#199 review).
-			if n := strings.Count(err.Error(), tc.wantErr); n != 1 {
-				t.Fatalf("err = %v, want %q exactly once, got %d", err, tc.wantErr, n)
+			if err := verify(func(doc *verificationmethod.DIDDocument) {
+				revoked := time.Now().Add(-time.Hour)
+				doc.VerificationMethod[0].Revoked = &revoked
+			}); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+				t.Errorf("a revoked key: err = %v, want ErrKeyRevoked", err)
 			}
 		})
+	}
+}
+
+// addLegacyJWSProof signs m as verifyLegacyJWSProof says the old SDK did.
+func addLegacyJWSProof(m *JSONMap, sp signer.SignerProvider, vmURL string) error {
+	header, err := encodeDetachedJWSHeader("ES256")
+	if err != nil {
+		return err
+	}
+	payload, err := new(digestCache).legacyHexCanonicalize(m)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(jwsSigningInput(header, payload))
+	sig, err := sp.Sign(digest[:])
+	if err != nil {
+		return err
+	}
+	return m.AddCustomProof(&dto.Proof{
+		Type:               JsonWebSignature2020,
+		Created:            "2024-01-01T00:00:00Z",
+		VerificationMethod: vmURL,
+		ProofPurpose:       "assertionMethod",
+		JWS:                header + ".." + base64.RawURLEncoding.EncodeToString(sig),
+	})
+}
+
+// A verificationMethod that names no key of a DID document is refused before
+// anything is resolved.
+func TestVerifyProof_NamesNoKey(t *testing.T) {
+	sp, pub := testKeyPair(t)
+	for _, vmURL := range []string{"did:example:issuer", "", "#key-1", "https://issuer.example/keys#1"} {
+		m := testCredential()
+		attachSignedECDSAProof(t, &m, sp, &dto.Proof{
+			Type:               DataIntegrityProof,
+			VerificationMethod: "did:example:issuer#key-1",
+			ProofPurpose:       "assertionMethod",
+			Cryptosuite:        ECDSARDFC2019,
+		})
+		m.getFirstProof().(map[string]interface{})["verificationMethod"] = vmURL
+		resolver := &countingResolver{inner: issuerResolver(t, pub)}
+		if _, err := (&m).VerifyProof(resolver, ""); !errors.Is(err, verificationmethod.ErrMethodNotFound) || resolver.count != 0 {
+			t.Errorf("%q: err = %v after %d resolutions, want ErrMethodNotFound after none", vmURL, err, resolver.count)
+		}
 	}
 }
 

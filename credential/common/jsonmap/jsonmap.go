@@ -633,24 +633,11 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 // verificationMethod that is not one is now an error rather than a reason to
 // look somewhere else.
 func (m *JSONMap) didForProof(proof *dto.Proof) (string, error) {
-	if did := didFromVMURL(proof.VerificationMethod); did != "" {
-		return did, nil
+	did, err := verificationmethod.DIDFromVerificationMethodURL(proof.VerificationMethod)
+	if err != nil {
+		return "", fmt.Errorf("proof verificationMethod: %w", err)
 	}
-	return "", fmt.Errorf(
-		"proof verificationMethod %q is not a DID URL; it must name a key in the signer's DID document",
-		errtext.Clip(proof.VerificationMethod))
-}
-
-// didFromVMURL extracts the DID prefix from a verification method URL
-// ("did:x:y#key-1" → "did:x:y"); returns "" when vm is not a DID URL.
-func didFromVMURL(vm string) string {
-	if !strings.HasPrefix(vm, "did:") {
-		return ""
-	}
-	if i := strings.IndexByte(vm, '#'); i > 0 {
-		return vm[:i]
-	}
-	return vm
+	return did, nil
 }
 
 // verifyECDSA verifies an ECDSA-signed JSONMap. A "z" prefix selects the
@@ -933,7 +920,7 @@ func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, 
 	if err != nil || !ok {
 		return ok, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
+	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1323,18 +1310,6 @@ func proofPurposeDisagrees(proof *dto.Proof, expected string) error {
 	return fmt.Errorf(
 		"proof.proofPurpose %q does not match the proof purpose %q this verifier expects: %w",
 		errtext.Clip(proof.ProofPurpose), errtext.Clip(expected), ErrProofPurposeMismatch)
-}
-
-// strictPurposeCheck runs the key checks after the signature verifies: the key
-// usable at the current time (RequireUsableToVerify), and the key listed for
-// proofPurpose. The key is not judged by proof.created, which the signer
-// writes.
-func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, proofPurpose string) error {
-	if err := vm.RequireUsableToVerify(); err != nil {
-		return err
-	}
-
-	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, proofPurpose)
 }
 
 // DocumentDigest returns the SHA-256 digest of the canonicalized document body.

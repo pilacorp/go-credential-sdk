@@ -56,9 +56,12 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	}
 
 	url := NormalizeVerificationMethodURL(did, pinnedKid)
-	vmDID := didFromVMURL(url)
-	if vmDID == "" {
-		vmDID = did
+	vmDID := did
+	if strings.HasPrefix(url, "did:") {
+		var err error
+		if vmDID, err = DIDFromVerificationMethodURL(url); err != nil {
+			return nil, "", err
+		}
 	}
 
 	doc, err := resolver.ResolveDocument(ctx, vmDID)
@@ -92,18 +95,6 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	}
 
 	return vm, vm.ID, nil
-}
-
-// didFromVMURL returns the DID prefix of a verification method URL
-// ("did:x:y#key-1" → "did:x:y"); empty when url is not a DID URL.
-func didFromVMURL(url string) string {
-	if !strings.HasPrefix(url, "did:") {
-		return ""
-	}
-	if i := strings.IndexByte(url, '#'); i > 0 {
-		return url[:i]
-	}
-	return url
 }
 
 // NormalizeVerificationMethodURL turns a caller-supplied kid into a full

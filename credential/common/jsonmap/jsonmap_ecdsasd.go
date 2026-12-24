@@ -11,6 +11,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 )
 
 // ECDSASD2023 is the cryptosuite identifier for the ecdsa-sd-2023
@@ -211,7 +212,7 @@ func (m *JSONMap) verifyECDSASDProof(doc *verificationmethod.DIDDocument, proof 
 	if err := sdverify.VerifyProof(canon, proofConfig, proof.ProofValue, pub, cache.jsonld); err != nil {
 		return false, err
 	}
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
+	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
