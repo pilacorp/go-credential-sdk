@@ -312,3 +312,68 @@ func TestOneMethodPerKey_KeepsHashes(t *testing.T) {
 		})
 	}
 }
+
+// "#key-1" and "<did>#key-1" are one id, in a method as in a reference. The
+// fragment keeps its case.
+func TestDIDDocument_Validate_RelativeMethodIDs(t *testing.T) {
+	const id = "did:nda:0xabc"
+
+	a, b := "0x02aa", "0x02bb"
+	method := func(vmID, key string) VerificationMethod {
+		vm := NewSecp256k1VM(id, "#key-1", key)
+		vm.Id = vmID
+
+		return vm
+	}
+
+	for name, tt := range map[string]struct {
+		methods []VerificationMethod
+		ref     string
+		says    string
+	}{
+		"relative id, relative reference": {[]VerificationMethod{method("#key-1", a)}, "#key-1", ""},
+		"relative id, full reference":     {[]VerificationMethod{method("#key-1", a)}, id + "#key-1", ""},
+		"full id, relative reference":     {[]VerificationMethod{method(id+"#key-1", a)}, "#key-1", ""},
+		"two cases":                       {[]VerificationMethod{method("#key-1", a), method("#KEY-1", b)}, "#KEY-1", ""},
+		"two forms of one id":             {[]VerificationMethod{method(id+"#key-1", a), method("#key-1", b)}, "#key-1", `duplicate id "` + id + `#key-1"`},
+		"a reference to nothing":          {[]VerificationMethod{method("#key-1", a)}, "#key-2", "unknown verification method"},
+	} {
+		doc := &DIDDocument{Id: id, Controller: id, VerificationMethod: tt.methods, Authentication: []string{tt.ref}}
+
+		err := doc.Validate()
+		if tt.says == "" && err != nil || tt.says != "" && (err == nil || !strings.Contains(err.Error(), tt.says)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestDIDType_Validate(t *testing.T) {
+	for didType := range DIDType(6) {
+		if err := didType.Validate(); (err == nil) != (didType <= DIDTypeActivity) {
+			t.Errorf("type %d: %v", didType, err)
+		}
+	}
+}
+
+// A KeyPair in a log or a response shows no private key.
+func TestKeyPair_JSONHasNoPrivateKey(t *testing.T) {
+	k, err := GenerateDualCurveKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := json.Marshal(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := strings.ToLower(string(raw))
+	for _, secret := range []string{"privatekey", k.PrivateKey.D.String(), strings.TrimLeft(k.GetPrivateKeyHex()[2:], "0")} {
+		if strings.Contains(text, secret) {
+			t.Error("the JSON of a KeyPair carries the private key")
+		}
+	}
+	if !strings.Contains(text, `"publickey"`) {
+		t.Error("the JSON of a KeyPair lost its public key")
+	}
+}

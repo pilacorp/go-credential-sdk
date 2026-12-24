@@ -100,3 +100,23 @@ func TestUpdateCapabilityAcceptsAddressWithDifferentPrefix(t *testing.T) {
 		t.Errorf("address in lowercase was refused: %v", err)
 	}
 }
+
+// Both capabilities are signed by the issuer they name.
+func TestIssueSignatureRefusesASignerForAnotherIssuer(t *testing.T) {
+	s, other := testSigner(t), testSigner(t)
+	payload := func(issuerAddr string, didType did.DIDType) *IssueDIDPayload {
+		return &IssueDIDPayload{ContractAddress: other.GetAddress(), IssuerAddress: issuerAddr, DidAddress: other.GetAddress(),
+			DidType: didType, CapID: "0x" + strings.Repeat("0", 64)}
+	}
+
+	if _, err := GenerateIssueDIDSignature(payload(other.GetAddress(), did.DIDTypeItem), s); err == nil ||
+		!strings.Contains(err.Error(), s.GetAddress()) || !strings.Contains(err.Error(), other.GetAddress()) {
+		t.Errorf("a signer for another issuer: %v", err)
+	}
+	if _, err := GenerateIssueDIDSignature(payload(strings.ToUpper(s.GetAddress()[2:]), did.DIDTypeItem), s); err != nil {
+		t.Errorf("the issuer's address without 0x, in upper case: %v", err)
+	}
+	if _, err := BuildIssueDIDPayload(payload(s.GetAddress(), did.DIDType(4))); err == nil || !strings.Contains(err.Error(), "unknown DID type 4") {
+		t.Errorf("type 4: %v", err)
+	}
+}

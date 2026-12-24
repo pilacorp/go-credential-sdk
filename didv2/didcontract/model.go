@@ -18,9 +18,6 @@ import (
 // DefaultGasLimit is the default gas limit for DID creation transactions.
 const DefaultGasLimit = 200000
 
-// defaultGasPrice is 0 for gas-free chains.
-var defaultGasPrice = big.NewInt(0)
-
 // Config holds configuration for the DIDContract client.
 //
 // The RPCURL is optional but required for read operations (GetCapabilityEpoch, GetNonce).
@@ -76,6 +73,7 @@ type CreateDIDRequest struct {
 //   - IssuerSig is non-nil and has non-nil V, R, S
 //   - DocHash is valid hex with length 32 bytes (64 hex chars, optional "0x")
 //   - CapID is valid hex with length 32 bytes (64 hex chars, optional "0x" prefix)
+//   - DIDType is one of the four DID types
 //
 // Returns an error if any validation fails.
 func (r *CreateDIDRequest) Validate() error {
@@ -107,7 +105,7 @@ func (r *CreateDIDRequest) Validate() error {
 		return err
 	}
 
-	return nil
+	return r.DIDType.Validate()
 }
 
 // Transaction represents a signed raw transaction ready for blockchain submission.
@@ -320,6 +318,10 @@ func validateSignatureRange(which string, sig *issuer.Signature) error {
 //
 // Returns an error if validation fails.
 func (c *Config) Validate() error {
+	if c == nil {
+		return errors.New("config is required")
+	}
+
 	if !common.IsHexAddress(c.ContractAddress) {
 		return errors.New("contract address is required")
 	}
@@ -342,6 +344,6 @@ func (c *Config) Standardize() {
 	}
 
 	if c.GasPrice == nil {
-		c.GasPrice = defaultGasPrice
+		c.GasPrice = new(big.Int)
 	}
 }

@@ -297,20 +297,18 @@ didPrivateKeyHex := keyPair.GetPrivateKeyHex() // Store securely
 
 **Step 2: Backend creates Issuer Signature and DID Document**
 ```go
+import (
+    "github.com/pilacorp/go-credential-sdk/didv2"
+    "github.com/pilacorp/go-credential-sdk/didv2/did"
+    "github.com/pilacorp/go-credential-sdk/didv2/issuer"
+)
+
 // Backend: Receive DID public key from Wallet/App
 didPublicKeyHex := "0x..." // From Wallet/App request
 
 // Initialize DID Generator
 didGenerator, _ := didv2.NewDIDGenerator(
     didv2.WithIssuerSignerProvider(issuerSigner),
-)
-
-// Generate Issuer Signature
-issuerSig, _ := didGenerator.GenerateIssuerSignature(
-    ctx,
-    did.DIDTypePeople,
-    didAddr,
-    issuerAddr,
 )
 
 // Generate DID Document. GenerateDIDTX validates for you; when building the
@@ -320,7 +318,29 @@ didDoc := did.GenerateDIDDocument(didPublicKeyHex, didIdentifier, "", issuerDID,
 if err := didDoc.Validate(); err != nil {
     return err
 }
-docHash, _ := didDoc.Hash()
+docHash, err := didDoc.Hash()
+if err != nil {
+    return err
+}
+
+// The issuer signs over the CapID and the Wallet's transaction carries it, so
+// make it here and return it with the signature.
+capID, err := issuer.GenerateCapID()
+if err != nil {
+    return err
+}
+
+// Generate Issuer Signature, once the document stands.
+issuerSig, err := didGenerator.GenerateIssuerSignature(
+    ctx,
+    did.DIDTypePeople,
+    didAddr,
+    issuerAddr,
+    didv2.WithCapID(capID),
+)
+if err != nil {
+    return err
+}
 
 // Return to Wallet/App: issuerSig, didDoc, docHash, capID (see "Backend ↔ Wallet contract" below for exact JSON format)
 ```
@@ -826,7 +846,7 @@ didv2.WithDIDSignerProvider(didSigner)        // DID signer (for signing transac
 // Capability configuration
 didv2.WithEpoch(0)                    // Set capability epoch manually
 didv2.WithSyncEpoch(true)             // Automatically sync epoch from blockchain (requires valid RPC URL)
-didv2.WithCapID("0x...")              // Set capability ID manually
+didv2.WithCapID("0x...")              // Set capability ID manually; the split flow requires it (see Model 2)
 
 // Transaction configuration
 didv2.WithSyncNonce(true)             // Automatically sync nonce from blockchain (requires valid RPC URL)
@@ -835,7 +855,7 @@ didv2.WithSyncNonce(true)             // Automatically sync nonce from blockchai
 didv2.WithDIDConfig(&didv2.DIDConfig{
     RPC:           "https://rpc-testnet-new.pila.vn",
     ChainID:       704,
-    DIDSMCAddress: "0x75e7b09a24bCE5a921bABE27b62ec7bfE2230d6A",
+    DIDSMCAddr:    "0x75e7b09a24bCE5a921bABE27b62ec7bfE2230d6A",
     Method:        "did:nda",
     IssuerSigner: issuerSigner,
     DIDSigner:    didSigner,
@@ -859,7 +879,7 @@ dial. A call that reads nothing from the chain does not dial.
 config := &didv2.DIDConfig{
     RPC:           "https://rpc-testnet-new.pila.vn",
     ChainID:       704,
-    DIDSMCAddress: "0x75e7b09a24bCE5a921bABE27b62ec7bfE2230d6A",
+    DIDSMCAddr:    "0x75e7b09a24bCE5a921bABE27b62ec7bfE2230d6A",
     Method:        "did:nda",
 }
 
@@ -1243,15 +1263,15 @@ Generates a new DID with an automatically generated key pair. Returns DID identi
 
 #### `GenerateDIDTX(ctx, didType, didPublicKeyHex, hash, metadata, options ...) (*DIDTxResult, error)`
 
-Creates a transaction to register a DID from an existing public key. Use this when you already have a key pair.
+Creates a transaction to register a DID from an existing public key. Use this when you already have a key pair. It needs an issuer signer and a DID signer, and the DID signer must be the signer of `didPublicKeyHex`.
 
 #### `GenerateIssuerSignature(ctx, didType, didAddr, issuerAddr, options ...) (*issuer.Signature, error)`
 
-Generates an issuer signature for a DID. Used in split issuer/DID owner flow.
+Generates an issuer signature for a DID. Used in split issuer/DID owner flow. It needs a CapID (`WithCapID`), and `issuerAddr` must be the issuer signer's address.
 
 #### `GenerateDIDCreateTransaction(ctx, didType, docHash, didAddr, issuerAddr, issuerSig, options ...) (*didcontract.Transaction, error)`
 
-Generates a DID create transaction from issuer signature and document hash.
+Generates a DID create transaction from issuer signature and document hash. It needs the CapID the signature was made over (`WithCapID`), and `didAddr` must be the DID signer's address.
 
 ---
 
@@ -1287,6 +1307,29 @@ if err != nil {
     return err
 }
 ```
+
+## Behaviour changes
+
+What issuing a DID does differently from `didv2/v1.10.0`; the release notes list the other changes:
+
+- `GenerateIssuerSignature`, `GenerateDIDCreateTransaction` and `GenerateSetDocumentHashTransaction` need a CapID, from `WithCapID` or from the generator's own config. Without one they are an error. Before, each call made its own and returned it to nobody, so the signature and the transaction carried different ids. `GenerateDID`, `GenerateDIDTX` and `GenerateUpdateCapability` make one when none is set.
+- `GenerateIssuerSignature` and `issuer.GenerateIssueDIDSignature` refuse an issuer address that is not `issuerSigner.GetAddress()`. `GenerateDIDTX` and `GenerateDIDCreateTransaction` refuse a DID address that is not `DIDSigner.GetAddress()`. A custom DID signer whose `GetAddress` returns an empty string, a DID or the address as 32 bytes worked for creating a DID, and such an issuer signer worked in `GenerateIssuerSignature`; both are refused now: return `0x` and 40 hex digits.
+- `GenerateDIDCreateTransaction` checks `didAddr` also without `WithSyncNonce`. An empty value or a full DID (`did:nda:0x...`) worked there and is refused now: pass the address.
+- A type other than the four is an error in `GenerateDID`, `GenerateDIDTX`, `GenerateIssuerSignature`, `GenerateDIDCreateTransaction`, `issuer.BuildIssueDIDPayload`, `issuer.GenerateIssueDIDSignature` and `didcontract` `CreateDIDTx`.
+- `DIDDocument.Validate` refuses `#key-1` beside `<did>#key-1`, and accepts a document whose method ids are written `#key-1` and referenced in either form. A service that runs `Validate` on documents from its clients accepts those documents from now on; if it stores methods by id, it has to put the document's DID in front of a relative id before it compares.
+- `GenerateSetDocumentHashTransaction` with `WithSyncNonce` reads the nonce of the DID signer, which sends the transaction, not of `didAddr`.
+- `didcontract.NewContract(nil)` is an error, not a panic. `NewContract` no longer writes defaults into the caller's `Config` (`GasLimit` stays 0 there), and a later change to that `Config` or its `GasPrice` does not reach the client.
+- An option function runs once in `GenerateDID`, not twice, and the caller's options slice is not written.
+- JSON of `did.KeyPair` has no `privateKey` member: store the key with `GetPrivateKeyHex`.
+- `GenerateDID` and `GenerateDIDTX` build, validate and hash the document before the issuer signs, and `subdid.GenerateSubDID` before the root signs the consent, so a refused document costs no signature. Every call checks its arguments, and the address of a signer it needs, before it connects or reads the chain.
+- With `WithSyncNonce`, a signer whose `GetAddress` is not an address is an error in every call that builds a transaction. Before, `GenerateSetDocumentHashByIssuerTransaction` read the nonce of `0x0…0` for an empty string or a DID; for the address written as 32 bytes it read the right one, and that is refused now too.
+- An issuer signer that returns its address without `0x` gives the controller `did:nda:0x…`, not `did:nda:…`. The document hash changes with it.
+- `didcontract` `GetCapabilityEpoch` refuses a `signerAddr` that is no address. An empty one was an error already; a DID or other text gave the epoch of `0x0…0` or of another address. The address written as 32 bytes gave the right epoch and is refused now too.
+- `WithRPC`, `WithDIDChainID`, `WithDIDAddressSMC` and `WithDIDConfig` given to one call are used by it, so the nonce and the epoch come from the RPC of the call. Before, the call used the generator's own RPC, chain and registry. A `WithDIDConfig` without `DIDSMCAddr` or `ChainID`, a registry address that is not one, a chain id of 0 or less, and an empty RPC with `WithSyncNonce` or `WithSyncEpoch` are errors.
+- `Validate` refuses a `WithMethod` that forms no DID (`"nda"`, `""`), and an extra method whose controller is not a DID (empty, a bare address, a DID URL such as `did:nda:0x…#key-1`), whose id is not a valid DID URL (a character a URL cannot hold, a `%` without two hex digits, a second `#`), whose `publicKeyHex` has the size of a private key, or whose `publicKeyMultibase` is malformed. Negative zero in metadata is an error, and so is a `json.RawMessage` there that is not UTF-8.
+- The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.
+- A signature with a high s, or a DID signer's v of 27 or 28, is normalised, so the bytes differ for such a signer. `GenerateDIDCreateTransaction`, `GenerateSetDocumentHashTransaction` and `didcontract` `CreateDIDTx` refuse an issuer signature whose v is not 27 or 28 or whose s is high.
+- A `GenerateDIDTX` call that nothing in this list names gives the same document, hash and transaction as v1.10.0, without an extra method and with a secp256k1 one.
 
 ## Notes
 

@@ -1,6 +1,9 @@
 package did
 
-import "time"
+import (
+	"maps"
+	"time"
+)
 
 // revocation is the revoked time and the reason every method of one key gets.
 type revocation struct {
@@ -57,11 +60,12 @@ func revokedTime(t time.Time) time.Time {
 	return utcSeconds(t)
 }
 
-// withRevokedTime returns vm, a method a caller passes in, with its revoked time
-// in the form of utcSeconds. A zero time stays zero: it is a revocation the
-// caller set, not a request for now. The time is a copy, so the caller's vm does
-// not change with the document.
-func withRevokedTime(vm VerificationMethod) VerificationMethod {
+// ownMethod returns vm, a method a caller passes in, as a document keeps it: with
+// its revoked time in the form of utcSeconds, and sharing nothing with vm, which a
+// generator's config uses for every document it makes. A zero time stays zero: it
+// is a revocation the caller set, not a request for now.
+func ownMethod(vm VerificationMethod) VerificationMethod {
+	vm.PublicKeyJwk = maps.Clone(vm.PublicKeyJwk)
 	if vm.Revoked != nil {
 		at := utcSeconds(*vm.Revoked)
 		vm.Revoked = &at

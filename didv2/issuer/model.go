@@ -44,7 +44,7 @@ type IssueDIDPayload struct {
 	// DidType specifies the type of DID (People, Item, Location, Activity).
 	DidType did.DIDType `json:"did_type"`
 	// CapID is a 32-byte capability ID for this specific issuance (hex string with "0x" prefix).
-	// If empty, a random CapID is automatically generated.
+	// Required: make one with GenerateCapID, and send the same one in the transaction.
 	CapID string `json:"cap_id"`
 	// Epoch is the capability epoch for issuer signature validation.
 	// Defaults to 0 if not set. Can be synced from blockchain.
@@ -70,6 +70,7 @@ type Signature struct {
 //   - ContractAddress is a valid hex address
 //   - IssuerAddress is a valid hex address
 //   - DidAddress is a valid hex address
+//   - DidType is one of the four DID types
 //   - CapID is exactly 66 characters (32 bytes in hex with "0x" prefix)
 //
 // Returns an error if any validation fails.
@@ -88,6 +89,10 @@ func (p *IssueDIDPayload) Validate() error {
 
 	if !common.IsHexAddress(p.DidAddress) {
 		return fmt.Errorf("invalid did address: %s", errtext.Quote(p.DidAddress))
+	}
+
+	if err := p.DidType.Validate(); err != nil {
+		return err
 	}
 
 	return validateCapID(p.CapID)

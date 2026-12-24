@@ -130,18 +130,20 @@ type KeyPair struct {
 	// PublicKey is the ECDSA public key used in DID Documents and for verification.
 	PublicKey *ecdsa.PublicKey `json:"publicKey"`
 	// PrivateKey is the ECDSA private key used for signing and proving DID ownership.
-	// This must be stored securely and never exposed.
-	PrivateKey *ecdsa.PrivateKey `json:"privateKey"`
+	// This must be stored securely and never exposed, so it is not in the JSON of a
+	// KeyPair: store it with GetPrivateKeyHex.
+	PrivateKey *ecdsa.PrivateKey `json:"-"`
 	// P256PublicKey shares PublicKey's scalar; set only by GenerateDualCurveKeyPair.
 	P256PublicKey *ecdsa.PublicKey `json:"p256PublicKey,omitempty"`
 }
 
 // Validate rejects a document that cannot be published:
 // an id, a controller or a controller of a VM that is no DID (DID Core 1.0
-// §3.1), an empty or duplicate VM id, a VM whose key material is missing, ambiguous
-// or contradicts its type, a publicKeyJwk of another shape than PublicKeyJwk
-// builds, one key in two JsonWebKey methods, or an authentication /
-// assertionMethod that is empty or refers to a VM the document does not carry.
+// §3.1), an empty or duplicate VM id ("#key-1" and "<did>#key-1" are one), a VM
+// whose key material is missing, ambiguous or contradicts its type, a
+// publicKeyJwk of another shape than PublicKeyJwk builds, one key in two
+// JsonWebKey methods, or an authentication / assertionMethod that is empty or
+// refers to a VM the document does not carry.
 // It accepts a document without either list, and a key revoked in one form and
 // valid in another, which RevokeVerificationMethod repairs.
 //
@@ -174,21 +176,24 @@ func (doc *DIDDocument) Validate() error {
 		return fmt.Errorf("controller %w: set it to the DID of the issuer that registered the document, or to the document's id when the DID is its own issuer (DID Core 1.0 §5.1.2)", err)
 	}
 
-	seen := make(map[string]struct{}, len(doc.VerificationMethod))
-	jwks := make(map[keyID]string) // the id of the JsonWebKey method of each key
+	seen := make(map[string]struct{}, len(doc.VerificationMethod)) // full ids
+	jwks := make(map[keyID]string)                                 // the id of the JsonWebKey method of each key
 	for i, vm := range doc.VerificationMethod {
 		if vm.Id == "" {
 			return fmt.Errorf("verificationMethod[%d]: id is empty", i)
 		}
-		if _, dup := seen[vm.Id]; dup {
-			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1, #key-2 and #key-3 are reserved by GenerateDID)", errtext.Quote(vm.Id))
+		// "#key-1" and "<did>#key-1" name one resource (DID Core 1.0 §3.2.2), and
+		// several methods with one id are undefined (CID 1.0 §3.4).
+		id := canonicalVMID(doc.Id, vm.Id)
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1, #key-2 and #key-3 are reserved by GenerateDID)", errtext.Quote(id))
 		}
-		seen[vm.Id] = struct{}{}
+		seen[id] = struct{}{}
 		// A revoked method is not held to checkMethodID and checkPublished:
 		// did-registrar refuses a document that drops it, so the DID could
 		// never be updated again.
 		if vm.Revoked == nil {
-			if err := checkMethodID(canonicalVMID(doc.Id, vm.Id)); err != nil {
+			if err := checkMethodID(id); err != nil {
 				return fmt.Errorf("verificationMethod[%d]: %w", i, err)
 			}
 		}
@@ -227,7 +232,7 @@ func (doc *DIDDocument) Validate() error {
 		refs    []string
 	}{{"authentication", "§2.3.1", doc.Authentication}, {"assertionMethod", "§2.3.2", doc.AssertionMethod}} {
 		if rel.refs != nil && len(rel.refs) == 0 {
-			return fmt.Errorf("%s lists no verification method: set the list to nil to leave the property out, or give the purpose to a method (CID 1.0 %s)", rel.name, rel.section)
+			return fmt.Errorf("%s lists no verification method: set the list to nil, or give the purpose to a method (CID 1.0 %s)", rel.name, rel.section)
 		}
 		for _, ref := range rel.refs {
 			if _, ok := seen[canonicalVMID(doc.Id, ref)]; !ok {
@@ -333,6 +338,16 @@ func (k *KeyPair) GetPrivateKeyHex() string {
 	}
 
 	return strings.ToLower("0x" + fmt.Sprintf("%x", crypto.FromECDSA(k.PrivateKey)))
+}
+
+// Validate refuses a type that is none of the four: the registry contract has no
+// value for it, and a transaction that carries it reverts.
+func (d DIDType) Validate() error {
+	if d.String() == "unknown" {
+		return fmt.Errorf("unknown DID type %d: use DIDTypePeople, DIDTypeItem, DIDTypeLocation or DIDTypeActivity", uint8(d))
+	}
+
+	return nil
 }
 
 // String returns the string representation of the DIDType.

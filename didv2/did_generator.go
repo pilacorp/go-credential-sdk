@@ -21,6 +21,7 @@ package didv2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/didcontract"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/signeraddr"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
@@ -83,8 +85,8 @@ func NewDIDGenerator(options ...DIDOption) (*DIDGenerator, error) {
 //
 // This is a high-level API that automatically:
 //   - Generates a new ECDSA key pair
+//   - Generates and checks a DID Document
 //   - Creates an issuer signature
-//   - Generates a DID Document
 //   - Builds and signs a transaction
 //
 // The generated private key is included in the result's Secret field.
@@ -102,10 +104,7 @@ func (d *DIDGenerator) GenerateDID(
 	metadata map[string]any,
 	options ...DIDOption,
 ) (*DIDTxResult, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	cfg := d.resolveConfig(options...)
 
 	// 1. Generate key pair: one scalar, published as secp256k1 and P-256.
 	keyPair, err := did.GenerateDualCurveKeyPair()
@@ -119,7 +118,7 @@ func (d *DIDGenerator) GenerateDID(
 		return nil, fmt.Errorf("failed to create did signer: %w", err)
 	}
 
-	options = append(options, WithDIDSignerProvider(didSigner))
+	cfg.DIDSigner = didSigner
 
 	// 2. Publish the P-256 key at #key-2 only when asked; the scalar is the same
 	// either way, so #key-2 can be added later from the returned private key.
@@ -134,11 +133,11 @@ func (d *DIDGenerator) GenerateDID(
 			return nil, fmt.Errorf("failed to build P-256 verification method: %w", err)
 		}
 
-		options = append(options, WithVerificationMethods(did.NewSpec(p256VM)))
+		cfg.ExtraVMs = append(cfg.ExtraVMs, did.NewSpec(p256VM))
 	}
 
 	// 3. Generate DID TX.
-	didTx, err := d.GenerateDIDTX(ctx, didType, keyPair.GetPublicKeyHex(), hash, metadata, options...)
+	didTx, err := d.generateDIDTX(ctx, cfg, didType, keyPair.GetPublicKeyHex(), hash, metadata)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate DID TX: %w", err)
 	}
@@ -169,7 +168,8 @@ func (d *DIDGenerator) GenerateDID(
 // The hash parameter is an optional hash value to include in the DID Document metadata.
 // The metadata parameter contains additional key-value pairs for the DID Document.
 //
-// Requires an IssuerSigner to be configured (via options or base config).
+// Requires an IssuerSigner and a DIDSigner (via options or base config); the
+// DIDSigner must be the signer of didPublicKeyHex.
 // Returns a DIDTxResult containing the DID identifier, document, and transaction.
 func (d *DIDGenerator) GenerateDIDTX(
 	ctx context.Context,
@@ -178,40 +178,37 @@ func (d *DIDGenerator) GenerateDIDTX(
 	metadata map[string]any,
 	options ...DIDOption,
 ) (*DIDTxResult, error) {
-	// 1. Resolve configuration.
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	return d.generateDIDTX(ctx, d.resolveConfig(options...), didType, didPublicKeyHex, hash, metadata)
+}
 
-	// 2. Create Issuer Signature.
-	// require issuer signer valid.
+// generateDIDTX is GenerateDIDTX for a resolved cfg, which it may change.
+func (d *DIDGenerator) generateDIDTX(
+	ctx context.Context,
+	cfg *DIDConfig,
+	didType did.DIDType,
+	didPublicKeyHex, hash string,
+	metadata map[string]any,
+) (*DIDTxResult, error) {
+	// 1. Check the signers.
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
 	}
-	if cfg.DIDSigner == nil {
-		return nil, fmt.Errorf("did signer is required")
-	}
 
-	issuerAddr := cfg.IssuerSigner.GetAddress()
+	issuerAccount, err := signeraddr.Of("issuer signer", cfg.IssuerSigner)
+	if err != nil {
+		return nil, err
+	}
+	issuerAddr := issuerAccount.Hex()
+
 	didAddr, err := did.AddressFromPublicKeyHex(didPublicKeyHex)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert public key hex to address: %w", err)
 	}
-
-	// One client serves both the signature and the transaction.
-	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncEpoch || cfg.SyncNonce)
-	if err != nil {
+	if err := requireDIDSigner(cfg, didAddr); err != nil {
 		return nil, err
 	}
-	defer release()
 
-	issuerSig, err := issuerSignature(ctx, contract, cfg, didType, didAddr, issuerAddr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate issuer signature: %w", err)
-	}
-
-	// 3. Generate DID Document.
+	// 2. Generate DID Document, before anyone signs for it.
 	issuerDID := did.ToDID(cfg.Method, issuerAddr)
 	didIdentifier := did.ToDID(cfg.Method, didAddr)
 
@@ -236,10 +233,44 @@ func (d *DIDGenerator) GenerateDIDTX(
 		return nil, fmt.Errorf("failed to hash DID document: %w", err)
 	}
 
+	// 3. Create Issuer Signature. It and the transaction carry one CapID.
+	if err := ensureCapID(cfg); err != nil {
+		return nil, err
+	}
+
+	payload, err := issueDIDPayload(cfg, didType, didAddr, issuerAddr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate issuer signature: %w", err)
+	}
+
+	// One client serves both the signature and the transaction.
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncEpoch || cfg.SyncNonce)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	issuerSig, err := signIssueDID(ctx, contract, cfg, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate issuer signature: %w", err)
+	}
+
 	// 4. Create DID Tx Transaction.
-	txResult, err := createDIDTransaction(ctx, contract, cfg, didType, docHash, didAddr, issuerAddr, issuerSig)
+	nonce, err := senderNonce(ctx, contract, cfg, common.HexToAddress(didAddr))
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate create DID transaction: %w", err)
+	}
+
+	txResult, err := contract.CreateDIDTx(ctx, &didcontract.CreateDIDRequest{
+		IssuerAddress: issuerAddr,
+		IssuerSig:     issuerSig,
+		DocHash:       docHash,
+		DIDType:       didType,
+		CapID:         cfg.CapID,
+		Nonce:         nonce,
+	}, cfg.DIDSigner)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate create DID transaction: failed to generate DID TX from issuer signature: %w", err)
 	}
 
 	// 5. To did result.
@@ -262,12 +293,15 @@ func (d *DIDGenerator) GenerateDIDTX(
 //   - Capability ID
 //
 // If SyncEpoch is enabled, the epoch is automatically fetched from the blockchain.
-// If CapID is not provided, it is automatically generated.
+//
+// A CapID is required, from WithCapID or the generator's config: make one with
+// issuer.GenerateCapID and pass the same one to GenerateDIDCreateTransaction.
 //
 // The ctx parameter is used for blockchain queries when syncing epoch.
 // The didType parameter specifies the type of DID being issued.
 // The didAddr parameter is the Ethereum address derived from the DID public key.
-// The issuerAddr parameter is the Ethereum address of the Issuer.
+// The issuerAddr parameter is the Ethereum address of the Issuer, which must be
+// the address of the IssuerSigner.
 //
 // Requires an IssuerSigner to be configured (via options or base config).
 // Returns an issuer Signature containing R, S, V components.
@@ -277,12 +311,17 @@ func (d *DIDGenerator) GenerateIssuerSignature(
 	didAddr, issuerAddr string,
 	options ...DIDOption,
 ) (*issuer.Signature, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	cfg := d.resolveConfig(options...)
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
+	}
+	if err := requireCapID(cfg); err != nil {
+		return nil, err
+	}
+
+	payload, err := issueDIDPayload(cfg, didType, didAddr, issuerAddr)
+	if err != nil {
+		return nil, err
 	}
 
 	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncEpoch)
@@ -291,19 +330,13 @@ func (d *DIDGenerator) GenerateIssuerSignature(
 	}
 	defer release()
 
-	return issuerSignature(ctx, contract, cfg, didType, didAddr, issuerAddr)
+	return signIssueDID(ctx, contract, cfg, payload)
 }
 
-// issuerSignature signs the issue-DID capability for cfg against contract,
-// reading the epoch from the chain when cfg.SyncEpoch is set.
-func issuerSignature(
-	ctx context.Context,
-	contract *didcontract.Contract,
-	cfg *DIDConfig,
-	didType did.DIDType,
-	didAddr, issuerAddr string,
-) (*issuer.Signature, error) {
-	issueDIDPayload := &issuer.IssueDIDPayload{
+// issueDIDPayload is what the issuer of cfg signs to let didAddr be created. It
+// checks all of it, so a bad value is reported before anything is dialled.
+func issueDIDPayload(cfg *DIDConfig, didType did.DIDType, didAddr, issuerAddr string) (*issuer.IssueDIDPayload, error) {
+	payload := &issuer.IssueDIDPayload{
 		ContractAddress: cfg.DIDSMCAddr,
 		IssuerAddress:   issuerAddr,
 		DidAddress:      didAddr,
@@ -311,21 +344,26 @@ func issuerSignature(
 		Epoch:           cfg.Epoch,
 		CapID:           cfg.CapID,
 	}
-	// Before the chain is read, so a bad value is reported as what it is.
-	if err := issueDIDPayload.Validate(); err != nil {
+	if err := payload.Validate(); err != nil {
+		return nil, fmt.Errorf("failed to create issuer signature: %w", err)
+	}
+	if err := signeraddr.Require("issuer signer", cfg.IssuerSigner, issuerAddr); err != nil {
 		return nil, fmt.Errorf("failed to create issuer signature: %w", err)
 	}
 
-	if cfg.SyncEpoch {
-		epoch, err := contract.GetCapabilityEpoch(ctx, issuerAddr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get capability epoch: %w", err)
-		}
+	return payload, nil
+}
 
-		issueDIDPayload.Epoch = epoch
+// signIssueDID signs a payload of issueDIDPayload, over the contract's epoch
+// when cfg.SyncEpoch is set.
+func signIssueDID(ctx context.Context, contract *didcontract.Contract, cfg *DIDConfig, payload *issuer.IssueDIDPayload) (*issuer.Signature, error) {
+	epoch, err := capabilityEpoch(ctx, contract, cfg, payload.IssuerAddress)
+	if err != nil {
+		return nil, err
 	}
+	payload.Epoch = epoch
 
-	issuerSig, err := issuer.GenerateIssueDIDSignature(issueDIDPayload, cfg.IssuerSigner)
+	issuerSig, err := issuer.GenerateIssueDIDSignature(payload, cfg.IssuerSigner)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create issuer signature: %w", err)
 	}
@@ -344,9 +382,13 @@ func issuerSignature(
 // The ctx parameter is used for blockchain queries when syncing nonce.
 // The didType parameter specifies the type of DID.
 // The docHash parameter is the hash of the DID Document (from DIDDocument.Hash()).
-// The didAddr parameter is the Ethereum address of the DID.
+// The didAddr parameter is the Ethereum address of the DID, which must be the
+// address of the DIDSigner: the contract registers the sender.
 // The issuerAddr parameter is the Ethereum address of the Issuer.
 // The issuerSig parameter is the issuer signature authorizing the DID creation.
+//
+// A CapID is required, from WithCapID or the generator's config: the one issuerSig
+// was signed over.
 //
 // Requires a DIDSigner to be configured (via options or base config).
 // Returns a Transaction containing the raw transaction hex and transaction hash.
@@ -357,61 +399,33 @@ func (d *DIDGenerator) GenerateDIDCreateTransaction(
 	issuerSig *issuer.Signature,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
-	if cfg.DIDSigner == nil {
-		return nil, fmt.Errorf("did signer is required")
-	}
-
-	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
-	if err != nil {
+	cfg := d.resolveConfig(options...)
+	if err := requireDIDSigner(cfg, didAddr); err != nil {
 		return nil, err
 	}
-	defer release()
+	if err := requireCapID(cfg); err != nil {
+		return nil, err
+	}
 
-	return createDIDTransaction(ctx, contract, cfg, didType, docHash, didAddr, issuerAddr, issuerSig)
-}
-
-// createDIDTransaction builds and signs the createDID transaction for cfg
-// against contract, reading the nonce from the chain when cfg.SyncNonce is set.
-func createDIDTransaction(
-	ctx context.Context,
-	contract *didcontract.Contract,
-	cfg *DIDConfig,
-	didType did.DIDType,
-	docHash, didAddr, issuerAddr string,
-	issuerSig *issuer.Signature,
-) (*didcontract.Transaction, error) {
-	didCreateTxReq := &didcontract.CreateDIDRequest{
+	req := &didcontract.CreateDIDRequest{
 		IssuerAddress: issuerAddr,
 		IssuerSig:     issuerSig,
 		DocHash:       docHash,
 		DIDType:       didType,
 		CapID:         cfg.CapID,
-		Nonce:         cfg.Nonce,
 	}
-	// Before the chain is read, so a bad value is reported as what it is.
-	if err := didCreateTxReq.Validate(); err != nil {
+	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("failed to generate DID TX from issuer signature: invalid request: %w", err)
 	}
 
-	if cfg.SyncNonce {
-		// The nonce is read for this address; without syncing it is not used.
-		if !common.IsHexAddress(didAddr) {
-			return nil, fmt.Errorf("invalid did address: %s", errtext.Quote(didAddr))
-		}
-
-		nonce, err := contract.GetNonce(ctx, common.HexToAddress(didAddr))
-		if err != nil {
-			return nil, err
-		}
-
-		didCreateTxReq.Nonce = nonce
+	contract, nonce, release, err := d.senderContract(ctx, cfg, "did signer", cfg.DIDSigner)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
+	req.Nonce = nonce
 
-	txResult, err := contract.CreateDIDTx(ctx, didCreateTxReq, cfg.DIDSigner)
+	txResult, err := contract.CreateDIDTx(ctx, req, cfg.DIDSigner)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate DID TX from issuer signature: %w", err)
 	}
@@ -424,8 +438,10 @@ func createDIDTransaction(
 //
 //	setDocumentHash(signer, docHash, capId, v, r, s)
 //
-// The tx is signed by the DID (cfg.DIDSigner). The issuerSig authorizes the
-// update (same capability signature concept as DID creation).
+// The tx is signed by the DID (cfg.DIDSigner). issuerSig is the Signature of a
+// GenerateUpdateCapability for that DID, and its CapID is given here with
+// WithCapID or the generator's config. A GenerateIssuerSignature output is a
+// CAP_CREATE: the contract refuses it for an update.
 //
 // didAddr becomes the contract's signer argument; the DID is the transaction's
 // sender. The contract reverts unless didAddr is the address that signed
@@ -441,10 +457,7 @@ func (d *DIDGenerator) GenerateSetDocumentHashTransaction(
 	issuerSig *issuer.Signature,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	cfg := d.resolveConfig(options...)
 
 	if cfg.DIDSigner == nil {
 		return nil, fmt.Errorf("did signer is required")
@@ -452,19 +465,8 @@ func (d *DIDGenerator) GenerateSetDocumentHashTransaction(
 	if issuerSig == nil {
 		return nil, fmt.Errorf("issuer signature is required")
 	}
-
-	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
-	if err != nil {
+	if err := requireCapID(cfg); err != nil {
 		return nil, err
-	}
-	defer release()
-
-	if cfg.SyncNonce {
-		nonce, err := contract.GetNonce(ctx, common.HexToAddress(didAddr))
-		if err != nil {
-			return nil, err
-		}
-		cfg.Nonce = nonce
 	}
 
 	req := &didcontract.SetDocumentHashRequest{
@@ -472,8 +474,17 @@ func (d *DIDGenerator) GenerateSetDocumentHashTransaction(
 		DocHash:    docHash,
 		CapID:      cfg.CapID,
 		IssuerSig:  issuerSig,
-		Nonce:      cfg.Nonce,
 	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("failed to generate setDocumentHash Tx: invalid request: %w", err)
+	}
+
+	contract, nonce, release, err := d.senderContract(ctx, cfg, "did signer", cfg.DIDSigner)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	req.Nonce = nonce
 
 	txResult, err := contract.SetDocumentHashTx(ctx, req, cfg.DIDSigner)
 	if err != nil {
@@ -497,34 +508,26 @@ func (d *DIDGenerator) GenerateSetDocumentHashByIssuerTransaction(
 	docHash, didAddr string,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	cfg := d.resolveConfig(options...)
 
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
 	}
 
-	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	req := &didcontract.SetDocumentHashByIssuerRequest{
+		DIDAddress: didAddr,
+		DocHash:    docHash,
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("failed to generate setDocumentHashByIssuer Tx: invalid request: %w", err)
+	}
+
+	contract, nonce, release, err := d.senderContract(ctx, cfg, "issuer signer", cfg.IssuerSigner)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-
-	if cfg.SyncNonce {
-		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.IssuerSigner.GetAddress()))
-		if err != nil {
-			return nil, err
-		}
-		cfg.Nonce = nonce
-	}
-
-	req := &didcontract.SetDocumentHashByIssuerRequest{
-		DIDAddress: didAddr,
-		DocHash:    docHash,
-		Nonce:      cfg.Nonce,
-	}
+	req.Nonce = nonce
 
 	txResult, err := contract.SetDocumentHashByIssuerTx(ctx, req, cfg.IssuerSigner)
 	if err != nil {
@@ -569,13 +572,18 @@ func (d *DIDGenerator) updateCapability(
 	didAddr string,
 	options ...DIDOption,
 ) (*UpdateCapability, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	cfg := d.resolveConfig(options...)
 
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
+	}
+
+	if _, err := signeraddr.Of("issuer signer", cfg.IssuerSigner); err != nil {
+		return nil, err
+	}
+
+	if err := ensureCapID(cfg); err != nil {
+		return nil, err
 	}
 
 	issuerAddr := cfg.IssuerSigner.GetAddress()
@@ -597,13 +605,9 @@ func (d *DIDGenerator) updateCapability(
 	}
 	defer release()
 
-	if cfg.SyncEpoch {
-		epoch, err := contract.GetCapabilityEpoch(ctx, issuerAddr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get capability epoch: %w", err)
-		}
-
-		payload.Epoch = epoch
+	payload.Epoch, err = capabilityEpoch(ctx, contract, cfg, issuerAddr)
+	if err != nil {
+		return nil, err
 	}
 
 	sig, err := issuer.GenerateUpdateCapabilitySignature(payload, cfg.IssuerSigner)
@@ -651,10 +655,7 @@ func (d *DIDGenerator) setAttributeTx(
 	capability *UpdateCapability,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	cfg := d.resolveConfig(options...)
 
 	if cfg.DIDSigner == nil {
 		return nil, fmt.Errorf("did signer is required")
@@ -664,10 +665,14 @@ func (d *DIDGenerator) setAttributeTx(
 		return nil, fmt.Errorf("update capability is required")
 	}
 
+	didAccount, err := signeraddr.Of("did signer", cfg.DIDSigner)
+	if err != nil {
+		return nil, err
+	}
+
 	// The contract reads the DID from the tx sender, so a capability for
 	// another DID reverts on chain; refuse it here instead.
-	if !common.IsHexAddress(capability.DIDAddress) ||
-		common.HexToAddress(capability.DIDAddress) != common.HexToAddress(cfg.DIDSigner.GetAddress()) {
+	if !common.IsHexAddress(capability.DIDAddress) || common.HexToAddress(capability.DIDAddress) != didAccount {
 		return nil, fmt.Errorf("update capability is for %s, the did signer is %s",
 			errtext.Quote(capability.DIDAddress), errtext.Quote(cfg.DIDSigner.GetAddress()))
 	}
@@ -687,26 +692,17 @@ func (d *DIDGenerator) setAttributeTx(
 		DocHash:       docHash,
 		CapID:         capability.CapID,
 		CapabilitySig: capability.Signature,
-		Nonce:         cfg.Nonce,
 	}
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
-	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	contract, nonce, release, err := d.senderContract(ctx, cfg, "did signer", cfg.DIDSigner)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-
-	if cfg.SyncNonce {
-		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.DIDSigner.GetAddress()))
-		if err != nil {
-			return nil, err
-		}
-
-		req.Nonce = nonce
-	}
+	req.Nonce = nonce
 
 	tx, err := contract.SetAttributeTx(ctx, req, cfg.DIDSigner)
 	if err != nil {
@@ -743,10 +739,7 @@ func (d *DIDGenerator) setAttributeByIssuerTx(
 	value []byte,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg, err := d.resolveConfig(options...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve configuration: %w", err)
-	}
+	cfg := d.resolveConfig(options...)
 
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
@@ -757,26 +750,17 @@ func (d *DIDGenerator) setAttributeByIssuerTx(
 		Name:       name,
 		Value:      value,
 		DocHash:    docHash,
-		Nonce:      cfg.Nonce,
 	}
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
-	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	contract, nonce, release, err := d.senderContract(ctx, cfg, "issuer signer", cfg.IssuerSigner)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-
-	if cfg.SyncNonce {
-		nonce, err := contract.GetNonce(ctx, common.HexToAddress(cfg.IssuerSigner.GetAddress()))
-		if err != nil {
-			return nil, err
-		}
-
-		req.Nonce = nonce
-	}
+	req.Nonce = nonce
 
 	tx, err := contract.SetAttributeByIssuerTx(ctx, req, cfg.IssuerSigner)
 	if err != nil {
@@ -786,29 +770,119 @@ func (d *DIDGenerator) setAttributeByIssuerTx(
 	return tx, nil
 }
 
-// resolveConfig merges runtime options with the base configuration.
-//
-// It applies all provided options to the base config and automatically generates
-// a CapID if one is not provided. This is an internal method used by public APIs.
-func (d *DIDGenerator) resolveConfig(options ...DIDOption) (*DIDConfig, error) {
-	cfgCopy := *d.baseConfig
-	cfgCopy.ExtraVMs = slices.Clone(d.baseConfig.ExtraVMs)
-	cfg := &cfgCopy
+// resolveConfig applies the options of one call to a copy of the base config.
+// The copy has its own ExtraVMs, so a call may append to it. CapID stays empty
+// when nobody set it: see ensureCapID and requireCapID.
+func (d *DIDGenerator) resolveConfig(options ...DIDOption) *DIDConfig {
+	cfg := *d.baseConfig
+	cfg.ExtraVMs = slices.Clone(d.baseConfig.ExtraVMs)
+
 	for _, opt := range options {
-		opt(cfg)
+		opt(&cfg)
 	}
 
-	// auto generate cap ID if not set.
+	return &cfg
+}
+
+// ensureCapID makes a CapID when none is set. It is for a call that both signs
+// the capability and uses or returns its id.
+func ensureCapID(cfg *DIDConfig) error {
+	if cfg.CapID != "" {
+		return nil
+	}
+
+	capID, err := issuer.GenerateCapID()
+	if err != nil {
+		return fmt.Errorf("failed to generate cap ID: %w", err)
+	}
+
+	cfg.CapID = capID
+
+	return nil
+}
+
+// requireCapID is for a call that makes only one half, the signature or the
+// transaction: an id made here would be in that half alone, and the contract
+// would recover another issuer.
+func requireCapID(cfg *DIDConfig) error {
 	if cfg.CapID == "" {
-		hexStr, err := issuer.GenerateCapID()
-		if err != nil {
-			return nil, fmt.Errorf("failed to generate cap ID: %w", err)
-		}
-
-		cfg.CapID = hexStr
+		return errors.New("cap ID is required: make one with issuer.GenerateCapID and pass it with WithCapID to the call that signs the capability and to the call that builds the transaction")
 	}
 
-	return cfg, nil
+	return nil
+}
+
+// requireDIDSigner refuses a DID signer that is not didAddr. The contract takes
+// the DID from the transaction's sender, so another signer's transaction would
+// revert with its nonce spent.
+func requireDIDSigner(cfg *DIDConfig, didAddr string) error {
+	if cfg.DIDSigner == nil {
+		return errors.New("did signer is required")
+	}
+	if !common.IsHexAddress(didAddr) {
+		return fmt.Errorf("invalid did address: %s", errtext.Quote(didAddr))
+	}
+
+	return signeraddr.Require("did signer", cfg.DIDSigner, didAddr)
+}
+
+// senderContract returns the contract client for a transaction sender signs, the
+// transaction's nonce, and a release function the caller must defer. role names
+// the sender in an error. Its address is read only with SyncNonce, before
+// anything is dialled.
+func (d *DIDGenerator) senderContract(
+	ctx context.Context,
+	cfg *DIDConfig,
+	role string,
+	sender signer.SignerProvider,
+) (*didcontract.Contract, uint64, func(), error) {
+	var account common.Address
+
+	if cfg.SyncNonce {
+		var err error
+		if account, err = signeraddr.Of(role, sender); err != nil {
+			return nil, 0, nil, fmt.Errorf("failed to get nonce: %w", err)
+		}
+	}
+
+	contract, release, err := d.resolveContract(ctx, cfg, cfg.SyncNonce)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+
+	nonce, err := senderNonce(ctx, contract, cfg, account)
+	if err != nil {
+		release()
+
+		return nil, 0, nil, err
+	}
+
+	return contract, nonce, release, nil
+}
+
+// senderNonce is the nonce of a transaction account sends: cfg.Nonce, or with
+// SyncNonce the account's pending nonce.
+func senderNonce(ctx context.Context, contract *didcontract.Contract, cfg *DIDConfig, account common.Address) (uint64, error) {
+	if !cfg.SyncNonce {
+		return cfg.Nonce, nil
+	}
+
+	return contract.GetNonce(ctx, account)
+}
+
+// capabilityEpoch is the epoch issuerAddr signs a capability over: cfg.Epoch, or
+// with SyncEpoch the contract's.
+func capabilityEpoch(ctx context.Context, contract *didcontract.Contract, cfg *DIDConfig, issuerAddr string) (uint64, error) {
+	if !cfg.SyncEpoch {
+		return cfg.Epoch, nil
+	}
+
+	epoch, err := contract.GetCapabilityEpoch(ctx, issuerAddr)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get capability epoch: %w", err)
+	}
+
+	return epoch, nil
 }
 
 // resolveContract returns the contract client for one call and a release
@@ -816,9 +890,9 @@ func (d *DIDGenerator) resolveConfig(options ...DIDOption) (*DIDConfig, error) {
 // The shared d.didContract serves a call whose RPC, contract and chain all match
 // the base config; release is then a no-op. Any other call gets its own client,
 // closed by release, and a call that reads nothing gets it without an RPC URL, so
-// nothing is dialled for it. The
-// deadline of ctx bounds the dial of a per-call ws or ipc client; an http URL
-// does no I/O at dial time.
+// nothing is dialled for it. The deadline of ctx bounds the dial of a per-call ws
+// or ipc client; an http URL does no I/O at dial time. A call checks its
+// arguments before it comes here.
 func (d *DIDGenerator) resolveContract(ctx context.Context, cfg *DIDConfig, needRPC bool) (*didcontract.Contract, func(), error) {
 	noop := func() {}
 

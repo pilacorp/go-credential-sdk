@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/pilacorp/go-credential-sdk/didv2/attribute"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecdsasig"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -82,6 +83,7 @@ type Contract struct {
 // The config parameter must contain a valid contract address and chain ID.
 // The RPC URL is optional but required for read operations (GetCapabilityEpoch, GetNonce).
 // If RPC connection fails, the client is still created but read operations will fail.
+// The config is copied: it is not written to, and a later change to it has no effect.
 //
 // Returns a Contract instance or an error if configuration is invalid or ABI loading fails.
 func NewContract(cfg *Config) (*Contract, error) {
@@ -95,6 +97,12 @@ func NewContractContext(ctx context.Context, cfg *Config) (*Contract, error) {
 		return nil, err
 	}
 
+	// The client keeps its own copy: the caller may go on using theirs.
+	own := *cfg
+	if own.GasPrice != nil {
+		own.GasPrice = new(big.Int).Set(own.GasPrice)
+	}
+	cfg = &own
 	cfg.Standardize()
 
 	// Load the ABI first, so that no dialled client is left open on its error.
@@ -408,8 +416,8 @@ func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttribute
 //
 // Requires a valid RPC client. Returns the current epoch or an error if the query fails.
 func (e *Contract) GetCapabilityEpoch(ctx context.Context, signerAddr string) (uint64, error) {
-	if signerAddr == "" {
-		return 0, errors.New("signer address is required")
+	if !common.IsHexAddress(signerAddr) {
+		return 0, fmt.Errorf("invalid signer address: %s", errtext.Quote(signerAddr))
 	}
 
 	if e.rpcClient == nil {

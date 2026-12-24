@@ -181,6 +181,7 @@ func TestIssue196_PerCallOverride_CreateTransaction(t *testing.T) {
 	issuerSig, err := g.GenerateIssuerSignature(
 		t.Context(), did.DIDTypeItem, didAddr, issuerSigner.GetAddress(),
 		WithDIDAddressSMC(overrideContract),
+		WithCapID(testCapID),
 	)
 	if err != nil {
 		t.Fatalf("issuer sig: %v", err)
@@ -192,6 +193,7 @@ func TestIssue196_PerCallOverride_CreateTransaction(t *testing.T) {
 		WithDIDAddressSMC(overrideContract),
 		WithDIDChainID(overrideChain),
 		WithDIDSignerProvider(didSigner),
+		WithCapID(testCapID),
 	)
 	if err != nil {
 		t.Fatalf("GenerateDIDCreateTransaction: %v", err)
@@ -232,6 +234,7 @@ func TestIssue196_PerCallOverride_SetDocumentHashTransaction(t *testing.T) {
 	issuerSig, err := g.GenerateIssuerSignature(
 		t.Context(), did.DIDTypeItem, didAddr, issuerSigner.GetAddress(),
 		WithDIDAddressSMC(overrideContract),
+		WithCapID(testCapID),
 	)
 	if err != nil {
 		t.Fatalf("issuer sig: %v", err)
@@ -243,6 +246,7 @@ func TestIssue196_PerCallOverride_SetDocumentHashTransaction(t *testing.T) {
 		WithDIDAddressSMC(overrideContract),
 		WithDIDChainID(overrideChain),
 		WithDIDSignerProvider(didSigner),
+		WithCapID(testCapID),
 	)
 	if err != nil {
 		t.Fatalf("GenerateSetDocumentHashTransaction: %v", err)
@@ -446,13 +450,14 @@ func syncNonce(t *testing.T, g *DIDGenerator, issuerSigner signer.SignerProvider
 	if err != nil {
 		return err
 	}
-	sig, err := g.GenerateIssuerSignature(t.Context(), did.DIDTypeItem, didAddr, issuerSigner.GetAddress())
+	sig, err := g.GenerateIssuerSignature(t.Context(), did.DIDTypeItem, didAddr, issuerSigner.GetAddress(), WithCapID(testCapID))
 	if err != nil {
 		return err
 	}
 	callOpts := append([]DIDOption{
 		WithSyncNonce(true),
 		WithDIDSignerProvider(didSigner),
+		WithCapID(testCapID),
 	}, opts...)
 	_, err = g.GenerateDIDCreateTransaction(
 		t.Context(), did.DIDTypeItem, "0x"+strings.Repeat("ab", 32),
@@ -638,7 +643,7 @@ func TestIssue196_NoReadNoDial(t *testing.T) {
 	if _, err := g.GenerateDID(t.Context(), did.DIDTypeItem, "", nil, WithRPC(srv.url)); err != nil {
 		t.Fatalf("GenerateDID: %v", err)
 	}
-	if _, err := g.GenerateIssuerSignature(t.Context(), did.DIDTypeItem, key.GetAddress(), issuerSigner.GetAddress(), WithRPC(srv.url)); err != nil {
+	if _, err := g.GenerateIssuerSignature(t.Context(), did.DIDTypeItem, key.GetAddress(), issuerSigner.GetAddress(), WithRPC(srv.url), WithCapID(testCapID)); err != nil {
 		t.Fatalf("GenerateIssuerSignature: %v", err)
 	}
 	if _, err := g.GenerateDID(t.Context(), did.DIDTypeItem, "", nil,

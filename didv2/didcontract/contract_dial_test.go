@@ -40,3 +40,16 @@ func TestReadsReportWhyRPCIsUnavailable(t *testing.T) {
 		})
 	}
 }
+
+// common.HexToAddress makes another account of these, and its epoch is not the
+// signer's. The address is refused before the contract asks for an RPC.
+func TestTheEpochNeedsAnAddress(t *testing.T) {
+	c, _ := newContract(t, &Config{ContractAddress: "0x75e7b09a24bce5a921babe27b62ec7bfe2230d6a", ChainID: 1})
+
+	const addr = "0x5b6a5525e2c2d2428554b04d24b3bb5c1f3f5ae3"
+	for _, bad := range []string{"", "did:nda:" + addr, addr[:41]} {
+		if _, err := c.GetCapabilityEpoch(t.Context(), bad); err == nil || !strings.Contains(err.Error(), "invalid signer address") {
+			t.Errorf("GetCapabilityEpoch(%q): %v", bad, err)
+		}
+	}
+}
