@@ -30,6 +30,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/didv2/attribute"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecdsasig"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/rpccall"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -83,6 +84,7 @@ type Contract struct {
 // The config parameter must contain a valid contract address and chain ID.
 // The RPC URL is optional but required for read operations (GetCapabilityEpoch, GetNonce).
 // If RPC connection fails, the client is still created but read operations will fail.
+// A ws, wss or ipc URL is connected here, which ends after at most 30 seconds.
 // The config is copied: it is not written to, and a later change to it has no effect.
 //
 // Returns a Contract instance or an error if configuration is invalid or ABI loading fails.
@@ -90,8 +92,8 @@ func NewContract(cfg *Config) (*Contract, error) {
 	return NewContractContext(context.Background(), cfg)
 }
 
-// NewContractContext is NewContract with a context that bounds the RPC dial,
-// so a slow or silent RPC endpoint cannot block the caller past its deadline.
+// NewContractContext is NewContract with a context whose deadline bounds the RPC
+// dial instead of the 30 seconds. The context is not used after the dial.
 func NewContractContext(ctx context.Context, cfg *Config) (*Contract, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -117,8 +119,11 @@ func NewContractContext(ctx context.Context, cfg *Config) (*Contract, error) {
 	var client *ethclient.Client
 	if cfg.RPCURL == "" {
 		dialErr = errors.New("no RPC URL is configured")
-	} else {
-		client, dialErr = ethclient.DialContext(ctx, cfg.RPCURL)
+	} else if dialErr = rpccall.CheckURL(cfg.RPCURL); dialErr == nil {
+		dialCtx, cancel := rpccall.Context(ctx)
+		defer cancel()
+		client, err = ethclient.DialContext(dialCtx, cfg.RPCURL)
+		dialErr = rpccall.Error(err)
 	}
 
 	contract := bind.NewBoundContract(common.HexToAddress(cfg.ContractAddress), contractABI, client, client, nil)
@@ -411,7 +416,7 @@ func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttribute
 // The capability epoch is used to validate issuer signatures. Issuers can revoke
 // all previous signatures by incrementing the epoch on-chain.
 //
-// The ctx parameter is used for the blockchain query context.
+// Without a deadline of ctx the read ends after at most 30 seconds.
 // The signerAddr parameter is the Ethereum address of the Issuer.
 //
 // Requires a valid RPC client. Returns the current epoch or an error if the query fails.
@@ -424,10 +429,13 @@ func (e *Contract) GetCapabilityEpoch(ctx context.Context, signerAddr string) (u
 		return 0, fmt.Errorf("RPC client is not available: %w", e.dialErr)
 	}
 
+	ctx, cancel := rpccall.Context(ctx)
+	defer cancel()
+
 	var out []interface{}
 	err := e.contract.Call(&bind.CallOpts{Context: ctx}, &out, "getCapabilityEpoch", common.HexToAddress(signerAddr))
 	if err != nil {
-		return 0, fmt.Errorf("contract call failed: %w", err)
+		return 0, fmt.Errorf("contract call failed: %w", rpccall.Error(err))
 	}
 
 	if len(out) == 0 {
@@ -447,7 +455,7 @@ func (e *Contract) GetCapabilityEpoch(ctx context.Context, signerAddr string) (u
 // The nonce is a sequential number that ensures each transaction is unique.
 // It must be incremented for each new transaction from the same address.
 //
-// The ctx parameter is used for the blockchain query context.
+// Without a deadline of ctx the read ends after at most 30 seconds.
 // The address parameter is the Ethereum address to query the nonce for.
 //
 // Requires a valid RPC client. Returns the current nonce or an error if the query fails.
@@ -456,9 +464,12 @@ func (e *Contract) GetNonce(ctx context.Context, address common.Address) (uint64
 		return 0, fmt.Errorf("failed to get nonce: RPC client is not available: %w", e.dialErr)
 	}
 
+	ctx, cancel := rpccall.Context(ctx)
+	defer cancel()
+
 	nonce, err := e.rpcClient.PendingNonceAt(ctx, address)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get nonce: %w", err)
+		return 0, fmt.Errorf("failed to get nonce: %w", rpccall.Error(err))
 	}
 
 	return nonce, nil

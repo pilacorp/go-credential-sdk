@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -266,5 +269,110 @@ func TestVerifySubDID_LastEntryForTheTreeWins(t *testing.T) {
 	res, err := newVerifier(t, map[string]*fakeChain{"did": node}).VerifySubDID(context.Background(), activeRequest(t, "did", "did"))
 	if err != nil || res.Status != StatusActive {
 		t.Errorf("two entries for the tree: %+v, %v", res, err)
+	}
+}
+
+// failingChain fails at one read and records the deadline of each.
+type failingChain struct {
+	*fakeChain
+	failAt    int
+	deadlines []time.Time
+}
+
+func (f *failingChain) read(ctx context.Context) error {
+	at, _ := ctx.Deadline()
+	f.deadlines = append(f.deadlines, at)
+	if len(f.deadlines) == f.failAt {
+		return &url.Error{Op: "Post", URL: "https://node.example/v3/SECRET", Err: errNodeDown}
+	}
+	return nil
+}
+
+func (f *failingChain) ChainID(ctx context.Context) (*big.Int, error) {
+	if err := f.read(ctx); err != nil {
+		return nil, err
+	}
+	return f.fakeChain.ChainID(ctx)
+}
+
+func (f *failingChain) TransactionReceipt(ctx context.Context, h common.Hash) (*types.Receipt, error) {
+	if err := f.read(ctx); err != nil {
+		return nil, err
+	}
+	return f.fakeChain.TransactionReceipt(ctx, h)
+}
+
+func (f *failingChain) CallContract(ctx context.Context, msg ethereum.CallMsg, block *big.Int) ([]byte, error) {
+	if err := f.read(ctx); err != nil {
+		return nil, err
+	}
+	return f.fakeChain.CallContract(ctx, msg, block)
+}
+
+func TestVerifySubDID_ReadsShareOneBoundAndNameTheReadThatFailed(t *testing.T) {
+	verify := func(ctx context.Context, chain *failingChain) (Result, error) {
+		v, err := NewVerifier(Chain{Code: "did", EVMChainID: legacyChainID, DIDRegistry: testRegistry, Client: chain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.VerifySubDID(ctx, activeRequest(t, "did", "did"))
+	}
+
+	var none context.Context
+	ok := &failingChain{fakeChain: provingChain(t)}
+	if res, err := verify(none, ok); err != nil || res.Status != StatusActive {
+		t.Fatalf("a nil context: %+v, %v", res, err)
+	}
+	if d := ok.deadlines; len(d) != 3 || d[0].IsZero() || !d[1].Equal(d[0]) || !d[2].Equal(d[0]) {
+		t.Errorf("deadlines %v, want one for the three reads", d)
+	}
+
+	for i, want := range []string{"chain did: chain id: ", "chain did: receipt " + anchorTxHex + ": ", "chain did: didcontract: call hasRole: "} {
+		_, err := verify(t.Context(), &failingChain{fakeChain: provingChain(t), failAt: i + 1})
+		if !errors.Is(err, ErrChainUnavailable) || !errors.Is(err, errNodeDown) {
+			t.Fatalf("read %d: %v, want ErrChainUnavailable and the cause", i+1, err)
+		}
+		if got, want := err.Error(), ErrChainUnavailable.Error()+": "+want+`"`+errNodeDown.Error()+`"`; got != want {
+			t.Errorf("read %d: %s, want %s", i+1, got, want)
+		}
+	}
+}
+
+func TestVerifySubDID_UnknownTransactionIsNotFound(t *testing.T) {
+	chain := provingChain(t)
+	chain.receipts = nil
+	_, err := newVerifier(t, map[string]*fakeChain{"did": chain}).VerifySubDID(t.Context(), activeRequest(t, "did", "did"))
+	if !errors.Is(err, ErrChainUnavailable) || !errors.Is(err, ethereum.NotFound) {
+		t.Errorf("%v, want ErrChainUnavailable and ethereum.NotFound", err)
+	}
+}
+
+// A verifier logs what it refuses; whoever sent it chose these values.
+func TestErrorsCutTheValuesOfARequest(t *testing.T) {
+	long := strings.Repeat("a", 1<<20)
+	v := newVerifier(t, map[string]*fakeChain{"did": provingChain(t)})
+
+	withDID, withChain := activeRequest(t, "did", "did"), activeRequest(t, long, "did")
+	withDID.SubDID = long
+	_, didErr := v.VerifySubDID(t.Context(), withDID)
+	_, chainErr := v.VerifySubDID(t.Context(), withChain)
+
+	controller := row1Document(t, row1PublicKeyHex, nil)
+	controller.Controller = "did:nda:" + long
+	methodID := row1Document(t, row1PublicKeyHex, nil)
+	id := "did:nda:" + long + "#key-1"
+	methodID.VerificationMethod[0].Id = id
+	methodID.Authentication = []string{id}
+	methodID.AssertionMethod = []string{id}
+
+	for want, err := range map[string]error{
+		"does not match ^did:":     didErr,
+		"is not configured":        chainErr,
+		"is not the root DID":      ValidateSubDID(controller, rootR1),
+		"must start with did:nda:": ValidateSubDID(methodID, rootR1),
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) || len(err.Error()) > 2<<10 {
+			t.Errorf("%q: %.300v, want it in a short text", want, err)
+		}
 	}
 }

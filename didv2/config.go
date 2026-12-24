@@ -82,11 +82,18 @@ type DIDOption func(*DIDConfig)
 //
 // Passed to a Generate… call, it applies to that call only. A call that reads
 // the chain (WithSyncEpoch or WithSyncNonce) then opens its own client to this
-// RPC and closes it before returning; only the deadline of the call's context
-// bounds that dial. A call that reads nothing does not dial.
+// RPC and closes it before returning. A call that reads nothing does not dial.
 //
-// An error of a call that reads the chain can contain this URL, or the node's
-// answer, unchanged.
+// A connect or a read ends at the deadline of the call's context, or without
+// one after at most 30 seconds, usually with a net.Error whose Timeout() is
+// true. One call can take several of them.
+//
+// The text of a failed connect or read leaves out the path, the query and the
+// credentials of this URL, which can hold an API key; the scheme and the host
+// can appear. What the node writes, other than the body of an HTTP error
+// response, is shown, cut, and so is the text of a ChainClient of your own: a
+// URL repeated there shows. The cause stays in the chain, and printing it, as a
+// *url.Error, prints the URL.
 func WithRPC(rpc string) DIDOption {
 	return func(c *DIDConfig) { c.RPC = rpc }
 }
