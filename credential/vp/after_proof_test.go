@@ -1,6 +1,8 @@
 package vp_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -171,5 +173,65 @@ func TestParse_JWT11ExpWithinLeewayWithoutAProofCheck(t *testing.T) {
 	}
 	if _, err := vp.ParseJWTPresentation(token, vp.WithCheckExpiration()); !errors.Is(err, josejwt.ErrExpired) {
 		t.Errorf("no leeway: err = %v, want %v", err, josejwt.ErrExpired)
+	}
+}
+
+// Without a proof check, WithCheckExpiration reads exp and nbf from the JWT of
+// a JwtProof2020 proof, with the caller's leeway, and only from the proof the
+// caller names, when it names one.
+func TestParse_JwtProof2020TimesWithoutAProofCheck(t *testing.T) {
+	segment := func(v map[string]interface{}) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	proof := func(vm, claim string, fromNow time.Duration) interface{} {
+		return map[string]interface{}{
+			"type":               "JwtProof2020",
+			"verificationMethod": vm,
+			"jwt": segment(map[string]interface{}{"alg": "ES256K", "typ": "JWT"}) + "." +
+				segment(map[string]interface{}{claim: time.Now().Add(fromNow).Unix()}) + ".c2ln",
+		}
+	}
+	const valid, refused = "did:example:signer#valid", "did:example:signer#refused"
+	aMinuteAgo := proof(refused, "exp", -time.Minute)
+	both := []interface{}{proof(valid, "exp", time.Hour), aMinuteAgo}
+	for name, tc := range map[string]struct {
+		proof interface{}
+		opts  []vp.PresentationOpt
+		want  error
+	}{
+		"expired":                   {aMinuteAgo, nil, josejwt.ErrExpired},
+		"expired within the leeway": {aMinuteAgo, []vp.PresentationOpt{vp.WithLeeway(5 * time.Minute)}, nil},
+		"not yet valid":             {proof(refused, "nbf", time.Minute), nil, josejwt.ErrNotYetValid},
+		"one of two expired":        {both, nil, josejwt.ErrExpired},
+		"the valid one named":       {both, []vp.PresentationOpt{vp.WithProofVerificationMethod(valid)}, nil},
+		"the expired one named":     {both, []vp.PresentationOpt{vp.WithProofVerificationMethod(refused)}, josejwt.ErrExpired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]interface{}{
+				"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				"type":     []interface{}{"VerifiablePresentation"},
+				"holder":   "did:example:signer",
+				"proof":    tc.proof,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vp.ParseJSONPresentation(raw, append(tc.opts, vp.WithCheckExpiration())...); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// A proof that cannot be read holds no exp to check, so it is refused and not
+// taken for one without dates.
+func TestParse_UnreadableProofRefusedWithCheckExpiration(t *testing.T) {
+	raw := []byte(`{"@context":["https://www.w3.org/2018/credentials/v1"],"type":["VerifiablePresentation"],"proof":5}`)
+	if _, err := vp.ParseJSONPresentation(raw, vp.WithCheckExpiration()); err == nil || !strings.Contains(err.Error(), "invalid proof format") {
+		t.Fatalf("err = %v, want the proof's format refused", err)
 	}
 }

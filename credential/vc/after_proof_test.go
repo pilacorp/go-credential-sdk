@@ -1,6 +1,7 @@
 package vc_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -201,5 +202,58 @@ func TestParse_TokenTimesWithoutAProofCheck(t *testing.T) {
 	}
 	if _, err := vc.ParseJSONCredential(raw, vc.WithCheckExpiration()); err == nil || !strings.Contains(err.Error(), "invalid proof format") {
 		t.Errorf("proof 5: err = %v, want the proof's format refused", err)
+	}
+}
+
+// Without a proof check, WithCheckExpiration reads exp and nbf from the JWT of
+// a JwtProof2020 proof, with the caller's leeway, and only from the proof the
+// caller names, when it names one.
+func TestParse_JwtProof2020TimesWithoutAProofCheck(t *testing.T) {
+	segment := func(v map[string]interface{}) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	proof := func(vm, claim string, fromNow time.Duration) interface{} {
+		return map[string]interface{}{
+			"type":               "JwtProof2020",
+			"verificationMethod": vm,
+			"jwt": segment(map[string]interface{}{"alg": "ES256K", "typ": "JWT"}) + "." +
+				segment(map[string]interface{}{claim: time.Now().Add(fromNow).Unix()}) + ".c2ln",
+		}
+	}
+	const valid, refused = "did:example:signer#valid", "did:example:signer#refused"
+	aMinuteAgo := proof(refused, "exp", -time.Minute)
+	both := []interface{}{proof(valid, "exp", time.Hour), aMinuteAgo}
+	for name, tc := range map[string]struct {
+		proof interface{}
+		opts  []vc.CredentialOpt
+		want  error
+	}{
+		"expired":                   {aMinuteAgo, nil, josejwt.ErrExpired},
+		"expired within the leeway": {aMinuteAgo, []vc.CredentialOpt{vc.WithLeeway(5 * time.Minute)}, nil},
+		"not yet valid":             {proof(refused, "nbf", time.Minute), nil, josejwt.ErrNotYetValid},
+		"one of two expired":        {both, nil, josejwt.ErrExpired},
+		"the valid one named":       {both, []vc.CredentialOpt{vc.WithProofVerificationMethod(valid)}, nil},
+		"the expired one named":     {both, []vc.CredentialOpt{vc.WithProofVerificationMethod(refused)}, josejwt.ErrExpired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]interface{}{
+				"@context":          []interface{}{"https://www.w3.org/2018/credentials/v1"},
+				"type":              []interface{}{"VerifiableCredential"},
+				"issuer":            "did:example:signer",
+				"issuanceDate":      "2025-01-01T00:00:00Z",
+				"credentialSubject": map[string]interface{}{"id": "did:example:holder"},
+				"proof":             tc.proof,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vc.ParseJSONCredential(raw, append(tc.opts, vc.WithCheckExpiration())...); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
