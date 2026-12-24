@@ -178,8 +178,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	if err := requireEnvelopedCredentials(vpMap, TypeVPJWT); err != nil {
 		return nil, err
 	}
-	// A KB-JWT is kept for Verify(WithKBJWT); executeOptions refuses it
-	// unless the caller asks for one (RFC 9901 §7.3).
+	// A KB-JWT is kept for Verify(WithKBJWT).
 	e := &JOSEPresentation{keptLoader: keptLoader{options.contextLoader}, tok: tok, payloadData: vpMap}
 	return e, e.executeOptions(opts...)
 }

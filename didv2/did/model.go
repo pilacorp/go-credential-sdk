@@ -22,7 +22,10 @@ import (
 //   - Activity: For activities/events
 type DIDType uint8
 
-// DID type constants.
+// DID type constants. On this platform 2 is a location and 3 an activity; the
+// enum in the registry contract's source names those two the other way round.
+// Grant an issuer its types by these constants, not by the contract's names: an
+// issuer granted the contract's LOCATION (3) cannot create a DIDTypeLocation (2).
 const (
 	// DIDTypePeople represents a DID for a person or individual.
 	DIDTypePeople DIDType = 0

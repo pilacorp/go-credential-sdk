@@ -48,6 +48,13 @@ var (
 	ErrStatusListTooLarge = errors.New("status list too large")
 )
 
+// ErrStatusSet: the status list was read and verified, and the credential's
+// bit in it is set, so the credential is revoked or suspended; the error text
+// names the purpose. The errors above mean the status could not be read. It
+// is not a Bitstring Status List error type: §3.2 returns the status as a
+// result, and this SDK's checks refuse the credential on it.
+var ErrStatusSet = errors.New("credential status is set")
+
 var errorKinds = []error{ErrStatusRetrieval, ErrStatusVerification, ErrStatusListLength, ErrMalformedValue, ErrRange, ErrUnsupported, ErrStatusListTooLarge}
 
 // withKind wraps err with kind, unless it already carries a kind.

@@ -40,8 +40,7 @@ func TestDotPathsToPointers(t *testing.T) {
 		// List handling.
 		{"mixed list keeps order", []string{"/issuer", "credentialSubject.name", "/validFrom"},
 			[]string{"/issuer", "/credentialSubject/name", "/validFrom"}},
-		{"empty entries dropped", []string{"", "/issuer", ""}, []string{"/issuer"}},
-		{"all empty", []string{"", ""}, []string{}},
+		{"the empty path is the whole document (RFC 6901 §5)", []string{"", "/issuer"}, []string{"", "/issuer"}},
 		{"nil", nil, []string{}},
 		{"empty slice", []string{}, []string{}},
 

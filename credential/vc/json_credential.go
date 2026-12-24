@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -66,18 +65,11 @@ func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential
 	if err != nil {
 		return nil, err
 	}
-	if !isJSONCredential(rawJSON) {
-		return nil, fmt.Errorf("invalid JSON format")
-	}
-
-	if len(rawJSON) == 0 {
-		return nil, fmt.Errorf("JSON string is empty")
-	}
-
-	var m CredentialData
-	if err := json.Unmarshal(rawJSON, &m); err != nil {
+	decoded, err := vcdm.DecodeDocument(rawJSON)
+	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal credential: %w", err)
 	}
+	m := CredentialData(decoded)
 	// executeOptions checks the members again; here a document refused for one
 	// gets no credential back. A type without VerifiableCredential is left to
 	// Verify, so that a credential an older release issued can be read and

@@ -1,7 +1,8 @@
 # `jose` — compact JWS with ES256 and ES256K
 
-Module `github.com/pilacorp/go-credential-sdk/jose`, tagged `jose/v0.x.y`. Shared by the SD-JWT formats:
-`digitalcredential` (IETF SD-JWT VC, `dc+sd-jwt`) uses it now, and `vc+sd-jwt` can move onto it later.
+Module `github.com/pilacorp/go-credential-sdk/jose`, tagged `jose/v0.x.y`. Shared by the JWS and SD-JWT
+formats: `digitalcredential` (IETF SD-JWT VC, `dc+sd-jwt`) uses it, and so does the root module (`vc+jwt`,
+`vc+sd-jwt`, `vp+jwt`, `vp+sd-jwt` and VC 1.1 JWT).
 
 It imports neither go-ethereum nor the root module of go-credential-sdk.
 

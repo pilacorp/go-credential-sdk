@@ -176,9 +176,10 @@ func normalizeValue(v interface{}) interface{} {
 	case map[string]interface{}:
 		return normalizeMap(val)
 	case []CredentialData:
-		// util.MapSlice returns []CredentialData, which generic processors do not
-		// recognise: json-gold stringifies it into a literal instead of walking it
-		// as a list of nodes. Widen it to []interface{} so the entries survive.
+		// A caller may put []CredentialData in CustomFields, and generic
+		// processors do not recognise it: json-gold stringifies it into a
+		// literal instead of walking it as a list of nodes. Widen it to
+		// []interface{} so the entries survive.
 		out := make([]interface{}, len(val))
 		for i, e := range val {
 			out[i] = normalizeMap(map[string]interface{}(e))
@@ -208,14 +209,16 @@ func serializeSubjects(subjects []Subject) interface{} {
 	return util.MapSlice(subjects, serializeSubject)
 }
 
-// serializeSubject converts a single Subject struct to a JSON object.
-func serializeSubject(subject Subject) CredentialData {
+// serializeSubject converts a single Subject struct to a JSON object. Like the
+// other element serializers it returns a plain map, and as interface{} so that
+// util.MapSlice gives []interface{}: the types a parsed credential has.
+func serializeSubject(subject Subject) interface{} {
 	jsonObj := util.ShallowCopyObj(subject.CustomFields)
 	if subject.ID != "" {
 		jsonObj["id"] = subject.ID
 	}
 
-	return jsonObj
+	return map[string]interface{}(jsonObj)
 }
 
 // serializeSchemas converts a slice of Schema structs to a JSON-LD compatible format.
@@ -232,8 +235,8 @@ func serializeSchemas(schemas []Schema) interface{} {
 }
 
 // serializeSchema converts a single Schema struct to a JSON object.
-func serializeSchema(schema Schema) CredentialData {
-	return CredentialData{
+func serializeSchema(schema Schema) interface{} {
+	return map[string]interface{}{
 		"id":   schema.ID,
 		"type": schema.Type,
 	}
@@ -253,8 +256,8 @@ func serializeStatuses(statuses []Status) interface{} {
 }
 
 // serializeStatus converts a single Status struct to a JSON object.
-func serializeStatus(status Status) CredentialData {
-	result := CredentialData{"type": status.Type}
+func serializeStatus(status Status) interface{} {
+	result := map[string]interface{}{"type": status.Type}
 
 	if status.ID != "" {
 		result["id"] = status.ID
@@ -277,8 +280,8 @@ func serializeStatus(status Status) CredentialData {
 
 // serializeTermsOfUse converts a single TermsOfUse struct to a JSON object.
 // Type is required by the W3C data model, so it is always written.
-func serializeTermsOfUse(term TermsOfUse) CredentialData {
-	result := CredentialData{"type": term.Type}
+func serializeTermsOfUse(term TermsOfUse) interface{} {
+	result := map[string]interface{}{"type": term.Type}
 
 	if term.ID != "" {
 		result["id"] = term.ID
@@ -623,14 +626,12 @@ func convertToArray(value interface{}) []interface{} {
 // — the form the W3C spec and test suites use — and passes through unchanged;
 // anything else is a dot path ("credentialSubject.name") and is converted,
 // escaping "~" and "/" within segments. The two cannot collide: a dot path
-// never starts with "/" because JSON-LD drops such keys.
+// never starts with "/" because JSON-LD drops such keys. The empty path is the
+// pointer to the whole document (RFC 6901 §5) and passes through too.
 func dotPathsToPointers(paths []string) []string {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		if strings.HasPrefix(p, "/") {
+		if p == "" || strings.HasPrefix(p, "/") {
 			out = append(out, p)
 			continue
 		}

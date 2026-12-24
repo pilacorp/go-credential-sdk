@@ -233,8 +233,9 @@ var ErrTooManyCredentials = errors.New("too many credentials in the presentation
 // WithSkipVCValidation is passed, and ParsePresentation or a constructor with
 // WithVCValidation. VCDM 2.0 sets no limit, so n <= 0 leaves the count
 // unbounded, which is the default. Each enclosed credential whose JwtProof2020
-// proof names no kid may cost up to 16 signature checks of its own, so set n
-// when verifying presentations from presenters you do not trust.
+// proof names no kid may cost up to 16 signature checks of its own, and a small
+// vc+jwt, vc+sd-jwt or vc+cose about 3 ms and 2 MB of allocation, so set n when verifying
+// presentations from presenters you do not trust.
 func WithMaxCredentials(n int) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.maxCredentials = n
@@ -434,6 +435,11 @@ func refuseOverwrite(current string, options *presentationOptions) error {
 // WithExpectedChallenge (verifying) requires every verified proof to carry this
 // challenge; a missing or different value fails verification. Implies
 // WithVerifyProof, since the challenge is only trustworthy on a verified proof.
+// Two older proofs sign neither challenge nor domain: the hex proofValue of SDK
+// v1.10.0 and earlier, with or without WithLegacyDocuments, and the
+// JsonWebSignature2020 proof of v1.8.0 to v1.15.1, which that option accepts.
+// Whoever holds such a presentation can write the value expected here, so it
+// proves nothing.
 // Signing calls ignore it, as every verify-only option; use WithChallenge there.
 func WithExpectedChallenge(challenge string) PresentationOpt {
 	return func(p *presentationOptions) {
@@ -454,7 +460,8 @@ func WithExpectedChallenge(challenge string) PresentationOpt {
 // credential as vc.WithExpectedAudience, unless WithVCValidation sets one.
 //
 // Implies WithVerifyProof, since the domain is only trustworthy on a verified
-// proof. Signing calls ignore it, as every verify-only option; use WithDomain
+// proof. Two older proofs do not sign it, as WithExpectedChallenge says.
+// Signing calls ignore it, as every verify-only option; use WithDomain
 // there.
 func WithExpectedDomain(domain string) PresentationOpt {
 	return func(p *presentationOptions) {
@@ -469,7 +476,8 @@ func WithExpectedDomain(domain string) PresentationOpt {
 // than appearing to enforce something. The binding itself comes from
 // WithExpectedDomain, which refuses a presentation with no aud or
 // proof.domain; this option makes forgetting it an error, since without it
-// such a verifier accepts a presentation that names no verifier.
+// such a verifier accepts a presentation that names no verifier. It binds no
+// presentation with one of the two older proofs WithExpectedChallenge names.
 func WithRequireAudience() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.requireAudience = true
@@ -640,7 +648,7 @@ func ParsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 
 func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
 	if len(rawPresentation) == 0 {
-		return nil, fmt.Errorf("presentation is empty")
+		return nil, fmt.Errorf("presentation is empty: %w", jose.ErrMalformed)
 	}
 
 	// COSE_Sign1 input is routed by its tag-18 head; the COSE parser judges the rest.

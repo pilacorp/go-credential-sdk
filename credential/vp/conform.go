@@ -1,9 +1,9 @@
 package vp
 
 import (
+	"encoding/json"
 	"fmt"
 
-	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
@@ -46,7 +46,15 @@ func (o *presentationOptions) verifiesConformance() bool {
 // wireForm returns m as it reads on the wire. A built presentation holds Go
 // values (a []string type, a time.Time); the rules read JSON.
 func wireForm(m PresentationData) (map[string]interface{}, error) {
-	return (*jsonmap.JSONMap)(&m).ToMap()
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode the presentation: %w", err)
+	}
+	doc, err := vcdm.DecodeDocument(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the presentation: %w", err)
+	}
+	return doc, nil
 }
 
 // requireConformingJSONLD holds a JSON presentation to its data model, less

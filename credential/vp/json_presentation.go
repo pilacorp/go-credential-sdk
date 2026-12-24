@@ -3,7 +3,6 @@ package vp
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -133,18 +132,11 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 	if err != nil {
 		return nil, err
 	}
-	if len(rawJSON) == 0 {
-		return nil, fmt.Errorf("JSON string is empty")
-	}
-
-	if !isJSONPresentation(rawJSON) {
-		return nil, fmt.Errorf("invalid JSON format")
-	}
-
-	var m PresentationData
-	if err := json.Unmarshal(rawJSON, &m); err != nil {
+	decoded, err := vcdm.DecodeDocument(rawJSON)
+	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal presentation: %w", err)
 	}
+	m := PresentationData(decoded)
 	if err := vcdm.RequirePresentationType(m["type"]); err != nil {
 		return nil, err
 	}

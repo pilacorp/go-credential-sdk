@@ -1,9 +1,9 @@
 package vc
 
 import (
+	"encoding/json"
 	"fmt"
 
-	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonldform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtbind"
@@ -65,7 +65,15 @@ func requireConformingJSONLD(m CredentialData, o vcdm.Options, covered jsonldfor
 // values (a []Subject, a time.Time, whatever the caller put in CustomFields);
 // the rules read JSON.
 func wireForm(m CredentialData) (map[string]interface{}, error) {
-	return (*jsonmap.JSONMap)(&m).ToMap()
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode the credential: %w", err)
+	}
+	doc, err := vcdm.DecodeDocument(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the credential: %w", err)
+	}
+	return doc, nil
 }
 
 // requireConformingJWT11 holds the credential of a VC Data Model 1.1 JWT to
