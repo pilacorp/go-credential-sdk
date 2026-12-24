@@ -245,7 +245,7 @@ func WithMaxCredentials(n int) PresentationOpt {
 // With no arguments only each credential's proof is verified; pass vc options
 // to add checks, which are forwarded to vc.Credential.Verify as given, e.g.
 //
-//	vp.WithVCValidation(vc.WithSchemaValidation(), vc.WithCheckRevocation())
+//	vp.WithVCValidation(vc.WithCheckExpiration(), vc.WithCheckRevocation())
 //
 // The presentation's resolver is passed along, so callers do not repeat
 // vc.WithResolver unless they want a different one for the credentials.

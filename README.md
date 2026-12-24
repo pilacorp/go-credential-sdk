@@ -52,7 +52,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - For VC/VP: Secure private key generation using `crypto/ecdsa` package and verification method for signing/verifying
 - Internet access for DID resolution. JSON-LD contexts are never fetched: see [`vc.WithContextLoader`](#vcwithcontextloaderload--vpwithcontextloaderload)
 - Dependencies:
-  - `github.com/xeipuuv/gojsonschema`
+  - `github.com/santhosh-tekuri/jsonschema/v6`
   - `github.com/pilacorp/json-gold/ld` (a fork of `piprate/json-gold` that follows JSON-LD 1.1)
   - `crypto/ecdsa` (standard library)
   - `crypto/elliptic` (standard library)
@@ -69,7 +69,7 @@ go get github.com/pilacorp/go-credential-sdk
 Ensure dependencies are installed:
 
 ```bash
-go get github.com/xeipuuv/gojsonschema
+go get github.com/santhosh-tekuri/jsonschema/v6
 go get github.com/pilacorp/json-gold/ld
 ```
 
@@ -334,10 +334,6 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   VC 1.1 JWT presentation checks its dates before its proof, so with
   `WithCheckExpiration` an expired body is still reported first, as v1.15.0 did for
   `validUntil`.
-- On the VC 1.1 JWT, `vc+jwt`, `vc+sd-jwt` and `vc+cose` credential routes,
-  `WithSchemaValidation` runs beside the proof step and the first error is returned. A
-  credential that fails its schema and also a check of the proof step (signature,
-  `exp`, `nbf`, `aud`) may report either one, from call to call.
 - A VC 1.1 JWT whose header `typ` is present and is not `JWT` is refused, wrapping
   `jws.ErrUnsupportedHeader` (VC Data Model 1.1 §6.3.1: "typ, if present, MUST be set to
   JWT"). The value is compared as a media type (RFC 7515 §4.1.9), so `jwt` and
@@ -563,20 +559,58 @@ states for it in `relatedResource` (VC Data Model 2.0 §5.3, "MUST compute the d
 - When an entry states several digests, every one the SDK computes must match, and there must be
   at least one. It computes SHA-256, SHA-384 and SHA-512, and for `digestMultibase` SHA3-256 and
   SHA3-384 too.
-- A schema that `relatedResource` names needs `vc.WithSchemaLoader`, which is how its bytes reach
-  the SDK; without it `Verify` fails with `vc.ErrRelatedResourceUnchecked`.
+- It covers every schema `WithSchemaValidation` reads, those reached by `$ref` too. A digest
+  for a JSON Schema draft is compared only when a `credentialSchema.id` names the draft: the drafts
+  are built in.
 - A status list is a credential too: the contexts it uses are held to its own `relatedResource`,
   not to that of the credential that names it, by `Verify` and by `VerifyStatusList`. An entry
   there without the form §5.3 gives it, such as a bare URL, is refused too. The error of either
   wraps `credentialstatus.ErrStatusVerification`; the second is not
   `vc.ErrNonConformingDocument`, which speaks of the credential you passed in.
 - An entry for something `Verify` does not read, such as an image or a render template, is yours
-  to check. So is a schema that the named one refers to by `$ref`.
+  to check. So is a `digestSRI` on the `credentialSchema` entry itself.
 - v1.15.1 and earlier ignored the member. `WithLegacyDocuments` still ignores that of the
   credential, not that of a status list.
 - To issue one, take the digest of the exact bytes: the published file for a context the SDK
   bundles, what your loader returns for another context or a schema, and the response body of a
   status list with any content coding removed.
+
+**Breaking change, security fix.** `WithSchemaValidation` needs `vc.WithSchemaLoader`: the SDK no
+longer fetches schemas. The credential names the schema, so whoever wrote it chose what the
+verifier fetched and evaluated. v1.15.1 fetched with no time or size limit, from any address and
+from `file://`; on the VC 1.1 JWT and JOSE routes it did so beside the proof check, so for unsigned
+credentials too; and a schema that refers to itself ended the process with a stack overflow.
+
+If you pass `WithSchemaValidation` without a loader, add one that returns the schemas you accept, as
+[below](#vcwithschemavalidation). Without it a credential that names a schema is refused with
+`vc.ErrNoSchemaLoader`. `vc.ParseCredentialWithValidation` takes options for this. What else changes:
+
+- `Verify`, and `ParseCredential` with `WithVerifyProof`, ask for no schema until the proof holds. A
+  credential that fails both checks always reports the proof.
+- The loader is also asked for the URLs that schemas name in `$ref` and `$schema`; before, the SDK
+  fetched those itself, even with a loader.
+- A schema that refers to itself without end is an error, except where the reference sits under a
+  keyword that accepts a failed branch, such as `not` or `if`.
+- The keywords of drafts 2019-09 and 2020-12 are applied. A credential that passed because
+  `unevaluatedProperties`, `dependentRequired` or `prefixItems` was ignored can now fail. A schema
+  without `$schema` is still read as draft-07, which ignores them.
+- Refused now: a `date-time` that holds only a date or a time, a `time` without an offset, an
+  `email` with a display name, a malformed `semver`, `period` or `duration`; a schema that is
+  itself malformed, with two equal `$id`, with a boolean `exclusiveMaximum` or `exclusiveMinimum`
+  but no draft-04 `$schema`, or with an `items` array under 2020-12; a `$schema` that is neither
+  one of drafts 4 to 2020-12 nor served by the loader; a `credentialSchema.id` that is not an
+  absolute URL; a credential nested deeper than 64 levels.
+- Accepted now: a value that is no string under `format`, any `idn-email`, an uppercase `uuid`, and a
+  leap second in a time.
+- These are the differences you are most likely to meet; `format` follows the new evaluator in the
+  rest. `email`, for one, now refuses a non-ASCII address.
+- A fragment in `credentialSchema.id` selects that subschema; with a loader it was ignored before. The
+  sender writes it, so a loader that looks only at the rest of the URL lets the sender pick a part
+  that asks for less.
+- Formats added to `gojsonschema.FormatCheckers` no longer apply.
+- A credential that does not conform is `vc.ErrSchemaMismatch`; any other error means that the
+  schema could not be read or used. Error texts differ. They name the member and the keyword, never
+  the value.
 
 **Breaking change, security fix.** A Data Integrity or legacy hex proof is over the RDF, not
 over `@context`, so a holder could rewrite a context the issuer defined and change what its
@@ -1322,7 +1356,7 @@ leaves it unaware there was ever a condition.
 ### Parsing a Verifiable Credential
 
 1. Use `vc.ParseCredential()` to parse both JSON and JWT credentials
-2. Use `vc.ParseCredentialWithValidation()` for automatic validation and verification
+2. Use `vc.ParseCredentialWithValidation()` with `vc.WithSchemaLoader(load)` for automatic validation and verification
 3. Access credential data using the `Credential` interface methods
 
 ### Extracting Fields from a Credential
@@ -1557,21 +1591,58 @@ The VC package provides several options to customize behavior:
 
 Enables schema validation during credential creation and parsing. Entries of
 type `JsonSchema` or `JsonSchemaValidator2018` are validated; an entry of
-another type is skipped, as VC-JOSE-COSE §5.4 requires for a type the
-verifier does not understand, so a credential whose every entry has such a
-type passes. An entry with no type, an empty one (which this SDK writes when
+another type is skipped, so a credential whose every entry has such a type
+passes: VC-JOSE-COSE §5.4 requires that for JOSE and COSE, and the other
+formats follow. An entry with no type, an empty one (which this SDK writes when
 `vc.Schema.Type` is empty, as earlier versions did) or one that is not a
 string or array of strings is validated as a JSON Schema, as before.
 
-A schema whose digest the credential states in `relatedResource` is checked against it at
-`Verify`, which needs `vc.WithSchemaLoader`.
+It needs `vc.WithSchemaLoader`: the credential names the schema, so the SDK does not fetch it, and
+refuses the credential with `vc.ErrNoSchemaLoader` when there is no loader. At `Verify` the loader is
+asked once the proof holds. It is asked for the schemas named by `$ref` and `$schema` too; the drafts
+published at json-schema.org are built in, and asked for only when a `credentialSchema.id` names one:
+the credential is then held to the built-in copy, whatever the loader returned. Return the same
+document for every fragment of a URL: the first one returned is used for all of them.
+A schema whose digest the credential states in
+`relatedResource` is checked against it at `Verify`.
+
+Return only schemas you trust, and compare the id whole: its fragment selects a subschema. The SDK
+does not limit how long a schema takes to evaluate, and one of a few hundred bytes can take longer
+than you will wait. Nor should you accept one that refers to itself more than once for the same
+member, as from two branches of `anyOf`, from `if` and `then`, from `properties` and
+`patternProperties`, or by a `$ref` beside them: time and memory then at least double with each level
+the sender nests, up to 64. Limit the size of the credential too: under `uniqueItems` the sender can
+make an array cost the square of its length (40,000 items in 1.2 MB: several seconds).
+
+A credential that does not conform is refused with `vc.ErrSchemaMismatch`; any other error means that
+it could not be judged. A reference without end counts as a branch that failed under `not` or `if`,
+and in `anyOf`, `oneOf` or `contains` when what else matches is enough.
+Know these limits:
+
+- `format` is checked under every draft. JSON Schema 2020-12 (Validation §7.2.1) leaves that off
+  unless it is turned on; the SDK turns it on, because VC JSON Schema §4.2.2 shows a malformed
+  `email` as a failure. `idn-email`, `idn-hostname` and names it does not know are not checked.
+- `pattern` is a Go regular expression: a schema that uses lookahead or a backreference is refused.
+- A schema without `$schema` is read as draft-07, which ignores the keywords of later drafts. VC JSON
+  Schema §4 says such a schema MUST NOT be processed; refuse it in your loader to follow that.
+
+```go
+schemas := map[string][]byte{"https://issuer.example/schemas/person.json": personSchema}
+loadSchema := func(url string) ([]byte, error) {
+	if schema, ok := schemas[url]; ok {
+		return schema, nil
+	}
+	return nil, fmt.Errorf("schema %q is not one we accept", url)
+}
+err := credential.Verify(vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema))
+```
 
 ```go
 // Create credential with schema validation
-credential, err := vc.NewJSONCredential(contents, vc.WithSchemaValidation())
+credential, err := vc.NewJSONCredential(contents, vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema))
 
 // Parse credential with schema validation
-credential, err := vc.ParseCredential(data, vc.WithSchemaValidation())
+credential, err := vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema))
 ```
 
 #### **vc.WithVerifyProof()**
@@ -1583,7 +1654,7 @@ Enables proof verification during credential parsing.
 credential, err := vc.ParseCredential(data, vc.WithVerifyProof())
 
 // Parse credential with both validation and verification
-credential, err := vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithVerifyProof())
+credential, err := vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema), vc.WithVerifyProof())
 ```
 
 On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it: the DID in `proof.verificationMethod` is resolved and the signature checked against that key, so a proof signed over the wrong digest or by the wrong key fails where it is added rather than at whoever receives the credential. A proof at or past its `expires` is refused there too.
@@ -2127,7 +2198,7 @@ out, _ := presented.Serialize() // SD-JWT string to send to the Verifier
 // Verifier (or Holder): parse and verify SD-JWT
 raw := []byte(sdJWTString) // e.g. from HTTP body or QR
 cred, err := vc.ParseCredential(raw,
-    vc.WithSchemaValidation(),
+    vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema),
     vc.WithVerifyProof(),
 )
 if err != nil {
@@ -2660,7 +2731,7 @@ func main() {
 - The example runs offline: a static DID document stands in for the resolver that `vc.Init` configures.
 - The signing key must be the one the issuer's DID document lists under the key you name with `vc.WithVerificationMethodKey`.
 - The package assumes you are familiar with W3C Verifiable Credentials standards.
-- Use `vc.WithSchemaValidation()` to enable schema validation during creation/parsing; it fetches the schemas the credential names.
+- Use `vc.WithSchemaValidation()` with `vc.WithSchemaLoader(load)` to enable schema validation during creation/parsing.
 - Use `vc.WithVerifyProof()` to enable proof verification during parsing.
 - The `Credential` interface works with both JSON and JWT formats seamlessly.
 
@@ -2753,7 +2824,7 @@ presentation, err := vp.ParsePresentation(data, vp.WithVCValidation())
 
 // Proof + credentialSchema + revocation status
 presentation, err := vp.ParsePresentation(data,
-    vp.WithVCValidation(vc.WithSchemaValidation(), vc.WithCheckRevocation()))
+    vp.WithVCValidation(vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema), vc.WithCheckRevocation()))
 ```
 
 > Before this change `WithVCValidation()` always validated `credentialSchema`
@@ -3324,7 +3395,7 @@ sdJwtCred, err := vc.NewJOSECredential(contentsV2, vc.WithSDSelectivePaths([]str
 
 // Parse credentials (works for JSON, JWT, or SD-JWT)
 cred, err := vc.ParseCredential(data)
-cred, err := vc.ParseCredentialWithValidation(data)
+cred, err := vc.ParseCredentialWithValidation(data, vc.WithSchemaLoader(loadSchema))
 
 // Add proof, serialize and verify
 issuerSigner, err := signer.NewDefaultProvider(privateKeyHex) // secp256k1, local/dev only
@@ -3366,14 +3437,14 @@ err = pres.Verify(
 
 ```go
 // Create credential with multiple options
-credential, err := vc.NewJSONCredential(contents, vc.WithSchemaValidation())
+credential, err := vc.NewJSONCredential(contents, vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema))
 // WithVerificationMethodKey applies where the proof is made: AddProofByProvider
 // for JSON credentials, NewJWTCredential for JWT credentials.
 err = credential.AddProofByProvider(signer, vc.WithVerificationMethodKey("key-2"))
 
 // Parse credential with all validation options
 credential, err := vc.ParseCredential(data,
-    vc.WithSchemaValidation(),
+    vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema),
     vc.WithVerifyProof(),
     vc.WithBaseURL("https://custom-resolver.com/api/v1/did"))
 
@@ -3393,8 +3464,8 @@ err = presentation.Verify(
 
 ```go
 // These are convenience functions that enable all validation options
-credential, err := vc.ParseCredentialWithValidation(data)
-// Equivalent to: vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithVerifyProof())
+credential, err := vc.ParseCredentialWithValidation(data, vc.WithSchemaLoader(loadSchema))
+// Equivalent to: vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema), vc.WithVerifyProof())
 
 presentation, err := vp.ParsePresentationWithValidation(data)
 // Equivalent to: vp.ParsePresentation(data, vp.WithVCValidation(), vp.WithVerifyProof())
@@ -3424,7 +3495,8 @@ Parsing a `vc+sd-jwt` uses the same API as any JWT: `vc.ParseCredential(sdJWTByt
 
 ```go
 // VC options
-vc.WithSchemaValidation()                    // Enable schema validation
+vc.WithSchemaValidation()                    // Enable schema validation; needs WithSchemaLoader
+vc.WithSchemaLoader(load)                   // Supply the schemas to validate against
 vc.WithVerifyProof()                        // Enable proof verification
 vc.WithContextLoader(load)                  // Supply the @context documents the SDK does not bundle
 vc.WithBaseURL(url)                         // Set custom DID resolver URL

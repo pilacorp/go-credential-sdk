@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
@@ -141,8 +142,9 @@ type TermsOfUse struct {
 // Decoy specifies where and how many decoy digests to add for SD-JWT privacy.
 type Decoy = sdjwt.DecoyConfig
 
-// SchemaLoaderFunc defines a function that loads a credential schema JSON by ID.
-// It should return the raw JSON bytes for the schema corresponding to the given ID.
+// SchemaLoaderFunc returns the JSON Schema document at schemaID: the id of a
+// credentialSchema entry as the credential writes it, or a URL that such a
+// schema names in $ref or $schema.
 type SchemaLoaderFunc func(schemaID string) ([]byte, error)
 
 // CredentialOpt configures credential processing options.
@@ -361,7 +363,28 @@ func WithVerificationMethodKey(key string) CredentialOpt {
 	}
 }
 
-// WithSchemaValidation enables schema validation during credential parsing.
+// ErrNoSchemaLoader is the error of WithSchemaValidation for a credential that
+// names a schema when WithSchemaLoader is not given.
+var ErrNoSchemaLoader = errors.New("the SDK does not fetch schemas; pass a loader that returns it (WithSchemaLoader)")
+
+// ErrSchemaMismatch is the error of WithSchemaValidation for a credential that
+// does not conform to a schema it names. Any other error of the option means
+// that it could not be judged, as VC JSON Schema §4.2 tells Failure from
+// Indeterminate. A reference without end counts as a branch that failed
+// under not or if, and in anyOf, oneOf or contains when what else matches is
+// enough.
+var ErrSchemaMismatch = credschema.ErrMismatch
+
+// WithSchemaValidation holds the credential to the JSON Schemas its
+// credentialSchema names, at build, parse and Verify, drafts 4 to 2020-12. One
+// without $schema is read as draft-07, which ignores the keywords of later
+// drafts; VC JSON Schema §4 says that such a schema MUST NOT be processed, so
+// refuse it in the loader to follow that. format is checked under every draft.
+// A document nested deeper than 64 levels is refused. The option needs WithSchemaLoader: the SDK
+// fetches no schema (ErrNoSchemaLoader). With WithVerifyProof, and in Verify,
+// it runs once the proof holds. A credential that does not conform is
+// ErrSchemaMismatch; the error names the members that do not match
+// and the keyword, never their values.
 func WithSchemaValidation() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isValidateSchema = true
@@ -617,11 +640,27 @@ func WithSDDecoyDigests(decoys []Decoy) CredentialOpt {
 	}
 }
 
-// WithSchemaLoader allows callers to provide a custom schema loader function.
-// This enables loading schemas from different sources (e.g., files, caches, or remote services).
-// If no custom loader is provided, the SDK will fall back to its default behavior.
-// A schema named by the credential's relatedResource needs one at Verify: the
-// digest stated there is checked against the bytes the loader returns.
+// WithSchemaLoader sets where WithSchemaValidation gets schemas from. The loader
+// is asked for each credentialSchema id, as the credential writes it, and for
+// every URL the schemas name in $ref and $schema, once per credential for each
+// id or URL. The drafts published at json-schema.org are built in, and asked
+// for only when an id names one; the credential is then held to the built-in
+// copy, whatever the loader returned. Return the same document for every
+// fragment of a URL: the first one returned is used for all of them.
+//
+// Whoever wrote the credential chose the id, its fragment included, which
+// selects a subschema, and the SDK does not limit how long a schema takes to
+// evaluate: one of a few hundred bytes can take longer than you will wait. So
+// return only schemas you trust, compare the id whole, and return an error for
+// any other. Trust none that refers to itself more than once for the same
+// member, as from two branches of anyOf, from if and then, from properties and
+// patternProperties, or by a $ref beside them: time and memory then at least
+// double with each level the sender nests, up to 64. Limit the size of the
+// credential too: under uniqueItems the sender can make an array cost the square
+// of its length.
+//
+// At Verify the bytes are held to the digest the credential's relatedResource
+// states for that URL (ErrRelatedResourceMismatch).
 func WithSchemaLoader(loader SchemaLoaderFunc) CredentialOpt {
 	return func(c *credentialOptions) {
 		if loader == nil {
@@ -844,10 +883,11 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 }
 
 // ParseCredentialWithValidation parses a credential from various formats into a Credential with validation.
-// It names no verifier, so a credential secured as a JWT or CWT that carries
-// aud is refused; parse one with ParseCredential and WithExpectedAudience.
-func ParseCredentialWithValidation(rawCredential []byte) (Credential, error) {
-	return ParseCredential(rawCredential, WithSchemaValidation(), WithVerifyProof())
+// It adds opts to WithSchemaValidation and WithVerifyProof. A credential that
+// names a schema needs WithSchemaLoader, and one secured as a JWT or CWT that
+// carries aud needs WithExpectedAudience.
+func ParseCredentialWithValidation(rawCredential []byte, opts ...CredentialOpt) (Credential, error) {
+	return ParseCredential(rawCredential, append([]CredentialOpt{WithSchemaValidation(), WithVerifyProof()}, opts...)...)
 }
 
 func isJSONCredential(rawCredential []byte) bool {

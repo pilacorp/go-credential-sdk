@@ -1,8 +1,6 @@
 package vc
 
 import (
-	"errors"
-
 	"github.com/pilacorp/go-credential-sdk/credential/internal/relatedresource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -14,11 +12,6 @@ import (
 // malformed, and when none of those stated is of an algorithm this SDK
 // computes.
 var ErrRelatedResourceMismatch = relatedresource.ErrMismatch
-
-// ErrRelatedResourceUnchecked is wrapped by the error of a Verify that would
-// use a JSON Schema named by relatedResource without seeing its bytes: only
-// WithSchemaLoader hands them to the SDK.
-var ErrRelatedResourceUnchecked = errors.New("the relatedResource digest of the credential's schema cannot be checked")
 
 // relatedDigests returns the digests the credential states for what Verify uses.
 // It returns nil, which holds nothing, unless the credential is held to its

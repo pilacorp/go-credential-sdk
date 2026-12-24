@@ -60,7 +60,7 @@ func TestDigests_AnEntryThatStatesNoDigest(t *testing.T) {
 	}
 	one := document()
 	one["relatedResource"] = map[string]interface{}{"id": url}
-	if !Of(one).Names(url) {
+	if err := Of(one).Check(url, nil); !errors.Is(err, ErrMismatch) {
 		t.Error("a single object is not read")
 	}
 }

@@ -3,8 +3,6 @@ package vc_test
 import (
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -104,16 +102,15 @@ func TestParse_ReadsAnUntypedCredentialAndVerifyRefusesIt(t *testing.T) {
 
 // Checks that verify nothing decide on what they read alone, not on the type.
 func TestParse_ExpiryAndSchemaAloneDoNotReadTheType(t *testing.T) {
-	schema := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["issuer"]}`))
-	}))
-	defer schema.Close()
+	schema := vc.WithSchemaLoader(func(string) ([]byte, error) {
+		return []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["issuer"]}`), nil
+	})
 	raw := withMembers(t, map[string]interface{}{
-		"credentialSchema": map[string]interface{}{"id": schema.URL, "type": "JsonSchema"}})
+		"credentialSchema": map[string]interface{}{"id": "https://schemas.invalid/1", "type": "JsonSchema"}})
 	for name, opt := range map[string]vc.CredentialOpt{
 		"expiry": vc.WithCheckExpiration(), "schema": vc.WithSchemaValidation(),
 	} {
-		if _, err := vc.ParseCredential(raw, opt); err != nil {
+		if _, err := vc.ParseCredential(raw, opt, schema); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

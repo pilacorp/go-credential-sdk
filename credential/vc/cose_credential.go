@@ -16,7 +16,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
-	"golang.org/x/sync/errgroup"
 )
 
 // COSECredential implements W3C VC 2.0 Securing Verifiable Credentials using
@@ -262,37 +261,19 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
 	}
 
-	g := &errgroup.Group{}
-
-	if options.isValidateSchema {
-		g.Go(func() error {
-			if err := validateCredential(doc, options); err != nil {
-				return fmt.Errorf("validate credential: %w", err)
-			}
-			return nil
-		})
-	}
-
 	if options.isVerifyProof {
-		g.Go(func() error {
-			if err := c.env.Verify(options.resolver); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			// exp and nbf of the CWT Claims header bound the signature, not
-			// the credential, so they belong to this check and not to the
-			// optional expiry check on validFrom/validUntil.
-			if err := c.env.CheckSignatureTime(options.leeway); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			if err := c.env.CheckAudience(options.expectedAudience); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		return fmt.Errorf("credential verification failed: %w", err)
+		if err := c.env.Verify(options.resolver); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
+		// exp and nbf of the CWT Claims header bound the signature, not
+		// the credential, so they belong to this check and not to the
+		// optional expiry check on validFrom/validUntil.
+		if err := c.env.CheckSignatureTime(options.leeway); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
+		if err := c.env.CheckAudience(options.expectedAudience); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
 	}
 	// VC-JOSE-COSE §5.4, after the signature as on vc+jwt: expansion may
 	// ask the loader for a context.
@@ -302,6 +283,14 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 		}
 		if err := options.relatedDigests(doc).CheckContexts(jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
+		}
+	}
+
+	// After the proof: this asks the caller's loader for a URL the credential
+	// names.
+	if options.isValidateSchema {
+		if err := validateCredential(doc, options); err != nil {
+			return fmt.Errorf("credential verification failed: validate credential: %w", err)
 		}
 	}
 
