@@ -849,6 +849,7 @@ didv2.WithSyncEpoch(true)             // Automatically sync epoch from blockchai
 didv2.WithCapID("0x...")              // Set capability ID manually; the split flow requires it (see Model 2)
 
 // Transaction configuration
+didv2.WithNonce(0)                    // Set the nonce of the account that signs, the DID's or the issuer's; pass it per call
 didv2.WithSyncNonce(true)             // Automatically sync nonce from blockchain (requires valid RPC URL)
 
 // Complete configuration object
@@ -909,9 +910,9 @@ didGenerator, err := didv2.NewDIDGenerator(
 - **If RPC is invalid or unavailable**: The SDK will fail when trying to sync epoch/nonce
 - **Recommendation**: 
   - If you have a valid RPC URL: Use `WithSyncEpoch(true)` and `WithSyncNonce(true)` for automatic synchronization
-  - If RPC is not available: Set `SyncEpoch: false` and `SyncNonce: false`, then manually set `Epoch` and `Nonce` values (default is 0)
+  - If RPC is not available: leave both off, which is the default, and pass `WithEpoch` and `WithNonce` (0 when not passed)
 
-**Example with manual epoch/nonce:**
+**Example with an RPC (epoch and nonce read from the chain):**
 ```go
 didGenerator, err := didv2.NewDIDGenerator(
     didv2.WithRPC("https://rpc-new.pila.vn"), // Valid RPC
@@ -923,11 +924,13 @@ didGenerator, err := didv2.NewDIDGenerator(
 **Example without RPC (manual values):**
 ```go
 didGenerator, err := didv2.NewDIDGenerator(
-    // No RPC or invalid RPC
-    didv2.WithEpoch(0),    // Set epoch manually (default: 0)
-    didv2.WithSyncEpoch(false), // Disable auto-sync
-    didv2.WithSyncNonce(false), // Disable auto-sync
-    // Nonce will default to 0 if not set
+    didv2.WithIssuerSignerProvider(issuerSigner),
+)
+
+// Pass both to the call: a nonce belongs to one transaction, and the epoch can change.
+res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
+    didv2.WithEpoch(epoch), // the issuer's current capability epoch
+    didv2.WithNonce(0),     // the DID's key is new, so this is its first transaction
 )
 ```
 
@@ -1296,7 +1299,7 @@ Generates a DID create transaction from issuer signature and document hash. It n
 - **Use Environment Variables**: Store sensitive configuration (RPC URLs, API keys) in environment variables
 - **Never Commit Keys**: Never commit private keys or sensitive credentials to version control
 - **Validate Metadata**: Always validate and sanitize metadata before submission
-- **Use SyncEpoch and SyncNonce carefully**: Enable automatic synchronization only when you have a valid and accessible RPC URL. If RPC is invalid or unavailable, set these to `false` and use manual epoch/nonce values (default is 0)
+- **Use SyncEpoch and SyncNonce carefully**: Enable automatic synchronization only when you have a valid and accessible RPC URL. If RPC is invalid or unavailable, leave them off and pass `WithEpoch` and `WithNonce`
 - **Implement Custom Signers**: For production, implement custom signer providers that use secure key storage
 - **Separate Issuer and DID Keys**: In split flow, ensure issuer keys and DID keys are stored in separate secure environments
 
@@ -1362,4 +1365,4 @@ What issuing a DID does differently from `didv2/v1.10.0`; the release notes list
 - **SyncEpoch and SyncNonce require valid RPC**: 
   - `WithSyncEpoch(true)` and `WithSyncNonce(true)` require a valid, accessible RPC URL
   - If RPC is invalid or unavailable, these operations will fail
-  - **Solution**: Set `SyncEpoch: false` and `SyncNonce: false`, then manually set `Epoch` and `Nonce` values (default is 0)
+  - **Solution**: leave both off and pass `WithEpoch` and `WithNonce`
