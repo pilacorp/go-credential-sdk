@@ -3,7 +3,9 @@ package subdid
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -53,6 +55,56 @@ func TestGenerateSubDID_Refuses(t *testing.T) {
 	if _, err := GenerateSubDID(rootR1, "", row1PublicKeyHex, did.DIDTypePeople, nil,
 		provider(t, rootR1PrivateKeyHex), provider(t, row1PrivateKeyHex)); err == nil {
 		t.Error("an empty subID was accepted")
+	}
+	if _, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDType(4), nil,
+		provider(t, rootR1PrivateKeyHex), provider(t, row1PrivateKeyHex)); err == nil || !strings.HasPrefix(err.Error(), "subdid: unknown DID type 4") {
+		t.Errorf("type 4: %v", err)
+	}
+}
+
+type countedSigner struct {
+	signer.SignerProvider
+	calls int
+}
+
+func (s *countedSigner) Sign(payload []byte) ([]byte, error) {
+	s.calls++
+
+	return s.SignerProvider.Sign(payload)
+}
+
+// The root key signs only for a document that stands.
+func TestGenerateSubDID_TheRootSignsLast(t *testing.T) {
+	noController := did.NewSpec(did.VerificationMethod{Id: row1SubDID + "#key-2", Type: secp256k1VMType, PublicKeyHex: row1PublicKeyHex})
+
+	for name, tt := range map[string]struct {
+		metadata map[string]any
+		options  []SubDIDOption
+	}{
+		"method without controller": {nil, []SubDIDOption{WithSubDIDVerificationMethods(noController)}},
+		"negative zero in metadata": {map[string]any{"x": math.Copysign(0, -1)}, nil},
+	} {
+		root := &countedSigner{SignerProvider: provider(t, rootR1PrivateKeyHex)}
+
+		_, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDTypePeople, tt.metadata, root, provider(t, row1PrivateKeyHex), tt.options...)
+		if err == nil || root.calls != 0 {
+			t.Errorf("%s: error %v, the root signed %d times", name, err, root.calls)
+		}
+	}
+}
+
+// The rootConsent of the caller's metadata is dropped before the document is
+// hashed, so one that cannot be hashed is replaced like any other.
+func TestGenerateSubDID_DropsTheCallersRootConsent(t *testing.T) {
+	res, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDTypePeople, map[string]any{"rootConsent": math.Copysign(0, -1)},
+		provider(t, rootR1PrivateKeyHex), provider(t, row1PrivateKeyHex))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored, err := json.Marshal(res.Document)
+	if err != nil || string(stored) != createSubDIDJSON || res.Signature != createSignature {
+		t.Errorf("document %s, signature %s, %v; want the vector", stored, res.Signature, err)
 	}
 }
 

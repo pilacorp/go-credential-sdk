@@ -31,11 +31,7 @@ func TestResolveConfig_ExtraVMsCopyIsIndependent(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			mine := did.NewSpec(did.NewSecp256k1VM("did:nda:0xabc", fmt.Sprintf("#mine-%d", i), "0x02aa"))
-			cfg, err := g.resolveConfig(WithVerificationMethods(mine))
-			if err != nil {
-				t.Error(err)
-				return
-			}
+			cfg := g.resolveConfig(WithVerificationMethods(mine))
 			if len(cfg.ExtraVMs) != 4 || cfg.ExtraVMs[3].VM.Id != mine.VM.Id {
 				t.Errorf("goroutine %d: ExtraVMs = %d entries, last %q; want 4 ending in %q",
 					i, len(cfg.ExtraVMs), cfg.ExtraVMs[len(cfg.ExtraVMs)-1].VM.Id, mine.VM.Id)

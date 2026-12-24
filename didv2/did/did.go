@@ -186,7 +186,7 @@ func NewSpec(vm VerificationMethod, purposes ...VerificationPurpose) Verificatio
 // supportedPurposes instead of silently dropping the key from both arrays.
 //
 // A purpose no spec asks for comes back as an empty array, which
-// DIDDocument.Validate refuses: set it to nil to leave the property out.
+// DIDDocument.Validate refuses: set it to nil, which the document writes as null.
 //
 // A revoked time in a spec is written in UTC with the fraction of a second
 // dropped, also when the method comes from an existing document. To rebuild a
@@ -199,7 +199,7 @@ func NewVerificationMethods(
 	assertionMethod = make([]string, 0, len(specs))
 
 	for _, s := range specs {
-		vms = append(vms, withRevokedTime(s.VM))
+		vms = append(vms, ownMethod(s.VM))
 
 		for _, p := range s.purposes() {
 			switch p {

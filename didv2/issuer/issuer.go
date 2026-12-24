@@ -20,7 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/signeraddr"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -36,7 +36,8 @@ import (
 // This signature is required for all DID creation transactions.
 //
 // The input parameter contains all the information needed to build the signature payload.
-// The issuerSigner parameter must be a valid SignerProvider with the Issuer's private key.
+// The issuerSigner parameter must be a valid SignerProvider with the Issuer's private key:
+// its address must be input.IssuerAddress.
 //
 // Returns a Signature containing R, S, V components, or an error if signing fails.
 func GenerateIssueDIDSignature(input *IssueDIDPayload, issuerSigner signer.SignerProvider) (*Signature, error) {
@@ -47,6 +48,11 @@ func GenerateIssueDIDSignature(input *IssueDIDPayload, issuerSigner signer.Signe
 	// 1. Build issue DID payload.
 	payload, err := BuildIssueDIDPayload(input)
 	if err != nil {
+		return nil, err
+	}
+
+	// The contract would recover another address and revert.
+	if err := signeraddr.Require("issuer signer", issuerSigner, input.IssuerAddress); err != nil {
 		return nil, err
 	}
 
@@ -105,9 +111,9 @@ func GenerateUpdateCapabilitySignature(input *UpdateCapabilityPayload, issuerSig
 		return nil, err
 	}
 
-	if common.HexToAddress(issuerSigner.GetAddress()) != common.HexToAddress(input.IssuerAddress) {
-		return nil, fmt.Errorf("issuer signer %s does not sign for %s",
-			errtext.Quote(issuerSigner.GetAddress()), errtext.Quote(input.IssuerAddress))
+	// The contract would recover another address and revert.
+	if err := signeraddr.Require("issuer signer", issuerSigner, input.IssuerAddress); err != nil {
+		return nil, err
 	}
 
 	return SignPayload(crypto.Keccak256Hash(payload).Bytes(), issuerSigner)

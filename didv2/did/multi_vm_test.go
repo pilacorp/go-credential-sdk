@@ -411,3 +411,27 @@ func TestKeyPair_PrivateKeyWithoutScalar(t *testing.T) {
 		}
 	}
 }
+
+// A generator's config gives its methods to every document it makes, so a
+// document that is changed must not change them.
+func TestADocumentSharesNoJWKWithTheMethodGiven(t *testing.T) {
+	given := jsonWebKeyVM("#key-3", kJWK())
+
+	vms, _, _, err := NewVerificationMethods(NewSpec(given))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vms[0].PublicKeyJwk["alg"] = "changed"
+
+	jwk, added := pJWK(), oneDocWithKey1()
+	if _, err := added.AddVerificationMethod(jsonWebKeyVM("#key-2", jwk), []VerificationPurpose{PurposeAuthentication}); err != nil {
+		t.Fatal(err)
+	}
+
+	added.VerificationMethod[1].PublicKeyJwk["alg"] = "changed"
+
+	if given.PublicKeyJwk["alg"] == "changed" || jwk["alg"] == "changed" {
+		t.Errorf("a change of the document changed the method it was given: %v, %v", given.PublicKeyJwk, jwk)
+	}
+}

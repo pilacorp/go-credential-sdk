@@ -868,7 +868,8 @@ func TestAttributeCallErrorsNameWhatFailed(t *testing.T) {
 // With sync on, the nonce is read for the address that signs the transaction
 // and the epoch for the issuer.
 func TestCallsReadTheSignersNonceAndTheIssuersEpoch(t *testing.T) {
-	issuerSigner, didSigner := newSigner(t), newSigner(t)
+	issuerSigner := newSigner(t)
+	didKey, didSigner := fixedKey(t, "22")
 	issuerHex := strings.ToLower(issuerSigner.GetAddress()[2:])
 	didHex := strings.ToLower(didSigner.GetAddress()[2:])
 
@@ -931,6 +932,15 @@ func TestCallsReadTheSignersNonceAndTheIssuersEpoch(t *testing.T) {
 
 	if _, raw, _, _ := decodeCall(t, created.TxHex); raw.Nonce() != 5 {
 		t.Errorf("createDID nonce %d, want 5", raw.Nonce())
+	}
+
+	issued, err := g.GenerateDIDTX(t.Context(), did.DIDTypePeople, didKey, "", nil, WithDIDSignerProvider(didSigner))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, raw, _, _ := decodeCall(t, issued.Transaction.TxHex); raw.Nonce() != 5 {
+		t.Errorf("GenerateDIDTX nonce %d, want 5", raw.Nonce())
 	}
 
 	value := []byte(`{"k":"0x02aa","p":["auth"]}`)
@@ -1052,8 +1062,12 @@ func TestCallsCheckTheirArgumentsBeforeTheChain(t *testing.T) {
 		"setAttribute, capID":     {errOf(c.setAttribute(testDocHash, "key/1", badCapID, nonce...)), "capID"},
 		"setAttribute, hash":      {errOf(c.setAttribute("0x12", "key/1", *c.capability, nonce...)), "docHash"},
 		"setAttribute, name":      {errOf(c.setAttribute(testDocHash, "", *c.capability, nonce...)), "attribute name"},
-		"byIssuer, hash":          {errOf(c.setAttributeByIssuer("0x12", c.didAddr, "key/1", nonce...)), "docHash"},
-		"byIssuer, name":          {errOf(c.setAttributeByIssuer(testDocHash, c.didAddr, strings.Repeat("k", 33), nonce...)), "attribute name"},
+		"issuerSignature, signer": {errOf(c.issuerSignature(c.didAddr, c.didAddr, epoch...)), "issuer signer"},
+		"setDocumentHash, hash": {errOf(c.g.GenerateSetDocumentHashTransaction(t.Context(), "0x12", c.issuerAddr, c.capability.Signature,
+			append(nonce, WithCapID(testCapID))...)), "docHash"},
+		"setDocumentHashByIssuer, hash": {errOf(c.g.GenerateSetDocumentHashByIssuerTransaction(t.Context(), "0x12", c.didAddr, nonce...)), "docHash"},
+		"byIssuer, hash":                {errOf(c.setAttributeByIssuer("0x12", c.didAddr, "key/1", nonce...)), "docHash"},
+		"byIssuer, name":                {errOf(c.setAttributeByIssuer(testDocHash, c.didAddr, strings.Repeat("k", 33), nonce...)), "attribute name"},
 	}
 
 	for _, addr := range []string{"bad", did.ToDID(DefaultMethod, c.didAddr), c.didAddr[:40]} {
@@ -1069,6 +1083,8 @@ func TestCallsCheckTheirArgumentsBeforeTheChain(t *testing.T) {
 			"setAttribute, capability DID": errOf(c.setAttribute(testDocHash, "key/1", badDID, nonce...)),
 			"setAttribute, issuer":         errOf(c.setAttribute(testDocHash, "key/1", badIssuer, nonce...)),
 			"byIssuer":                     errOf(c.setAttributeByIssuer(testDocHash, addr, "key/1", nonce...)),
+			"setDocumentHash":              errOf(c.setDocumentHash(addr, nonce...)),
+			"setDocumentHashByIssuer":      errOf(c.setDocumentHashByIssuer(addr, nonce...)),
 		} {
 			refused[call+", address "+addr] = struct {
 				err  error
@@ -1110,8 +1126,7 @@ func TestCallsCheckTheirArgumentsBeforeTheChain(t *testing.T) {
 		}
 	}
 
-	// Without syncing, didAddr is not used.
-	if _, err := c.create(testDocHash, "bad", c.issuerAddr); err != nil {
+	if _, err := c.create(testDocHash, "bad", c.issuerAddr); err == nil || !strings.Contains(err.Error(), `invalid did address: "bad"`) {
 		t.Errorf("create without syncing: %v", err)
 	}
 }

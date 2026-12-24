@@ -13,7 +13,7 @@
 // The example demonstrates the complete flow:
 //
 //	Part 1: Wallet/App generates key pair and sends public key to Backend
-//	Part 2: Backend creates Issuer Signature and DID Document, returns to Wallet/App
+//	Part 2: Backend creates DID Document and Issuer Signature, returns to Wallet/App
 //	Part 3: Wallet/App creates and signs transaction using the DID's private key
 //
 // This example simulates both Backend and Wallet/App in a single program for
@@ -126,8 +126,35 @@ func main() {
 	fmt.Printf("Received DID Address: %s\n", didAddr)
 	fmt.Println("✓ DID information received")
 
-	// STEP 6: Create Issuer Signature (Backend)
-	fmt.Println("Step 6: Create Issuer Signature (Backend)...")
+	// STEP 6: Create DID Document (Backend)
+	fmt.Println("Step 6: Create DID Document (Backend)...")
+
+	metadata := map[string]any{
+		"name":        "User 2",
+		"email":       "user2@example.com",
+		"description": "Example user for Model 2",
+	}
+
+	issuerDID := did.ToDID("did:nda", issuerAddr)
+	didIdentifier := did.ToDID("did:nda", didAddr)
+
+	didDoc := did.GenerateDIDDocument(didPublicKeyHex, didIdentifier, "", issuerDID, did.DIDTypePeople, metadata)
+	// GenerateDIDDocument does not call Validate: hash, sign for and publish only a
+	// valid document.
+	if err := didDoc.Validate(); err != nil {
+		log.Fatalf("Invalid DID document: %v", err)
+	}
+	docHash, err := didDoc.Hash()
+	if err != nil {
+		log.Fatalf("Failed to hash DID document: %v", err)
+	}
+
+	fmt.Printf("DID: %s\n", didIdentifier)
+	fmt.Printf("Document Hash: %s\n", docHash)
+	fmt.Println("✓ DID Document created")
+
+	// STEP 7: Create Issuer Signature (Backend)
+	fmt.Println("Step 7: Create Issuer Signature (Backend)...")
 
 	// Generate CapID (or can be set manually)
 	capID, err := issuer.GenerateCapID()
@@ -151,32 +178,6 @@ func main() {
 	fmt.Printf("Issuer Signature V: %s\n", issuerSig.V.String())
 	fmt.Printf("CapID: %s\n", capID)
 	fmt.Println("✓ Issuer Signature created")
-
-	// STEP 7: Create DID Document (Backend)
-	fmt.Println("Step 7: Create DID Document (Backend)...")
-
-	metadata := map[string]any{
-		"name":        "User 2",
-		"email":       "user2@example.com",
-		"description": "Example user for Model 2",
-	}
-
-	issuerDID := did.ToDID("did:nda", issuerAddr)
-	didIdentifier := did.ToDID("did:nda", didAddr)
-
-	didDoc := did.GenerateDIDDocument(didPublicKeyHex, didIdentifier, "", issuerDID, did.DIDTypePeople, metadata)
-	// GenerateDIDDocument does not call Validate: hash and publish only a valid document.
-	if err := didDoc.Validate(); err != nil {
-		log.Fatalf("Invalid DID document: %v", err)
-	}
-	docHash, err := didDoc.Hash()
-	if err != nil {
-		log.Fatalf("Failed to hash DID document: %v", err)
-	}
-
-	fmt.Printf("DID: %s\n", didIdentifier)
-	fmt.Printf("Document Hash: %s\n", docHash)
-	fmt.Println("✓ DID Document created")
 
 	// STEP 8: Return Issuer Signature and DID Document to Wallet/App (Backend)
 	fmt.Println("Step 8: Return Issuer Signature and DID Document to Wallet/App (Backend)...")

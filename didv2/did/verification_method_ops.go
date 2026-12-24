@@ -147,7 +147,7 @@ func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []
 		return "", fmt.Errorf("verification method %s: %w", errtext.Quote(vm.Id), err)
 	}
 
-	doc.VerificationMethod = append(doc.VerificationMethod, withRevokedTime(vm))
+	doc.VerificationMethod = append(doc.VerificationMethod, ownMethod(vm))
 	if needsCIDContext(vm.Type) {
 		doc.ensureContext(cidContext)
 	}

@@ -1,12 +1,17 @@
 package didcontract
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/issuer"
+	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
 // The tx writes V as one byte and R, S as 32 bytes: a wider value is cut
@@ -156,4 +161,77 @@ func TestRequestsRefuseAHighSSignature(t *testing.T) {
 			t.Errorf("%s: s = n/2 refused: %v", name, err)
 		}
 	}
+}
+
+// The contract's enum has four values: createDID with another one reverts.
+func TestCreateDIDTxRefusesAnUnknownType(t *testing.T) {
+	c, txSigner := newContract(t, &Config{ContractAddress: "0x00000000000000000000000000000000000000a1", ChainID: 1})
+
+	for didType := range did.DIDType(6) {
+		_, err := c.CreateDIDTx(context.Background(), createRequest(didType), txSigner)
+		if known := didType <= did.DIDTypeActivity; known && err != nil || !known && (err == nil || !strings.Contains(err.Error(), "unknown DID type")) {
+			t.Errorf("type %d: %v", didType, err)
+		}
+	}
+}
+
+func TestANilConfigIsAnError(t *testing.T) {
+	if _, err := NewContract(nil); err == nil || err.Error() != "config is required" {
+		t.Errorf("NewContract(nil): %v", err)
+	}
+}
+
+// A client neither writes to the caller's Config nor reads it again.
+func TestAContractOwnsItsConfig(t *testing.T) {
+	empty := &Config{ContractAddress: "0x00000000000000000000000000000000000000a1", ChainID: 1}
+	a, _ := newContract(t, empty)
+	b, _ := newContract(t, empty)
+
+	if empty.GasLimit != 0 || empty.GasPrice != nil {
+		t.Errorf("NewContract wrote gas limit %d and price %v to the caller's Config", empty.GasLimit, empty.GasPrice)
+	}
+	if a.cfg.GasPrice == b.cfg.GasPrice {
+		t.Error("two clients share one gas price")
+	}
+
+	priced := &Config{ContractAddress: empty.ContractAddress, ChainID: 1, GasPrice: big.NewInt(3), GasLimit: 50}
+	c, txSigner := newContract(t, priced)
+	priced.GasPrice.SetInt64(9)
+	priced.GasLimit, priced.ChainID = 60, 2
+
+	res, err := c.CreateDIDTx(context.Background(), createRequest(did.DIDTypeItem), txSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx := new(types.Transaction)
+	if err := tx.UnmarshalBinary(common.FromHex(res.TxHex)); err != nil {
+		t.Fatal(err)
+	}
+	if tx.GasPrice().Int64() != 3 || tx.Gas() != 50 || tx.ChainId().Int64() != 1 {
+		t.Errorf("price %s limit %d chain %s, want the 3, 50 and 1 the client was made with", tx.GasPrice(), tx.Gas(), tx.ChainId())
+	}
+}
+
+func createRequest(didType did.DIDType) *CreateDIDRequest {
+	hash := "0x" + strings.Repeat("a", 64)
+
+	return &CreateDIDRequest{IssuerAddress: "0x00000000000000000000000000000000000000a1", DocHash: hash, CapID: hash, DIDType: didType,
+		IssuerSig: &issuer.Signature{V: big.NewInt(27), R: big.NewInt(1), S: big.NewInt(1)}}
+}
+
+func newContract(t *testing.T, cfg *Config) (*Contract, signer.SignerProvider) {
+	t.Helper()
+
+	c, err := NewContract(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := signer.NewDefaultProvider(strings.Repeat("22", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c, s
 }
