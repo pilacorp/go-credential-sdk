@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/regclaims"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -42,10 +43,12 @@ type TokenClaims struct {
 	TTL time.Duration
 	// Other holds the other claims of the token (§5.1: "The JWT MAY contain
 	// other claims"), such as iss. IssueToken reads it through
-	// jose.EncodeJSON, so any value encoding/json encodes may be given, and
-	// never modifies it. It must not hold sub, iat, exp, ttl or status_list,
-	// which the fields above and the list write; an nbf in it must be a
-	// NumericDate (RFC 7519 §4.1.5).
+	// jose.EncodeJSON, so any value that encodes may be given (a string that is
+	// not valid UTF-8 is refused, in the Go types listed there), and never
+	// modifies it. It must not hold sub, iat, exp, ttl or status_list, which the
+	// fields above and the list write; an nbf in it must be a NumericDate (RFC
+	// 7519 §4.1.5), an iss and each aud a string that is a URI when it holds ":",
+	// and a jti a string (§2, §4.1.1, §4.1.3, §4.1.7).
 	Other map[string]any
 }
 
@@ -61,8 +64,8 @@ var reservedTokenClaims = []string{"sub", "iat", "exp", "ttl", "status_list"}
 //
 // A nil or zero l, a nil ctx, or claims breaking the rules of TokenClaims are
 // jose.ErrInvalidArgument, checked before key.Signer is called. jws.Sign
-// errors are wrapped unchanged: a nil key.Signer or key.Public, a signer
-// error (jws.ErrSignerFailed, which also matches the ctx error when ctx ends
+// errors are wrapped unchanged: a nil key.Signer or key.Public, a key.KID that
+// is not valid UTF-8 (jose.ErrInvalidArgument), a signer error (jws.ErrSignerFailed, which also matches the ctx error when ctx ends
 // inside the signer), and jws.ErrSelfCheck when the signer holds another key.
 //
 // Draft 21 sets no size limit (§13.4); IssueToken adds none beyond the List's
@@ -159,6 +162,9 @@ func (c TokenClaims) otherClaims() (map[string]any, error) {
 		if _, err := jwt.NumericDate(v); err != nil {
 			return nil, fmt.Errorf("%w: statuslist: Other nbf: %v", jose.ErrInvalidArgument, err)
 		}
+	}
+	if err := regclaims.Check(claims); err != nil {
+		return nil, fmt.Errorf("%w: statuslist: Other %v", jose.ErrInvalidArgument, err)
 	}
 	return claims, nil
 }

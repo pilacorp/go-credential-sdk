@@ -86,52 +86,86 @@ var statusOf = map[string]int{
 // ReadResolution reads body, the JSON of a DID Resolution Result (DID
 // Resolution §7) or of a DID document alone: §9.1 lets a resolver send
 // either, and a result is told by its didDocument member, not by
-// Content-Type. didDocumentMetadata is read at the top level of both forms,
-// as a result has it there and some resolvers embed it in the document.
+// Content-Type. didDocumentMetadata is read at the top level of both forms and
+// in a result's didDocument, since some resolvers embed it in the document.
 //
-// deactivated is read first (§4.3), then a didResolutionMetadata error by
-// the table of §9.1, then the document. The body must be one JSON object as
-// jose.DecodeJSONObject reads it, each metadata member an object when given
-// and not null, and a result's didDocument an object when the result gives no
-// answer before it. Its errors name no text of the body. It does not check
-// the document: see CheckDocument, and that its id is the DID (§4).
+// The body must be one JSON object as jose.DecodeJSONObject reads it, with
+// didResolutionMetadata an object when given and not null. Then, in this order:
+//   - deactivated true in either didDocumentMetadata is AnswerDeactivated;
+//   - a didResolutionMetadata error answers by the table of §9.1;
+//   - a result's didDocument that is not an object is an error, and so is a
+//     didDocumentMetadata that breaks §4 or §4.3: one that is neither an object
+//     nor null, or a deactivated other than true and false, null included, which
+//     does not say whether the DID is active;
+//   - the document is the answer.
+//
+// The resolver's own error comes before those faults, so an outage reads as an
+// outage. The errors of ReadResolution name no text of the body. It does not
+// check the document: see CheckDocument, and that its id is the DID (§4).
 func ReadResolution(body []byte) (Resolution, error) {
 	top, err := jose.DecodeJSONObject(body)
 	if err != nil {
 		return Resolution{}, errors.New("not one JSON object in valid UTF-8 with unique member names, within the nesting limit")
 	}
-	var meta [2]map[string]any
-	for i, name := range []string{"didDocumentMetadata", "didResolutionMetadata"} {
-		if v, present := top[name]; present && v != nil {
-			if meta[i], _ = v.(map[string]any); meta[i] == nil {
-				return Resolution{}, fmt.Errorf("%s is not a JSON object", name)
-			}
-		}
+	metadata, isObject := top["didResolutionMetadata"].(map[string]any)
+	if !isObject && top["didResolutionMetadata"] != nil {
+		return Resolution{}, errors.New("didResolutionMetadata is not a JSON object")
 	}
-	if meta[0]["deactivated"] == true {
+	doc, isResult := top, false
+	if v, present := top["didDocument"]; present {
+		isResult = true
+		doc, _ = v.(map[string]any)
+	}
+	if saysDeactivated(top) || saysDeactivated(doc) {
 		return Resolution{Answer: AnswerDeactivated}, nil
 	}
-	if e := meta[1]["error"]; e != nil {
-		obj, _ := e.(map[string]any)
-		typ, _ := obj["type"].(string)
-		name, ok := strings.CutPrefix(typ, "https://www.w3.org/ns/did#")
-		status, known := statusOf[name]
-		if !ok || !known {
-			return Resolution{Answer: AnswerNone}, nil
-		}
-		a := StatusAnswer(status)
-		if a == AnswerDocument {
-			a = AnswerNone // no error type of §8 has status 200
-		}
-		return Resolution{Answer: a, ErrorType: name}, nil
+	if e := metadata["error"]; e != nil {
+		return errorAnswer(e), nil
 	}
-	doc := top
-	if v, ok := top["didDocument"]; ok {
-		if doc, _ = v.(map[string]any); doc == nil {
-			return Resolution{}, errors.New("didDocument is not a JSON object")
+	if isResult && doc == nil {
+		return Resolution{}, errors.New("didDocument is not a JSON object")
+	}
+	for _, holder := range []map[string]any{top, doc} {
+		if err := checkDocumentMetadata(holder["didDocumentMetadata"]); err != nil {
+			return Resolution{}, err
 		}
 	}
 	return Resolution{Answer: AnswerDocument, Document: doc}, nil
+}
+
+// saysDeactivated reports whether the didDocumentMetadata of holder, a result or
+// a DID document, says the DID is deactivated.
+func saysDeactivated(holder map[string]any) bool {
+	metadata, _ := holder["didDocumentMetadata"].(map[string]any)
+	return metadata["deactivated"] == true
+}
+
+// checkDocumentMetadata refuses a didDocumentMetadata that does not say whether
+// the DID is active. An absent one, nil here, and null are no metadata.
+func checkDocumentMetadata(v any) error {
+	metadata, isObject := v.(map[string]any)
+	if !isObject && v != nil {
+		return errors.New("didDocumentMetadata is not a JSON object")
+	}
+	if v, present := metadata["deactivated"]; present {
+		if _, isBool := v.(bool); !isBool {
+			return errors.New("didDocumentMetadata.deactivated is not a boolean")
+		}
+	}
+	return nil
+}
+
+// errorAnswer is the answer of e, a didResolutionMetadata error, by its type
+// (DID Resolution §8) and the table of §9.1.
+func errorAnswer(e any) Resolution {
+	obj, _ := e.(map[string]any)
+	typ, _ := obj["type"].(string)
+	name, ok := strings.CutPrefix(typ, "https://www.w3.org/ns/did#")
+	status, known := statusOf[name]
+	if !ok || !known {
+		return Resolution{Answer: AnswerNone}
+	}
+	return Resolution{Answer: StatusAnswer(status), ErrorType: name}
 }
 
 // parseResolution returns the DID document of did held in body, reading it

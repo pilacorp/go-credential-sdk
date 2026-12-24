@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/jsonint"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/regclaims"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
@@ -243,8 +244,10 @@ func NewChecker(cfg Config) (*Checker, error) {
 // status can be made (§8.3), and is never a status: a uri the Checker does
 // not fetch (ErrURINotSupported), a failed fetch (StatusError and the other
 // causes in errors.go), a token whose alg is not in Config.AllowedAlgs
-// (jws.ErrAlgNotAllowed), a token that is malformed (jose.ErrMalformed, an
-// iat absent or a ttl that is not a positive number included), whose typ is
+// (jws.ErrAlgNotAllowed, before a key is asked for), a token that is malformed
+// (jose.ErrMalformed, an iat absent, an aud or jti RFC 7519 does not allow, an
+// iss equal to the iss argument that holds ":" and is not a URI, or a ttl that
+// is not a positive number included), whose typ is
 // not statuslist+jwt (ErrTokenType), not signed by a key of iss
 // (issuerkey.Select), with a sub other than ref.URI (ErrSubjectMismatch), an
 // iss claim other than iss (ErrIssuerMismatch), an iat in the future
@@ -342,6 +345,11 @@ func (c *Checker) load(ctx context.Context, key cacheKey, idx int) (*List, error
 	// unverified header accepts nothing and spares the resolver call.
 	if !header.TypIs(typStatusList) {
 		return nil, ErrTokenType
+	}
+	// RFC 8725 §3.1. jws.Verify checks it again; asked here too, a token it would
+	// refuse costs no request for a key.
+	if err := jws.CheckAlg(header, c.algs); err != nil {
+		return nil, fmt.Errorf("statuslist: token: %w", err)
 	}
 	keys, err := c.issuers.Keys(ctx, key.iss)
 	if err != nil {
@@ -463,6 +471,12 @@ func checkClaims(claims map[string]any, iss, uri string, now time.Time, skew tim
 		if s, isString := v.(string); !isString || s != iss {
 			return tc, ErrIssuerMismatch
 		}
+	}
+	// RFC 7519 §2, §4.1.3, §4.1.7: aud and jti as defined there, and an iss that
+	// holds ":" a URI, else refused before the time is judged, an SDK policy §5.1
+	// rule 4 leaves to the Relying Party.
+	if err := regclaims.Check(claims); err != nil {
+		return tc, fmt.Errorf("%w: statuslist: token %v", jose.ErrMalformed, err)
 	}
 	// §5.1: iat is REQUIRED (§8.3 step 3b). One later than now + skew is
 	// refused, an SDK policy §5.1 rule 4 leaves to the Relying Party:

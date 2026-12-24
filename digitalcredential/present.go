@@ -98,8 +98,9 @@ type KeyBinding struct {
 //     symmetric cnf.jwk or a broken key. Each such error matches exactly one
 //     of the three classes;
 //   - sdjwt.NewKBJWT errors unchanged: jose.ErrInvalidArgument for an empty
-//     KeyBinding field or Claims holding iat, aud, nonce or sd_hash,
-//     jws.ErrSignerFailed wrapping the Signer's error, and jws.ErrSelfCheck
+//     KeyBinding field, Claims holding iat, aud, nonce or sd_hash, or an
+//     Audience, Nonce or Claims that is not UTF-8 (Claims: in the types
+//     jose.EncodeJSON lists), jws.ErrSignerFailed wrapping the Signer's error, and jws.ErrSelfCheck
 //     for a Signer that does not hold the cnf.jwk key.
 //
 // Present's own error texts hold no disclosure and no claim value. Errors of

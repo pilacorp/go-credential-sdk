@@ -2,6 +2,7 @@ package statuslist
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -95,7 +96,7 @@ func TestIssueTokenOther(t *testing.T) {
 	claims := TokenClaims{Sub: "https://example.com/statuslists/1", IssuedAt: time.Unix(1686920170, 0)}
 
 	c := claims
-	c.Other = map[string]any{"iss": "https://example.com"}
+	c.Other = map[string]any{"iss": "https://example.com", "jti": "list-1", "aud": []string{"https://verifier.example"}}
 	token, err := l.IssueToken(t.Context(), c, key)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +118,13 @@ func TestIssueTokenOther(t *testing.T) {
 		"status_list in Other":   {"status_list": map[string]any{"bits": 1, "lst": "eNoDAAAAAAE"}},
 		"nbf as time.Time":       {"nbf": time.Unix(1686920170, 0)},
 		"value JSON cannot hold": {"x": func() {}},
+		// RFC 7519 §2, §4.1.1, §4.1.3, §4.1.7.
+		"iss a number":    {"iss": 7},
+		"iss not a URI":   {"iss": "a:b c"},
+		"aud a number":    {"aud": 7},
+		"aud not a URI":   {"aud": []string{"a:b c"}},
+		"jti null":        {"jti": nil},
+		"value not UTF-8": {"x": "\xff"},
 	} {
 		c := claims
 		c.Other = other
@@ -124,6 +132,31 @@ func TestIssueTokenOther(t *testing.T) {
 			t.Errorf("%s: %v, want jose.ErrInvalidArgument", name, err)
 		}
 	}
+}
+
+// A kid that is not UTF-8 would name another key: it is refused before signing.
+func TestIssueTokenKIDNotUTF8(t *testing.T) {
+	key := newSigningKey(t, "key\xff")
+	key.Signer = uncalledSigner{t, key.Signer}
+	l, err := New(16, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = l.IssueToken(t.Context(), TokenClaims{Sub: "https://example.com/statuslists/1", IssuedAt: time.Unix(1686920170, 0)}, key)
+	if !errors.Is(err, jose.ErrInvalidArgument) {
+		t.Errorf("IssueToken = %v, want jose.ErrInvalidArgument", err)
+	}
+}
+
+// uncalledSigner fails the test when it is asked to sign.
+type uncalledSigner struct {
+	t *testing.T
+	jws.Signer
+}
+
+func (s uncalledSigner) Sign(context.Context, []byte) ([]byte, error) {
+	s.t.Error("the signer was called")
+	return nil, errors.New("not to be called")
 }
 
 // A token is verified with key.Public before it is returned, so a signer

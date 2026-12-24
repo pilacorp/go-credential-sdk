@@ -22,6 +22,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
+	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 // draft21Now is a time inside the validity of the draft 21 §5.1 example
@@ -33,6 +34,14 @@ type keySet map[string][]issuerkey.PublicKey
 
 func (s keySet) Keys(_ context.Context, iss string) ([]issuerkey.PublicKey, error) {
 	return s[iss], nil
+}
+
+// noResolver fails the test when it is asked.
+type noResolver struct{ t *testing.T }
+
+func (r noResolver) Keys(context.Context, string) ([]issuerkey.PublicKey, error) {
+	r.t.Error("the resolver was asked for a key")
+	return nil, nil
 }
 
 // listServer serves tokens[path] as application/statuslist+jwt. Its client
@@ -214,6 +223,13 @@ func TestCheckerRejects(t *testing.T) {
 		{"lst not ZLIB", signClaims(t, signerA, pubA, header, claims(base+"21", func(m map[string]any) {
 			m["status_list"] = map[string]any{"bits": 1, "lst": base64.RawURLEncoding.EncodeToString([]byte{0, 0})}
 		})), 0, false},
+		// RFC 7519 §4.1.1, §4.1.3, §4.1.7: the types of the registered claims,
+		// before the time and the audience are judged.
+		{"iss a number", signClaims(t, signerA, pubA, header, claims(base+"22", func(m map[string]any) { m["iss"] = 7 })), 0, false},
+		{"jti a number, expired", signClaims(t, signerA, pubA, header, claims(base+"23", func(m map[string]any) {
+			m["jti"], m["exp"] = 7, draft21Now.Add(-2*time.Minute).Unix()
+		})), 0, false},
+		{"aud not a URI", signClaims(t, signerA, pubA, header, claims(base+"24", func(m map[string]any) { m["aud"] = "a:b c" })), 0, false},
 	}
 	// The rows whose failure has its own sentinel; each must wrap it.
 	sentinels := map[string]error{
@@ -223,6 +239,10 @@ func TestCheckerRejects(t *testing.T) {
 		"no iat":                     jose.ErrMalformed,
 		"iat after now and the skew": ErrIssuedInFuture,
 		"ttl 0":                      jose.ErrMalformed,
+		"aud present":                jwt.ErrAudience,
+		"iss a number":               ErrIssuerMismatch,
+		"jti a number, expired":      jose.ErrMalformed,
+		"aud not a URI":              jose.ErrMalformed,
 	}
 	tokens := map[string]string{}
 	for i, tt := range tests {
@@ -667,6 +687,21 @@ func TestCheckerAllowedAlgs(t *testing.T) {
 	c := s.checker(t, Config{Issuers: keySet{"https://a.example": {{KID: "k", Public: pub}}}, AllowedAlgs: []string{"ES256"}})
 	if got, err := c.Status(context.Background(), Ref{URI: uri}, "https://a.example"); !errors.Is(err, jws.ErrAlgNotAllowed) {
 		t.Errorf("ES256K token, AllowedAlgs ES256: Status = %d, %v; want jws.ErrAlgNotAllowed", got, err)
+	}
+	// The alg is refused on the header: the resolver, which may cost a request,
+	// is not asked.
+	_, rest, _ := strings.Cut(token, ".")
+	for _, alg := range []string{"none", "RS256", "ES256K"} {
+		s.tokens["/statuslists/1"] = jose.EncodeSegment([]byte(`{"alg":"`+alg+`","typ":"statuslist+jwt"}`)) + "." + rest
+		c := s.checker(t, Config{Issuers: noResolver{t}, AllowedAlgs: []string{"ES256"}})
+		if got, err := c.Status(context.Background(), Ref{URI: uri}, "https://a.example"); !errors.Is(err, jws.ErrAlgNotAllowed) {
+			t.Errorf("alg %s: Status = %d, %v; want jws.ErrAlgNotAllowed", alg, got, err)
+		}
+	}
+	// typ says what the token is, so it is judged before alg.
+	s.tokens["/statuslists/1"] = jose.EncodeSegment([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + rest
+	if got, err := s.checker(t, Config{Issuers: noResolver{t}}).Status(context.Background(), Ref{URI: uri}, "https://a.example"); !errors.Is(err, ErrTokenType) {
+		t.Errorf("typ JWT and alg none: Status = %d, %v; want ErrTokenType", got, err)
 	}
 	_, err = NewChecker(Config{Issuers: keySet{}, AllowedAlgs: []string{"RS256"}})
 	if !errors.Is(err, jose.ErrInvalidArgument) || !errors.Is(err, jose.ErrUnsupportedAlg) {

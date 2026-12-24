@@ -158,7 +158,8 @@ func New(cfg Config) (*Resolver, error) {
 //     reason), or holds no single key this SDK reads. The key is read from
 //     its material property, whatever the method's type: publicKeyMultibase
 //     holding a P-256 Multikey, publicKeyJwk holding a P-256 or secp256k1
-//     public JWK, or publicKeyHex, read only when the type is
+//     public JWK whose use, alg and key_ops, if present, allow verifying with
+//     it (jwk.ToVerificationKey), or publicKeyHex, read only when the type is
 //     EcdsaSecp256k1VerificationKey2019, since hex names no curve;
 //   - an error wrapping issuerkey.ErrIssuerNotSupported: before any request,
 //     iss is not a conformant DID (DID Core 1.0 §3.1); or the DID resolver
@@ -166,8 +167,9 @@ func New(cfg Config) (*Resolver, error) {
 //     the result that §9.1 gives one of those (INVALID_DID, INVALID_DID_URL,
 //     INVALID_OPTIONS, METHOD_NOT_SUPPORTED, FEATURE_NOT_SUPPORTED);
 //   - an error wrapping issuerkey.ErrNoUsableKey: the DID does not exist or
-//     is deactivated (status 404 or 410, NOT_FOUND or deactivated in the
-//     result, DID Resolution §4.4), or its document is not valid;
+//     is deactivated (status 404 or 410, NOT_FOUND in the result, or
+//     deactivated in its metadata, DID Resolution §4.3, §4.4), or its resolution result or document is
+//     not valid (ReadResolution, CheckDocument);
 //   - any other error: the document could not be found out, wrapping the
 //     cause; an error type in the result other than those above is one, such
 //     as INTERNAL_ERROR. With Config.URL that is a StatusError,

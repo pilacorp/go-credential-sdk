@@ -533,6 +533,8 @@ func TestKeyWalk(t *testing.T) {
 		` + ec(`,"kid":"enc","use":"enc"`) + `,
 		` + ec(`,"kid":"ecdh","key_ops":["deriveKey"]`) + `,
 		` + ec(`,"kid":"k1","alg":"ES256K"`) + `,
+		` + ec(`,"kid":"null","use":null`) + `,
+		` + ec(`,"kid":"noops","key_ops":[]`) + `,
 		{"kty":"EC","crv":"P-256","x":"` + p256BX + `","y":"` + p256BY + `","use":"sig","alg":"ES256","key_ops":["verify"]},
 		{"kty":"EC","crv":"secp256k1","x":"eb5mfvncu6xVoGKVzocLBwKb_NstzijZWfKBWxb4F5g","y":"SDradyajxGVdpPv8DhEIqP0XtEimhVQZnEfQj_sQ1Lg","kid":"k1s","alg":"ES256K"}
 	]}`))

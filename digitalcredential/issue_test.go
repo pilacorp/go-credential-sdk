@@ -1,11 +1,13 @@
 package dc
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +48,22 @@ func TestIssueRefusesRequest(t *testing.T) {
 			r.Claims["status"] = map[string]any{"status_list": map[string]any{"uri": "https://issuer.example/status/1", "idx": json.Number("9223372036854775808")}}
 		},
 		"aud a number": func(r *IssueRequest) { r.Claims["aud"] = 1 },
-		"cnf a string": func(r *IssueRequest) { r.HolderKey = nil; r.Claims["cnf"] = "holder-1" },
+		// RFC 7519 §2, §4.1.2, §4.1.3, §4.1.7: sub and each aud are a StringOrURI,
+		// jti is a string.
+		"sub a number":  func(r *IssueRequest) { r.Claims["sub"] = 5 },
+		"sub null":      func(r *IssueRequest) { r.Claims["sub"] = nil },
+		"sub not a URI": func(r *IssueRequest) { r.Claims["sub"] = "a:b c" },
+		"sub of a wrong type, concealed": func(r *IssueRequest) {
+			r.Claims["sub"], r.Disclose = 5, []sdjwt.Path{{"sub"}}
+		},
+		"jti a number":          func(r *IssueRequest) { r.Claims["jti"] = 7 },
+		"jti null":              func(r *IssueRequest) { r.Claims["jti"] = nil },
+		"aud not a URI":         func(r *IssueRequest) { r.Claims["aud"] = "a:b c" },
+		"aud listing a non-URI": func(r *IssueRequest) { r.Claims["aud"] = []string{"https://verifier.example", "a:b c"} },
+		// What is signed is what was given: jose.EncodeJSON.
+		"sub not UTF-8":          func(r *IssueRequest) { r.Claims["sub"] = "user\xff" },
+		"a claim name not UTF-8": func(r *IssueRequest) { r.Claims["x\xff"] = 1 },
+		"cnf a string":           func(r *IssueRequest) { r.HolderKey = nil; r.Claims["cnf"] = "holder-1" },
 		// Deeper than jose.MaxJSONDepth: the request's mistake, not a
 		// malformed token.
 		"Claims nested too deep": func(r *IssueRequest) { r.Claims["deep"] = nested(70) },
@@ -65,7 +82,8 @@ func TestIssueRefusesRequest(t *testing.T) {
 		// RFC 7519 §2: an iss holding ":" MUST be a URI.
 		"Issuer with a space":        func(r *IssueRequest) { r.Issuer = "a:b c" },
 		"Issuer with a digit scheme": func(r *IssueRequest) { r.Issuer = "1:x" },
-		// RFC 7519 §7.1 step 2: the encoder would sign U+FFFD in place of these bytes.
+		// RFC 7519 §7.1 step 2: jose.EncodeJSON refuses these bytes, and check
+		// names the field first (TestIssueNamesTheFieldThatIsNotUTF8).
 		"Issuer not UTF-8": func(r *IssueRequest) { r.Issuer = "issuer\xff" },
 		"VCT not UTF-8":    func(r *IssueRequest) { r.VCT = "urn:example:\xff" },
 		// RFC 9901 §4.1: _sd is reserved, in the eight claims too.
@@ -87,9 +105,42 @@ func TestIssueRefusesRequest(t *testing.T) {
 			t.Errorf("%s: Validate = %v; want the error of Issue, %v", name, verr, err)
 		}
 	}
-	if err := testRequest(t).Validate(); err != nil {
+	valid := testRequest(t)
+	if err := valid.Validate(); err != nil {
 		t.Errorf("Validate of a valid request: %v", err)
 	}
+	valid.Claims["sub"], valid.Claims["jti"], valid.Claims["aud"] = "did:example:123", "a:b c", []string{"https://verifier.example", "verifier"}
+	if err := valid.Validate(); err != nil {
+		t.Errorf("Validate with sub, jti and aud: %v", err)
+	}
+}
+
+// What is not UTF-8 is refused before anything is signed, and the text says which
+// field to correct.
+func TestIssueNamesTheFieldThatIsNotUTF8(t *testing.T) {
+	for want, mutate := range map[string]func(*IssueRequest, *issuerkey.SigningKey){
+		"Issuer is not valid UTF-8": func(r *IssueRequest, _ *issuerkey.SigningKey) { r.Issuer = "issuer\xff" },
+		"VCT is not valid UTF-8":    func(r *IssueRequest, _ *issuerkey.SigningKey) { r.VCT = "urn:example:\xff" },
+		"not valid UTF-8":           func(_ *IssueRequest, k *issuerkey.SigningKey) { k.KID = "key\xff" },
+	} {
+		req, key := testRequest(t), testKey(t)
+		mutate(&req, &key)
+		key.Signer = uncalledSigner{t, key.Signer}
+		if _, err := Issue(t.Context(), req, key); !errors.Is(err, jose.ErrInvalidArgument) || !strings.Contains(err.Error(), want) {
+			t.Errorf("Issue: %v; want jose.ErrInvalidArgument with %q", err, want)
+		}
+	}
+}
+
+// uncalledSigner fails the test when it is asked to sign.
+type uncalledSigner struct {
+	t *testing.T
+	jws.Signer
+}
+
+func (s uncalledSigner) Sign(context.Context, []byte) ([]byte, error) {
+	s.t.Error("the signer was called")
+	return nil, errors.New("not to be called")
 }
 
 // TC-15 (REQ-22, REQ-23): the eight claims of draft 19 §2.2.2.3, here cnf and

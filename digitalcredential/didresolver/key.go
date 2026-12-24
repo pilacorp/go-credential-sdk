@@ -48,9 +48,11 @@ func publicKey(vm map[string]any) crypto.PublicKey {
 	return nil
 }
 
+// jwkKey reads a publicKeyJwk. One whose use, alg or key_ops says it does not
+// verify signatures of its curve gives no key, as in a JWK Set of issuermeta.
 func jwkKey(v any) crypto.PublicKey {
 	m, _ := v.(map[string]any)
-	pub, err := jwk.ToPublicKey(m)
+	pub, err := jwk.ToVerificationKey(m)
 	if err != nil {
 		return nil
 	}
