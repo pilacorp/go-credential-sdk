@@ -849,6 +849,7 @@ didv2.WithSyncEpoch(true)             // Automatically sync epoch from blockchai
 didv2.WithCapID("0x...")              // Set capability ID manually; the split flow requires it (see Model 2)
 
 // Transaction configuration
+didv2.WithNonce(0)                    // Set the nonce of the account that signs, the DID's or the issuer's; pass it per call
 didv2.WithSyncNonce(true)             // Automatically sync nonce from blockchain (requires valid RPC URL)
 
 // Complete configuration object
@@ -870,8 +871,20 @@ apply to that call only: the transaction is signed for that chain ID and sent to
 that contract, and the issuer signature names that contract. A call that
 changes the RPC, contract or chain and also syncs the epoch or nonce opens its
 own client, to the per-call RPC or else the base one, and closes it before
-returning; give the call's context a deadline, as only the deadline bounds that
-dial. A call that reads nothing from the chain does not dial.
+returning. A call that reads nothing from the chain does not dial.
+
+Each connect and each read of the chain ends at the deadline of the call's
+context, or without one after at most 30 seconds. In the error `errors.As` usually
+finds a `net.Error` whose `Timeout()` is true. It does not, for example, behind a
+silent SOCKS5 proxy with a ws URL, when the node stalls in the body of an error
+answer, or when the context has a cause of its own. One call can take several of
+them, so give the context a deadline when the whole call has to end in time;
+cancelling the context does not end a ws handshake with a silent node. The text of
+such an error leaves out the path, the query and the credentials of the RPC URL,
+which can hold an API key. What the node writes, other than the body of an HTTP
+error response, is shown, cut, and so is the text of a `ChainClient` of your own: a
+URL repeated there shows. The cause stays in the chain, and printing it, as a
+`*url.Error`, prints the URL.
 
 ### Using Configuration Object
 
@@ -897,9 +910,9 @@ didGenerator, err := didv2.NewDIDGenerator(
 - **If RPC is invalid or unavailable**: The SDK will fail when trying to sync epoch/nonce
 - **Recommendation**: 
   - If you have a valid RPC URL: Use `WithSyncEpoch(true)` and `WithSyncNonce(true)` for automatic synchronization
-  - If RPC is not available: Set `SyncEpoch: false` and `SyncNonce: false`, then manually set `Epoch` and `Nonce` values (default is 0)
+  - If RPC is not available: leave both off, which is the default, and pass `WithEpoch` and `WithNonce` (0 when not passed)
 
-**Example with manual epoch/nonce:**
+**Example with an RPC (epoch and nonce read from the chain):**
 ```go
 didGenerator, err := didv2.NewDIDGenerator(
     didv2.WithRPC("https://rpc-new.pila.vn"), // Valid RPC
@@ -911,11 +924,13 @@ didGenerator, err := didv2.NewDIDGenerator(
 **Example without RPC (manual values):**
 ```go
 didGenerator, err := didv2.NewDIDGenerator(
-    // No RPC or invalid RPC
-    didv2.WithEpoch(0),    // Set epoch manually (default: 0)
-    didv2.WithSyncEpoch(false), // Disable auto-sync
-    didv2.WithSyncNonce(false), // Disable auto-sync
-    // Nonce will default to 0 if not set
+    didv2.WithIssuerSignerProvider(issuerSigner),
+)
+
+// Pass both to the call: a nonce belongs to one transaction, and the epoch can change.
+res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
+    didv2.WithEpoch(epoch), // the issuer's current capability epoch
+    didv2.WithNonce(0),     // the DID's key is new, so this is its first transaction
 )
 ```
 
@@ -1173,7 +1188,10 @@ these `Reason` values: `response_mismatch`, `id_mismatch`, `consent_invalid`,
 `no_anchor`, `root_mismatch`, `writer_revoked`, `proof_mismatch`. A chain that
 cannot be read is an error wrapping `ErrChainUnavailable`, never
 `StatusInvalid`; when the node does not know the entry's `tx_hash`, the error
-also wraps `ethereum.NotFound`. A Sub-DID whose root is deactivated has no
+also wraps `ethereum.NotFound`. Without a deadline of `ctx` the reads of one call
+end together after at most 30 seconds. The error text leaves out the path, the
+query and the credentials of the client's URL, unless the node or the client
+writes them into its own text. A Sub-DID whose root is deactivated has no
 proof: the proof call answers `DID_DEACTIVATED`, which a verifier treats as
 invalid.
 
@@ -1281,7 +1299,7 @@ Generates a DID create transaction from issuer signature and document hash. It n
 - **Use Environment Variables**: Store sensitive configuration (RPC URLs, API keys) in environment variables
 - **Never Commit Keys**: Never commit private keys or sensitive credentials to version control
 - **Validate Metadata**: Always validate and sanitize metadata before submission
-- **Use SyncEpoch and SyncNonce carefully**: Enable automatic synchronization only when you have a valid and accessible RPC URL. If RPC is invalid or unavailable, set these to `false` and use manual epoch/nonce values (default is 0)
+- **Use SyncEpoch and SyncNonce carefully**: Enable automatic synchronization only when you have a valid and accessible RPC URL. If RPC is invalid or unavailable, leave them off and pass `WithEpoch` and `WithNonce`
 - **Implement Custom Signers**: For production, implement custom signer providers that use secure key storage
 - **Separate Issuer and DID Keys**: In split flow, ensure issuer keys and DID keys are stored in separate secure environments
 
@@ -1329,6 +1347,8 @@ What issuing a DID does differently from `didv2/v1.10.0`; the release notes list
 - `Validate` refuses a `WithMethod` that forms no DID (`"nda"`, `""`), and an extra method whose controller is not a DID (empty, a bare address, a DID URL such as `did:nda:0x…#key-1`), whose id is not a valid DID URL (a character a URL cannot hold, a `%` without two hex digits, a second `#`), whose `publicKeyHex` has the size of a private key, or whose `publicKeyMultibase` is malformed. Negative zero in metadata is an error, and so is a `json.RawMessage` there that is not UTF-8.
 - The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.
 - A signature with a high s, or a DID signer's v of 27 or 28, is normalised, so the bytes differ for such a signer. `GenerateDIDCreateTransaction`, `GenerateSetDocumentHashTransaction` and `didcontract` `CreateDIDTx` refuse an issuer signature whose v is not 27 or 28 or whose s is high.
+- A connect or a read of the chain without a deadline ends after at most 30 seconds, also in `didcontract` `HasRole` and `subdid` `VerifySubDID`; before, a node that accepts and stays silent held the caller for good. `NewDIDGenerator` on such a ws or wss node now returns after that time with no error, and every read at its own RPC, contract and chain fails from then on, as after any failed dial: make a new one. A ws reconnect without a deadline ends after 30 seconds too, not 10.
+- The error text of a failed connect or read no longer shows the path, the query and the credentials of the RPC URL, or the body of an HTTP error response, and quotes and cuts what the node says (`JSON-RPC error 3: "execution reverted"`). `subdid` cuts the controller, method id, DID and chain code it quotes over 256 bytes, and names the chain id read (`chain id:`). An RPC URL with a scheme the client does not know is refused without naming it. The causes in the chain are the same.
 - A `GenerateDIDTX` call that nothing in this list names gives the same document, hash and transaction as v1.10.0, without an extra method and with a secp256k1 one.
 
 ## Notes
@@ -1345,4 +1365,4 @@ What issuing a DID does differently from `didv2/v1.10.0`; the release notes list
 - **SyncEpoch and SyncNonce require valid RPC**: 
   - `WithSyncEpoch(true)` and `WithSyncNonce(true)` require a valid, accessible RPC URL
   - If RPC is invalid or unavailable, these operations will fail
-  - **Solution**: Set `SyncEpoch: false` and `SyncNonce: false`, then manually set `Epoch` and `Nonce` values (default is 0)
+  - **Solution**: leave both off and pass `WithEpoch` and `WithNonce`

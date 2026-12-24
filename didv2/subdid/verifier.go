@@ -14,6 +14,8 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/didcontract"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/rpccall"
 )
 
 const (
@@ -112,6 +114,7 @@ type Result struct {
 }
 
 // VerifySubDID returns an error, never StatusInvalid, when the chain cannot be read.
+// Without a deadline of ctx its reads of the chain end together after at most 30 seconds.
 // A proof fetched before a revoke still verifies; one from a since-removed writer reads writer_revoked.
 func (v *Verifier) VerifySubDID(ctx context.Context, req VerifyRequest) (Result, error) {
 	if req.Proof == nil {
@@ -122,7 +125,7 @@ func (v *Verifier) VerifySubDID(ctx context.Context, req VerifyRequest) (Result,
 	}
 	c, ok := v.chains[req.Chain]
 	if !ok {
-		return Result{}, fmt.Errorf("subdid: chain %q is not configured", req.Chain)
+		return Result{}, fmt.Errorf("subdid: chain %s is not configured", errtext.Quote(req.Chain))
 	}
 
 	invalid := func(reason Reason) (Result, error) {
@@ -240,9 +243,12 @@ func checkOnChain(ctx context.Context, c Chain, proof *ProofResponse, anchor par
 		return ReasonProofMismatch, nil
 	}
 
+	ctx, cancel := rpccall.Context(ctx)
+	defer cancel()
+
 	chainID, err := c.Client.ChainID(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: chain %s: %w", ErrChainUnavailable, c.Code, err)
+		return "", fmt.Errorf("%w: chain %s: chain id: %w", ErrChainUnavailable, c.Code, rpccall.Error(err))
 	}
 	if chainID == nil || chainID.Cmp(big.NewInt(c.EVMChainID)) != 0 {
 		return "", fmt.Errorf("%w: %w: chain %s: node reports %v, want %d",
@@ -251,7 +257,7 @@ func checkOnChain(ctx context.Context, c Chain, proof *ProofResponse, anchor par
 
 	receipt, err := c.Client.TransactionReceipt(ctx, anchor.txHash)
 	if err != nil {
-		return "", fmt.Errorf("%w: chain %s: receipt %s: %w", ErrChainUnavailable, c.Code, anchor.txHash.Hex(), err)
+		return "", fmt.Errorf("%w: chain %s: receipt %s: %w", ErrChainUnavailable, c.Code, anchor.txHash.Hex(), rpccall.Error(err))
 	}
 	if receipt == nil {
 		return "", fmt.Errorf("%w: chain %s: receipt %s is empty", ErrChainUnavailable, c.Code, anchor.txHash.Hex())

@@ -10,6 +10,8 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/rpccall"
 )
 
 const (
@@ -90,6 +92,8 @@ func decodeWriterLog(contractABI abi.ABI, log *types.Log) ([]WriterAnchor, error
 	return anchors, nil
 }
 
+// HasRole reports whether account holds role at registry. Without a deadline of
+// ctx the read ends after at most 30 seconds.
 func HasRole(ctx context.Context, caller ethereum.ContractCaller, registry common.Address, role common.Hash, account common.Address) (bool, error) {
 	contractABI, err := loadABI()
 	if err != nil {
@@ -101,9 +105,12 @@ func HasRole(ctx context.Context, caller ethereum.ContractCaller, registry commo
 		return false, fmt.Errorf("didcontract: pack %s: %w", hasRoleMethod, err)
 	}
 
+	ctx, cancel := rpccall.Context(ctx)
+	defer cancel()
+
 	out, err := caller.CallContract(ctx, ethereum.CallMsg{To: &registry, Data: data}, nil)
 	if err != nil {
-		return false, fmt.Errorf("didcontract: call %s: %w", hasRoleMethod, err)
+		return false, fmt.Errorf("didcontract: call %s: %w", hasRoleMethod, rpccall.Error(err))
 	}
 	if len(out) != 32 {
 		return false, fmt.Errorf("didcontract: %s returned %d bytes, want 32", hasRoleMethod, len(out))

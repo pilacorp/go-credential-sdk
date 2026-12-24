@@ -890,8 +890,8 @@ func capabilityEpoch(ctx context.Context, contract *didcontract.Contract, cfg *D
 // The shared d.didContract serves a call whose RPC, contract and chain all match
 // the base config; release is then a no-op. Any other call gets its own client,
 // closed by release, and a call that reads nothing gets it without an RPC URL, so
-// nothing is dialled for it. The deadline of ctx bounds the dial of a per-call ws
-// or ipc client; an http URL does no I/O at dial time. A call checks its
+// nothing is dialled for it. The deadline of ctx, else 30 seconds, bounds the dial
+// of a per-call ws or ipc client; an http URL does no I/O at dial time. A call checks its
 // arguments before it comes here.
 func (d *DIDGenerator) resolveContract(ctx context.Context, cfg *DIDConfig, needRPC bool) (*didcontract.Contract, func(), error) {
 	noop := func() {}
