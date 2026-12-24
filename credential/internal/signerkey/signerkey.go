@@ -64,7 +64,12 @@ type Signed struct {
 	// route, the protected CWT Claims header (RFC 9597) on the COSE route,
 	// whose payload is the document alone.
 	Registered map[string]interface{}
-	Purpose    Purpose
+	// Header is the JOSE header of a vc+jwt or vc+sd-jwt, whose iss
+	// VC-JOSE-COSE §4.1.2 requires to match the issuer; nil for every other
+	// format: §4.1.2 states the match for the issuer only, and the SDK does
+	// not read a header iss there.
+	Header  map[string]interface{}
+	Purpose Purpose
 	// Kid is the header's key ID; it may be relative to iss. Empty means the
 	// signature names no key, and each key the signer lists for the purpose
 	// is tried (unnamedKey). The VC-JWT and COSE routes refuse an empty kid
@@ -81,8 +86,8 @@ type Signed struct {
 type Check func(publicKey *ecdsa.PublicKey, alg string) error
 
 // Verify runs the vc-jose-cose key rules. The signer is the claims' issuer
-// (AssertionMethod) or holder (Authentication), checked against iss (§4.1.2);
-// the kid may be relative to iss. The signer's DID document must be the one
+// (AssertionMethod) or holder (Authentication), checked against iss in the
+// claims and in Header (§4.1.2); the kid may be relative to iss in the claims. The signer's DID document must be the one
 // asked for, and the key is looked up under the purpose. check runs the
 // format's own signature check; the revocation and purpose checks run only
 // after it succeeds. A Signed whose Purpose is neither AssertionMethod nor
@@ -100,6 +105,14 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	signer, err := SignerOf(s.Format, s.Claims, s.Registered, s.Purpose)
 	if err != nil {
 		return err
+	}
+
+	headerIss, err := jwtutil.Iss(s.Header)
+	if err != nil {
+		return fmt.Errorf("%s header %w", s.Format, err)
+	}
+	if headerIss != "" && headerIss != signer {
+		return fmt.Errorf("%s header iss %q does not match signer %q: %w", s.Format, errtext.Clip(headerIss), errtext.Clip(signer), jose.ErrMalformed)
 	}
 
 	kid, err := ResolveKid(s.Kid, s.Registered)

@@ -216,19 +216,33 @@ func CheckVC11Header(header map[string]interface{}) error {
 	if err := checkVC11Typ(header); err != nil {
 		return err
 	}
-	if cty, present := header["cty"]; present {
-		s, ok := cty.(string)
-		if !ok {
-			return fmt.Errorf("JWT header cty must be a string: %w", jose.ErrMalformed)
-		}
-		if (jws.Header{"typ": s}).TypIs("JWT") {
-			return fmt.Errorf("JWT header cty must not be JWT: a nested JWT is not a JWT credential or presentation: %w", jws.ErrUnsupportedHeader)
-		}
+	if err := CheckCty(header); err != nil {
+		return err
 	}
 	if kid, present := header["kid"]; present {
 		if _, ok := kid.(string); !ok {
 			return fmt.Errorf("JWT header kid must be a string: %w", jose.ErrMalformed)
 		}
+	}
+	return nil
+}
+
+// CheckCty refuses a header whose cty says the payload is itself a JWT, which
+// no credential or presentation token carries: "JWT" (RFC 7519 §5.2, §7.2 step
+// 8), compared as a media type, wraps jws.ErrUnsupportedHeader, and a cty that
+// is not a string jose.ErrMalformed. Any other value passes: VC-JOSE-COSE §3
+// asks the issuer for "vc" or "vp" with a SHOULD.
+func CheckCty(header map[string]interface{}) error {
+	cty, present := header["cty"]
+	if !present {
+		return nil
+	}
+	s, ok := cty.(string)
+	if !ok {
+		return fmt.Errorf("JWT header cty must be a string: %w", jose.ErrMalformed)
+	}
+	if (jws.Header{"typ": s}).TypIs("JWT") {
+		return fmt.Errorf("JWT header cty must not be JWT: a nested JWT is not a JWT credential or presentation: %w", jws.ErrUnsupportedHeader)
 	}
 	return nil
 }

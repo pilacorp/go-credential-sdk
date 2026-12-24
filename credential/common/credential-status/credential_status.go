@@ -629,8 +629,8 @@ func (c *Client) checkListForm(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOpt
 // statusListFromBody accepts the status list credential served as is, or
 // wrapped as {"data": <credential>} the way authen-service serves it.
 func statusListFromBody(body []byte) (jsonmap.JSONMap, error) {
-	var m map[string]interface{}
-	if err := json.Unmarshal(body, &m); err != nil {
+	m, err := vcdm.DecodeDocument(body)
+	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal status list credential response: %w", clippedError{err})
 	}
 	if _, isCredential := m["@context"]; isCredential {
@@ -773,15 +773,16 @@ func decodeBitstring(encoded string) ([]byte, bool, error) {
 	return bits, false, nil
 }
 
-// Check returns an error when the bit at position is set, naming the list's
-// statusPurpose, or when position is out of range.
+// Check returns an error wrapping ErrStatusSet when the bit at position is
+// set, naming the list's statusPurpose, or an error when position is out of
+// range.
 func (l *StatusList) Check(position int) error {
 	isSet, err := l.IsSet(position)
 	if err != nil {
 		return err
 	}
 	if isSet {
-		return fmt.Errorf("credential status is set for purpose %q", l.purpose)
+		return fmt.Errorf("%w for purpose %q", ErrStatusSet, l.purpose)
 	}
 	return nil
 }

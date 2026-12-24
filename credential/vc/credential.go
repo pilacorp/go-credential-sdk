@@ -444,7 +444,12 @@ func WithLeeway(d time.Duration) CredentialOpt {
 // entry's list is not read, since §2.1 says a refresh status "does not
 // invalidate the verifiable credential". Any other purpose, message included,
 // is refused: a message status carries an issuer-defined message this SDK
-// does not read.
+// does not read. An entry of another type, such as StatusList2021Entry, is
+// skipped (VC-JOSE-COSE §5.4), so a credential with no BitstringStatusListEntry
+// passes; a verifier that requires one checks for it.
+//
+// A set bit wraps credentialstatus.ErrStatusSet. The other errors of that
+// package mean the status could not be read.
 func WithCheckRevocation() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckRevocation = true
@@ -805,7 +810,7 @@ func ParseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 
 func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, error) {
 	if len(rawCredential) == 0 {
-		return nil, fmt.Errorf("JSON string is empty")
+		return nil, fmt.Errorf("JSON string is empty: %w", jose.ErrMalformed)
 	}
 
 	// COSE_Sign1 input is routed by its tag-18 head; the COSE parser judges the rest.
@@ -820,26 +825,27 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 		// type, and both halves are load-bearing: unwrapping on the id alone lets
 		// any JSON borrow an id and be read as whatever that id points at, with its
 		// own type, issuer and subject silently discarded.
-		var peek map[string]interface{}
-		if err := json.Unmarshal(rawCredential, &peek); err == nil {
-			if vcdm.IsEnvelope(peek) {
-				mediaType, token, err := vcdm.OpenEnvelope(peek)
+		peek, err := vcdm.DecodeDocument(rawCredential)
+		if err != nil {
+			return nil, fmt.Errorf("failed to unmarshal credential: %w", err)
+		}
+		if vcdm.IsEnvelope(peek) {
+			mediaType, token, err := vcdm.OpenEnvelope(peek)
+			if err != nil {
+				return nil, err
+			}
+			// Parse the token as vc-jose-cose rather than recursing through
+			// ParseCredential: the envelope is defined to hold a vc+jwt,
+			// vc+sd-jwt or vc+cose, so this refuses a VC 1.1 JWT hidden
+			// inside a v2 envelope, and keeps the nesting to one level.
+			if mediaType == vcdm.MediaTypeVCCOSE {
+				coseBytes, err := vcdm.DecodeCOSEToken(token)
 				if err != nil {
 					return nil, err
 				}
-				// Parse the token as vc-jose-cose rather than recursing through
-				// ParseCredential: the envelope is defined to hold a vc+jwt,
-				// vc+sd-jwt or vc+cose, so this refuses a VC 1.1 JWT hidden
-				// inside a v2 envelope, and keeps the nesting to one level.
-				if mediaType == vcdm.MediaTypeVCCOSE {
-					coseBytes, err := vcdm.DecodeCOSEToken(token)
-					if err != nil {
-						return nil, err
-					}
-					return ParseCOSECredential(coseBytes, opts...)
-				}
-				return ParseJOSECredential(token, opts...)
+				return ParseCOSECredential(coseBytes, opts...)
 			}
+			return ParseJOSECredential(token, opts...)
 		}
 		return ParseJSONCredential(rawCredential, opts...)
 	}

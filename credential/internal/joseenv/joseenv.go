@@ -121,6 +121,9 @@ func Open(raw string, p Profile) (Token, map[string]interface{}, error) {
 		return Token{}, nil, fmt.Errorf("invalid typ header for %s: got %s, want %q or %q: %w",
 			p.TypeName, got, p.PlainTyp, p.SDTyp, jws.ErrUnsupportedHeader)
 	}
+	if err := jwtutil.CheckCty(header); err != nil {
+		return Token{}, nil, err
+	}
 	// The media type says how the token was secured. The plain one is a JWS,
 	// so _sd or _sd_alg in its payload are claims like any other (RFC 7519
 	// §4); only disclosures after the signature contradict it. The SD-JWT one

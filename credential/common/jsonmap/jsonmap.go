@@ -1125,10 +1125,10 @@ func WithLossyLegacyHex(on bool) ProofVerifyOpt {
 // an undefined term, as the standard form does, but writes an error text in
 // place of an @json array, null or string (except a string holding a JSON
 // object or array that JCS accepts, which is signed in that form), and drops an
-// http(s) IRI of 2,083 characters or more and a value whose language tag is not
-// well-formed. The signature does not cover such a value: anyone holding the
-// document can add, change or remove it. A JsonWebSignature2020 proof that
-// does not verify is checked once more as v1.8.0 to v1.15.1 made it (the lossy
+// http(s) IRI ld.IsURL of that version rejects (2,083 characters or more, a
+// space, an invalid host) and a value whose language tag is not well-formed. The
+// signature does not cover such a value: anyone holding the document can add,
+// change or remove it. A JsonWebSignature2020 proof that does not verify is checked once more as v1.8.0 to v1.15.1 made it (the lossy
 // form of WithLossyLegacyHex, no proof options, RS and PS algorithms, any PSS
 // salt). It is for credentials and presentations issued by those releases,
 // under vc.WithLegacyDocuments and vp.WithLegacyDocuments.

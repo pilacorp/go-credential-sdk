@@ -205,7 +205,7 @@ func TestCreateCredentialWithContents(t *testing.T) {
 				"id":                "urn:uuid:1234",
 				"issuer":            "did:example:issuer",
 				"type":              "VerifiableCredential",
-				"credentialSubject": CredentialData{"id": "did:example:subject"},
+				"credentialSubject": map[string]interface{}{"id": "did:example:subject"},
 			},
 			expectError: false,
 		},
@@ -2053,10 +2053,10 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 		out, err := serializeCredentialContents(&vcc)
 		require.NoError(t, err)
 
-		terms, ok := out["termsOfUse"].([]CredentialData)
+		terms, ok := out["termsOfUse"].([]interface{})
 		assert.True(t, ok, "termsOfUse must serialize to an array, got %T", out["termsOfUse"])
 		assert.Len(t, terms, 1)
-		assert.Equal(t, CredentialData{"type": "PresentationRequiredPolicy"}, terms[0])
+		assert.Equal(t, map[string]interface{}{"type": "PresentationRequiredPolicy"}, terms[0])
 	})
 
 	t.Run("optional id is carried through", func(t *testing.T) {
@@ -2069,9 +2069,9 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 		out, err := serializeCredentialContents(&vcc)
 		require.NoError(t, err)
 
-		terms := out["termsOfUse"].([]CredentialData)
+		terms := out["termsOfUse"].([]interface{})
 		assert.Len(t, terms, 1)
-		assert.Equal(t, CredentialData{
+		assert.Equal(t, map[string]interface{}{
 			"id":   "https://example.com/policies/credential/4",
 			"type": "IssuerPolicy",
 		}, terms[0])
@@ -2087,10 +2087,10 @@ func TestSerializeCredentialContents_TermsOfUse(t *testing.T) {
 		out, err := serializeCredentialContents(&vcc)
 		require.NoError(t, err)
 
-		terms := out["termsOfUse"].([]CredentialData)
+		terms := out["termsOfUse"].([]interface{})
 		assert.Len(t, terms, 2)
-		assert.Equal(t, "PresentationRequiredPolicy", terms[0]["type"])
-		assert.Equal(t, "IssuerPolicy", terms[1]["type"])
+		assert.Equal(t, "PresentationRequiredPolicy", terms[0].(map[string]interface{})["type"])
+		assert.Equal(t, "IssuerPolicy", terms[1].(map[string]interface{})["type"])
 	})
 
 	t.Run("missing type is rejected", func(t *testing.T) {
@@ -2159,7 +2159,7 @@ func TestSerializeCredentialContents_CredentialStatusTypeRequired(t *testing.T) 
 		out, err := serializeCredentialContents(&vcc)
 		require.NoError(t, err)
 
-		status, ok := out["credentialStatus"].(CredentialData)
+		status, ok := out["credentialStatus"].(map[string]interface{})
 		assert.True(t, ok, "a single status collapses to an object, got %T", out["credentialStatus"])
 		assert.Equal(t, "BitstringStatusListEntry", status["type"])
 	})

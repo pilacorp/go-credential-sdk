@@ -39,7 +39,11 @@ import (
 // every credentialSubject member the context does not define, and when the
 // type lacks VerifiableCredential it drops issuer, the dates and
 // credentialSubject too, so only the id and type are signed. LegacyHash does not
-// change with them either. Read such values only from a source the issuer
+// change with them either. It also loses what the form of the next paragraph
+// loses, and an IRI of another scheme with // that does not parse as a URL,
+// such as ipfs://x/a%zz. It writes 30 and "30" alike outside an @json term, so
+// whether such a value was a number is unsigned; that holds on a hex proof
+// without this option too. Read such values only from a source the issuer
 // vouches for, and have the issuer re-issue such credentials. A type whose JSON
 // names VerifiablePresentation is refused, but that form does not cover how a
 // name is spelled: anyone holding a presentation with a hex proof can write its
@@ -57,13 +61,18 @@ import (
 // v1.11.0 to v1.15.1 signed (jsonmap.WithLegacyCanonicalForm). That form writes
 // an error text in place of an @json array, null or string (except a string
 // holding a JSON object or array that JCS accepts, which is signed in that
-// form), and drops an http(s) IRI of 2,083 characters or more and a value whose
-// language tag is not well-formed; such a value is then unsigned too. A
+// form), and drops an http(s) IRI the old URL check rejects (2,083 characters or
+// more, a space, an invalid host), a statusListCredential included, and a value
+// whose language tag is not well-formed; such a value is then unsigned too. A
 // JsonWebSignature2020 proof that does not verify is checked again as v1.8.0
 // to v1.15.1 made it: over the digest of the lossy canonical form without the
 // proof options, with the RS and PS algorithms too and a PSS salt of any
-// length; its proof options (created, proofPurpose and the rest) and what that
-// form drops are then unsigned.
+// length; its proof options (created, proofPurpose and the rest), what that
+// form drops and whether a value outside an @json term was a number are then
+// unsigned. One with a term, a type or a relative id no context defines stays
+// refused.
+// Neither check reaches a status list's own proof: WithCheckRevocation refuses
+// a list signed that way, so have it signed again.
 //
 // The old forms (the hex path and the second check above) run
 // piprate/json-gold v0.7.0, whose time grows with the square of the values one

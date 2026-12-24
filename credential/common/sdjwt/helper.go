@@ -53,11 +53,11 @@ func Parse(raw string) (*ParsedSDJWT, error) {
 	}
 	// Skipping a Key Binding JWT silently was worse than not supporting it:
 	// a verifier that asked for holder binding would get a nil error back
-	// from a token whose binding nothing checked. Refused until it is
-	// verified.
+	// from a token whose binding nothing checked. Parse has no way to check
+	// it, so it refuses.
 	if kbJWT != "" {
 		return nil, fmt.Errorf(
-			"SD-JWT carries a key binding JWT, which this SDK does not verify yet; present the credential without it")
+			"SD-JWT carries a key binding JWT, which Parse does not read; parse it with vc.ParseJOSECredential (vp.ParseJOSEPresentation for a presentation) and check it with Verify and WithKBJWT, or present it without the key binding JWT")
 	}
 
 	decodedDisclosures, err := DecodeDisclosures(disclosures)
