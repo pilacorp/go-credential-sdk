@@ -17,7 +17,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
 	"github.com/pilacorp/go-credential-sdk/jose"
-	"golang.org/x/sync/errgroup"
 )
 
 type JWTHeaders map[string]interface{}
@@ -404,47 +403,37 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
 	}
 
-	g := &errgroup.Group{}
-
-	if options.isValidateSchema {
-		g.Go(func() error {
-			if err := validateCredential(j.payloadData, options); err != nil {
-				return fmt.Errorf("validate credential: %w", err)
-			}
-			return nil
-		})
-	}
-
 	if options.isVerifyProof {
-		g.Go(func() error {
-			if j.signature == "" {
-				return fmt.Errorf("credential is not signed")
-			}
-			issuerJWT := j.signingInput + "." + j.signature
+		if j.signature == "" {
+			return fmt.Errorf("credential verification failed: credential is not signed")
+		}
+		issuerJWT := j.signingInput + "." + j.signature
 
-			verifier := jwt.NewJWTVerifier(options.resolver)
-			if err := verifier.VerifyJWT(issuerJWT); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			// exp and nbf bound the signature, not the credential, so they
-			// belong to this check, as on vc+jwt, and not to the optional
-			// expiry check on the document's dates.
-			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			if err := jwtutil.CheckExpectedAudience(j.jwtClaims, options.expectedAudience); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		return fmt.Errorf("credential verification failed: %w", err)
+		verifier := jwt.NewJWTVerifier(options.resolver)
+		if err := verifier.VerifyJWT(issuerJWT); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
+		// exp and nbf bound the signature, not the credential, so they
+		// belong to this check, as on vc+jwt, and not to the optional
+		// expiry check on the document's dates.
+		if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
+		if err := jwtutil.CheckExpectedAudience(j.jwtClaims, options.expectedAudience); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
 	}
 	if options.verifiesConformance() {
 		if err := requireConformingJWT11(j.payloadData, j.jwtClaims, false); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
+		}
+	}
+
+	// After the proof: this asks the caller's loader for a URL the credential
+	// names.
+	if options.isValidateSchema {
+		if err := validateCredential(j.payloadData, options); err != nil {
+			return fmt.Errorf("credential verification failed: validate credential: %w", err)
 		}
 	}
 

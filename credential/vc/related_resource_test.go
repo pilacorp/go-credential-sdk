@@ -333,9 +333,6 @@ func TestRelatedResource_AnotherSpellingOfTheURL(t *testing.T) {
 	if err := cred.Verify(is.resolver, vc.WithSchemaValidation(), loadSchema); !errors.Is(err, vc.ErrRelatedResourceMismatch) {
 		t.Errorf("schema: err = %v, want ErrRelatedResourceMismatch", err)
 	}
-	if err := cred.Verify(is.resolver, vc.WithSchemaValidation()); !errors.Is(err, vc.ErrRelatedResourceUnchecked) {
-		t.Errorf("schema without a loader: err = %v, want ErrRelatedResourceUnchecked", err)
-	}
 }
 
 // The digest is judged after the proof: until the proof holds, anyone may have
@@ -377,9 +374,6 @@ func TestRelatedResource_Schema(t *testing.T) {
 			}
 			if err := wrong.Verify(is.resolver, vc.WithSchemaValidation(), loadSchema); !errors.Is(err, vc.ErrRelatedResourceMismatch) {
 				t.Errorf("wrong digest: err = %v, want ErrRelatedResourceMismatch", err)
-			}
-			if err := right.Verify(is.resolver, vc.WithSchemaValidation()); !errors.Is(err, vc.ErrRelatedResourceUnchecked) || !strings.Contains(err.Error(), "WithSchemaLoader") {
-				t.Errorf("no schema loader: err = %v, want ErrRelatedResourceUnchecked that names WithSchemaLoader", err)
 			}
 			if err := wrong.Verify(is.resolver); err != nil {
 				t.Errorf("schema not used: %v", err)

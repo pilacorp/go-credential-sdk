@@ -237,7 +237,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 	}
 	jsonld := options.pinToSign()
 
-	// Before the options, which may go to the network for a schema.
+	// Before the options, which may ask the caller's loader for a schema.
 	if err := requireConformingToSign(e.credentialData, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}

@@ -57,9 +57,6 @@ func Of(doc map[string]interface{}) Digests {
 	return d
 }
 
-// Names reports whether the document states a digest for url.
-func (d Digests) Names(url string) bool { return len(d[key(url)]) > 0 }
-
 // Check holds data, the bytes read from url, to every digest the document
 // states for url. Its error wraps ErrMismatch.
 //

@@ -21,7 +21,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose/jwk"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 	josesdjwt "github.com/pilacorp/go-credential-sdk/jose/sdjwt"
-	"golang.org/x/sync/errgroup"
 )
 
 // JOSECredential implements W3C VC 2.0 Securing Verifiable Credentials using JOSE (vc-jose-cose).
@@ -466,43 +465,25 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 		return fmt.Errorf("credential verification failed: %w", err)
 	}
 
-	g := &errgroup.Group{}
-
-	if options.isValidateSchema {
-		g.Go(func() error {
-			if err := validateCredential(j.payloadData, options); err != nil {
-				return fmt.Errorf("validate credential: %w", err)
-			}
-			return nil
-		})
-	}
-
 	if options.isVerifyProof {
-		g.Go(func() error {
-			if j.tok.Signature == "" {
-				return fmt.Errorf("credential is not signed")
-			}
-			// The JWS alone: the disclosures and KB-JWT are outside the
-			// signature, and fed to a JWS verifier they fail as base64 (#78).
-			verifier := jwt.NewJWTVerifier(options.resolver)
-			if err := verifier.VerifyJWT(j.tok.JWS()); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			// exp and nbf bound the signature, not the credential, so they
-			// belong to this check and not to the optional expiry check on the
-			// document's dates (vcdm.CheckValidity).
-			if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			if err := jwtutil.CheckExpectedAudience(j.payloadData, options.expectedAudience); err != nil {
-				return fmt.Errorf("verify proof: %w", err)
-			}
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		return fmt.Errorf("credential verification failed: %w", err)
+		if j.tok.Signature == "" {
+			return fmt.Errorf("credential verification failed: credential is not signed")
+		}
+		// The JWS alone: the disclosures and KB-JWT are outside the
+		// signature, and fed to a JWS verifier they fail as base64 (#78).
+		verifier := jwt.NewJWTVerifier(options.resolver)
+		if err := verifier.VerifyJWT(j.tok.JWS()); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
+		// exp and nbf bound the signature, not the credential, so they
+		// belong to this check and not to the optional expiry check on the
+		// document's dates (vcdm.CheckValidity).
+		if err := jwtutil.CheckTimeClaims(j.payloadData, options.leeway); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
+		if err := jwtutil.CheckExpectedAudience(j.payloadData, options.expectedAudience); err != nil {
+			return fmt.Errorf("credential verification failed: verify proof: %w", err)
+		}
 	}
 	// KB-JWT verification, after the issuer JWT is verified, as RFC 9901 §7.3
 	// step 5 specifies.
@@ -520,6 +501,14 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 		}
 		if err := options.relatedDigests(j.payloadData).CheckContexts(jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
+		}
+	}
+
+	// After the proof: this asks the caller's loader for a URL the credential
+	// names.
+	if options.isValidateSchema {
+		if err := validateCredential(j.payloadData, options); err != nil {
+			return fmt.Errorf("credential verification failed: validate credential: %w", err)
 		}
 	}
 

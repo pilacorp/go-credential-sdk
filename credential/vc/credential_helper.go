@@ -2,16 +2,15 @@ package vc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/xeipuuv/gojsonschema"
-
 	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -617,7 +616,10 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 		}
 	}
 
-	digests := opts.relatedDigests(m)
+	schemas, err := credschema.New(m, opts.schemaSource(m))
+	if err != nil {
+		return err
+	}
 	for _, schema := range schemaList {
 		var schemaMap map[string]interface{}
 
@@ -630,7 +632,7 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 			return fmt.Errorf("failed to unmarshal schema: %w", err)
 		}
 
-		// VC-JOSE-COSE §5.4 lets a verifier ignore a type it does not
+		// VC-JOSE-COSE §5.4 has a verifier ignore a type it does not
 		// understand; type may be a string or an array. An entry with no
 		// type, an empty one or one of another JSON kind (VCDM 2.0 §4.11
 		// requires one) is not a type the verifier failed to understand, so
@@ -651,41 +653,36 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 			return fmt.Errorf("credentialSchema.id must be a non-empty string")
 		}
 
-		var schemaLoader gojsonschema.JSONLoader
-		if opts != nil && opts.loadedSchemaLoader != nil {
-			schemaBytes, err := opts.loadedSchemaLoader(schemaID)
-			if err != nil {
-				return fmt.Errorf("failed to load schema via custom loader: %w", err)
-			}
-			if len(schemaBytes) == 0 {
-				return fmt.Errorf("failed to load schema via custom loader: schema is empty")
-			}
-			// Before the schema is evaluated: a digest that differs is an error
-			// (VC Data Model 2.0 §5.3), and its rules are then not the ones the
-			// issuer meant.
-			if err := digests.Check(schemaID, schemaBytes); err != nil {
-				return err
-			}
-			schemaLoader = gojsonschema.NewStringLoader(string(schemaBytes))
-		} else {
-			// Fallback to default behavior: load schema by reference (remote URL or file).
-			if digests.Names(schemaID) {
-				return fmt.Errorf("%w: %q: pass its bytes with WithSchemaLoader", ErrRelatedResourceUnchecked, errtext.Clip(schemaID))
-			}
-			schemaLoader = gojsonschema.NewReferenceLoader(schemaID)
-		}
-		credentialLoader := gojsonschema.NewGoLoader(copyMap)
-
-		result, err := gojsonschema.Validate(schemaLoader, credentialLoader)
-		if err != nil {
-			return fmt.Errorf("failed to validate schema: %w", err)
-		}
-		if !result.Valid() {
-			return fmt.Errorf("credential validation failed: %v", result.Errors())
+		if err := schemas.Validate(schemaID); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+// schemaSource returns what reads a schema of m: the loader of
+// WithSchemaLoader. The bytes are held to the digest m states for them before
+// they are evaluated: under a digest that differs, the rules are not the ones
+// the issuer meant (VC Data Model 2.0 §5.3).
+func (o *credentialOptions) schemaSource(m CredentialData) credschema.Load {
+	digests := o.relatedDigests(m)
+	return func(url string) ([]byte, error) {
+		if o.loadedSchemaLoader == nil {
+			return nil, ErrNoSchemaLoader
+		}
+		schema, err := o.loadedSchemaLoader(url)
+		if err != nil {
+			return nil, err
+		}
+		if len(schema) == 0 {
+			return nil, errors.New("schema is empty")
+		}
+		if err := digests.Check(url, schema); err != nil {
+			return nil, err
+		}
+		return schema, nil
+	}
 }
 
 // checkExpiration checks the validity period the credential states (vcdm.CheckValidity),

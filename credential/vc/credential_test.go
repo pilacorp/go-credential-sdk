@@ -1221,6 +1221,11 @@ func TestCredential_LegacyExternalSigningFlow(t *testing.T) {
 	})
 }
 
+// subjectSchema answers every schema id with the rules the tests below break.
+var subjectSchema = WithSchemaLoader(func(string) ([]byte, error) {
+	return []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"credentialSubject":{"required":["department"],"properties":{"department":{"type":"string"},"salary":{"type":"number","minimum":0}}}}}`), nil
+})
+
 func TestCreateECDSACredentialWithValidateSchema(t *testing.T) {
 	issuerDID := "did:nda:testnet:0x084ce14ef7c6e76a5ff3d58c160de7e1d385d9ee"
 	schema := Schema{
@@ -1255,7 +1260,7 @@ func TestCreateECDSACredentialWithValidateSchema(t *testing.T) {
 		},
 	}
 
-	embededCredential, err := NewJSONCredential(credentialContents, WithSchemaValidation())
+	embededCredential, err := NewJSONCredential(credentialContents, WithSchemaValidation(), subjectSchema)
 	if err != nil {
 		t.Fatalf("Failed to create JSON credential: %v", err)
 	}
@@ -1269,7 +1274,7 @@ func TestCreateECDSACredentialWithValidateSchema(t *testing.T) {
 	}
 
 	// verify
-	err = embededCredential.Verify(append(opts, WithSchemaValidation())...)
+	err = embededCredential.Verify(append(opts, WithSchemaValidation(), subjectSchema)...)
 	if err != nil {
 		t.Fatalf("Failed to verify JSON credential: %v", err)
 	}
@@ -1322,13 +1327,14 @@ const (
 	testIssuerDID        = "did:nda:testnet:0x084ce14ef7c6e76a5ff3d58c160de7e1d385d9ee"
 )
 
-// secpVMResolver publishes a secp256k1 key-1 for did, so NewJWTCredential can
-// resolve the VM it needs to pick the JWT alg without touching the network.
+// secpVMResolver publishes the key of testIssuerPrivateKey as did's key-1, so
+// NewJWTCredential can resolve the VM it needs to pick the JWT alg, and Verify
+// the one it checks with, without touching the network.
 func secpVMResolver(t *testing.T, did string) CredentialOpt {
 	t.Helper()
-	priv, err := ethcrypto.GenerateKey()
+	priv, err := ethcrypto.HexToECDSA(testIssuerPrivateKey)
 	if err != nil {
-		t.Fatalf("secp256k1 keygen: %v", err)
+		t.Fatalf("secp256k1 key: %v", err)
 	}
 	pubHex := hex.EncodeToString(ethcrypto.FromECDSAPub(&priv.PublicKey))
 	return WithResolver(verificationmethod.NewStaticResolver(
@@ -1358,7 +1364,7 @@ func p256TestIssuer(t *testing.T, did string) (signer.SignerProvider, []Credenti
 func TestCreateJWTCredentialWithValidateSchema(t *testing.T) {
 	credentialContents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
 
-	jwtCredential, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
+	jwtCredential, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation(), subjectSchema, secpVMResolver(t, testIssuerDID))
 	if err != nil {
 		t.Fatalf("Failed to create JWT credential: %v", err)
 	}
@@ -1375,7 +1381,7 @@ func TestCreateJWTCredentialWithValidateSchema(t *testing.T) {
 	}
 
 	// verify
-	err = jwtCredential.Verify(WithSchemaValidation())
+	err = jwtCredential.Verify(WithSchemaValidation(), subjectSchema, secpVMResolver(t, testIssuerDID))
 	if err != nil {
 		t.Fatalf("Failed to verify JWT credential: %v", err)
 	}
@@ -1390,9 +1396,9 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidFieldValue(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
-	if err == nil {
-		t.Fatalf("Expected validation error for invalid field value, but got no error")
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation(), subjectSchema, secpVMResolver(t, testIssuerDID))
+	if err == nil || !strings.Contains(err.Error(), `"/credentialSubject/salary": minimum`) {
+		t.Fatalf("invalid field value: err = %v, want the schema's error", err)
 	}
 }
 
@@ -1422,9 +1428,9 @@ func TestCreateJWTCredentialWithValidateSchemaFailEmptySubject(t *testing.T) {
 		},
 	}
 
-	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
-	if err == nil {
-		t.Fatalf("Expected validation error for empty subject, but got no error")
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation(), subjectSchema, secpVMResolver(t, testIssuerDID))
+	if err == nil || !strings.Contains(err.Error(), `missing credentialSubject`) {
+		t.Fatalf("empty subject: err = %v, want it refused", err)
 	}
 }
 
@@ -1437,9 +1443,9 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidDepartment(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
-	if err == nil {
-		t.Fatalf("Expected validation error for invalid department field, but got no error")
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation(), subjectSchema, secpVMResolver(t, testIssuerDID))
+	if err == nil || !strings.Contains(err.Error(), `"/credentialSubject/department": type`) {
+		t.Fatalf("invalid department field: err = %v, want the schema's error", err)
 	}
 }
 
@@ -1453,9 +1459,9 @@ func TestCreateJWTCredentialWithValidateSchemaFailInvalidSalaryType(t *testing.T
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
-	if err == nil {
-		t.Fatalf("Expected validation error for invalid salary type, but got no error")
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation(), subjectSchema, secpVMResolver(t, testIssuerDID))
+	if err == nil || !strings.Contains(err.Error(), `"/credentialSubject/salary": type`) {
+		t.Fatalf("invalid salary type: err = %v, want the schema's error", err)
 	}
 }
 
@@ -1469,16 +1475,16 @@ func TestCreateJWTCredentialWithValidateSchemaFailNegativeSalary(t *testing.T) {
 	}
 	credentialContents := createBaseCredentialContents(testIssuerDID, customFields)
 
-	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation())
-	if err == nil {
-		t.Fatalf("Expected validation error for negative salary, but got no error")
+	_, err := NewJWTCredential(vc11(credentialContents), WithSchemaValidation(), subjectSchema, secpVMResolver(t, testIssuerDID))
+	if err == nil || !strings.Contains(err.Error(), `"/credentialSubject/salary": minimum`) {
+		t.Fatalf("negative salary: err = %v, want the schema's error", err)
 	}
 }
 
 func TestSerializeJSONCredential(t *testing.T) {
 	// create a json credential
 	credentialContents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
-	jsonCredential, err := NewJSONCredential(credentialContents, WithSchemaValidation())
+	jsonCredential, err := NewJSONCredential(credentialContents, WithSchemaValidation(), subjectSchema)
 	if err != nil {
 		t.Fatalf("Failed to create JSON credential: %v", err)
 	}
