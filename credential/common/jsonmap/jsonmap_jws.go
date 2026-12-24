@@ -67,7 +67,7 @@ func (m *JSONMap) AddJWSProof(signerProvider signer.SignerProvider, verification
 			restoreContext()
 		}
 	}()
-	if err = m.addSuiteContextWithoutChangingMeaning(jws2020Suite); err != nil {
+	if err = m.addSuiteContextWithoutChangingMeaning(jws2020Suite, options.jsonld); err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
 
@@ -84,7 +84,7 @@ func (m *JSONMap) AddJWSProof(signerProvider signer.SignerProvider, verification
 	if err != nil {
 		return err
 	}
-	hashData, err := m.ecdsaHashData(proof, nil)
+	hashData, err := m.ecdsaHashData(proof, options.cache())
 	if err != nil {
 		return fmt.Errorf("jsonmap: failed to build hash data: %w", err)
 	}

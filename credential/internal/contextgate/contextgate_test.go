@@ -21,7 +21,7 @@ func check(doc map[string]interface{}, approved, carried []interface{}) error {
 		doc["proof"] = map[string]interface{}{"type": "DataIntegrityProof"}
 	}
 	m := jsonmap.JSONMap(doc)
-	return Check(&m, approved, carried, processor.JSONLDLimits{})
+	return Check(&m, approved, carried, processor.JSONLDOptions{})
 }
 
 // A JwtProof2020 signs @context key by key, and a document with no proof, or
@@ -32,7 +32,7 @@ func TestCheck_LeavesADocumentWithoutAProofOverItsRDF(t *testing.T) {
 		"JwtProof2020": jwt, "two JwtProof2020": []interface{}{jwt, jwt}, "none": nil, "not a proof": "x",
 	} {
 		m := jsonmap.JSONMap{"@context": "https://attacker.example/ctx", "proof": proof}
-		if err := Check(&m, nil, nil, processor.JSONLDLimits{}); err != nil {
+		if err := Check(&m, nil, nil, processor.JSONLDOptions{}); err != nil {
 			t.Errorf("%s: err = %v, want none", name, err)
 		}
 	}
@@ -321,10 +321,10 @@ func TestCheck_OldSpellingsBelowTheRootFollowTheLimits(t *testing.T) {
 		"credentialSubject": map[string]interface{}{"@context": v2 + ".jsonld"},
 		"proof":             map[string]interface{}{"type": "DataIntegrityProof"},
 	}
-	if err := Check(&m, nil, nil, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrUnknownContext) {
+	if err := Check(&m, nil, nil, processor.JSONLDOptions{}); !errors.Is(err, processor.ErrUnknownContext) {
 		t.Errorf("without the spellings: err = %v, want ErrUnknownContext", err)
 	}
-	if err := Check(&m, nil, nil, processor.JSONLDLimits{}.LegacyContextSpellings(legacyctx.New())); err != nil {
+	if err := Check(&m, nil, nil, processor.JSONLDOptions{}.LegacyContextSpellings(legacyctx.New())); err != nil {
 		t.Errorf("with them: %v", err)
 	}
 }

@@ -1,53 +1,19 @@
 package processor
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
-	"net/url"
 	"strings"
-	"sync"
-	"syscall"
-	"time"
 
-	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/json-gold/ld"
 )
 
-// Bounds on remote @context fetches. A document under verification names its
-// own context URLs, and canonicalization runs before the signature check, so
-// all of these face an unauthenticated caller.
-const (
-	// maxContextBytes is far above any published context: schema.org's, the
-	// largest in common use, is about 150 KB.
-	maxContextBytes = 1 << 20
-	// maxContextRequests counts the HTTP requests of one fetch: redirects, and
-	// the Link rel=alternate hops json-gold follows by recursing, which neither
-	// a client timeout nor the redirect limit sees. schema.org needs one hop.
-	maxContextRequests = 16
-	// maxCachedContexts bounds the cache: an attacker can name any number of
-	// URLs on a server of their own. A deployment uses tens of contexts. With
-	// maxContextBytes this holds the cache to 64 MiB: an entry is the bytes,
-	// because 1 MiB of JSON can decode to 21 MiB.
-	maxCachedContexts = 64
-	// maxContextLoads bounds the remote context loads of one JSON-LD operation.
-	// Each operation is one json-gold call, which loads each URL once, so this
-	// is the number of distinct remote context URLs one operation fetches.
-	maxContextLoads = 1024
-	// maxContextLoadTime bounds one JSON-LD operation's remote loads taken
-	// together, for a chain of contexts each answering just under the timeout.
-	maxContextLoadTime = 30 * time.Second
-	// maxContextBytesPerOperation bounds the context bytes one JSON-LD operation
-	// parses, because maxContextLoads alone lets it parse 1024 contexts of
-	// maxContextBytes each.
-	// All the bundled contexts are about 30 KB, and one context at
-	// maxContextBytes still fits.
-	maxContextBytesPerOperation = 4 << 20
-)
+// maxContextBytesPerOperation bounds the context bytes one json-gold run
+// parses, bundled contexts included: all of those are about 40 KB, and one
+// context at maxContextBytes still fits.
+const maxContextBytesPerOperation = 4 << 20
 
 // Bounds on the term definitions of one JSON-LD operation. json-gold builds a
 // term's IRI by joining it to the IRI of the term it names, so a context that
@@ -66,21 +32,6 @@ const (
 	// terms expand through. So no IRI exceeds three of these. A real IRI is about
 	// a tenth of one, and a real context has no chains at all.
 	maxContextTermBytes = 1 << 10
-)
-
-// contextFetchTimeout bounds one fetch: all its requests, each body included.
-// It is a var so tests can shorten it.
-var contextFetchTimeout = 10 * time.Second
-
-// Failures of a remote @context load. ErrContextLoad is every failed fetch, and
-// the others name a refusal of this SDK. ErrContextOverflow also marks
-// json-gold's own limit on the remote contexts one @context value processes.
-var (
-	ErrContextLoad     = ld.NewJsonLdError(ld.LoadingDocumentFailed, "remote context could not be loaded")
-	ErrContextAddress  = errors.New("context address is not public")
-	ErrContextScheme   = errors.New("context URL is not http or https")
-	ErrContextRequests = errors.New("context fetch made too many requests")
-	ErrContextOverflow = ld.NewJsonLdError(ld.ContextOverflow, "the operation's context budget is used up")
 )
 
 // contextOverflowError is json-gold's own limit on the remote contexts one
@@ -125,205 +76,65 @@ var (
 	ErrContextTermTooLong  = errors.New("context term is too long")
 )
 
-// contextLoadError keeps the cause of a failed fetch off the text, which would
-// tell the caller whether an address or port answered, and on the chain.
-type contextLoadError struct{ cause error }
-
-func (e *contextLoadError) Error() string   { return ErrContextLoad.Error() }
-func (e *contextLoadError) Unwrap() []error { return []error{ErrContextLoad, e.cause} }
-
-// SetDocumentLoaderHTTPClient replaces the process-wide HTTP client that fetches
-// remote @context documents and empties the context cache. Tests use it to reach
-// an httptest server. A service behind an egress proxy must use it too, because
-// the default client ignores HTTP_PROXY.
-//
-// The refusal of non-public addresses lives in the default client, so a client
-// set here drops it for every fetch in the process, and whatever that client
-// connects through must do the filtering. The time, size and scheme limits still
-// apply. nil restores the default client.
-func SetDocumentLoaderHTTPClient(client *http.Client) {
-	if client == nil {
-		client = publicOnlyClient
-	}
-	defaultDocumentLoader.fallback.Store(newCachingDocumentLoader(client))
-}
-
-// cachingDocumentLoader fetches contexts and caches them. The lock is never
-// held across a fetch, so a slow URL holds up neither other URLs nor readers.
-type cachingDocumentLoader struct {
-	client *http.Client
-
-	mu   sync.RWMutex
-	docs map[string]*cachedContext
-}
-
-func newCachingDocumentLoader(client *http.Client) *cachingDocumentLoader {
-	return &cachingDocumentLoader{client: client, docs: make(map[string]*cachedContext)}
-}
-
-// cachedContext is a fetched document as bytes. Every caller decodes its own
-// copy: json-gold can mutate a context it is given, which is what the bundled
-// contexts are re-parsed on each call to avoid.
-type cachedContext struct {
-	raw                     []byte
-	documentURL, contextURL string
-}
-
-func (c *cachedContext) decode() (*ld.RemoteDocument, error) {
-	d, err := ld.DocumentFromReader(bytes.NewReader(c.raw))
-	if err != nil {
-		return nil, err
-	}
-	return &ld.RemoteDocument{DocumentURL: c.documentURL, ContextURL: c.contextURL, Document: d}, nil
-}
-
-// LoadDocument implements ld.DocumentLoader.
-func (l *cachingDocumentLoader) LoadDocument(rawURL string) (*ld.RemoteDocument, error) {
-	doc, _, err := l.load(rawURL)
-	return doc, err
-}
-
-// load is LoadDocument and the size of what it cached, for contextBudget.
-func (l *cachingDocumentLoader) load(rawURL string) (*ld.RemoteDocument, int, error) {
-	l.mu.RLock()
-	entry, cached := l.docs[rawURL]
-	l.mu.RUnlock()
-	if cached {
-		doc, err := entry.decode()
-		return doc, len(entry.raw), err
-	}
-
-	doc, err := l.fetch(rawURL)
-	if err != nil {
-		return nil, 0, &contextLoadError{cause: err}
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(doc.Document); err != nil {
-		return nil, 0, &contextLoadError{cause: err}
-	}
-	entry = &cachedContext{raw: buf.Bytes(), documentURL: doc.DocumentURL, contextURL: doc.ContextURL}
-	l.mu.Lock()
-	if len(l.docs) >= maxCachedContexts {
-		// Evict rather than stop caching, so filling the cache once does not
-		// leave every later context uncached.
-		for u := range l.docs {
-			delete(l.docs, u)
-			break
-		}
-	}
-	l.docs[rawURL] = entry
-	l.mu.Unlock()
-	return doc, len(entry.raw), nil
-}
-
-func (l *cachingDocumentLoader) fetch(rawURL string) (*ld.RemoteDocument, error) {
-	// ld.DefaultDocumentLoader opens anything else as a local file.
-	if !isHTTPURL(rawURL) {
-		return nil, ErrContextScheme
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), contextFetchTimeout)
-	defer cancel()
-
-	next := l.client.Transport
-	if next == nil {
-		next = http.DefaultTransport
-	}
-	client := *l.client
-	client.Transport = &boundedTransport{ctx: ctx, next: next}
-	return ld.NewDefaultDocumentLoader(&client).LoadDocument(rawURL)
-}
-
-func isHTTPURL(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
-}
-
-// alternateIsHTTP parses target first: ld.Resolve dereferences nil on a bad one.
-func alternateIsHTTP(base, target string) bool {
-	_, err := url.Parse(target)
-	return err == nil && isHTTPURL(ld.Resolve(base, target))
-}
-
-// boundedTransport applies the limits of one fetch to each of its requests.
-// json-gold builds its requests without a context and recurses on Link
-// rel=alternate, so the transport is the one place every hop passes through.
-type boundedTransport struct {
-	ctx      context.Context
-	next     http.RoundTripper
-	requests int
-}
-
-// RoundTrip implements http.RoundTripper.
-func (t *boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.requests++; t.requests > maxContextRequests {
-		return nil, ErrContextRequests
-	}
-	res, err := t.next.RoundTrip(req.WithContext(t.ctx))
-	if err != nil {
-		return nil, err
-	}
-	// json-gold loads an alternate itself, past the scheme check in fetch.
-	for _, link := range ld.ParseLinkHeader(res.Header.Get("Link"))["alternate"] {
-		if link["type"] == ld.ApplicationJSONLDType && !alternateIsHTTP(req.URL.String(), link["target"]) {
-			res.Body.Close()
-			return nil, ErrContextScheme
-		}
-	}
-	res.Body = http.MaxBytesReader(nil, res.Body, maxContextBytes)
-	return res, nil
-}
-
-// contextBudget is the loader of one JSON-LD operation: it stops the recursion
-// and the chains described at maxContextLoads, maxContextLoadTime and
-// maxContextBytesPerOperation, and holds the operation's terms. Bundled contexts
-// include no remote context and spend no load, only bytes.
+// contextBudget is the loader of one json-gold run. It takes what it serves from
+// the bundled contexts and the call's contextSource, and holds the run to the
+// bounds above: the source bounds what a sender can make the loader do, the
+// budget what json-gold then parses.
 type contextBudget struct {
-	loads    int
-	bytes    int
-	deadline time.Time
-	terms    contextTerms
+	contexts *contextSource
+	// loads counts the contexts served that are not bundled, repeats included:
+	// a context that names itself ends here, not in json-gold's recursion.
+	loads int
+	bytes int
+	terms contextTerms
 	// legacySpellings serves the spellings of legacyContextURLs from the
-	// bundled copies (JSONLDLimits.LegacyContextSpellings).
+	// bundled copies (JSONLDOptions.LegacyContextSpellings).
 	legacySpellings bool
 }
 
-func newContextBudget(l JSONLDLimits) *contextBudget {
+func newContextBudget(o JSONLDOptions) *contextBudget {
+	o = o.Pinned()
 	return &contextBudget{
-		deadline:        time.Now().Add(maxContextLoadTime),
+		contexts:        o.contexts,
 		terms:           contextTerms{defs: make(map[string][]string), used: make(map[string]bool)},
-		legacySpellings: l.legacyContextSpellings,
+		legacySpellings: o.legacyContextSpellings,
 	}
 }
 
-// LoadDocument implements ld.DocumentLoader.
+// LoadDocument implements ld.DocumentLoader. Its error is a *contextError.
 func (b *contextBudget) LoadDocument(rawURL string) (*ld.RemoteDocument, error) {
 	if bundled, ok := legacyContextURLs[rawURL]; ok && b.legacySpellings {
 		rawURL = bundled
 	}
-	if data, bundled := wellKnownContexts[rawURL]; bundled {
-		if b.bytes += len(data); b.bytes > maxContextBytesPerOperation {
-			return nil, ErrContextOverflow
+	data, bundled := wellKnownContexts[rawURL]
+	if bundled {
+		b.contexts.useBundled(rawURL, data)
+	} else {
+		if b.loads++; b.loads > maxContextLoads {
+			return nil, &contextError{rawURL, ErrContextOverflow}
 		}
-		return defaultDocumentLoader.LoadDocument(rawURL)
+		var err error
+		// json-gold passes no context.Context, so the source's own bound on the
+		// loader's time is the only one.
+		if data, err = b.contexts.get(context.Background(), rawURL); err != nil {
+			return nil, err
+		}
 	}
-	if b.loads++; b.loads > maxContextLoads || time.Now().After(b.deadline) {
-		return nil, ErrContextOverflow
+	if b.bytes += len(data); b.bytes > maxContextBytesPerOperation {
+		return nil, &contextError{rawURL, ErrContextOverflow}
 	}
-	doc, size, err := defaultDocumentLoader.fallback.Load().load(rawURL)
-	if err != nil {
-		return nil, err
+	// json-gold can change a context it is given, so each run decodes its own.
+	var doc map[string]interface{}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, &contextError{rawURL, &contextLoadError{err}}
 	}
-	if b.bytes += size; b.bytes > maxContextBytesPerOperation {
-		return nil, ErrContextOverflow
+	if !bundled {
+		b.terms.addDocument(doc)
+		if err := b.terms.check(maxContextTerms); err != nil {
+			return nil, &contextError{rawURL, err}
+		}
 	}
-	b.terms.addDocument(doc.Document)
-	if err := b.terms.check(maxContextTerms); err != nil {
-		return nil, err
-	}
-	return doc, nil
+	return &ld.RemoteDocument{DocumentURL: rawURL, Document: doc}, nil
 }
 
 // limitInlineContexts puts doc's own contexts on the operation's budget, before
@@ -450,33 +261,4 @@ func expandsThrough(iri string) string {
 		return ""
 	}
 	return prefix
-}
-
-// publicOnlyClient is the client of every context fetch unless a test replaced
-// it. A proxy would connect on its behalf and hide the address, so it uses none.
-// The SSRF-prevention logic lives in credential/internal/safehttp; the dialer
-// returns ErrContextAddress so callers can match it with errors.Is.
-var publicOnlyClient = newContextOnlyClient()
-
-// newContextOnlyClient wraps safehttp.RefuseNonPublic to return
-// ErrContextAddress (this package's sentinel) instead of the generic
-// safehttp.ErrNonPublicAddress, so error-chain tests keep working.
-func newContextOnlyClient() *http.Client {
-	dialer := &net.Dialer{
-		Timeout: 5 * time.Second,
-		Control: func(network, address string, c syscall.RawConn) error {
-			if err := safehttp.RefuseNonPublic(network, address, c); err != nil {
-				return ErrContextAddress
-			}
-			return nil
-		},
-	}
-	return &http.Client{Transport: &http.Transport{
-		DialContext:            dialer.DialContext,
-		TLSHandshakeTimeout:    5 * time.Second,
-		ForceAttemptHTTP2:      true,
-		MaxIdleConns:           100,
-		IdleConnTimeout:        90 * time.Second,
-		MaxResponseHeaderBytes: 64 << 10,
-	}}
 }

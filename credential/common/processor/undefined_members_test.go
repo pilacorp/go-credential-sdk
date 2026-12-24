@@ -52,7 +52,7 @@ func TestUndefinedMembers(t *testing.T) {
 	if _, err := UndefinedMembers(map[string]interface{}{"@context": terms}); !errors.Is(err, ErrTooManyContextTerms) {
 		t.Errorf("err = %v, want ErrTooManyContextTerms", err)
 	}
-	if _, err := UndefinedMembers(inline, JSONLDLimits{MaxValues: 1}); !errors.Is(err, ErrTooManyValues) {
+	if _, err := UndefinedMembers(inline, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: 1}}); !errors.Is(err, ErrTooManyValues) {
 		t.Errorf("err = %v, want ErrTooManyValues", err)
 	}
 	if _, err := UndefinedMembers(map[string]interface{}{"@context": "http://127.0.0.1:1/ctx.jsonld", "a": "b"}); err == nil || NotWellFormed(err) {
@@ -67,10 +67,10 @@ func TestUndefinedMembers_CountsTheContextsOfTheTypes(t *testing.T) {
 		"@context": map[string]interface{}{"type": "@type", "T": map[string]interface{}{"@id": "https://example.org/T", "@context": map[string]interface{}{"a": "https://example.org/a"}}},
 		"type":     []interface{}{"T", "T", "T"}, "a": "b", "azp": "c",
 	}
-	if got, err := UndefinedMembers(doc, JSONLDLimits{MaxScopedContextUses: 3}); err != nil || !reflect.DeepEqual(got, []string{"azp"}) {
+	if got, err := UndefinedMembers(doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxScopedContextUses: 3}}); err != nil || !reflect.DeepEqual(got, []string{"azp"}) {
 		t.Errorf("at the limit: got %v, %v, want [azp]", got, err)
 	}
-	if _, err := UndefinedMembers(doc, JSONLDLimits{MaxScopedContextUses: 2}); !errors.Is(err, ErrTooManyScopedContextUses) || NotWellFormed(err) {
+	if _, err := UndefinedMembers(doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxScopedContextUses: 2}}); !errors.Is(err, ErrTooManyScopedContextUses) || NotWellFormed(err) {
 		t.Errorf("over the limit: err = %v, want ErrTooManyScopedContextUses and no blame on the document", err)
 	}
 }

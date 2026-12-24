@@ -21,7 +21,7 @@ func TestCheck_VCDMTermAsCompactIRI(t *testing.T) {
 		"credentialSubject": map[string]interface{}{"id": "did:example:holder"},
 		"cm":                "urn:x:1",
 	}
-	err := Check(body, Rules{Single: []string{"issuer"}, Nodes: []string{"credentialSubject"}, NamedVCDMTerms: true}, processor.JSONLDLimits{})
+	err := Check(body, Rules{Single: []string{"issuer"}, Nodes: []string{"credentialSubject"}, NamedVCDMTerms: true}, processor.JSONLDOptions{})
 	if !errors.Is(err, processor.ErrNotCompactedForm) {
 		t.Fatalf("err = %v, want ErrNotCompactedForm", err)
 	}
@@ -49,7 +49,7 @@ func TestCheck_OnlyTagsIgnoreCase(t *testing.T) {
 				"type":              []interface{}{"VerifiableCredential"},
 				"issuer":            "did:example:issuer",
 				"credentialSubject": c.subject,
-			}, Rules{Single: []string{"issuer"}, Nodes: []string{"credentialSubject"}}, processor.JSONLDLimits{})
+			}, Rules{Single: []string{"issuer"}, Nodes: []string{"credentialSubject"}}, processor.JSONLDOptions{})
 			if !errors.Is(err, processor.ErrNotCompactedForm) {
 				t.Fatalf("err = %v, want ErrNotCompactedForm", err)
 			}
@@ -114,7 +114,7 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 		"the terms of use under another name": {doc(object{"termsOfUse": policy}), doc(object{"terms": policy}), "termsOfUse"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := Check(tc.signed, rules, processor.JSONLDLimits{}); err != nil {
+			if err := Check(tc.signed, rules, processor.JSONLDOptions{}); err != nil {
 				t.Fatalf("the original: %v", err)
 			}
 			signed, err := processor.Canonicalize(tc.signed)
@@ -125,7 +125,7 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 			if err != nil || !bytes.Equal(signed, shown) {
 				t.Fatalf("the two do not state the same (err %v):\n%s\n%s", err, signed, shown)
 			}
-			err = Check(tc.shown, rules, processor.JSONLDLimits{})
+			err = Check(tc.shown, rules, processor.JSONLDOptions{})
 			if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), `"`+tc.path+`"`) {
 				t.Fatalf("err = %v, want ErrNotCompactedForm at %s", err, tc.path)
 			}
@@ -138,7 +138,7 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 		"@context": []interface{}{vcdmV2, terms, object{"until": object{"@id": vcdmTerms + "validUntil", "@type": "http://www.w3.org/2001/XMLSchema#dateTime"}}},
 		"id":       "urn:example:1", "type": "VerifiablePresentation", "holder": object{"id": "did:example:holder", "about": object{"id": "urn:example:1", "until": past}},
 	}
-	if err := Check(presentation, Rules{OwnSingle: [][]string{{"validUntil"}}, Nodes: []string{"holder"}}, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrNotCompactedForm) {
+	if err := Check(presentation, Rules{OwnSingle: [][]string{{"validUntil"}}, Nodes: []string{"holder"}}, processor.JSONLDOptions{}); !errors.Is(err, processor.ErrNotCompactedForm) {
 		t.Errorf("a presentation's date in a second node object: err = %v, want ErrNotCompactedForm", err)
 	}
 
@@ -154,14 +154,14 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 		return d
 	}
 	dates := Rules{OwnSingle: [][]string{{"validUntil", "expirationDate"}}, Nodes: []string{"holder"}, Counts: []string{"verifiableCredential"}}
-	if err := Check(v11(object{"expirationDate": past}), dates, processor.JSONLDLimits{}); err != nil {
+	if err := Check(v11(object{"expirationDate": past}), dates, processor.JSONLDOptions{}); err != nil {
 		t.Errorf("a 1.1 presentation with its date by name: %v", err)
 	}
 	for k, d := range map[string]object{
 		"expirationDate": v11(object{"until": past}),
 		"holder":         v11(object{"holder": nil, "cred:holder": "did:example:holder"}),
 	} {
-		if err := Check(d, dates, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), k) {
+		if err := Check(d, dates, processor.JSONLDOptions{}); !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), k) {
 			t.Errorf("a 1.1 presentation with its %s under another name: err = %v, want ErrNotCompactedForm", k, err)
 		}
 	}
@@ -171,7 +171,7 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 		"@context": []interface{}{"https://www.w3.org/2018/credentials/v1", object{"relatedResource": "https://example.org/related"}},
 		"type":     "VerifiableCredential", "issuer": "did:example:issuer", "relatedResource": "A degree", "credentialSubject": object{"id": "did:example:subject"},
 	}
-	if err := Check(v1, Rules{Single: []string{"issuer"}, Members: []string{"relatedResource"}, NamedVCDMTerms: true}, processor.JSONLDLimits{}); err != nil {
+	if err := Check(v1, Rules{Single: []string{"issuer"}, Members: []string{"relatedResource"}, NamedVCDMTerms: true}, processor.JSONLDOptions{}); err != nil {
 		t.Errorf("a member of the issuer's own under the 1.1 context: %v", err)
 	}
 
@@ -183,7 +183,7 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 		"two status entries without an id":     doc(object{"credentialStatus": []interface{}{object{"type": "BitstringStatusListEntry", "statusListIndex": "1"}, object{"type": "BitstringStatusListEntry", "statusListIndex": "2"}}}),
 		"a JSON literal with the same members": doc(object{"credentialSubject": object{"id": "did:example:subject", "data": literal}}),
 	} {
-		if err := Check(d, rules, processor.JSONLDLimits{}); err != nil {
+		if err := Check(d, rules, processor.JSONLDOptions{}); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

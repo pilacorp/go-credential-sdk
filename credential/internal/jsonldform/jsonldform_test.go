@@ -1,11 +1,9 @@
 package jsonldform
 
 import (
+	"context"
 	"errors"
-	"io"
-	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
@@ -44,14 +42,14 @@ func TestUndefinedTerms(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			before := append([]interface{}(nil), tc.doc["@context"].([]interface{})...)
-			err := Check(tc.doc, rules, processor.JSONLDLimits{})
+			err := Check(tc.doc, rules, processor.JSONLDOptions{})
 			if tc.conforms != (err == nil) || (err != nil && !errors.Is(err, vcdm.ErrNonConformingDocument)) {
 				t.Errorf("Check = %v, want conforming %v", err, tc.conforms)
 			}
 			// The terms of the proof are its suite's: jwt is in no context here.
 			tc.doc["proof"] = map[string]interface{}{"type": "JwtProof2020", "jwt": "a.b.c"}
 			for _, proofExpands := range []bool{true, false} {
-				err = CheckJSON(tc.doc, rules, Covered{Terms: proofExpands, CompactedForm: true}, processor.JSONLDLimits{})
+				err = CheckJSON(tc.doc, rules, Covered{Terms: proofExpands, CompactedForm: true}, processor.JSONLDOptions{})
 				refused := !tc.conforms && (tc.judged || !proofExpands)
 				if refused != errors.Is(err, vcdm.ErrNonConformingDocument) || (!refused && err != nil) {
 					t.Errorf("CheckJSON, proofExpands %v = %v, want refused %v", proofExpands, err, refused)
@@ -73,7 +71,7 @@ func TestCheckJSON_A11DocumentHasNoSuchRule(t *testing.T) {
 		"credentialSubject": map[string]interface{}{"favouriteColour": "blue"},
 	}
 	for _, proofExpands := range []bool{true, false} {
-		if err := CheckJSON(doc, rules, Covered{Terms: proofExpands}, processor.JSONLDLimits{}); err != nil {
+		if err := CheckJSON(doc, rules, Covered{Terms: proofExpands}, processor.JSONLDOptions{}); err != nil {
 			t.Errorf("proofExpands %v: %v", proofExpands, err)
 		}
 	}
@@ -102,7 +100,7 @@ func TestCheckJSON_TheProofOfACarriedCredential(t *testing.T) {
 			"@context": []interface{}{vcdm.ContextV2}, "type": []interface{}{"VerifiablePresentation"},
 			"verifiableCredential": tc.carried,
 		}
-		err := CheckJSON(doc, rules, Covered{CompactedForm: true}, processor.JSONLDLimits{})
+		err := CheckJSON(doc, rules, Covered{CompactedForm: true}, processor.JSONLDOptions{})
 		if tc.conforms != (err == nil) || (err != nil && !errors.Is(err, vcdm.ErrNonConformingDocument)) {
 			t.Errorf("%s: err = %v, want conforming %v", name, err, tc.conforms)
 		}
@@ -115,25 +113,25 @@ func TestCheckJSON_TheProofOfACarriedCredential(t *testing.T) {
 // What stops the expansion without blaming the document keeps its own error.
 func TestCheck_AnUnjudgedDocumentIsNotCalledNonConforming(t *testing.T) {
 	doc := map[string]interface{}{
-		"@context": []interface{}{vcdm.ContextV2, vcdm.ContextUndefinedTermsV2, "http://127.0.0.1:1/ctx.jsonld"},
+		"@context": []interface{}{vcdm.ContextV2, vcdm.ContextUndefinedTermsV2, "https://contexts.invalid/ctx"},
 		"type":     []interface{}{"VerifiableCredential"}, "issuer": "did:example:i",
 	}
-	whole := func(doc map[string]interface{}, limits processor.JSONLDLimits) error {
+	whole := func(doc map[string]interface{}, limits processor.JSONLDOptions) error {
 		return Check(doc, rules, limits)
 	}
-	form := func(doc map[string]interface{}, limits processor.JSONLDLimits) error {
-		last := map[string]interface{}{"@context": []interface{}{vcdm.ContextV2, "http://127.0.0.1:1/ctx.jsonld"}, "type": doc["type"], "issuer": doc["issuer"]}
+	form := func(doc map[string]interface{}, limits processor.JSONLDOptions) error {
+		last := map[string]interface{}{"@context": []interface{}{vcdm.ContextV2, "https://contexts.invalid/ctx"}, "type": doc["type"], "issuer": doc["issuer"]}
 		return CheckJSON(last, rules, Covered{Terms: true}, limits)
 	}
-	undefinedTerms := func(doc map[string]interface{}, limits processor.JSONLDLimits) error {
+	undefinedTerms := func(doc map[string]interface{}, limits processor.JSONLDOptions) error {
 		return CheckJSON(doc, rules, Covered{Terms: true, CompactedForm: true}, limits)
 	}
-	for name, check := range map[string]func(map[string]interface{}, processor.JSONLDLimits) error{"Check": whole, "CheckJSON": undefinedTerms, "CheckJSON, compacted form": form} {
-		err := check(doc, processor.JSONLDLimits{})
-		if !errors.Is(err, processor.ErrContextAddress) || errors.Is(err, vcdm.ErrNonConformingDocument) {
-			t.Errorf("%s: err = %v, want processor.ErrContextAddress alone", name, err)
+	for name, check := range map[string]func(map[string]interface{}, processor.JSONLDOptions) error{"Check": whole, "CheckJSON": undefinedTerms, "CheckJSON, compacted form": form} {
+		err := check(doc, processor.JSONLDOptions{})
+		if !errors.Is(err, processor.ErrNoContextLoader) || errors.Is(err, vcdm.ErrNonConformingDocument) {
+			t.Errorf("%s: err = %v, want processor.ErrNoContextLoader alone", name, err)
 		}
-		if err := check(doc, processor.JSONLDLimits{MaxValues: 1}); err == nil || errors.Is(err, vcdm.ErrNonConformingDocument) || errors.Is(err, processor.ErrContextAddress) {
+		if err := check(doc, processor.JSONLDOptions{JSONLDLimits: processor.JSONLDLimits{MaxValues: 1}}); err == nil || errors.Is(err, vcdm.ErrNonConformingDocument) || errors.Is(err, processor.ErrNoContextLoader) {
 			t.Errorf("%s: err = %v, want the caller's limit reported", name, err)
 		}
 	}
@@ -149,14 +147,14 @@ func TestCompactedForm(t *testing.T) {
 			"@type": "http://www.w3.org/2001/XMLSchema#dateTime", "@value": "2020-01-01T00:00:00Z"},
 	}
 	for name, err := range map[string]error{
-		"Check":     Check(doc, rules, processor.JSONLDLimits{}),
-		"CheckJSON": CheckJSON(doc, rules, Covered{Terms: true}, processor.JSONLDLimits{}),
+		"Check":     Check(doc, rules, processor.JSONLDOptions{}),
+		"CheckJSON": CheckJSON(doc, rules, Covered{Terms: true}, processor.JSONLDOptions{}),
 	} {
 		if !errors.Is(err, vcdm.ErrNonConformingDocument) || !errors.Is(err, processor.ErrNotCompactedForm) {
 			t.Errorf("%s: err = %v, want ErrNonConformingDocument and ErrNotCompactedForm", name, err)
 		}
 	}
-	if err := CheckJSON(doc, rules, Covered{Terms: true, CompactedForm: true}, processor.JSONLDLimits{}); err != nil {
+	if err := CheckJSON(doc, rules, Covered{Terms: true, CompactedForm: true}, processor.JSONLDOptions{}); err != nil {
 		t.Errorf("CheckJSON checked the form again: %v", err)
 	}
 }
@@ -175,10 +173,10 @@ func TestCheckToken_AClaimNoContextDefines(t *testing.T) {
 		return doc
 	}
 	claims := map[string]interface{}{"client_id": "c", "https://idp.example.org/claims": map[string]interface{}{"t": "x"}, "urn:example:roles": []interface{}{"admin", nil}, "amr": []interface{}{"pwd", nil}, "status": map[string]interface{}{"status_list": map[string]interface{}{"idx": 1}}}
-	if err := CheckToken(payload(claims), rules, processor.JSONLDLimits{}); err != nil {
+	if err := CheckToken(payload(claims), rules, processor.JSONLDOptions{}); err != nil {
 		t.Errorf("claims no context defines: %v", err)
 	}
-	if err := Check(payload(claims), rules, processor.JSONLDLimits{}); !errors.Is(err, vcdm.ErrNonConformingDocument) {
+	if err := Check(payload(claims), rules, processor.JSONLDOptions{}); !errors.Is(err, vcdm.ErrNonConformingDocument) {
 		t.Errorf("Check: err = %v, want ErrNonConformingDocument", err)
 	}
 	for name, doc := range map[string]map[string]interface{}{
@@ -187,7 +185,7 @@ func TestCheckToken_AClaimNoContextDefines(t *testing.T) {
 		"undefined-terms/v2 not last":      payload(map[string]interface{}{"client_id": "c", "@context": []interface{}{vcdm.ContextV2, vcdm.ContextUndefinedTermsV2, map[string]interface{}{"a": "https://example.org/a"}}}),
 		"a data model member as its IRI":   payload(map[string]interface{}{"client_id": "c", "https://www.w3.org/2018/credentials#validUntil": "2020-01-01T00:00:00Z"}),
 	} {
-		if err := CheckToken(doc, rules, processor.JSONLDLimits{}); !errors.Is(err, vcdm.ErrNonConformingDocument) {
+		if err := CheckToken(doc, rules, processor.JSONLDOptions{}); !errors.Is(err, vcdm.ErrNonConformingDocument) {
 			t.Errorf("%s: err = %v, want ErrNonConformingDocument", name, err)
 		}
 	}
@@ -202,7 +200,7 @@ func TestCheckToken_AClaimLikeADataModelMember(t *testing.T) {
 		"credentialSubject": map[string]interface{}{"id": "did:example:s"},
 		"ValidUntil":        "2020-01-01T00:00:00Z", "Nonce": "n", "issuanceDate": "2026-01-01T00:00:00Z", "cred:validUntil": "2020-01-01T00:00:00Z",
 	}
-	if err := CheckToken(doc, rules, processor.JSONLDLimits{}); err != nil {
+	if err := CheckToken(doc, rules, processor.JSONLDOptions{}); err != nil {
 		t.Error(err)
 	}
 }
@@ -231,8 +229,8 @@ func TestCheckToken_ADataModelMemberAsItsIRI(t *testing.T) {
 			"credentialSubject": map[string]interface{}{"id": "did:example:s"}, tc.name: "2020-01-01T00:00:00Z",
 		}
 		for route, err := range map[string]error{
-			"CheckToken": CheckToken(doc, rules, processor.JSONLDLimits{}),
-			"Check":      Check(doc, rules, processor.JSONLDLimits{}),
+			"CheckToken": CheckToken(doc, rules, processor.JSONLDOptions{}),
+			"Check":      Check(doc, rules, processor.JSONLDOptions{}),
 		} {
 			if tc.refused != errors.Is(err, processor.ErrNotCompactedForm) || tc.refused != errors.Is(err, vcdm.ErrNonConformingDocument) || (!tc.refused && err != nil) {
 				t.Errorf("%s, %s, presentation %v: err = %v, want refused %v", route, tc.name, tc.presentation, err, tc.refused)
@@ -247,7 +245,7 @@ func TestCheckToken_ABrokenContextBlamesTheDocument(t *testing.T) {
 		"@context": []interface{}{vcdm.ContextV2, map[string]interface{}{"a": map[string]interface{}{"@id": float64(1)}}},
 		"type":     []interface{}{"VerifiableCredential"}, "issuer": "did:example:i", "client_id": "c",
 	}
-	if err := CheckToken(doc, rules, processor.JSONLDLimits{}); !errors.Is(err, vcdm.ErrNonConformingDocument) {
+	if err := CheckToken(doc, rules, processor.JSONLDOptions{}); !errors.Is(err, vcdm.ErrNonConformingDocument) {
 		t.Errorf("err = %v, want ErrNonConformingDocument", err)
 	}
 }
@@ -256,29 +254,23 @@ func TestCheckToken_ABrokenContextBlamesTheDocument(t *testing.T) {
 // payload with its claims still in it is not judged in its place.
 func TestCheckToken_AContextThatCannotBeLoaded(t *testing.T) {
 	requests := 0
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	o := processor.JSONLDOptions{ContextLoader: func(context.Context, string) ([]byte, error) {
 		if requests++; requests == 1 {
 			return nil, errors.New("connection reset")
 		}
-		return &http.Response{StatusCode: http.StatusOK, Request: r, Header: http.Header{"Content-Type": {"application/ld+json"}},
-			Body: io.NopCloser(strings.NewReader(`{"@context": {"a": "https://example.org/a"}}`))}, nil
-	})})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
+		return []byte(`{"@context": {"a": "https://example.org/a"}}`), nil
+	}}
 	doc := map[string]interface{}{
 		"@context": []interface{}{vcdm.ContextV2, "https://contexts.example.org/flaky"}, "type": []interface{}{"VerifiableCredential"}, "issuer": "did:example:i",
 		"credentialSubject": map[string]interface{}{"id": "did:example:s"}, "client_id": "c",
 	}
-	if err := CheckToken(doc, rules, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrContextLoad) || errors.Is(err, vcdm.ErrNonConformingDocument) {
+	if err := CheckToken(doc, rules, o); !errors.Is(err, processor.ErrContextLoad) || errors.Is(err, vcdm.ErrNonConformingDocument) {
 		t.Errorf("err = %v, want ErrContextLoad alone", err)
 	}
-	if err := CheckToken(doc, rules, processor.JSONLDLimits{}); err != nil {
+	if err := CheckToken(doc, rules, o); err != nil {
 		t.Errorf("once the context loads: %v", err)
 	}
 }
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // Telling the claims apart processes the contexts of the payload too, so the
 // caller's limit holds there.
@@ -287,7 +279,7 @@ func TestCheckToken_TheLimitsHoldForItsClaims(t *testing.T) {
 		"@context": []interface{}{vcdm.ContextV2}, "type": []interface{}{"VerifiableCredential"}, "issuer": "did:example:i",
 		"credentialSubject": map[string]interface{}{"id": "did:example:s"}, "client_id": []interface{}{"1", "2", "3", "4", "5", "6", "7", "8"},
 	}
-	if err := CheckToken(doc, rules, processor.JSONLDLimits{MaxValues: 12}); !errors.Is(err, processor.ErrTooManyValues) || errors.Is(err, vcdm.ErrNonConformingDocument) {
+	if err := CheckToken(doc, rules, processor.JSONLDOptions{JSONLDLimits: processor.JSONLDLimits{MaxValues: 12}}); !errors.Is(err, processor.ErrTooManyValues) || errors.Is(err, vcdm.ErrNonConformingDocument) {
 		t.Errorf("err = %v, want ErrTooManyValues alone", err)
 	}
 }
@@ -300,7 +292,7 @@ func TestCheckJSON_ComparesTheDocumentWithoutItsProof(t *testing.T) {
 		"credentialSubject": map[string]interface{}{"id": "did:example:s"},
 		"proof":             map[string]interface{}{"type": "JwtProof2020", "jwt": "a.b.c", "https://www.w3.org/ns/credentials/status#unheardOf": "x"},
 	}
-	if err := CheckJSON(doc, rules, Covered{}, processor.JSONLDLimits{}); err != nil {
+	if err := CheckJSON(doc, rules, Covered{}, processor.JSONLDOptions{}); err != nil {
 		t.Error(err)
 	}
 }

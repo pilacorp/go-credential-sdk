@@ -6,15 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"os"
 	"testing"
 	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
@@ -24,14 +21,6 @@ const (
 	undefinedTermsV2Ctx = "https://www.w3.org/ns/credentials/undefined-terms/v2"
 	undefinedTermsDID   = "did:nda:testnet:undefined-terms-vc"
 )
-
-// noNetworkTransport refuses every request, so a context that is not bundled
-// fails the test instead of being fetched.
-type noNetworkTransport struct{}
-
-func (noNetworkTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
-}
 
 // VCDM 2.0 §5.2: undefined-terms/v2 is the last value of @context. A VC that
 // names it signs and verifies with no network on P-256 (ecdsa-rdfc-2019) and
@@ -62,9 +51,6 @@ func TestUndefinedTermsV2_VC_SignVerify_NoNetwork(t *testing.T) {
 		hex.EncodeToString(ethcrypto.FromECDSAPub(&secpPriv.PublicKey)))
 	resolver := verificationmethod.NewStaticResolver(
 		verificationmethod.NewDIDDocument(undefinedTermsDID, p256VM, secpVM))
-
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 
 	for _, tc := range []struct {
 		name     string
@@ -150,9 +136,6 @@ func TestExamplesV2Credential_VerifiesWithSameHash(t *testing.T) {
 	secpVM := verificationmethod.NewSecp256k1VM(did, "key-secp",
 		"044e3b81af9c2234cad09d679ce6035ed1392347ce64ce405f5dcd36228a25de6e47fd35c4215d1edf53e6f83de344615ce719bdb0fd878f6ed76f06dd277956de")
 	resolver := verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(did, p256VM, secpVM))
-
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 
 	for _, tc := range []struct{ file, hash string }{
 		{"testdata/examples-v2-p256.json", "e2f35e668bcb0e2522d260a5e47579642d24b052f5290bca71ca9845325ca173"},

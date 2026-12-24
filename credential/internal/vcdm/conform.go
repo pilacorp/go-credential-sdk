@@ -81,7 +81,7 @@ func CheckCredential(doc map[string]interface{}, o Options) error {
 		if err := checkText(doc, ""); err != nil {
 			return err
 		}
-		if err := checkRelatedResources(doc); err != nil {
+		if err := CheckRelatedResources(doc); err != nil {
 			return err
 		}
 	}
@@ -527,9 +527,10 @@ func isDigest(v interface{}) bool {
 	return len(list) > 0
 }
 
-// checkRelatedResources enforces VCDM 2.0 §5.3: each entry is an object with
-// a URL id no other entry has, and a digestSRI or a digestMultibase.
-func checkRelatedResources(doc map[string]interface{}) error {
+// CheckRelatedResources enforces VCDM 2.0 §5.3: each entry is an object with
+// a URL id no other entry has, and a digestSRI or a digestMultibase. The status
+// list client calls it too: it holds a list to no other rule of this file.
+func CheckRelatedResources(doc map[string]interface{}) error {
 	v, ok := doc["relatedResource"]
 	if !ok {
 		return nil

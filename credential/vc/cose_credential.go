@@ -11,7 +11,6 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
-	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
@@ -27,6 +26,7 @@ import (
 // iss, exp, nbf and iat are read from that header only; members of those
 // names in the payload are credential data.
 type COSECredential struct {
+	keptLoader
 	// env is the signed message, or the payload to sign until it is signed,
 	// with the one decode of that payload every check reads. ExtractField
 	// hands out copies of its values only.
@@ -60,7 +60,7 @@ const (
 // AddProofByProvider signs.
 //
 // The credential is expanded as JSON-LD, so a context the SDK does not bundle
-// is fetched over the network during this call.
+// needs WithContextLoader.
 func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECredential, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -81,7 +81,9 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 	if err := requireJOSECredential(CredentialData(vcMap)); err != nil {
 		return nil, err
 	}
-	if err := requireConformingCOSE(CredentialData(vcMap), true, processor.JSONLDLimits{}); err != nil {
+	kept := keptLoader{options.contextLoader}
+	jsonld := options.pinToSign()
+	if err := requireConformingCOSE(CredentialData(vcMap), true, jsonld); err != nil {
 		return nil, err
 	}
 
@@ -110,6 +112,7 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 	}
 
 	c := &COSECredential{
+		keptLoader: kept,
 		env:        parsed.env.Unsigned(),
 		signingKey: signingKey,
 	}
@@ -121,7 +124,8 @@ func NewCOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*COSECred
 // *COSECredential; when a check an option asks for fails, the parsed credential
 // comes back with the error, as from every other parser in this package.
 func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.COSE)
+	if err != nil {
 		return nil, err
 	}
 	env, err := credentialCOSE.Open(data)
@@ -133,7 +137,7 @@ func ParseCOSECredential(data []byte, opts ...CredentialOpt) (*COSECredential, e
 		return nil, err
 	}
 
-	c := &COSECredential{env: env}
+	c := &COSECredential{keptLoader: keptLoader{options.contextLoader}, env: env}
 
 	return c, c.executeOptions(opts...)
 }
@@ -212,9 +216,7 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 	if !c.env.Signed() {
 		return fmt.Errorf("credential must be signed before verifying")
 	}
-	// The caller owns opts: append to a copy, never into its spare capacity.
-	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
-	return c.executeOptions(opts...)
+	return c.executeOptions(append(c.with(opts), WithVerifyProof())...)
 }
 
 // Serialize returns a copy of the full COSE_Sign1 bytes, so changing it does
@@ -253,6 +255,7 @@ func (c *COSECredential) ExtractField(path string) any {
 
 func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
+	jsonld := options.pinJSONLD()
 	doc := CredentialData(c.env.Document())
 
 	if options.isCheckRevocation && !options.isVerifyProof {
@@ -292,9 +295,12 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 		return fmt.Errorf("credential verification failed: %w", err)
 	}
 	// VC-JOSE-COSE §5.4, after the signature as on vc+jwt: expansion may
-	// fetch a context.
+	// ask the loader for a context.
 	if options.verifiesConformance() {
-		if err := requireConformingCOSE(doc, false, options.jsonldLimits); err != nil {
+		if err := requireConformingCOSE(doc, false, jsonld); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
+		if err := options.relatedDigests(doc).CheckContexts(jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}

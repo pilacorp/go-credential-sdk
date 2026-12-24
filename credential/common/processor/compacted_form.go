@@ -29,15 +29,15 @@ var ErrNotCompactedForm = errors.New("document is not in compacted form")
 // a raw value under such a term then has nothing to match and the document is
 // refused. It applies the same inline-context limit as ExpandJSONLD.
 //
-// limits, when given, bounds the work of its expansion and compactions
-// (JSONLDLimits).
-func CompactedForms(body map[string]interface{}, limits ...JSONLDLimits) (own, known map[string]interface{}, err error) {
+// options, when given, bounds the work of its expansion and compactions
+// (JSONLDOptions).
+func CompactedForms(body map[string]interface{}, options ...JSONLDOptions) (own, known map[string]interface{}, err error) {
 	defer finishJSONLD(&err, "compact document form")
-	f, err := expandForm(body, limits)
+	f, err := expandForm(body, options)
 	if err != nil {
 		return nil, nil, err
 	}
-	if known, err = compactFrom(f.expanded, f.known, f.limits); err != nil {
+	if known, err = compactFrom(f.expanded, f.known, f.options); err != nil {
 		return nil, nil, err
 	}
 	// A @context of bundled contexts only is its own known context: the two
@@ -45,7 +45,7 @@ func CompactedForms(body map[string]interface{}, limits ...JSONLDLimits) (own, k
 	if len(f.known) == len(contextEntries(f.own)) {
 		return known, known, nil
 	}
-	if own, err = compactFrom(f.expanded, f.own, f.limits); err != nil {
+	if own, err = compactFrom(f.expanded, f.own, f.options); err != nil {
 		return nil, nil, err
 	}
 	return own, known, nil
@@ -53,13 +53,13 @@ func CompactedForms(body map[string]interface{}, limits ...JSONLDLimits) (own, k
 
 // KnownForm is CompactedForms for a caller that compares with the known form
 // alone: it saves the compaction against the document's own @context.
-func KnownForm(body map[string]interface{}, limits ...JSONLDLimits) (known map[string]interface{}, err error) {
+func KnownForm(body map[string]interface{}, options ...JSONLDOptions) (known map[string]interface{}, err error) {
 	defer finishJSONLD(&err, "compact document form")
-	f, err := expandForm(body, limits)
+	f, err := expandForm(body, options)
 	if err != nil {
 		return nil, err
 	}
-	return compactFrom(f.expanded, f.known, f.limits)
+	return compactFrom(f.expanded, f.known, f.options)
 }
 
 // form is an expanded document with the contexts to compact it against.
@@ -67,11 +67,11 @@ type form struct {
 	expanded []interface{}
 	own      interface{}   // the document's @context
 	known    []interface{} // its entries this SDK bundles
-	limits   JSONLDLimits
+	options  JSONLDOptions
 }
 
-func expandForm(body map[string]interface{}, limits []JSONLDLimits) (form, error) {
-	l, err := limitsFor(body, limits)
+func expandForm(body map[string]interface{}, options []JSONLDOptions) (form, error) {
+	o, err := optionsFor(body, options)
 	if err != nil {
 		return form{}, fmt.Errorf("compact document form: %w", err)
 	}
@@ -82,11 +82,11 @@ func expandForm(body map[string]interface{}, limits []JSONLDLimits) (form, error
 	if !ok || ctx == nil {
 		return form{}, fmt.Errorf("%w: no @context", ErrNotCompactedForm)
 	}
-	known := knownContext(ctx, l)
+	known := knownContext(ctx, o)
 	if len(known) == 0 {
 		return form{}, fmt.Errorf("%w: @context names no context this SDK knows", ErrNotCompactedForm)
 	}
-	expanded, err := expandPermissive(body, l)
+	expanded, err := expandPermissive(body, o)
 	if err != nil {
 		return form{}, fmt.Errorf("compact document form: %w", err)
 	}
@@ -95,11 +95,11 @@ func expandForm(body map[string]interface{}, limits []JSONLDLimits) (form, error
 	if err := rejectDropped(expanded); err != nil {
 		return form{}, fmt.Errorf("%w: %s", ErrNotCompactedForm, err.Error())
 	}
-	return form{expanded: expanded, own: ctx, known: known, limits: l}, nil
+	return form{expanded: expanded, own: ctx, known: known, options: o}, nil
 }
 
-func compactFrom(expanded []interface{}, ctx interface{}, limits JSONLDLimits) (map[string]interface{}, error) {
-	out, err := compactJSONLD(expanded, ctx, limits)
+func compactFrom(expanded []interface{}, ctx interface{}, o JSONLDOptions) (map[string]interface{}, error) {
+	out, err := compactJSONLD(expanded, ctx, o)
 	if err != nil {
 		return nil, fmt.Errorf("compact document form: %w", err)
 	}
@@ -121,12 +121,12 @@ func contextEntries(ctx interface{}) []interface{} {
 // knownContext returns the string entries of ctx that are bundled contexts, in
 // their order. The examples context is among them: it maps every term through
 // @vocab to https://www.w3.org/ns/credentials/examples#, and issuers write
-// their claims under it. With l.LegacyContextSpellings the old spellings
+// their claims under it. With o.LegacyContextSpellings the old spellings
 // count, as ValidateContext counts them.
-func knownContext(ctx interface{}, l JSONLDLimits) []interface{} {
+func knownContext(ctx interface{}, o JSONLDOptions) []interface{} {
 	var out []interface{}
 	for _, e := range contextEntries(ctx) {
-		if isBundled(e, l.legacyContextSpellings) {
+		if isBundled(e, o.legacyContextSpellings) {
 			out = append(out, e)
 		}
 	}
@@ -137,12 +137,12 @@ func knownContext(ctx interface{}, l JSONLDLimits) []interface{} {
 // returned, without SafeMode, under the
 // same inline-context limit ExpandJSONLD applies, since this runs on every
 // verified document whatever proof suite verified it.
-func expandPermissive(std map[string]interface{}, limits JSONLDLimits) (result []interface{}, err error) {
+func expandPermissive(std map[string]interface{}, o JSONLDOptions) (result []interface{}, err error) {
 	defer finishJSONLD(&err, "expand")
 	opts := ld.NewJsonLdOptions("")
 	opts.Algorithm = ld.AlgorithmURDNA2015
-	opts.DocumentLoader = newContextBudget(limits)
-	limits.apply(opts)
+	opts.DocumentLoader = newContextBudget(o)
+	o.apply(opts)
 	if err := limitInlineContexts(opts, std); err != nil {
 		return nil, fmt.Errorf("expand: %w", err)
 	}

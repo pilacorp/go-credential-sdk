@@ -303,12 +303,12 @@ func TestEnvelopedPresentation_VerifyHoldsThePayloadToTheDataModel(t *testing.T)
 			bare["verifiableCredential"] = []interface{}{"eyJhbGciOiJFUzI1NiJ9.e30.c2ln"}
 			wantNonConforming(t, verify(t, bare), "index 0")
 
-			// A context the SDK does not fetch says nothing about the document.
+			// A context the SDK was given no loader for says nothing about the document.
 			unloaded := presentationDoc(did, claims)
-			unloaded["@context"] = []interface{}{contextV2, "http://127.0.0.1:1/ctx.jsonld"}
+			unloaded["@context"] = []interface{}{contextV2, "https://contexts.invalid/v1"}
 			err = verify(t, unloaded)
-			if !errors.Is(err, processor.ErrContextAddress) || errors.Is(err, jose.ErrMalformed) {
-				t.Fatalf("err = %v, want processor.ErrContextAddress and no verdict on the document", err)
+			if !errors.Is(err, processor.ErrNoContextLoader) || errors.Is(err, jose.ErrMalformed) {
+				t.Fatalf("err = %v, want processor.ErrNoContextLoader and no verdict on the document", err)
 			}
 
 			// This is the only expansion of the payload, and it takes the

@@ -168,6 +168,8 @@ type presentationOptions struct {
 	maxCredentials int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
 	jsonldLimits processor.JSONLDLimits
+	// contextLoader returns the contexts the SDK does not bundle.
+	contextLoader processor.ContextLoaderFunc
 	// SD-JWT options (vp+sd-jwt): paths that become selectively disclosable.
 	sdSelectivePaths []string
 	sdAlg            string
@@ -321,7 +323,9 @@ func WithVerifyProof() PresentationOpt {
 // WithVCValidation approve too, while the carried credentials are verified
 // (not under WithSkipVCValidation). Each carried credential's own check needs
 // the vc list, so for a credential's @context pass it there. Pass the
-// @context as signed, after the proof suite added its own context. Build, sign and attach
+// @context as signed, after the proof suite added its own context. It supplies
+// no content: a URL the SDK does not bundle still needs WithContextLoader, and
+// one its loader answers needs no value here. Build, sign and attach
 // calls refuse it: §4.6 is a verifier's step.
 func WithKnownContexts(contexts ...interface{}) PresentationOpt {
 	return func(p *presentationOptions) {

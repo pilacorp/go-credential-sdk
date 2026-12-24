@@ -170,9 +170,9 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 
 	vcs := contents.VerifiableCredentials
 
-	vcOpts := make([]vc.CredentialOpt, 0, 3+len(options.vcOpts))
+	vcOpts := make([]vc.CredentialOpt, 0, 9+len(options.vcOpts))
 	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
-	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits))
+	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits), vc.WithContextLoader(options.contextLoader))
 	if options.acceptsLegacyDocuments() {
 		vcOpts = append(vcOpts, vc.WithLegacyDocuments())
 	}
@@ -182,7 +182,7 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	if aud := cmp.Or(options.expectedDomain, options.domain); aud != "" {
 		vcOpts = append(vcOpts, vc.WithExpectedAudience(aud))
 	}
-	vcOpts = append(vcOpts, options.vcOpts...)
+	vcOpts = pinCarriedLoader(append(vcOpts, options.vcOpts...), options.vcOpts)
 	// One answer per DID for the whole list, from whichever resolver the
 	// options end with: N credentials from one issuer resolved it N times, a
 	// network request each with an HTTP resolver.

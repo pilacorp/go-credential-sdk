@@ -3,31 +3,13 @@ package processor
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
-var legacyCanonicalizers = map[string]func(map[string]interface{}, ...JSONLDLimits) ([]byte, error){
+var legacyCanonicalizers = map[string]func(map[string]interface{}, ...JSONLDOptions) ([]byte, error){
 	"LegacyCanonicalizeDocument": LegacyCanonicalizeDocument,
 	"LegacyCanonicalize":         LegacyCanonicalize,
-}
-
-// piprate/json-gold does not stop at a context that names itself, and the stack
-// overflow that follows ends the process past any recover.
-func TestLegacyCanonicalize_StopsAtAContextIncludingItself(t *testing.T) {
-	srv := contextServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"@context":"http://%s/"}`, r.Host)
-	})
-	useTestClient(t, srv)
-	for name, canonicalize := range legacyCanonicalizers {
-		t.Run(name, func(t *testing.T) {
-			if _, err := canonicalize(docUsing(srv.URL+"/", "term")); !errors.Is(err, ErrContextOverflow) {
-				t.Fatalf("got %v", err)
-			}
-		})
-	}
 }
 
 // piprate/json-gold asserts @protected is a boolean without checking.
@@ -59,8 +41,6 @@ func TestLegacyCanonicalize_LeavesTheDocumentAlone(t *testing.T) {
 
 // v1.15.1 bundled these spellings, so it hashed a document naming one offline.
 func TestLegacyCanonicalize_BundlesTheContextURLsV1_15_1Did(t *testing.T) {
-	SetDocumentLoaderHTTPClient(&http.Client{Transport: offline{}})
-	t.Cleanup(func() { SetDocumentLoaderHTTPClient(nil) })
 	for context, term := range map[string]string{
 		"https://www.w3.org/ns/credentials/v2":          "VerifiableCredential",
 		"https://www.w3.org/ns/credentials/examples/v2": "ExampleAlumniCredential",
@@ -71,8 +51,8 @@ func TestLegacyCanonicalize_BundlesTheContextURLsV1_15_1Did(t *testing.T) {
 				if err != nil || len(want) == 0 {
 					t.Fatalf("got %q, %v", want, err)
 				}
-				// A scoped-context limit must not send these spellings to the network.
-				for _, limits := range []JSONLDLimits{{}, {MaxScopedContextUses: 1000}} {
+				// A scoped-context limit must not make these spellings URLs to load.
+				for _, limits := range []JSONLDOptions{{}, {JSONLDLimits: JSONLDLimits{MaxScopedContextUses: 1000}}} {
 					got, err := canonicalize(map[string]interface{}{"@context": context + ".jsonld", "@type": term}, limits)
 					if err != nil {
 						t.Fatalf("limits %+v: %v", limits, err)
@@ -119,7 +99,7 @@ func TestLegacyCanonicalize_RefusesNil(t *testing.T) {
 // piprate/json-gold cannot count scoped contexts, so a credential verified on
 // the lossy form under a limit the consumer set would otherwise cost seconds.
 func TestLegacyCanonicalize_HoldsMaxScopedContextUses(t *testing.T) {
-	limits := JSONLDLimits{MaxScopedContextUses: 10}
+	limits := JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxScopedContextUses: 10}}
 	for name, canonicalize := range legacyCanonicalizers {
 		t.Run(name, func(t *testing.T) {
 			if _, err := canonicalize(scopedDoc(8, "p"), limits); err != nil {
@@ -136,23 +116,20 @@ func TestLegacyCanonicalize_HoldsMaxScopedContextUses(t *testing.T) {
 }
 
 // The scoped-context count must not load a context the legacy run then loads
-// again: a failing one would be fetched twice and cost two time budgets.
+// again.
 func TestLegacyCanonicalize_LoadsAFailingContextOnce(t *testing.T) {
-	var requests atomic.Int32
-	srv := contextServer(t, func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	useTestClient(t, srv)
+	requests := 0
+	o := serve(func(string) string { requests++; return "" })
+	o.MaxScopedContextUses = 1000
 	for name, canonicalize := range legacyCanonicalizers {
 		t.Run(name, func(t *testing.T) {
-			requests.Store(0)
-			_, err := canonicalize(docUsing(srv.URL+"/ctx", "term"), JSONLDLimits{MaxScopedContextUses: 1000})
+			requests = 0
+			_, err := canonicalize(docUsing(loaderHost+"ctx", "term"), o)
 			if !errors.Is(err, ErrContextLoad) {
 				t.Fatalf("err = %v, want ErrContextLoad", err)
 			}
-			if n := requests.Load(); n != 1 {
-				t.Fatalf("requests = %d, want 1", n)
+			if requests != 1 {
+				t.Fatalf("requests = %d, want 1", requests)
 			}
 		})
 	}
@@ -161,36 +138,28 @@ func TestLegacyCanonicalize_LoadsAFailingContextOnce(t *testing.T) {
 // piprate/json-gold has no limit of its own on the remote contexts of one
 // @context value; a scoped-context limit must not add pilacorp/json-gold's.
 func TestLegacyCanonicalize_ScopedLimitAddsNoRemoteContextLimit(t *testing.T) {
-	srv := contextServer(t, func(w http.ResponseWriter, r *http.Request) {
-		writeContext(w, "t"+strings.TrimPrefix(r.URL.Path, "/c"))
-	})
-	useTestClient(t, srv)
+	o := serve(func(url string) string { return termContext("t" + strings.TrimPrefix(url, loaderHost+"c")) })
 	contexts := []interface{}{}
 	doc := map[string]interface{}{"@id": "https://example.org/subject"}
 	for i := range 40 {
-		contexts = append(contexts, fmt.Sprintf("%s/c%d", srv.URL, i))
+		contexts = append(contexts, fmt.Sprintf("%sc%d", loaderHost, i))
 		doc[fmt.Sprintf("t%d", i)] = "v"
 	}
 	doc["@context"] = contexts
 	for name, canonicalize := range legacyCanonicalizers {
 		t.Run(name, func(t *testing.T) {
-			want, err := canonicalize(doc)
+			want, err := canonicalize(doc, o)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := canonicalize(doc, JSONLDLimits{MaxScopedContextUses: 1000})
+			limited := o
+			limited.MaxScopedContextUses = 1000
+			got, err := canonicalize(doc, limited)
 			if err != nil || string(got) != string(want) {
 				t.Fatalf("with a scoped limit: %v", err)
 			}
 		})
 	}
-}
-
-// offline refuses every request, as a host without network access would.
-type offline struct{}
-
-func (offline) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("offline")
 }
 
 // piprate/json-gold takes time that grows with the square of the values one
@@ -217,7 +186,7 @@ func TestLegacyCanonicalize_RefusesMoreThanTenThousandValues(t *testing.T) {
 			if _, err := canonicalize(doc(10000 - 8)); err != nil {
 				t.Errorf("10,000 values: %v", err)
 			}
-			for _, limits := range [][]JSONLDLimits{nil, {{MaxValues: 50000}}} {
+			for _, limits := range [][]JSONLDOptions{nil, {{JSONLDLimits: JSONLDLimits{MaxValues: 50000}}}} {
 				_, err := canonicalize(doc(10000-8+1), limits...)
 				if !errors.Is(err, ErrLegacyTooManyValues) || errors.Is(err, ErrTooManyValues) {
 					t.Errorf("10,001 values, limits %v: got %v, want ErrLegacyTooManyValues alone", limits, err)

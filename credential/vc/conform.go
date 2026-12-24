@@ -40,7 +40,7 @@ var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
 // signature and after what bounds it (the proof's expiry, the JWT's exp, nbf
 // and aud, the key binding JWT). VC Data Model 2.0 §7.1 allows that order,
 // and it keeps the securing mechanism's errors first and a document nobody
-// signed away from JSON-LD processing, which may fetch a context.
+// signed away from JSON-LD processing, which may ask the loader for a context.
 func (o *credentialOptions) verifiesConformance() bool {
 	return o.isVerifyProof && !o.acceptsLegacyDocuments()
 }
@@ -51,13 +51,13 @@ func (o *credentialOptions) verifiesConformance() bool {
 // A VC Data Model 1.1 credential states its own issuanceDate (§4.6), also when
 // its proof is a JwtProof2020 whose JWT has nbf: that proof binds the body
 // only when the body shows the date (internal/jwtbind).
-func requireConformingJSONLD(m CredentialData, o vcdm.Options, covered jsonldform.Covered, limits processor.JSONLDLimits) error {
+func requireConformingJSONLD(m CredentialData, o vcdm.Options, covered jsonldform.Covered, jsonld processor.JSONLDOptions) error {
 	doc, err := wireForm(m)
 	if err != nil {
 		return err
 	}
 	return jsonldform.After(vcdm.CheckCredential(doc, o), func() error {
-		return jsonldform.CheckJSON(doc, vcCompactedForm, covered, limits)
+		return jsonldform.CheckJSON(doc, vcCompactedForm, covered, jsonld)
 	})
 }
 
@@ -102,17 +102,17 @@ func requireConformingJWT11(m CredentialData, claims map[string]interface{}, sig
 // signed and ignored in a received one (jsonldform.CheckToken).
 // The builders and the parsers have already held it to the 2.0 context
 // (requireJOSECredential).
-func requireConformingJOSE(m CredentialData, sign bool, limits processor.JSONLDLimits) error {
+func requireConformingJOSE(m CredentialData, sign bool, jsonld processor.JSONLDOptions) error {
 	return requireConformingPayload(m, sign, func(payload map[string]interface{}) error {
-		return jsonldform.CheckPayload(jwtutil.WithoutRegisteredClaims(payload), vcCompactedForm, sign, limits)
+		return jsonldform.CheckPayload(jwtutil.WithoutRegisteredClaims(payload), vcCompactedForm, sign, jsonld)
 	})
 }
 
 // requireConformingCOSE is requireConformingJOSE for a vc+cose, whose payload
 // is the credential alone: its claims are in the CWT Claims header.
-func requireConformingCOSE(m CredentialData, sign bool, limits processor.JSONLDLimits) error {
+func requireConformingCOSE(m CredentialData, sign bool, jsonld processor.JSONLDOptions) error {
 	return requireConformingPayload(m, sign, func(payload map[string]interface{}) error {
-		return jsonldform.Check(payload, vcCompactedForm, limits)
+		return jsonldform.Check(payload, vcCompactedForm, jsonld)
 	})
 }
 

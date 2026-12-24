@@ -11,7 +11,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
-	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
@@ -26,6 +25,7 @@ import (
 // In vc-jose-cose, the unsecured Verifiable Presentation is the unencoded JWS payload (flat,
 // without the legacy "vp" wrapper claim), and the header carries typ: "vp+jwt".
 type JOSEPresentation struct {
+	keptLoader
 	tok         joseenv.Token    // the token as signed, or to be signed
 	payloadData PresentationData // Unsecured VP as PresentationData, disclosures put back
 	signingKey  jwt.SigningKey   // Verification method the header names; zero for a parsed presentation
@@ -47,7 +47,7 @@ var _ Presentation = (*JOSEPresentation)(nil)
 // NewJOSEPresentation creates a new Verifiable Presentation secured with JOSE per W3C vc-jose-cose.
 //
 // The presentation is expanded as JSON-LD, so a context the SDK does not bundle
-// is fetched over the network during this call.
+// needs WithContextLoader.
 func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.JOSE)
 	if err != nil {
@@ -83,7 +83,9 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	}
 
 	// The whole presentation is checked here, before any member is concealed.
-	if err := requireConformingJOSE(payloadData, true, processor.JSONLDLimits{}); err != nil {
+	kept := keptLoader{options.contextLoader}
+	jsonld := options.pinToSign()
+	if err := requireConformingJOSE(payloadData, true, jsonld); err != nil {
 		return nil, err
 	}
 
@@ -140,8 +142,8 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 	if err != nil {
 		return nil, err
 	}
-	e := &JOSEPresentation{tok: tok, payloadData: payloadData, signingKey: signingKey}
-	return e, e.executeOptions(opts...)
+	e := &JOSEPresentation{keptLoader: kept, tok: tok, payloadData: payloadData, signingKey: signingKey}
+	return e, e.executeOptions(handDown(opts, jsonld)...)
 }
 
 // ParseJOSEPresentation parses a W3C vc-jose-cose (vp+jwt or vp+sd-jwt) token.
@@ -154,7 +156,8 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 // @context (RFC 9901 §9.7); a claim the token never had otherwise reads
 // as absent, and a caller that needs it checks with ExtractField.
 func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresentation, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JOSE)
+	if err != nil {
 		return nil, err
 	}
 	tok, claims, err := joseenv.Open(rawJWT, presentationProfile)
@@ -176,7 +179,7 @@ func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresent
 	}
 	// A KB-JWT is kept for Verify(WithKBJWT); executeOptions refuses it
 	// unless the caller asks for one (RFC 9901 §7.3).
-	e := &JOSEPresentation{tok: tok, payloadData: vpMap}
+	e := &JOSEPresentation{keptLoader: keptLoader{options.contextLoader}, tok: tok, payloadData: vpMap}
 	return e, e.executeOptions(opts...)
 }
 
@@ -355,7 +358,7 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 	// payload, so three fields move together and a rollback is unavoidable here.
 	prevPayload, prevTok := j.payloadData, j.tok
 	j.payloadData, j.tok.SigningInput, j.tok.Signature = payload, signingInput, signature
-	if err := j.executeOptions(signingOptions(opts)...); err != nil {
+	if err := j.executeOptions(signingOptions(j.with(opts))...); err != nil {
 		j.payloadData, j.tok = prevPayload, prevTok
 		return err
 	}
@@ -388,7 +391,7 @@ func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if err := refuseOverwrite(j.tok.Signature, options); err != nil {
 		return err
 	}
-	if err := j.executeOptions(signingOptions(opts)...); err != nil {
+	if err := j.executeOptions(signingOptions(j.with(opts))...); err != nil {
 		return err
 	}
 
@@ -413,7 +416,7 @@ func (j *JOSEPresentation) Verify(opts ...PresentationOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
 		return err
 	}
-	opts = append(verifyOptions(opts), WithVerifyProof())
+	opts = append(verifyOptions(j.with(opts)), WithVerifyProof())
 	return j.executeOptions(opts...)
 }
 
@@ -438,7 +441,7 @@ func (j *JOSEPresentation) Present(selectedDisclosures []string) (*JOSEPresentat
 	if err != nil {
 		return nil, err
 	}
-	return ParseJOSEPresentation(tok.String())
+	return ParseJOSEPresentation(tok.String(), WithContextLoader(j.load))
 }
 
 // ErrParentDisclosureNotSelected is what a *ParentDisclosureError unwraps to;
@@ -475,6 +478,7 @@ func (j *JOSEPresentation) ExtractField(path string) any {
 
 func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
+	jsonld := options.pinJSONLD()
 
 	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
 	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
@@ -536,7 +540,7 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	// (verifiesConformance). For a vp+sd-jwt the document is the processed
 	// payload (RFC 9901 §7.1).
 	if options.verifiesConformance() {
-		if err := requireConformingJOSE(j.payloadData, false, options.jsonldLimits); err != nil {
+		if err := requireConformingJOSE(j.payloadData, false, jsonld); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 	}

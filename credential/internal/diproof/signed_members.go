@@ -60,8 +60,8 @@ func purposeIRI(purpose string) string {
 // through here too, so the SDK issues no proof its own verifiers refuse.
 //
 // Only type and the members above are compared: the SDK reads no other.
-func CanonicalConfig(config map[string]interface{}, limits ...processor.JSONLDLimits) ([]byte, error) {
-	canonical, err := processor.Canonicalize(config, limits...)
+func CanonicalConfig(config map[string]interface{}, jsonld processor.JSONLDOptions) ([]byte, error) {
+	canonical, err := processor.Canonicalize(config, jsonld)
 	if err != nil {
 		return nil, err
 	}
@@ -76,8 +76,8 @@ func CanonicalConfig(config map[string]interface{}, limits ...processor.JSONLDLi
 // releases made: the members are held to what that form says, as on the
 // standard one, so a proof retried over it cannot hide a member the standard
 // check refuses. Removed with vc.WithLegacyDocuments.
-func LegacyCanonicalConfig(config map[string]interface{}, limits processor.JSONLDLimits) ([]byte, error) {
-	canonical, err := processor.LegacyCanonicalize(config, limits)
+func LegacyCanonicalConfig(config map[string]interface{}, jsonld processor.JSONLDOptions) ([]byte, error) {
+	canonical, err := processor.LegacyCanonicalize(config, jsonld)
 	if err != nil {
 		return nil, err
 	}

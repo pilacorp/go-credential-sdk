@@ -50,7 +50,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 
 - Go 1.27 or higher
 - For VC/VP: Secure private key generation using `crypto/ecdsa` package and verification method for signing/verifying
-- Internet access for DID resolution and JSON-LD context fetching
+- Internet access for DID resolution. JSON-LD contexts are never fetched: see [`vc.WithContextLoader`](#vcwithcontextloaderload--vpwithcontextloaderload)
 - Dependencies:
   - `github.com/xeipuuv/gojsonschema`
   - `github.com/pilacorp/json-gold/ld` (a fork of `piprate/json-gold` that follows JSON-LD 1.1)
@@ -117,9 +117,16 @@ does: verifying a hex proof refuses the document instead
   `undefined-terms/v2` do;
 - a node that gives its type under two names, such as `type` and `@type`: earlier releases could
   drop one of them;
+- a context named by a relative URL where an inline `@base` is in force: v1.15.1 resolved the
+  URL against that `@base`. It stands before the URL in the document's `@context`; for a
+  scoped context, which is read where its term is used, also after it or in the scoped context
+  itself. Inside a context the loader returned, `@import` and scoped contexts included, the
+  URL is now resolved against the one that context was asked for by, so another context may be
+  read; in the document itself it is refused. `LegacyHash` still resolves it the earlier way,
+  and asks your loader for that URL. With no `@base` in force v1.15.1 refused a relative URL;
 - a context named `https://www.w3.org/ns/credentials/v2.jsonld` or
-  `https://www.w3.org/ns/credentials/examples/v2.jsonld`: no longer bundled, so `Hash()` has to
-  fetch it, which w3.org does not serve; `LegacyHash` does not. `Verify` refuses it by default
+  `https://www.w3.org/ns/credentials/examples/v2.jsonld`: no longer bundled, so `Hash()` needs
+  a loader that returns it; `LegacyHash` does not. `Verify` refuses it by default
   and, under `vc.WithLegacyDocuments()` or `vp.WithLegacyDocuments()`, reads it offline as the
   context it names;
 - a member named by a blank node, such as `"_:x"`, on the multibase path, and a context that
@@ -514,18 +521,75 @@ keep a presentation from being used again.
 A holder can still move a claim between two objects the issuer itself wrote for one `id`, for
 instance from `credentialSubject` to `issuer` when they are the same party.
 
+**Breaking change, security fix.** The SDK no longer fetches a `@context`. It bundles 14, and
+any other comes from the function the caller passes to `vc.WithContextLoader` or
+`vp.WithContextLoader`; without one, a call that needs it fails with
+`processor.ErrNoContextLoader`, which names the URL. v1.15.1 and earlier fetched it from the
+address the document named, since v1.14.1 only a public one, and signed or accepted what came back.
+
+- A service whose credentials name a context the SDK does not bundle passes a loader to build,
+  parse, sign, `Verify` and to the parse before `Hash()`. The hash stays the same as long as the
+  loader returns the content v1.15.1 read. That release followed redirects. It also followed a
+  `Link: rel="alternate"` header of type `application/ld+json`, unless the answer's `Content-Type`
+  was exactly `application/json` or `application/<name>+json`, where the name holds letters,
+  digits and `_` only and no parameter such as `charset` follows. Return what they led to. A
+  context that names another by a relative URL is the exception: see
+  [Upgrading from piprate/json-gold](#upgrading-from-pipratejson-gold). Credentials under bundled
+  contexts only need no change.
+- `processor.SetDocumentLoaderHTTPClient` is removed. A loader that fetches with the same client
+  serves a build and signing. `Verify` needs another, that answers only the URLs you trust,
+  since every URL it answers is approved. `credentialstatus.NewPublicOnlyHTTPClient()` returns a
+  client that refuses addresses that are not public. `processor.ErrContextAddress` and
+  `ErrContextRequests` are removed too; `ErrContextLoad` covers every context that could not be
+  had.
+- A URL the loader answers is approved at `Verify`, so `WithKnownContexts` is needed only for an
+  inline context.
+- Bundled now, so not asked of the loader: `https://w3id.org/security/multikey/v1`,
+  `https://w3id.org/security/jwk/v1`, `https://www.w3.org/ns/cid/v1` and
+  `https://www.w3.org/ns/credentials/status/v1`.
+- Code that calls `jsonmap`, `ecdsasd` or `processor` directly passes the loader in
+  `processor.JSONLDOptions{ContextLoader: load}`. Three take it another way: the signing calls of
+  `jsonmap` with `jsonmap.WithContextLoader(load)`, its `VerifyProof` and `VerifyDetachedProof`
+  with `jsonmap.WithJSONLDOptions(...)` over those options, and the status list client with
+  `credentialstatus.WithContextLoader(load)`. `ecdsasd.CreateBaseProof` takes the issuer's
+  public key as a plain parameter, before those options.
+
+**Breaking change, security fix.** `Verify` holds what it uses to the digest a VC 2.0 credential
+states for it in `relatedResource` (VC Data Model 2.0 §5.3, "MUST compute the digest"): every
+`@context` it loads, the JSON Schema with `WithSchemaValidation` and the status list with
+`WithCheckRevocation`. A digest that differs or is malformed is refused with
+`vc.ErrRelatedResourceMismatch`.
+
+- When an entry states several digests, every one the SDK computes must match, and there must be
+  at least one. It computes SHA-256, SHA-384 and SHA-512, and for `digestMultibase` SHA3-256 and
+  SHA3-384 too.
+- A schema that `relatedResource` names needs `vc.WithSchemaLoader`, which is how its bytes reach
+  the SDK; without it `Verify` fails with `vc.ErrRelatedResourceUnchecked`.
+- A status list is a credential too: the contexts it uses are held to its own `relatedResource`,
+  not to that of the credential that names it, by `Verify` and by `VerifyStatusList`. An entry
+  there without the form §5.3 gives it, such as a bare URL, is refused too. The error of either
+  wraps `credentialstatus.ErrStatusVerification`; the second is not
+  `vc.ErrNonConformingDocument`, which speaks of the credential you passed in.
+- An entry for something `Verify` does not read, such as an image or a render template, is yours
+  to check. So is a schema that the named one refers to by `$ref`.
+- v1.15.1 and earlier ignored the member. `WithLegacyDocuments` still ignores that of the
+  credential, not that of a status list.
+- To issue one, take the digest of the exact bytes: the published file for a context the SDK
+  bundles, what your loader returns for another context or a schema, and the response body of a
+  status list with any content coding removed.
+
 **Breaking change, security fix.** A Data Integrity or legacy hex proof is over the RDF, not
 over `@context`, so a holder could rewrite a context the issuer defined and change what its
 terms mean, for instance swap two claims with their IRIs, and the proof still held. `Verify`
 of such a credential or presentation now runs the context validation of VC Data Integrity 1.0
-§4.6 (required by §2.4.1), without recompaction: a `@context` that names anything but the
-contexts the SDK bundles, an inline context or another URL, is refused with
+§4.6 (required by §2.4.1), without recompaction: a `@context` that holds anything but the
+contexts the SDK bundles and URLs the loader of `WithContextLoader` answers is refused with
 `vc.ErrUnknownContext` or `vp.ErrUnknownContext`, unless it equals, as JSON, a value the
 verifier passes to `vc.WithKnownContexts` or `vp.WithKnownContexts`. Pass the `@context` as
 signed, after the proof suite added its own context, and only one whose definitions you trust.
 
-The check runs before the proof is checked, so no DID is resolved and no context is requested
-for a document that names one you have not approved. It covers what §4.6 names, the document's
+The check runs before the proof is checked, so no DID is resolved for a document that names a
+context you have not approved. It covers what §4.6 names, the document's
 own `@context` and that of "any subtree": every member named `@context` below the root, in a
 proof, in `@json` values, and in the credentials a presentation carries, their proofs and
 envelopes included. Even with bundled contexts only at the root, `Verify` now refuses these
@@ -564,16 +628,16 @@ Below the presentation's root member `verifiableCredential` the values passed to
 `vp.WithKnownContexts`, while the carried credentials are verified. Each carried credential's own
 check needs `vc.WithKnownContexts`. `WithLegacyDocuments` does not lift any of this.
 With `WithCheckRevocation`, the values passed to `vc.WithKnownContexts` are approved for the
-status lists the credential names; a list otherwise names bundled contexts only, and is refused
-before its issuer's DID is resolved. A JOSE, COSE,
+status lists the credential names; a list otherwise names only contexts that are bundled or that the
+credential's loader answers, and is refused before its issuer's DID is resolved. A JOSE, COSE,
 SD-JWT or `JwtProof2020` proof signs the `@context` of the body, so this does not apply to it.
 Build, sign and attach calls do not run it, and refuse `WithKnownContexts`: §4.6 is the
 verifier's step.
 
 What this leaves to the verifier:
 
-- Bundled contexts pass in any combination, as they would through a loader that serves only
-  approved contexts (§2.4.1). A holder can drop any context but the base one and write the
+- Bundled contexts, and URLs your loader answers, pass in any combination, as through a loader
+  that serves only approved contexts (§2.4.1). A holder can drop any context but the base one and write the
   claims it defined under their full IRIs, and the proof still holds. Only a term the base
   context (`credentials/v1` or `credentials/v2`, which must come first) defines is safe to
   read by name. A term from any other context, an approved one, `examples/v2` or
@@ -581,35 +645,36 @@ What this leaves to the verifier:
   expansion. Under `WithLegacyDocuments` the data model check that keeps the base first is
   skipped, so a holder can swap `credentials/v2` for `credentials/v1` and hide the terms only
   v2 defines, such as `name` and `description`: check `@context[0]` before reading them.
-- A URL in an approved value is loaded like any context, so whoever serves it can change what
-  it defines (§4.6 checks each context file against a known value or hash). The SDK takes no
-  loader per call: the one hook is `processor.SetDocumentLoaderHTTPClient`, process-wide,
-  whose client can serve pinned bytes for that URL. Fetched contexts are cached, at most 64,
-  and an entry can be evicted and fetched again, so the cache pins nothing. A client set
-  there drops the SDK's refusal of non-public addresses, so it must filter them itself.
+- The SDK trusts what the loader returns. §4.6 checks each context file against a known value or
+  hash: return a local copy, or bytes you checked against a pinned hash. `WithKnownContexts`
+  approves a value and supplies no content, so a URL in that value still needs the loader.
 - Approving a `@context` in the document's own body, outside its root proofs and `@json`
   values, is not enough: the compacted form check above still refuses it, unless
   `WithLegacyDocuments` lifts that check for a legacy hex proof.
 - Only `Verify`, the calls that run it and the status list check approve contexts first. Every
-  other call that reads a document as JSON-LD loads whatever `@context` it names: `Hash`,
+  other call that reads a document as JSON-LD loads whatever `@context` it names, from the bundle
+  or the loader: `Hash`,
   `LegacyHash`, `ParseRenderMethods`, `GetSigningInput`, `CreateProofSigning`, `AddCustomProof`,
   `Derive`, signing (a presentation over credentials you received included), building a JOSE or
   COSE document, and direct calls to the packages `jsonmap`, `ecdsasd` and `processor`. Once
   `Verify` has accepted a document with a proof over its RDF, these calls load only contexts that
   are bundled or approved, and what an approved one names in turn. One exception: a `.jsonld`
   spelling accepted under `WithLegacyDocuments` is not bundled for these calls, so one that reads
-  it, such as `Hash`, requests it from w3.org; `LegacyHash` does not.
+  it, such as `Hash`, asks the loader; `LegacyHash` does not.
 - `Verify` gives no such assurance for a document that has no proof yet, one with `JwtProof2020`
   proofs only, or a base proof you are about to `Derive` from, which it always refuses. Before a
   call listed above on such a document from someone else, pass every member named `@context` in
-  it, at any depth and those in its proof included, to `processor.ValidateContext`.
+  it, at any depth and those in its proof included, to `processor.ValidateContext`, with your
+  loader in `processor.JSONLDOptions{ContextLoader: load}` if one of them is not bundled.
 - `Verify` refuses a credential whose `type` lacks `VerifiableCredential`, which parse reads so that
   its hash can be computed. With a proof over its RDF, the error says whether `Hash` and
   `LegacyHash` load an unapproved context: `vc.ErrUnknownContext` means a `@context` in it did
   not pass, and `vc.ErrNonConformingDocument` means every one passed, since `Verify` checks them
   first. Any other error says nothing about its contexts.
-- `Verify` of a JOSE, COSE or `JwtProof2020` document can itself load a context you have not
-  approved, once the signature holds.
+- `Verify` of a JOSE, COSE or `JwtProof2020` document does not run this check. Once the signature
+  holds, it asks the loader for each context the document names and the SDK does not bundle,
+  approved or not, so the loader sees URLs you did not choose. A VC 1.1 JWT asks for none, only
+  for those of its status lists.
 
 **Breaking change.** `NewJSONCredential` and `NewECDSASDCredential` refuse contents whose
 `@context` does not start with `https://www.w3.org/ns/credentials/v2` (VC Data Model 2.0
@@ -732,16 +797,15 @@ Two kinds of error come out of the expansion, and only the first wraps
 - the document is at fault (an undefined term or type, a protected term redefined, a
   relative identifier, a form that is not compacted);
 - the document could not be judged: a context could not be loaded
-  (`processor.ErrContextLoad`, `ErrContextAddress`, `ErrContextScheme`,
-  `ErrContextRequests`), the address answered with something that holds no `@context`, or a
-  limit passed with `WithJSONLDLimits` was reached. The error is the processor's alone, and
+  (`processor.ErrContextLoad`; `ErrNoContextLoader` and `ErrContextScheme` say why), the loader
+  returned something that holds no `@context`, or a limit passed with `WithJSONLDLimits` was reached. The error is the processor's alone, and
   the same call may succeed later.
 
-The expansion loads the contexts the payload names. One the SDK does not bundle is fetched
-over the network: at `Verify`, after the signature and what bounds it (`exp`, `nbf`, `aud`,
-the key binding JWT) have been checked; and when a token is built, from the contents the
-caller passed. `processor.SetDocumentLoaderHTTPClient` sets the client, and a verifier of
-tokens from issuers it does not know bounds the work with `vc.WithJSONLDLimits` or
+The expansion loads the contexts the payload names, and asks the loader of `WithContextLoader`
+for one the SDK does not bundle: at `Verify`, after the signature and what bounds it (`exp`,
+`nbf`, `aud`, the key binding JWT) have been checked; and when a token is built, from the
+contents the caller passed. A verifier of tokens from issuers it does not know bounds the work
+with `vc.WithJSONLDLimits` or
 `vp.WithJSONLDLimits`: the SDK sets no limit by default. A token needed no JSON-LD
 processing before, and its signer can now make it costly: 42 KB that define a scoped context
 of 900 terms and use it 1,000 times took 1.8 seconds of one core, and 78 KB with 4,000 uses
@@ -754,7 +818,7 @@ and which `WithLegacyDocuments` does not lift, except on a credential or a prese
 every proof is a legacy hex one.
 
 `NewJSONCredential`, `NewECDSASDCredential` and `NewJSONPresentation` process no JSON-LD and
-fetch no context: they do not look for an undefined term or a form that is not compacted.
+load no context: they do not look for an undefined term or a form that is not compacted.
 The calls that sign or attach a proof, `AddCustomProof` included, refuse both: an undefined
 term in a 2.0 document with `ErrNonConformingDocument`, and a form that is not compacted with
 `ErrNotCompactedForm`.
@@ -767,8 +831,8 @@ At `Verify` the conformance check expands a 2.0 document itself in two cases, le
 
 In the second case it also compares the document with its compacted form where no earlier
 step did. Expanding a presentation expands what it carries: an undefined term in a credential
-it carries is refused with it, a VC 1.1 one included. The contexts a document names are
-fetched for this unless the SDK bundles them.
+it carries is refused with it, a VC 1.1 one included. The loader is asked for the
+contexts a document names, unless the SDK bundles them.
 
 VC Data Model 1.1 has no such rule, so a 1.1 document is not expanded for it.
 
@@ -783,8 +847,10 @@ Who has to change:
   `vp+jwt` and need verifiers that read them.
 - **Every issuer.** An `id` is a URL: write `urn:uuid:<uuid>`, not a bare UUID.
 - **Issuers of `vc+jwt`, `vc+sd-jwt` and `vc+cose`.** A custom claim or type needs a
-  context that defines it, also inside `credentialSubject`: add your own context, or
-  `https://www.w3.org/ns/credentials/undefined-terms/v2` as the last entry (2.0 §5.2).
+  context that defines it, also inside `credentialSubject`: add your own context and pass a
+  loader that returns it (`WithContextLoader`), or add
+  `https://www.w3.org/ns/credentials/undefined-terms/v2`, which is bundled, as the last entry
+  (2.0 §5.2).
   `PresentationContents.ValidFrom` and `ValidUntil` are written as `validFrom` and
   `validUntil`, which the 2.0 context defines for a credential only: a `vp+jwt` or
   `vp+cose` that sets them needs a context that defines them.
@@ -792,8 +858,9 @@ Who has to change:
   Pass `vc.WithLegacyDocuments()`, or `vp.WithLegacyDocuments()` for a presentation and
   the credentials it carries, until the issuer has moved. The option skips this check and,
   for a credential or a presentation whose every proof is a legacy hex one, changes what is listed under
-  [`vc.WithLegacyDocuments()`](#vcwithlegacydocuments--vpwithlegacydocuments); no other: the
-  dates, the status and the audience are checked as without it, by the
+  [`vc.WithLegacyDocuments()`](#vcwithlegacydocuments--vpwithlegacydocuments). Nor does it hold
+  what `Verify` uses to the digests a credential states in `relatedResource`. It changes no
+  other check: the dates, the status and the audience are checked as without it, by the
   rules of this release. So it does not bring back what another change above refuses, such as
   a JSON presentation under the 2.0 context an earlier release signed over a carried
   credential: re-sign it. SDK releases from v1.2.0 to v1.15.1 built a VC 1.1
@@ -834,8 +901,8 @@ of a VC 1.1 JWT's `vc` claim must not name `VerifiablePresentation`; that it nam
 `VerifiablePresentation`. Every format of VC-JOSE-COSE must also name its type and the 2.0
 context first. Every other rule waits for `Verify`: a parsed credential is read, not checked,
 so do not act on its content before `Verify` accepts it.
-A status list credential fetched for a revocation check is verified by the status
-check's own rules and is not held to this check.
+A status list credential fetched for a revocation check is verified by the status check's own
+rules and is not held to this check, but for the form of its `relatedResource`.
 
 **Security fix.** The members of a `DataIntegrityProof`, `JsonWebSignature2020` or
 `EcdsaSecp256k1Signature2019` proof must now say what the proof signs, or the proof is
@@ -1079,8 +1146,8 @@ such as `credentialsubject` sorts after `credentialSubject` and wins.
 
 Experimental: this API follows the W3C VC Render Method Working Draft
 WD-20261013 and changes when the draft does. Under a Data Integrity proof,
-`Verify` refuses a `@context` that is not bundled or approved with
-`vc.WithKnownContexts`, but a holder can still drop the context that defined a
+`Verify` refuses a `@context` that is neither bundled, nor answered by your
+`vc.WithContextLoader`, nor approved with `vc.WithKnownContexts`, but a holder can still drop the context that defined a
 render-method term and write it under its full IRI (see the context
 validation notes above): read such a term by its IRI.
 
@@ -1091,12 +1158,13 @@ signing. With ecdsa-sd-2023, pass `/renderMethod` as a mandatory pointer, or the
 holder can drop or trim methods and the derived proof still verifies.
 
 `Verify` runs the context validation of VC Data Integrity 1.0 §4.6 for a Data
-Integrity proof: `@context` names bundled contexts only or equals a value passed
-to `vc.WithKnownContexts`, in the proof too, and no node of the body contains `@context`
+Integrity proof: `@context` names only contexts that are bundled or that the
+loader of `vc.WithContextLoader` answers, or equals a value passed to
+`vc.WithKnownContexts`, in the proof too, and no node of the body contains `@context`
 outside a `@json` value.
-A URL in an approved value is fetched as any context is: pin its content
-yourself if it must not change. Then read the methods with
-`vc.ParseRenderMethods`.
+Then read the methods with
+`vc.ParseRenderMethods`, which takes plain data and so needs `vc.WithContextLoader` again when
+the credential names a context the SDK does not bundle.
 `RenderSummary` resolves JSON Pointers,
 `WrapHTMLTemplate` returns a `SrcDoc` that the host must load in an iframe with
 `sandbox="allow-scripts"`, never `allow-same-origin`, on a page whose CSP
@@ -1216,7 +1284,8 @@ are illustrative.
 #### Declaring your policy type
 
 Your policy type **must** be declared in `@context`: by a context you publish that defines
-it, by an absolute IRI as the type, or, when no context defines it, by ending `@context` with
+it, returned by the loader of `WithContextLoader`, by an absolute IRI as the type, or, when no
+context defines it, by ending `@context` with
 `https://www.w3.org/ns/credentials/undefined-terms/v2` (VCDM 2.0 §5.2). The base context
 `https://www.w3.org/ns/credentials/v2` defines the `termsOfUse` *property*, but it defines
 no policy types and carries **no `@vocab`**, so an undeclared type has nothing to resolve
@@ -1494,6 +1563,9 @@ type passes. An entry with no type, an empty one (which this SDK writes when
 `vc.Schema.Type` is empty, as earlier versions did) or one that is not a
 string or array of strings is validated as a JSON Schema, as before.
 
+A schema whose digest the credential states in `relatedResource` is checked against it at
+`Verify`, which needs `vc.WithSchemaLoader`.
+
 ```go
 // Create credential with schema validation
 credential, err := vc.NewJSONCredential(contents, vc.WithSchemaValidation())
@@ -1537,9 +1609,11 @@ Costs one DID resolution and one canonicalization, and only when you pass the op
 `vc.ErrNonConformingDocument` (see [Behaviour changes](#behaviour-changes-since-v1150)).
 This option skips the conformance check; on a legacy hex credential it also changes the three
 checks listed below, on other credentials it adds the second proof check described after them,
-on a VC 1.1 JWT it accepts a `type` without `VerifiableCredential`, and every other check of
-this release runs. It is for a verifier whose issuers have not yet moved, for example to
-credentials issued as a VC 1.1 JWT under the 2.0 context.
+on a VC 1.1 JWT it accepts a `type` without `VerifiableCredential`, and it does not check the
+digests a credential states in `relatedResource`: a context, a schema or a status list that
+differs from its digest is accepted. Those a status list states for its own contexts are still
+checked, and so is everything else this release checks. It is for a verifier whose issuers have
+not yet moved, for example to credentials issued as a VC 1.1 JWT under the 2.0 context.
 
 For a JSON-LD credential whose every proof is a `DataIntegrityProof` with cryptosuite
 `ecdsa-rdfc-2019` and the hex `proofValue` of SDK v1.10.0 and earlier,
@@ -1579,8 +1653,8 @@ Compare the DID of `proof.verificationMethod` with `issuer`, and require the `ty
 credential with any other proof, beside the hex ones or alone, gets none of these three changes. Under
 `vp.WithLegacyDocuments` a presentation whose own proofs are all hex gets the last two, and a
 hex proof does not sign `challenge` or `domain`: anyone holding such a presentation can present
-it again under a new challenge. Every `@context` is held to the bundled ones and those
-`WithKnownContexts` approves before the proof is checked, as without the option. The
+it again under a new challenge. Every `@context` is held to the bundled ones, those
+your loader answers and those `WithKnownContexts` approves before the proof is checked, as without the option. The
 `credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and load
 offline. A signature over a form that holds no statement is refused under the option as
 without it. `processor.JSONLDLimits` bounds that canonical form; its engine
@@ -1601,8 +1675,8 @@ one for a different credential.
 
 On any credential, an `EcdsaSecp256k1Signature2019` or multibase `ecdsa-rdfc-2019` proof that
 does not verify over the standard canonical form is checked once more over the form SDK v1.11.0
-to v1.15.1 signed (piprate/json-gold v0.7.0), provided the `@context` is bundled or approved by
-`WithKnownContexts`. That form refuses an undefined term, as the standard form does, but writes
+to v1.15.1 signed (piprate/json-gold v0.7.0), provided the `@context` is bundled, answered by
+your loader or approved by `WithKnownContexts`. That form refuses an undefined term, as the standard form does, but writes
 an error text in place of an `@json` array, null or string (except a string holding a JSON
 object or array that JCS accepts, which is signed in that form), and drops an `http` or `https`
 IRI of 2,083 characters or more and a value whose language tag is not well-formed. The
@@ -1660,6 +1734,48 @@ err = pres.Verify(vp.WithExpectedDomain(verifierID), vp.WithVCValidation(vc.With
 
 It is a verifier's option: a build or a signing call refuses it, since the SDK issues
 conforming documents only.
+
+#### **vc.WithContextLoader(load)** / **vp.WithContextLoader(load)**
+
+Gives the SDK the `@context` documents it does not bundle. The SDK never fetches one: without a
+loader, a call that needs such a context fails with `processor.ErrNoContextLoader`, which names
+the URL. Pass it to the parse or the build; the credential keeps it for `Hash()`, signing,
+`Derive`, `Present` and `Verify`. `vc.ParseRenderMethods` takes plain data, so pass it there again.
+
+```go
+//go:embed contexts/membership-v1.jsonld
+var membershipV1 []byte
+
+func loadContext(_ context.Context, url string) ([]byte, error) {
+	if url == "https://example.org/contexts/membership/v1" {
+		return membershipV1, nil
+	}
+	return nil, errors.New("not an approved context")
+}
+
+cred, err := vc.ParseCredential(raw, vc.WithContextLoader(loadContext))
+if err != nil { /* ... */ }
+if err := cred.Verify(); err != nil { /* ... */ }
+hash, err := cred.Hash()
+```
+
+At `Verify` a URL the loader answers is approved (VC Data Integrity 1.0 §4.6), alone or beside
+others. So the loader is the verifier's list of trusted contexts:
+
+- Return a local copy, or bytes checked against a pinned hash. A loader that fetches whatever URL
+  it is given accepts every context: whoever holds a credential can then change what its terms
+  mean without breaking the proof, and can point the loader at an internal address (SSRF).
+- An issuing service that loads more than it trusts passes `Verify` another loader, or
+  `vc.WithContextLoader(nil)`.
+- An inline context does not reach the loader and still needs `WithKnownContexts`.
+- The loader of `vp.WithContextLoader` serves the presentation and the credentials it carries;
+  one inside `vp.WithVCValidation(vc.WithContextLoader(...))` serves the credentials' own checks
+  instead. Signing or checking the presentation's own JSON-LD proof reads the contexts of the
+  credentials too, so the presentation's loader must answer those as well.
+- One call asks for each URL once, at most 1,024 URLs, 4 MiB and 30 seconds in all, and 1 MiB for
+  one context. The loader may be called from several goroutines.
+
+The godoc of `vc.WithContextLoader` lists the rest of what a loader decides.
 
 #### **vc.WithExpectedAudience(audience)**
 
@@ -3310,6 +3426,7 @@ Parsing a `vc+sd-jwt` uses the same API as any JWT: `vc.ParseCredential(sdJWTByt
 // VC options
 vc.WithSchemaValidation()                    // Enable schema validation
 vc.WithVerifyProof()                        // Enable proof verification
+vc.WithContextLoader(load)                  // Supply the @context documents the SDK does not bundle
 vc.WithBaseURL(url)                         // Set custom DID resolver URL
 vc.WithVerificationMethodKey(key)           // Set custom verification method key
 vc.WithSDSelectivePaths(paths)              // Issue SD-JWT: claims at these paths are selectively disclosable
@@ -3323,6 +3440,7 @@ vc.WithStatusListHTTPClient(client)         // With WithCheckRevocation: fetch l
 // VP options
 vp.WithVCValidation()                       // Enable VC validation within presentation
 vp.WithVerifyProof()                        // Enable proof verification
+vp.WithContextLoader(load)                  // Supply the @context documents the SDK does not bundle
 vp.WithBaseURL(url)                         // Set custom DID resolver URL
 vp.WithVerificationMethodKey(key)           // Set custom verification method key
 vp.WithReplaceProof()                       // Allow signing to replace a signature already present

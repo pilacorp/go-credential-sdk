@@ -15,6 +15,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	commoncrypto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
@@ -58,7 +59,7 @@ func TestHashProofConfig_RejectsConfigThatCanonicalizesToNothing(t *testing.T) {
 				delete(cfg, "@context")
 			}
 
-			got, err := hashProofConfig(cfg)
+			got, err := hashProofConfig(cfg, processor.JSONLDOptions{})
 			if err == nil {
 				t.Fatalf("expected an error, got hash %x", got)
 			}
@@ -78,7 +79,7 @@ func TestHashProofConfig_RejectsConfigThatCanonicalizesToNothing(t *testing.T) {
 // TestHashProofConfig_BindsEveryProofOption: changing any option in the config
 // must change the hash, or that option is not covered by the signature.
 func TestHashProofConfig_BindsEveryProofOption(t *testing.T) {
-	base, err := hashProofConfig(testProofConfig(testProofContext))
+	base, err := hashProofConfig(testProofConfig(testProofContext), processor.JSONLDOptions{})
 	if err != nil {
 		t.Fatalf("hashProofConfig: %v", err)
 	}
@@ -91,7 +92,7 @@ func TestHashProofConfig_BindsEveryProofOption(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			cfg := testProofConfig(testProofContext)
 			cfg[field] = tampered
-			got, err := hashProofConfig(cfg)
+			got, err := hashProofConfig(cfg, processor.JSONLDOptions{})
 			if err != nil {
 				t.Fatalf("hashProofConfig: %v", err)
 			}
@@ -109,7 +110,7 @@ func TestHashProofConfig_DoesNotMutateCaller(t *testing.T) {
 	cfg := testProofConfig([]interface{}{testProofContext, nested})
 	before := fmt.Sprint(cfg)
 
-	if _, err := hashProofConfig(cfg); err != nil {
+	if _, err := hashProofConfig(cfg, processor.JSONLDOptions{}); err != nil {
 		t.Fatalf("hashProofConfig: %v", err)
 	}
 
@@ -231,7 +232,7 @@ func TestCreateBaseProof_WritesLowSBaseSignature(t *testing.T) {
 			n := tc.pub.Curve.Params().N
 			cred := w3cCred(t)
 			for i := 0; i < 5; i++ {
-				pv, err := createBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, highSSigner{inner: tc.inner, n: n}, tc.pub)
+				pv, err := createBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, highSSigner{inner: tc.inner, n: n}, tc.pub, w3cJSONLD)
 				if err != nil {
 					t.Fatalf("createBaseProof: %v", err)
 				}
@@ -317,25 +318,25 @@ func TestVerify_IssuerKeyWithoutCurveOrPoint(t *testing.T) {
 	}
 	cred := w3cCred(t)
 	cfg := w3cProofConfig(w3cLoadExpected(t), cred["@context"])
-	base, err := CreateBaseProof(cred, cfg, []string{"/issuer"}, prov)
+	base, err := CreateBaseProof(cred, cfg, []string{"/issuer"}, prov, nil, w3cJSONLD)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A nil key is a missing argument, not a key that is not a point.
-	if err := VerifyBaseProof(cred, cfg, base, nil); err == nil || errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+	if err := VerifyBaseProof(cred, cfg, base, nil, w3cJSONLD); err == nil || errors.Is(err, verificationmethod.ErrKeyNotPoint) {
 		t.Errorf("nil: VerifyBaseProof err = %v, want a nil-key error", err)
 	}
-	if err := VerifyProof(cred, cfg, base, nil); err == nil || errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+	if err := VerifyProof(cred, cfg, base, nil, w3cJSONLD); err == nil || errors.Is(err, verificationmethod.ErrKeyNotPoint) {
 		t.Errorf("nil: VerifyProof err = %v, want a nil-key error", err)
 	}
 	for name, key := range map[string]*ecdsa.PublicKey{
 		"zero value": {},
 		"no Y":       {Curve: elliptic.P256(), X: p256.X},
 	} {
-		if err := VerifyBaseProof(cred, cfg, base, key); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		if err := VerifyBaseProof(cred, cfg, base, key, w3cJSONLD); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
 			t.Errorf("%s: VerifyBaseProof err = %v, want ErrKeyNotPoint", name, err)
 		}
-		if err := VerifyProof(cred, cfg, base, key); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		if err := VerifyProof(cred, cfg, base, key, w3cJSONLD); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
 			t.Errorf("%s: VerifyProof err = %v, want ErrKeyNotPoint", name, err)
 		}
 	}
@@ -355,7 +356,7 @@ func TestCreateBaseProof_IssuerKeyWithoutCurveOrPoint(t *testing.T) {
 		"zero value": {},
 		"no Y":       {Curve: elliptic.P256(), X: p256.X},
 	} {
-		if _, err := CreateBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, prov, key); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		if _, err := CreateBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, prov, key, w3cJSONLD); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
 			t.Errorf("%s: err = %v, want ErrKeyNotPoint", name, err)
 		}
 	}

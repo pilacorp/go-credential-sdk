@@ -3,21 +3,12 @@ package credentialstatus
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
-
-type gateTransport struct{ urls []string }
-
-func (g *gateTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	g.urls = append(g.urls, r.URL.String())
-	return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
-}
 
 type gateResolver struct {
 	inner verificationmethod.ResolverProvider
@@ -30,13 +21,10 @@ func (g *gateResolver) ResolveDocument(ctx context.Context, did string) (*verifi
 }
 
 // Whoever serves a status list writes it. One that names a @context the
-// verifier has not approved is refused before its issuer's DID is resolved or
-// that context requested, as vc Verify refuses a credential (#240).
+// verifier has not approved is refused before its issuer's DID is
+// resolved, as vc Verify refuses a credential (#240).
 func TestVerifyStatusList_RefusesAnUnapprovedContextBeforeActingOnIt(t *testing.T) {
 	const attacker = "https://attacker.example/ctx"
-	contexts := &gateTransport{}
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: contexts})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	priv, keys := testKeyPair(t)
 
 	foreign := map[string]interface{}{"@context": attacker, "id": "urn:x"}
@@ -55,17 +43,16 @@ func TestVerifyStatusList_RefusesAnUnapprovedContextBeforeActingOnIt(t *testing.
 		"root proof member": func(list map[string]interface{}) { firstProof(list)["@included"] = foreign },
 	} {
 		t.Run(name, func(t *testing.T) {
-			contexts.urls = nil
 			list := signStatusListCredential(t, priv, testIssuerDID, "revocation", buildW3CEncodedList(t, nil))
 			edit(list)
 			resolver := &gateResolver{inner: keys}
 			client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver))
 			_, err := client.VerifyStatusList(serveStatusList(t, list).URL, "revocation", testIssuerDID)
-			if !errors.Is(err, processor.ErrUnknownContext) || !errors.Is(err, ErrStatusVerification) || !strings.Contains(err.Error(), "vc.WithKnownContexts") {
-				t.Errorf("err = %v, want ErrStatusVerification and ErrUnknownContext that name vc.WithKnownContexts", err)
+			if !errors.Is(err, processor.ErrUnknownContext) || !errors.Is(err, ErrStatusVerification) || !strings.Contains(err.Error(), "WithContextLoader") {
+				t.Errorf("err = %v, want ErrStatusVerification and ErrUnknownContext that name WithContextLoader", err)
 			}
-			if resolver.calls != 0 || len(contexts.urls) != 0 {
-				t.Errorf("%d DIDs resolved, contexts requested %q, want none", resolver.calls, contexts.urls)
+			if resolver.calls != 0 {
+				t.Errorf("%d DIDs resolved, want none", resolver.calls)
 			}
 		})
 	}

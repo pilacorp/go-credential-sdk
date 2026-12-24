@@ -21,6 +21,7 @@ import (
 )
 
 type JWTPresentation struct {
+	keptLoader                          // for the credentials it carries: the presentation itself is not read as JSON-LD
 	signingInput string                 // JWT header.payload (base64 encoded)
 	payloadData  PresentationData       // Parsed payload as PresentationData
 	jwtClaims    map[string]interface{} // Top-level JWT claims (iss, aud, nonce, ...)
@@ -113,6 +114,7 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 	signingInput := headerEncoded + "." + payloadEncoded
 
 	e := &JWTPresentation{
+		keptLoader:   keptLoader{options.contextLoader},
 		signingInput: signingInput,
 		payloadData:  payloadData,
 		jwtClaims:    payload,
@@ -125,7 +127,8 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 }
 
 func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentation, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JWT11)
+	if err != nil {
 		return nil, err
 	}
 	if !isJWTPresentation(rawJWT) {
@@ -196,6 +199,7 @@ func ParseJWTPresentation(rawJWT string, opts ...PresentationOpt) (*JWTPresentat
 	signingInput := headerEncoded + "." + payloadEncoded
 
 	e := &JWTPresentation{
+		keptLoader:   keptLoader{options.contextLoader},
 		signingInput: signingInput,
 		payloadData:  PresentationData(vpMap),
 		jwtClaims:    payloadMap,
@@ -233,7 +237,7 @@ func (j *JWTPresentation) AddProofByProvider(provider signer.SignerProvider, opt
 	if err != nil {
 		return err
 	}
-	if err := j.executeOptions(signingOptions(opts)...); err != nil {
+	if err := j.executeOptions(signingOptions(j.with(opts))...); err != nil {
 		return err
 	}
 
@@ -274,7 +278,7 @@ func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationO
 		return err
 	}
 
-	if err := j.executeOptions(signingOptions(opts)...); err != nil {
+	if err := j.executeOptions(signingOptions(j.with(opts))...); err != nil {
 		return err
 	}
 
@@ -290,7 +294,7 @@ func (j *JWTPresentation) Verify(opts ...PresentationOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
 		return err
 	}
-	opts = append(verifyOptions(opts), WithVerifyProof())
+	opts = append(verifyOptions(j.with(opts)), WithVerifyProof())
 
 	return j.executeOptions(opts...)
 }
@@ -319,6 +323,7 @@ func (j *JWTPresentation) ExtractField(path string) interface{} {
 
 func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
+	options.pinJSONLD() // one loader for all the credentials
 
 	if err := checkCredentialCount(PresentationData(j.payloadData), options); err != nil {
 		return fmt.Errorf("failed to verify presentation: %w", err)

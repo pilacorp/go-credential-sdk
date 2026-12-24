@@ -10,6 +10,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -115,7 +116,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 
 	// The proof configuration is canonicalized against the document's
 	// @context, which must define the suite's terms.
-	if err = m.addSuiteContextWithoutChangingMeaning(secp256k1Suite); err != nil {
+	if err = m.addSuiteContextWithoutChangingMeaning(secp256k1Suite, options.jsonld); err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
 
@@ -157,7 +158,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 	if err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
-	signingInput, err := m.secp256k1SigningInput(proof, encHeader, nil)
+	signingInput, err := m.secp256k1SigningInput(proof, encHeader, options.cache())
 	if err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
@@ -360,7 +361,7 @@ var jws2020Suite = suiteContext{
 // redefined underneath it: the value either lands on a different property or
 // stops expanding at all. Either way the issuer would sign something other
 // than what it built, so the signature is refused instead.
-func (m *JSONMap) addSuiteContextWithoutChangingMeaning(sc suiteContext) error {
+func (m *JSONMap) addSuiteContextWithoutChangingMeaning(sc suiteContext, jsonld processor.JSONLDOptions) error {
 	// A document whose @context already defines the suite gets nothing added,
 	// so the two digests below could only prove that nothing changed. They cost
 	// ~300µs together, against ~14ns for this comparison.
@@ -368,14 +369,14 @@ func (m *JSONMap) addSuiteContextWithoutChangingMeaning(sc suiteContext) error {
 		return nil
 	}
 
-	before, err := m.DocumentDigest()
+	before, err := m.DocumentDigest(jsonld)
 	if err != nil {
 		return fmt.Errorf("failed to canonicalize the document: %w", err)
 	}
 	if err := m.ensureSuiteContext(sc); err != nil {
 		return err
 	}
-	after, err := m.DocumentDigest()
+	after, err := m.DocumentDigest(jsonld)
 	if err != nil {
 		return fmt.Errorf(
 			"adding %q, which %s needs, stopped the document from canonicalizing; a term it defines collides with one this document uses — rename that term, or define the suite in @context yourself: %w",

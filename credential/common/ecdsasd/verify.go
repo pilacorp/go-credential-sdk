@@ -23,7 +23,7 @@ func init() { sdverify.Register(verifyProof) }
 // key embedded in the proof, then checks the issuer base signature and every
 // per-statement ephemeral signature. The per-statement ephemeral keys are always
 // P-256 regardless of the issuer curve.
-func verifyBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, baseProofValue string, issuerPub *ecdsa.PublicKey) error {
+func verifyBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, baseProofValue string, issuerPub *ecdsa.PublicKey, jsonld processor.JSONLDOptions) error {
 	if issuerPub == nil {
 		return errIssuerKeyNil
 	}
@@ -39,7 +39,7 @@ func verifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 		return fmt.Errorf("ecdsasd: decode ephemeral key: %w", err)
 	}
 
-	grouped, err := canonicalizeAndGroup(document, bp.HMACKey, map[string][]string{"mandatory": bp.MandatoryPointers})
+	grouped, err := canonicalizeAndGroup(document, bp.HMACKey, map[string][]string{"mandatory": bp.MandatoryPointers}, jsonld)
 	if err != nil {
 		return err
 	}
@@ -47,7 +47,7 @@ func verifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 	nonMandatory := orderedValues(mg.nonMatching)
 	mandatoryHash := hashMandatory(mg.matching)
 
-	proofHash, err := hashProofConfig(proofConfig)
+	proofHash, err := hashProofConfig(proofConfig, jsonld)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func verifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 // verifyProof refuses every proof value but a derived one, then verifies it.
 // VerifyProof and the jsonmap proof-set cache both call it, so the two paths
 // refuse the same values with the same errors.
-func verifyProof(canon func() ([]string, error), proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, limits processor.JSONLDLimits) error {
+func verifyProof(canon func() ([]string, error), proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, jsonld processor.JSONLDOptions) error {
 	if issuerPub == nil {
 		return errIssuerKeyNil
 	}
@@ -89,13 +89,13 @@ func verifyProof(canon func() ([]string, error), proofConfig map[string]interfac
 	if _, err := decodeProofValue(proofValue, derivedProofHeader); err != nil {
 		return fmt.Errorf("ecdsasd: unrecognized proof value header")
 	}
-	return verifyDerivedProof(canon, proofConfig, proofValue, issuerPub, limits)
+	return verifyDerivedProof(canon, proofConfig, proofValue, issuerPub, jsonld)
 }
 
 // canonicalizer returns the canon function verifyDerivedProof expects for a
 // document that is verified once.
-func canonicalizer(document map[string]interface{}) func() ([]string, error) {
-	return func() ([]string, error) { return processor.CanonicalizeNQuads(document) }
+func canonicalizer(document map[string]interface{}, jsonld processor.JSONLDOptions) func() ([]string, error) {
+	return func() ([]string, error) { return processor.CanonicalizeNQuads(document, jsonld) }
 }
 
 // verifyDerivedProof verifies an ecdsa-sd-2023 derived (disclosure) proof
@@ -103,7 +103,7 @@ func canonicalizer(document map[string]interface{}) func() ([]string, error) {
 // non-standard extension). canon returns the canonical N-Quads of the revealed
 // document; it is called only after the proof value has parsed, so a malformed
 // proof is refused without canonicalizing.
-func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]interface{}, derivedProofValue string, issuerPub *ecdsa.PublicKey, limits processor.JSONLDLimits) error {
+func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]interface{}, derivedProofValue string, issuerPub *ecdsa.PublicKey, jsonld processor.JSONLDOptions) error {
 	dp, err := parseDisclosureProofValue(derivedProofValue)
 	if err != nil {
 		return err
@@ -142,7 +142,7 @@ func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]i
 	}
 
 	// Recompute hashes.
-	proofHash, err := hashProofConfig(proofConfig, limits)
+	proofHash, err := hashProofConfig(proofConfig, jsonld)
 	if err != nil {
 		return err
 	}

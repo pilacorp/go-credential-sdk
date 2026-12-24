@@ -75,7 +75,7 @@ func TestCanonicalConfig_AcceptsMembersAsTheContextsDefineThem(t *testing.T) {
 			// A default language tags the literals; the member is still its text.
 			tagged := append(append([]interface{}{}, c.context...), map[string]interface{}{"@language": "en"})
 			for _, context := range [][]interface{}{c.context, tagged} {
-				if _, err := CanonicalConfig(proofConfig(context, c.proofType, m)); err != nil {
+				if _, err := CanonicalConfig(proofConfig(context, c.proofType, m), processor.JSONLDOptions{}); err != nil {
 					t.Errorf("%s, %s, %v: %v", name, value, context[len(context)-1], err)
 				}
 			}
@@ -91,7 +91,7 @@ func TestCanonicalConfig_AcceptsEveryPurpose(t *testing.T) {
 		"assertionMethod", "authentication", "keyAgreement", "capabilityInvocation", "capabilityDelegation",
 		"https://example.org/purpose",
 	} {
-		if _, err := CanonicalConfig(proofConfig(v2.context, v2.proofType, map[string]interface{}{"proofPurpose": purpose})); err != nil {
+		if _, err := CanonicalConfig(proofConfig(v2.context, v2.proofType, map[string]interface{}{"proofPurpose": purpose}), processor.JSONLDOptions{}); err != nil {
 			t.Errorf("%s: %v", purpose, err)
 		}
 	}
@@ -115,7 +115,7 @@ func TestCanonicalConfig_RefusesAMemberThatIsNotWhatIsSigned(t *testing.T) {
 		maps.Copy(terms, changed)
 		return append(append([]interface{}{}, proofContexts["credentials/v1"].context...), terms)
 	}
-	if _, err := CanonicalConfig(proofConfig(with(nil), v2.proofType, nil)); err != nil {
+	if _, err := CanonicalConfig(proofConfig(with(nil), v2.proofType, nil), processor.JSONLDOptions{}); err != nil {
 		t.Fatalf("the terms as the contexts define them: %v", err)
 	}
 	for name, tc := range map[string]struct {
@@ -149,7 +149,7 @@ func TestCanonicalConfig_RefusesAMemberThatIsNotWhatIsSigned(t *testing.T) {
 		"the verification method is a literal": {with(map[string]interface{}{"verificationMethod": sec + "verificationMethod"}), v2.proofType, nil, "verificationMethod"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := CanonicalConfig(proofConfig(tc.context, tc.typ, tc.members))
+			_, err := CanonicalConfig(proofConfig(tc.context, tc.typ, tc.members), processor.JSONLDOptions{})
 			if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), "proof."+tc.member+" ") {
 				t.Fatalf("err = %v, want ErrNotCompactedForm naming proof.%s", err, tc.member)
 			}
