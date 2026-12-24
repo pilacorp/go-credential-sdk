@@ -305,9 +305,6 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		return fmt.Errorf("presentation verification failed: %w", err)
 	}
 
-	// The holder's proof first, then the enclosed credentials, as on vp+jwt:
-	// each credential costs a DID resolution and a proof check, so a
-	// presentation the holder's own proof refuses costs none.
 	if options.isVerifyProof {
 		if err := requireVerifier(options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
@@ -335,19 +332,7 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 	}
 
-	if options.isValidateVC {
-		if err := verifyCredentials(doc, options); err != nil {
-			return fmt.Errorf("presentation verification failed: verify credentials: %w", err)
-		}
-	}
-
-	if options.isCheckExpiration {
-		if err := checkExpiration(doc, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
-		}
-	}
-
-	return nil
+	return checkAfterProof(doc, options, "presentation verification failed: verify credentials", nil)
 }
 
 // checkCOSEAudience checks the two places a vp+cose presentation can carry its

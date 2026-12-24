@@ -399,8 +399,8 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
 	options.pinJSONLD() // one loader for all the status lists
 
-	if options.isCheckRevocation && !options.isVerifyProof {
-		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
+	if err := options.requireProofBeforeStatus(); err != nil {
+		return err
 	}
 
 	if options.isVerifyProof {
@@ -429,41 +429,8 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
-	// After the proof: this asks the caller's loader for a URL the credential
-	// names.
-	if options.isValidateSchema {
-		if err := validateCredential(j.payloadData, options); err != nil {
-			return fmt.Errorf("credential verification failed: validate credential: %w", err)
-		}
-	}
-
-	// Revocation check runs after the proof is verified: an unsigned or
-	// forged credential must not trigger a GET to the statusListCredential
-	// URL the attacker chose.
-	if options.isCheckRevocation {
-		// VC Data Model v1.1 (W3C REC 2022-03-03) §6.3.1: when "iss"
-		// is present it sets the issuer.
-		iss, _ := j.jwtClaims["iss"].(string)
-		if err := checkRevocation(j.payloadData, options, iss); err != nil {
-			return fmt.Errorf("credential verification failed: check revocation: %w", err)
-		}
-	}
-
-	if options.isCheckExpiration {
-		// Without a proof check, the document's own window is reported
-		// first, as before. With one, the JWT's exp and nbf already refused
-		// in the proof step above.
-		if err := checkExpiration(j.payloadData, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
-		}
-		// Without a proof check, nothing above read the JWT's exp and nbf,
-		// and WithCheckExpiration has always included them.
-		if !options.isVerifyProof {
-			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-				return fmt.Errorf("failed to check expiration: %w", err)
-			}
-		}
-	}
-
-	return nil
+	iss, _ := j.jwtClaims["iss"].(string)
+	return checkAfterProof(j.payloadData, options, afterProof{issuer: iss, tokenTimes: func() error {
+		return jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway)
+	}})
 }

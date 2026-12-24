@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
 
@@ -151,6 +152,76 @@ func TestVPSDJWT_DisclosedAudChecked(t *testing.T) {
 	forUs, _ := signed(testVerifierAudience)
 	if _, err := vp.ParseJOSEPresentation(forUs, vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("disclosed aud naming the verifier: err = %v, want it accepted", err)
+	}
+}
+
+// A withheld verifiableCredential would make a presentation look like one that
+// carries no credential, so the check of the carried credentials would pass
+// having checked none. While a root digest is undisclosed the presentation is
+// refused (RFC 9901 §9.7), unless the caller turns that check off. Every other
+// claim a check reads is signed, so only verifiableCredential is missing.
+func TestVPSDJWT_WithheldCredentialsRefused(t *testing.T) {
+	issuer := newAudKey(t, "did:example:vp-sd-issuer")
+	holder := newAudKey(t, "did:example:vp-sd-credentials")
+	did, prov := holder.did, holder.prov
+	credential, err := audVCJWT(t, issuer, nil).Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := encodeDisclosure(t, []interface{}{"salt-vc", "verifiableCredential", []interface{}{
+		map[string]interface{}{
+			"@context": "https://www.w3.org/ns/credentials/v2",
+			"type":     "EnvelopedVerifiableCredential",
+			"id":       "data:application/vc+jwt," + credential.(string),
+		},
+	}})
+	payload := map[string]interface{}{
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
+		"type":     []interface{}{"VerifiablePresentation"},
+		"holder":   did,
+		"aud":      testVerifierAudience,
+		"exp":      time.Now().Add(time.Hour).Unix(),
+		"nbf":      time.Now().Add(-time.Hour).Unix(),
+	}
+	noneCarried := signVPSDJWT(t, prov, did+"#key-1", payload, nil)
+	payload["_sd_alg"] = "sha-256"
+	payload["_sd"] = []interface{}{digestSHA256(t, disc)}
+	withheld := signVPSDJWT(t, prov, did+"#key-1", payload, nil)
+	disclosed := signVPSDJWT(t, prov, did+"#key-1", payload, []string{disc})
+
+	const refusal = "lacks verifiableCredential while 1 top-level claim(s) are concealed"
+	base := []vp.PresentationOpt{vp.WithResolver(vmpkg.NewStaticResolver(issuer.doc, holder.doc)), vp.WithExpectedDomain(testVerifierAudience)}
+	for name, tc := range map[string]struct {
+		token string
+		opts  []vp.PresentationOpt
+		want  string
+	}{
+		"withheld":                      {withheld, nil, refusal},
+		"withheld, credentials skipped": {withheld, []vp.PresentationOpt{vp.WithSkipVCValidation()}, ""},
+		"disclosed":                     {disclosed, nil, ""},
+		"none carried, none concealed":  {noneCarried, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parsed, err := vp.ParseJOSEPresentation(tc.token)
+			if err != nil {
+				t.Fatalf("parse without checks: %v", err)
+			}
+			err = parsed.Verify(append(base[:len(base):len(base)], tc.opts...)...)
+			if tc.want == "" && err != nil {
+				t.Fatalf("Verify: err = %v, want it accepted", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("Verify: err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	// A parse checks the carried credentials only when asked.
+	if _, err := vp.ParseJOSEPresentation(withheld, append(base, vp.WithVerifyProof())...); err != nil {
+		t.Fatalf("parse that checks no credential: err = %v, want it accepted", err)
+	}
+	if _, err := vp.ParseJOSEPresentation(withheld, vp.WithVCValidation()); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("parse that checks the credentials: err = %v, want %q", err, refusal)
 	}
 }
 

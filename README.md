@@ -324,16 +324,17 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   `vc+sd-jwt`, `vp+jwt`, `vp+sd-jwt`, `vc+cose` and `vp+cose` such a parse reads
   neither, since there `exp` is the signature's expiration, not the document's
   (VC-JOSE-COSE REC-20250515 §3.3.3 for COSE; §3.1.3 says the same of JOSE in a
-  non-normative section); `Verify` checks them. On a VC 1.1 JWT credential and on a
-  `JwtProof2020` credential or presentation, a `Verify` of a JWT past its `exp` now
-  fails in the proof step (`credential verification failed: verify proof: ...`,
-  `failed to verify presentation: ...`) wrapping `jwt.ErrExpired`, even with
-  `WithCheckExpiration` and an expired body; on a body past its `validUntil` v1.15.0
-  reported `failed to check expiration: credential is expired` (or `presentation is
-  expired`) with no sentinel. A
-  VC 1.1 JWT presentation checks its dates before its proof, so with
-  `WithCheckExpiration` an expired body is still reported first, as v1.15.0 did for
-  `validUntil`.
+  non-normative section); `Verify` checks them. On a VC 1.1 JWT and on a `JwtProof2020`
+  proof, credential or presentation, a `Verify` of a JWT past its `exp` now fails in the
+  proof step (`credential verification failed: verify proof: ...`, `failed to verify
+  presentation: ...`) wrapping `jwt.ErrExpired`, even with `WithCheckExpiration` and an
+  expired body; on a body past its `validUntil` v1.15.0 reported `failed to check
+  expiration: credential is expired` (or `presentation is expired`) with no sentinel.
+  v1.15.0 checked the dates of a VC 1.1 JWT presentation and of a JSON-LD one before the
+  proof. They are now checked after the proof and the credentials, as on `vp+jwt`, so a
+  forged presentation is reported as forged. A VC 1.1 JWT presentation built with
+  `ValidUntil` or `ValidFrom` outside the window fails `Verify` in the proof step with
+  `jwt.ErrExpired` or `jwt.ErrNotYetValid`.
 - A VC 1.1 JWT whose header `typ` is present and is not `JWT` is refused, wrapping
   `jws.ErrUnsupportedHeader` (VC Data Model 1.1 §6.3.1: "typ, if present, MUST be set to
   JWT"). The value is compared as a media type (RFC 7515 §4.1.9), so `jwt` and
@@ -1132,7 +1133,11 @@ What clients change:
   that claim (RFC 9901 §9.7): `exp`, `nbf` and `aud`, and under `WithCheckExpiration`
   each of `validFrom`, `validUntil`, `issuanceDate` and `expirationDate`. A `vc+sd-jwt`
   is also held to `credentialStatus` under `vc.WithCheckRevocation` and to
-  `credentialSchema` under `vc.WithSchemaValidation`. A `vp+sd-jwt` verified with
+  `credentialSchema` under `vc.WithSchemaValidation`, and a `vp+sd-jwt` to
+  `verifiableCredential` unless `vp.WithSkipVCValidation` is passed (on a parse, only
+  under `vp.WithVCValidation`). An entry withheld inside a `verifiableCredential` that
+  holds others is not refused: `Verify` checks the entries it sees. Nor is a withheld
+  `relatedResource`: the digests in it are then not checked. A `vp+sd-jwt` verified with
   `vp.WithExpectedDomain` is not held to `aud`: one that lacks `aud` and no other claim
   listed here gets `vp.ErrDomainMismatch` from the table above. The refusal has no sentinel yet. A
   credential or presentation the SDK builds never conceals a top-level claim.
@@ -1626,6 +1631,8 @@ Know these limits:
   unless it is turned on; the SDK turns it on, because VC JSON Schema §4.2.2 shows a malformed
   `email` as a failure. `idn-email`, `idn-hostname` and names it does not know are not checked.
 - `pattern` is a Go regular expression: a schema that uses lookahead or a backreference is refused.
+- Numbers are compared as IEEE 754 doubles (RFC 8259 §6): beyond 2^53, two integers next to each
+  other can count as equal. Write a long id as a string.
 - A schema without `$schema` is read as draft-07, which ignores the keywords of later drafts. VC JSON
   Schema §4 says such a schema MUST NOT be processed; refuse it in your loader to follow that.
 
@@ -2346,12 +2353,9 @@ window, `credentialStatus`, `credentialSchema`, `relatedResource`), and so is a
 top-level path: the builder writes no `exp` or `nbf`. A parsed token is
 refused when a disclosure supplies `type`, `holder`, `iss` or `cnf`, which the proof and
 key-binding checks read from the signed payload. A token from another holder may
-conceal top-level claims; a withheld top-level digest cannot be told from `exp`, `nbf`
-or `aud`, so `Verify` then refuses a presentation that lacks any of them, and under
-`WithCheckExpiration` one that lacks any of `validFrom`, `validUntil`, `issuanceDate`
-and `expirationDate`, whatever its `@context`. The refusal has no sentinel yet, except
-that under `vp.WithExpectedDomain` a presentation that lacks `aud` and no other claim
-listed here is refused with `vp.ErrDomainMismatch`. The holder reveals a subset with
+conceal top-level claims; a withheld top-level digest cannot be told from a claim
+`Verify` checks, so `Verify` refuses a presentation that lacks one, as listed under
+[Behaviour changes](#behaviour-changes-since-v1150). The holder reveals a subset with
 `pres.Present(disclosures)`.
 A verifier requires a KB-JWT with `vp.WithKBJWT(audience, nonce)`, checked against the
 `cnf.jwk` in the signed payload; the SDK has no option to write that `cnf` nor a call
@@ -2817,7 +2821,8 @@ after the holder's proof; `vp.WithSkipVCValidation()` turns that off. On
 `ParsePresentation` and the `New*Presentation` constructors they are verified
 only when `WithVCValidation` is passed. A presentation without
 `verifiableCredential` is accepted (VCDM 2.0 §4.13: the property MAY be
-present); `"verifiableCredential": []` or `null` is refused when parsed, since
+present), except a `vp+sd-jwt` that leaves a top-level digest undisclosed, which may
+hide it; `"verifiableCredential": []` or `null` is refused when parsed, since
 a present value MUST hold one or more credentials. `vp.WithMaxCredentials`
 bounds how many are verified.
 

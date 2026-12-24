@@ -1,12 +1,14 @@
 package vp_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	josejwt "github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 // A presentation is built right before it is sent, with validFrom (and nbf) at
@@ -16,6 +18,8 @@ import (
 func TestWithLeeway_Presentation(t *testing.T) {
 	const did = "did:example:vp-leeway"
 	resolver, prov := joseVPFixture(t, did)
+	// A VC 1.1 JWT states its dates as exp and nbf too, which bound the proof.
+	inTheProof := map[string]error{"expired": josejwt.ErrExpired, "not valid yet": josejwt.ErrNotYetValid}
 
 	build := map[string]func(t *testing.T, c vp.PresentationContents) string{
 		"vp jwt": func(t *testing.T, c vp.PresentationContents) string {
@@ -66,6 +70,12 @@ func TestWithLeeway_Presentation(t *testing.T) {
 
 				_, err := vp.ParsePresentation([]byte(token),
 					vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithCheckExpiration(), vp.WithLeeway(tc.leeway), vp.WithExpectedDomain(testVerifierAudience))
+				if format == "vp jwt" {
+					if want := inTheProof[tc.wantErr]; !errors.Is(err, want) {
+						t.Fatalf("err = %v, want %v", err, want)
+					}
+					return
+				}
 				assertErrContains(t, err, tc.wantErr)
 			})
 		}

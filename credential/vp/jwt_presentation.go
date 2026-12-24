@@ -329,21 +329,6 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 		return fmt.Errorf("failed to verify presentation: %w", err)
 	}
 
-	if options.isCheckExpiration {
-		// The document's own window is reported first, as before: the proof
-		// step, which reads the JWT's exp and nbf, runs after this block.
-		if err := checkExpiration(PresentationData(j.payloadData), options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
-		}
-		// Without a proof check, nothing below reads the JWT's exp and nbf,
-		// and WithCheckExpiration has always included them.
-		if !options.isVerifyProof {
-			if err := jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway); err != nil {
-				return fmt.Errorf("failed to check expiration: %w", err)
-			}
-		}
-	}
-
 	if options.isVerifyProof {
 		if err := requireVerifier(options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
@@ -377,15 +362,9 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 	}
 
-	// The enclosed credentials last: each costs a DID resolution and a proof
-	// check, so a presentation the holder's own proof refuses costs none.
-	if options.isValidateVC {
-		if err := verifyCredentials(PresentationData(j.payloadData), options); err != nil {
-			return fmt.Errorf("failed to verify presentation: %w", err)
-		}
-	}
-
-	return nil
+	return checkAfterProof(PresentationData(j.payloadData), options, "failed to verify presentation", func() error {
+		return jwtutil.CheckTimeClaims(j.jwtClaims, options.leeway)
+	})
 }
 
 // pendingChallengeDomain returns the claims and signing input that this call's

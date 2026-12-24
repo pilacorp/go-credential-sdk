@@ -257,8 +257,8 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 	jsonld := options.pinJSONLD()
 	doc := CredentialData(c.env.Document())
 
-	if options.isCheckRevocation && !options.isVerifyProof {
-		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")
+	if err := options.requireProofBeforeStatus(); err != nil {
+		return err
 	}
 
 	if options.isVerifyProof {
@@ -286,28 +286,5 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
-	// After the proof: this asks the caller's loader for a URL the credential
-	// names.
-	if options.isValidateSchema {
-		if err := validateCredential(doc, options); err != nil {
-			return fmt.Errorf("credential verification failed: validate credential: %w", err)
-		}
-	}
-
-	// Revocation check runs after the proof is verified, as on the JOSE path:
-	// an unsigned or forged credential must not trigger a GET to the
-	// statusListCredential URL the attacker chose.
-	if options.isCheckRevocation {
-		if err := checkRevocation(doc, options); err != nil {
-			return fmt.Errorf("credential verification failed: check revocation: %w", err)
-		}
-	}
-
-	if options.isCheckExpiration {
-		if err := checkExpiration(doc, options.leeway); err != nil {
-			return fmt.Errorf("failed to check expiration: %w", err)
-		}
-	}
-
-	return nil
+	return checkAfterProof(doc, options, afterProof{})
 }
