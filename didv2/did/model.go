@@ -53,12 +53,13 @@ type DIDDocument struct {
 	// Controller is the DID identifier of the Issuer who controls this DID.
 	Controller string `json:"controller"`
 	// VerificationMethod contains the public keys and verification methods
-	// that can be used to verify signatures related to this DID.
-	VerificationMethod []VerificationMethod `json:"verificationMethod"`
+	// that can be used to verify signatures related to this DID. A nil list is
+	// left out of the JSON, here and in the two lists below.
+	VerificationMethod []VerificationMethod `json:"verificationMethod,omitzero"`
 	// Authentication lists the verification methods that can be used for authentication.
-	Authentication []string `json:"authentication"`
+	Authentication []string `json:"authentication,omitzero"`
 	// AssertionMethod lists the verification methods that can be used for assertions.
-	AssertionMethod []string `json:"assertionMethod"`
+	AssertionMethod []string `json:"assertionMethod,omitzero"`
 	// DocumentMetadata contains additional metadata about the DID Document,
 	// such as type, hash, and custom key-value pairs.
 	DocumentMetadata map[string]any `json:"didDocumentMetadata"`
@@ -243,6 +244,19 @@ func (doc *DIDDocument) Validate() error {
 	return nil
 }
 
+// hashedDocument is DIDDocument as Hash writes it: a list that is nil is null.
+// The published docHash of every document was computed over this form, so its
+// tags never change.
+type hashedDocument struct {
+	Context            []string             `json:"@context"`
+	Id                 string               `json:"id"`
+	Controller         string               `json:"controller"`
+	VerificationMethod []VerificationMethod `json:"verificationMethod"`
+	Authentication     []string             `json:"authentication"`
+	AssertionMethod    []string             `json:"assertionMethod"`
+	DocumentMetadata   map[string]any       `json:"didDocumentMetadata"`
+}
+
 // Hash calculates the Keccak256 hash of the canonicalized DID Document.
 //
 // The document is first canonicalized using JSON canonicalization to ensure
@@ -251,12 +265,15 @@ func (doc *DIDDocument) Validate() error {
 //   - Create an immutable reference in on-chain transactions
 //   - Verify document integrity
 //
+// A list that the JSON of the document leaves out counts as null: to check a
+// document that was read as JSON, unmarshal it and call Hash.
+//
 // Returns the hash as a lowercase hex string (with "0x" prefix).
 func (doc *DIDDocument) Hash() (string, error) {
 	if doc == nil {
 		return "", fmt.Errorf("DID document is nil")
 	}
-	docJSON, err := json.Marshal(doc)
+	docJSON, err := json.Marshal(hashedDocument(*doc))
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal DID document: %w", err)
 	}

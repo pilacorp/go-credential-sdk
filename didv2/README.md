@@ -403,7 +403,7 @@ Backend returns a JSON body with the following shape. Wallet uses these fields t
 | Field | Format | Description |
 |-------|--------|-------------|
 | `issuerSignature` | Object with `r`, `s`, `v` | ECDSA signature from Issuer. `r`, `s`: 32-byte hex strings (64 hex chars, optional `0x`). `v`: number 27 or 28. |
-| `docHash` | Hex string | Keccak256 hash of canonicalized DID Document. 32 bytes = 64 hex chars, optional `0x`. |
+| `docHash` | Hex string | Keccak256 hash of canonicalized DID Document. 32 bytes = 64 hex chars, optional `0x`. [What it covers](#what-the-document-hash-covers). |
 | `capID` | Hex string | Capability ID for this issuance. 32 bytes = 64 hex chars, optional `0x` (e.g. 66 chars with `0x`). |
 | `issuerAddress` | Hex string | Issuer Ethereum address (20 bytes, e.g. `0x...`). |
 | `didIdentifier` | String | Full DID (e.g. `did:nda:0x...`). Optional; Wallet can derive from its `didAddr`. |
@@ -734,11 +734,12 @@ CID 1.0 §2.3.1 and §2.3.2 ask for one or more methods in `authentication` and 
 `assertionMethod` when they are present. `GenerateDIDDocument` lists `#key-1` in
 both, and `RemoveVerificationMethodPurposes` refuses to take the last method out:
 to move a purpose, grant it to the other method first. `Validate` refuses an empty
-list and accepts a document without the list, which this package writes as `null`.
+list and accepts a document without the list.
 
-To repair a published document that has an empty list, set the list to nil: no key
-gets more authority. Or give the purpose to a method, before you revoke or rotate a
-key: a revoked key takes no purpose, and a new key gets only those of the old one.
+To repair a published document that has an empty list, set the list to nil, which
+leaves the property out: no key gets more authority. Or give the purpose to a
+method, before you revoke or rotate a key: a revoked key takes no purpose, and a
+new key gets only those of the old one.
 
 The HTTP APIs of authen-service and domain-did write a list that the document
 leaves out as `[]`. Set it to nil before you validate a document read there.
@@ -827,6 +828,15 @@ update := &attribute.Update{Document: &doc, DocHash: docHash, Name: name, Value:
 A `vm` attribute replaces the whole list of methods. Read the document right before the change, as in [Updating a DID's verification methods](#updating-a-dids-verification-methods).
 
 Sign and submit `update` as in [One transaction per chain](#one-transaction-per-chain).
+
+### What the document hash covers
+
+For an implementation without this package. `Hash` is Keccak-256 over the JCS form (RFC 8785) of these members only:
+
+- of the document: `@context`, `verificationMethod`, `authentication`, `assertionMethod` and `didDocumentMetadata`, each `null` when left out, and `id` and `controller`, each `""` when left out or `null`;
+- of a method: `id`, `type` and `controller`, each `""` when left out or `null`, and `publicKeyHex`, `publicKeyJwk`, `publicKeyMultibase`, `revoked` and `revocationReason`, each left out when empty or `null`.
+
+`revoked` is written with at most nine digits in the fraction of a second, the rest cut off, without trailing zeros there, and with `Z` for a zero offset. Any other member of the document or of a method is not covered; everything inside `publicKeyJwk` and `didDocumentMetadata` is.
 
 ## Configuration Options
 
@@ -1345,6 +1355,7 @@ What issuing a DID does differently from `didv2/v1.10.0`; the release notes list
 - `didcontract` `GetCapabilityEpoch` refuses a `signerAddr` that is no address. An empty one was an error already; a DID or other text gave the epoch of `0x0…0` or of another address. The address written as 32 bytes gave the right epoch and is refused now too.
 - `WithRPC`, `WithDIDChainID`, `WithDIDAddressSMC` and `WithDIDConfig` given to one call are used by it, so the nonce and the epoch come from the RPC of the call. Before, the call used the generator's own RPC, chain and registry. A `WithDIDConfig` without `DIDSMCAddr` or `ChainID`, a registry address that is not one, a chain id of 0 or less, and an empty RPC with `WithSyncNonce` or `WithSyncEpoch` are errors.
 - `Validate` refuses a `WithMethod` that forms no DID (`"nda"`, `""`), and an extra method whose controller is not a DID (empty, a bare address, a DID URL such as `did:nda:0x…#key-1`), whose id is not a valid DID URL (a character a URL cannot hold, a `%` without two hex digits, a second `#`), whose `publicKeyHex` has the size of a private key, or whose `publicKeyMultibase` is malformed. Negative zero in metadata is an error, and so is a `json.RawMessage` there that is not UTF-8.
+- `DIDDocument` leaves a nil `verificationMethod`, `authentication` or `assertionMethod` out of its JSON; it wrote `null`, which the readers of this SDK refuse. `Hash` gives the value it gave. Decode a refreshed document into a new `DIDDocument`: a list the JSON leaves out does not clear one the variable holds.
 - The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.
 - A signature with a high s, or a DID signer's v of 27 or 28, is normalised, so the bytes differ for such a signer. `GenerateDIDCreateTransaction`, `GenerateSetDocumentHashTransaction` and `didcontract` `CreateDIDTx` refuse an issuer signature whose v is not 27 or 28 or whose s is high.
 - A connect or a read of the chain without a deadline ends after at most 30 seconds, also in `didcontract` `HasRole` and `subdid` `VerifySubDID`; before, a node that accepts and stays silent held the caller for good. `NewDIDGenerator` on such a ws or wss node now returns after that time with no error, and every read at its own RPC, contract and chain fails from then on, as after any failed dial: make a new one. A ws reconnect without a deadline ends after 30 seconds too, not 10.

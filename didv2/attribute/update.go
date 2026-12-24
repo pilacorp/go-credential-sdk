@@ -225,10 +225,9 @@ func sameRecord(a, b *Record) bool {
 	return a.Revoked.Time.Equal(b.Revoked.Time) && a.Revoked.Reason == b.Revoked.Reason
 }
 
-// clone copies doc through its JSON form, which is what the hash and the
-// registrar read, so the copy cannot share a slice or a map with the original. It
-// refuses a revocation time that the JSON form would move, which no later check
-// could see.
+// clone copies doc through its JSON form, so the copy cannot share a slice or a
+// map with the original. It refuses a revocation time that the JSON form would
+// move, which no later check could see.
 func clone(doc *did.DIDDocument) (*did.DIDDocument, error) {
 	if doc == nil {
 		return nil, errors.New("document is nil")

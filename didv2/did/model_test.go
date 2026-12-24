@@ -313,6 +313,73 @@ func TestOneMethodPerKey_KeepsHashes(t *testing.T) {
 	}
 }
 
+// A nil list of methods is left out of the JSON and an empty one stays. The hash
+// is the one that didv2 v1.10.0 gives, and a list that is absent counts there as
+// null.
+func TestDIDDocument_NilLists(t *testing.T) {
+	const (
+		head    = `{"@context":["https://www.w3.org/ns/did/v1"],"id":"did:nda:0xabc","controller":"did:nda:0xissuer"`
+		methods = `,"verificationMethod":[{"id":"did:nda:0xabc#key-1","type":"EcdsaSecp256k1VerificationKey2019","controller":"did:nda:0xabc","publicKeyHex":"0x02aa"}]`
+		auth    = `,"authentication":["#key-1"]`
+		assert  = `,"assertionMethod":["#key-2"]`
+		tail    = `,"didDocumentMetadata":{"type":"item"}}`
+	)
+
+	for name, tt := range map[string]struct {
+		read, written, hash string
+	}{
+		"filled": {
+			head + methods + auth + assert + tail, "",
+			"0x346ce1ec34ccd7e2a7aa70ab250a9ea134eefa022a57f222e9bf4d540b34ab82",
+		},
+		"no authentication": {
+			head + methods + assert + tail, "",
+			"0xb51b24fca447dc1e8520875de4a765a4a23bc2351c3118385568284dd75610cc",
+		},
+		"null authentication": {
+			head + methods + `,"authentication":null` + assert + tail, head + methods + assert + tail,
+			"0xb51b24fca447dc1e8520875de4a765a4a23bc2351c3118385568284dd75610cc",
+		},
+		"no assertionMethod": {
+			head + methods + auth + tail, "",
+			"0xa0cfefe000d333ea54334cfc4a9b382d56c90fa79abb8bbdd93f889b9369fb9a",
+		},
+		"no list": {
+			head + tail, "",
+			"0x8b1c5a928de8e08035fac428f028a032d149c8e432634c8971438f714358d63d",
+		},
+		"empty lists": {
+			head + `,"verificationMethod":[],"authentication":[],"assertionMethod":[]` + tail, "",
+			"0xe870eeb25dbfbb8175930d8afdea15ed31d6f71d5942415e49d595b0e37b9572",
+		},
+		"no @context, no metadata": {
+			`{"id":"did:nda:0xabc","controller":"did:nda:0xissuer"` + methods + auth + assert + `}`,
+			`{"@context":null,"id":"did:nda:0xabc","controller":"did:nda:0xissuer"` + methods + auth + assert + `,"didDocumentMetadata":null}`,
+			"0xf8027653fa4d294535952359c85f9b8cfbd8c483faeb10311dbcc8b6deaa831f",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tt.written == "" {
+				tt.written = tt.read
+			}
+
+			// The second pass hashes the document as this package published it.
+			for _, doc := range []string{tt.read, tt.written} {
+				var d DIDDocument
+				if err := json.Unmarshal([]byte(doc), &d); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := json.Marshal(&d); err != nil || string(got) != tt.written {
+					t.Errorf("JSON: %s, %v\nwant  %s", got, err, tt.written)
+				}
+				if got, err := d.Hash(); err != nil || got != tt.hash {
+					t.Errorf("Hash: %s, %v, want %s", got, err, tt.hash)
+				}
+			}
+		})
+	}
+}
+
 // "#key-1" and "<did>#key-1" are one id, in a method as in a reference. The
 // fragment keeps its case.
 func TestDIDDocument_Validate_RelativeMethodIDs(t *testing.T) {
