@@ -44,7 +44,7 @@ const (
 )
 
 // defaultHTTPClient refuses connections to non-public addresses (loopback,
-// RFC 1918, link-local, etc.) the same way the @context document loader does.
+// RFC 1918, link-local, etc.).
 // Tests that need to reach httptest servers on 127.0.0.1 must pass
 // WithHTTPClient to supply a client without the restriction.
 var defaultHTTPClient atomic.Pointer[http.Client]

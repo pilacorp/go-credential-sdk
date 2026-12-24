@@ -1136,7 +1136,8 @@ What clients change:
   `credentialSchema` under `vc.WithSchemaValidation`, and a `vp+sd-jwt` to
   `verifiableCredential` unless `vp.WithSkipVCValidation` is passed (on a parse, only
   under `vp.WithVCValidation`). An entry withheld inside a `verifiableCredential` that
-  holds others is not refused: `Verify` checks the entries it sees. A `vp+sd-jwt` verified with
+  holds others is not refused: `Verify` checks the entries it sees. Nor is a withheld
+  `relatedResource`: the digests in it are then not checked. A `vp+sd-jwt` verified with
   `vp.WithExpectedDomain` is not held to `aud`: one that lacks `aud` and no other claim
   listed here gets `vp.ErrDomainMismatch` from the table above. The refusal has no sentinel yet. A
   credential or presentation the SDK builds never conceals a top-level claim.
@@ -1630,6 +1631,8 @@ Know these limits:
   unless it is turned on; the SDK turns it on, because VC JSON Schema §4.2.2 shows a malformed
   `email` as a failure. `idn-email`, `idn-hostname` and names it does not know are not checked.
 - `pattern` is a Go regular expression: a schema that uses lookahead or a backreference is refused.
+- Numbers are compared as IEEE 754 doubles (RFC 8259 §6): beyond 2^53, two integers next to each
+  other can count as equal. Write a long id as a string.
 - A schema without `$schema` is read as draft-07, which ignores the keywords of later drafts. VC JSON
   Schema §4 says such a schema MUST NOT be processed; refuse it in your loader to follow that.
 
