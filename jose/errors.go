@@ -15,7 +15,7 @@ var (
 	// such as a base64url segment or a JSON value.
 	ErrMalformed = errors.New("jose: malformed")
 	// ErrInvalidArgument: a caller mistake rather than bad input data, such as
-	// a value EncodeJSON cannot encode.
+	// a value EncodeJSON cannot encode or a string in it that is not UTF-8.
 	ErrInvalidArgument = errors.New("jose: invalid argument")
 	// ErrUnsupportedAlg: an alg the caller supplies (a Signer's alg,
 	// DigestSigner's alg, an entry of an allowed list) that the SDK does not

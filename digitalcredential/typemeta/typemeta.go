@@ -36,7 +36,8 @@ var (
 	// §5.6, §5.6.5.1, or the claim metadata is over a limit of the SDK.
 	// §5.7: the credential MUST be rejected.
 	ErrClaims = errors.New("typemeta: claim metadata is invalid")
-	// ErrCycle: the extends chain comes back to a type already in it (§7.4).
+	// ErrCycle: the extends chain comes back to a type already in it (§7.4), or
+	// the document given to Encode or ParseEncoded extends its own type.
 	ErrCycle = errors.New("typemeta: extends cycle")
 	// ErrViolated: claim metadata validation failed (§5.6): the payload
 	// does not keep the claims of the Type Metadata.

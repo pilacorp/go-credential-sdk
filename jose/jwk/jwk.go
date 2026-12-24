@@ -14,12 +14,13 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose/internal/ec"
 )
 
-// ErrBadKey wraps every error of ToPublicKey and FromPublicKey except those
-// that wrap jose.ErrUnsupportedKey. It means the JWK is not a valid public
-// key of a type ToPublicKey converts, or fails the RFC 8812 §3.2 checks, or the key given
-// to FromPublicKey is nil or not on its curve. No standard defines it.
+// ErrBadKey wraps every error of ToPublicKey, ToVerificationKey and
+// FromPublicKey except those that wrap jose.ErrUnsupportedKey. It means the JWK
+// is not a valid public key of a type ToPublicKey converts, or fails the RFC 8812
+// §3.2 checks, or says it is not for verifying (ToVerificationKey), or the key
+// given to FromPublicKey is nil or not on its curve. No standard defines it.
 //
-// jose.ErrUnsupportedKey: ToPublicKey got a JWK that carries no private
+// jose.ErrUnsupportedKey: ToPublicKey or ToVerificationKey got a JWK that carries no private
 // member and whose kty, or crv of an EC key, is a string it does not convert,
 // or FromPublicKey got a key that is not an ECDSA key on P-256 or secp256k1.
 // Other key types and curves can be registered (RFC 7517 §4.1, RFC 7518
@@ -29,6 +30,7 @@ var ErrBadKey = errors.New("jwk: bad key")
 const (
 	crvP256      = "P-256"     // RFC 7518 §6.2.1.1
 	crvSecp256k1 = "secp256k1" // RFC 8812 §3.1
+	algES256     = "ES256"     // RFC 7518 §3.4
 	algES256K    = "ES256K"    // RFC 8812 §3.2
 )
 
@@ -85,7 +87,7 @@ func ToPublicKey(m map[string]any) (crypto.PublicKey, error) {
 	}
 	p.Kind = kind
 	if kind == ec.Secp256k1 {
-		if err := checkES256KMembers(m); err != nil {
+		if err := checkVerifies(m, crv, algES256K); err != nil {
 			return nil, err
 		}
 	}
@@ -100,6 +102,28 @@ func ToPublicKey(m map[string]any) (crypto.PublicKey, error) {
 		return nil, fmt.Errorf("%w: %v", ErrBadKey, err)
 	}
 	return p.PublicKey(), nil
+}
+
+// ToVerificationKey is ToPublicKey for a key that verifies signatures: on either
+// curve alg, if present, is the algorithm of the curve (ES256 on P-256, ES256K on
+// secp256k1); use, if present, is "sig"; key_ops, if present, includes "verify";
+// else ErrBadKey. A JWK without them is accepted. RFC 7517 §4.3 leaves use and
+// key_ops to the application, and §4.4 says alg is the algorithm the key is
+// intended for: an application that honours them calls this. m is read as
+// jose.DecodeJSONObject yields it, so a key_ops that is a Go []string is refused
+// on both curves.
+func ToVerificationKey(m map[string]any) (crypto.PublicKey, error) {
+	key, err := ToPublicKey(m)
+	if err != nil {
+		return nil, err
+	}
+	// ToPublicKey has made these checks on secp256k1.
+	if m["crv"] == crvP256 {
+		if err := checkVerifies(m, crvP256, algES256); err != nil {
+			return nil, err
+		}
+	}
+	return key, nil
 }
 
 // FromPublicKey writes key as a JWK carrying kty, crv, x and y only, with x
@@ -162,7 +186,7 @@ func CheckMembers(m map[string]any) error {
 		return err
 	}
 	if m["crv"] == crvSecp256k1 {
-		return checkES256KMembers(m)
+		return checkVerifies(m, crvSecp256k1, algES256K)
 	}
 	return nil
 }
@@ -176,23 +200,24 @@ func checkPrivateMembers(m map[string]any) error {
 	return nil
 }
 
-// checkES256KMembers makes the RFC 8812 §3.2 checks on a secp256k1 JWK. A
-// member of the wrong JSON type fails too: it cannot represent the value the
-// RFC requires.
-func checkES256KMembers(m map[string]any) error {
+// checkVerifies reports whether a JWK on crv may verify signatures made with alg:
+// alg, use and key_ops, when present, say so. RFC 8812 §3.2 requires it of a
+// secp256k1 key. A member of the wrong JSON type fails too: it cannot represent
+// the value asked for.
+func checkVerifies(m map[string]any, crv, alg string) error {
 	if v, ok := m["alg"]; ok {
-		if alg, _ := v.(string); alg != algES256K {
-			return fmt.Errorf("%w: alg of a secp256k1 key must be ES256K", ErrBadKey)
+		if got, _ := v.(string); got != alg {
+			return fmt.Errorf("%w: alg of a %s key must be %s", ErrBadKey, crv, alg)
 		}
 	}
 	if v, ok := m["use"]; ok {
 		if use, _ := v.(string); use != "sig" {
-			return fmt.Errorf("%w: use of a secp256k1 key must be sig", ErrBadKey)
+			return fmt.Errorf("%w: use of a %s key must be sig", ErrBadKey, crv)
 		}
 	}
 	if v, ok := m["key_ops"]; ok && !includesVerify(v) {
 		// RFC 7517 §4.3: key_ops is an array of operation values.
-		return fmt.Errorf("%w: key_ops of a secp256k1 key must be a JSON array including verify", ErrBadKey)
+		return fmt.Errorf("%w: key_ops of a %s key must be a JSON array including verify", ErrBadKey, crv)
 	}
 	return nil
 }

@@ -98,9 +98,9 @@ type KBClaims struct {
 // the payload is iat, aud, nonce and sd_hash, and the claims of Extra (§4.3:
 // additional claims SHOULD be avoided unless there is a compelling reason).
 //
-// A nil s or holder, an empty Audience, Nonce or SDHash, a zero IssuedAt, an
-// Extra holding one of the four claims, or an Extra that jose.EncodeJSON
-// cannot encode or that encodes to JSON jose.DecodeJSON refuses (duplicate
+// A nil s or holder, an Audience, Nonce or SDHash that is empty or not valid
+// UTF-8, a zero IssuedAt, an Extra holding one of the four claims, or an Extra
+// that jose.EncodeJSON refuses (a string that is not valid UTF-8 included) or that encodes to JSON jose.DecodeJSON refuses (duplicate
 // names, nesting past jose.MaxJSONDepth) is jose.ErrInvalidArgument. jws.Sign
 // errors are wrapped unchanged: a nil ctx is jose.ErrInvalidArgument, and a
 // signer that does not hold the private key of holder gives jws.ErrSelfCheck.

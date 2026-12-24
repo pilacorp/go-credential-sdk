@@ -132,13 +132,14 @@ func (e *Encoded) Integrity() string {
 	return Integrity(e.bytes)
 }
 
-// Encode checks d by the rules Load applies to one document (§5.2, §5.5,
-// §5.6), with a non-empty VCT, no svg_id used twice and no ExtendsIntegrity
-// without Extends, then encodes it once with encoding/json. It does not
-// follow Extends, which needs the parent document. Errors wrap ErrInvalid or
-// ErrClaims as Load's do; a document over 256 KiB is ErrInvalid. Encoding
-// one Document twice gives the same bytes, and the result shares nothing
-// with d.
+// Encode checks d by the rules Load applies to one document (§5.2, §5.5, §5.6),
+// with a non-empty VCT, no svg_id used twice, no ExtendsIntegrity without
+// Extends and an Extends other than VCT, then encodes it once with
+// encoding/json. It does not follow Extends, which needs the parent document,
+// so a longer cycle is Load's to find. Errors wrap ErrInvalid or ErrClaims as
+// Load's do, and ErrCycle for a type that extends itself; a document over 256
+// KiB is ErrInvalid. Encoding one Document twice gives the same bytes, and the
+// result shares nothing with d.
 func (d Document) Encode() (*Encoded, error) {
 	b, err := json.Marshal(d)
 	if err != nil {
@@ -171,6 +172,11 @@ func parseEncoded(b []byte) (*Encoded, error) {
 	if !d.hasExtends && d.hasExtendsIntegrity {
 		// draft-ietf-oauth-sd-jwt-vc-19 §6: extends#integrity goes with extends.
 		return nil, fmt.Errorf("%w: typemeta: extends#integrity without extends", ErrInvalid)
+	}
+	if d.hasExtends && d.extends == d.vct {
+		// draft-ietf-oauth-sd-jwt-vc-19 §5.2: extends names another type; §7.4: a
+		// Consumer refuses the circular dependency.
+		return nil, fmt.Errorf("%w: extends is the document's own vct", ErrCycle)
 	}
 	claims, err := d.readClaims()
 	if err != nil {

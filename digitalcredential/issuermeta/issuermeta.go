@@ -29,8 +29,6 @@ package issuermeta
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,7 +45,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jwk"
-	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
 // Fixed limits of the Resolver; every value is SDK policy. Draft 19 §3 asks
@@ -265,10 +262,10 @@ var _ issuerkey.Resolver = (*Resolver)(nil)
 // Keys returns the signing keys the metadata of iss publishes. Its outcomes
 // are those of issuerkey.Resolver:
 //   - the keys, possibly none: each P-256 or secp256k1 JWK of the set that
-//     jwk.ToPublicKey accepts, whose kid, if present, is a string, and whose
-//     use, alg and key_ops, if present, allow verifying with the curve's alg
-//     (RFC 7517 §4.2-4.5, RFC 8725 §3.1); other JWKs are skipped (RFC 7517
-//     §5);
+//     jwk.ToVerificationKey accepts, so whose use, alg and key_ops, if
+//     present, allow verifying with the curve's alg, and whose kid, if present,
+//     is a string (RFC 7517 §4.2-4.5, RFC 8725 §3.1); other JWKs are skipped
+//     (RFC 7517 §5);
 //   - an error wrapping issuerkey.ErrIssuerNotSupported, before any request:
 //     iss is not a URI (§4, RFC 3986), or not an https URL with a
 //     host and no query or fragment (§2.5, §4) and no userinfo (RFC 9110
@@ -478,42 +475,15 @@ func signingKeys(set map[string]any) ([]issuerkey.PublicKey, error) {
 				continue
 			}
 		}
-		pub, err := jwk.ToPublicKey(m)
+		// RFC 7517 §4.3 leaves to the application which of use and key_ops it
+		// reads; this resolver reads both, and alg (§4.4; RFC 8725 §3.1).
+		pub, err := jwk.ToVerificationKey(m)
 		if err != nil {
-			continue
-		}
-		alg := jws.AlgES256K // RFC 8812 §3.2
-		if k, ok := pub.(*ecdsa.PublicKey); ok && k.Curve == elliptic.P256() {
-			alg = jws.AlgES256 // RFC 7518 §3.4
-		}
-		if !signingKey(m, alg) {
 			continue
 		}
 		keys = append(keys, issuerkey.PublicKey{KID: kid, Public: pub})
 	}
 	return keys, nil
-}
-
-// signingKey reports whether JWK m may verify an Issuer-signed JWT signed
-// with alg. RFC 7517 §4.3 leaves to the application which of use and key_ops
-// it reads; this resolver reads both, and alg, and skips a key marked for
-// another use or algorithm (RFC 7517 §4.2-4.4; RFC 8725 §3.1). A member of
-// the wrong JSON type skips the key too. jwk.ToPublicKey already refuses the
-// same values on secp256k1 (RFC 8812 §3.2).
-func signingKey(m map[string]any, alg string) bool {
-	if v, ok := m["use"]; ok && v != "sig" {
-		return false
-	}
-	if v, ok := m["alg"]; ok && v != alg {
-		return false
-	}
-	if v, ok := m["key_ops"]; ok {
-		ops, _ := v.([]any)
-		if !slices.Contains(ops, any("verify")) {
-			return false
-		}
-	}
-	return true
 }
 
 // retrievalErr is the error of a failed retrieval of what; a refused

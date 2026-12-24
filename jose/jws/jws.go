@@ -209,25 +209,16 @@ func Sign(ctx context.Context, s Signer, pub crypto.PublicKey, header Header, pa
 //     verification, which accepts any s in [1, n-1] (FIPS 186-5 §6.4.2 step
 //     1).
 func Verify(compact string, key crypto.PublicKey, allowed []string) (Header, []byte, error) {
-	for _, a := range allowed {
-		if !isSupportedAlg(a) {
-			return nil, nil, fmt.Errorf("%w: allowed algs list %s; %s", jose.ErrUnsupportedAlg, errtext.Quote(a), supportedAlgs)
-		}
+	if err := checkAllowed(allowed); err != nil {
+		return nil, nil, err
 	}
 	tok, err := parse(compact)
 	if err != nil {
 		return nil, nil, err
 	}
 	header, alg, sig := tok.header, tok.header.Alg(), tok.sig
-
-	// RFC 7515 §5.2 (last paragraph), RFC 7518 §8.5 and RFC 8725 §3.1: the
-	// caller names the algorithms it accepts; only ES256 and ES256K ever are,
-	// so none (RFC 7518 §3.6) is never accepted.
-	if !isSupportedAlg(alg) {
-		return nil, nil, fmt.Errorf("%w: %s; %s", ErrAlgNotAllowed, errtext.Quote(alg), supportedAlgs)
-	}
-	if len(allowed) > 0 && !slices.Contains(allowed, alg) {
-		return nil, nil, fmt.Errorf("%w: %s is not in the allowed list", ErrAlgNotAllowed, errtext.Quote(alg))
+	if err := checkAlg(alg, allowed); err != nil {
+		return nil, nil, err
 	}
 	pt, err := ec.FromPublicKey(key)
 	if err != nil {
@@ -256,6 +247,42 @@ func Verify(compact string, key crypto.PublicKey, allowed []string) (Header, []b
 	return header, tok.payload, nil
 }
 
+// CheckAlg makes the checks of steps 1 and 3 of Verify on h, a header that
+// UnverifiedHeader returned: a list entry the SDK lacks is
+// jose.ErrUnsupportedAlg, an alg that is not supported or not in allowed is
+// ErrAlgNotAllowed. In a Header made otherwise, an alg that is absent or not a
+// string is ErrAlgNotAllowed too. A caller that must fetch the key asks this
+// first, so a token whose alg is refused costs no fetch. It does not replace
+// Verify, which checks both again.
+func CheckAlg(h Header, allowed []string) error {
+	if err := checkAllowed(allowed); err != nil {
+		return err
+	}
+	return checkAlg(h.Alg(), allowed)
+}
+
+func checkAllowed(allowed []string) error {
+	for _, a := range allowed {
+		if !isSupportedAlg(a) {
+			return fmt.Errorf("%w: allowed algs list %s; %s", jose.ErrUnsupportedAlg, errtext.Quote(a), supportedAlgs)
+		}
+	}
+	return nil
+}
+
+// checkAlg follows RFC 7515 §5.2 (last paragraph), RFC 7518 §8.5 and RFC 8725
+// §3.1: the caller names the algorithms it accepts; only ES256 and ES256K ever
+// are, so none (RFC 7518 §3.6) is never accepted.
+func checkAlg(alg string, allowed []string) error {
+	if !isSupportedAlg(alg) {
+		return fmt.Errorf("%w: %s; %s", ErrAlgNotAllowed, errtext.Quote(alg), supportedAlgs)
+	}
+	if len(allowed) > 0 && !slices.Contains(allowed, alg) {
+		return fmt.Errorf("%w: %s is not in the allowed list", ErrAlgNotAllowed, errtext.Quote(alg))
+	}
+	return nil
+}
+
 // keyError puts an ec key error in the classes of jose (INV-03): an
 // unsupported key type or curve stays jose.ErrUnsupportedKey, anything else
 // is ErrBadKey. %v for the second, as ec's text wraps nothing.
@@ -269,11 +296,11 @@ func keyError(what string, err error) error {
 // UnverifiedHeader returns the header of a compact JWS without checking its
 // signature, so a caller can choose the key, by kid (RFC 7515 §4.1.4) for
 // instance, before calling Verify with it. It refuses the same malformed
-// tokens as Verify, with the same errors (steps 1 to 3: three parts,
-// base64url, a header that is a JSON object, alg a string, crit and b64);
-// whether alg is supported, allowed and matches the key is checked by Verify
-// only. The header is untrusted until Verify succeeds: anyone can write any
-// kid, typ or alg into it.
+// tokens as Verify, with the same errors (step 2: three parts, base64url, a
+// header that is a JSON object, alg a string, crit and b64). It does not check
+// that alg is supported and allowed, which CheckAlg does before a key is fetched,
+// nor that alg matches the key, which only Verify does. The header is untrusted
+// until Verify succeeds: anyone can write any kid, typ or alg into it.
 func UnverifiedHeader(compact string) (Header, error) {
 	tok, err := parse(compact)
 	if err != nil {
@@ -303,7 +330,7 @@ type parsed struct {
 	signingInput string // the received header.payload (RFC 7515 §5.2 step 8)
 }
 
-// parse holds the structural checks of Verify (steps 1 to 3), so every
+// parse holds the structural checks of Verify (step 2), so every
 // function that reads a compact JWS rejects the same malformed tokens with the
 // same errors. alg is not checked against the supported or allowed list here.
 func parse(compact string) (parsed, error) {
