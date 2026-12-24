@@ -687,3 +687,39 @@ func TestHeaderTypIs(t *testing.T) {
 		}
 	}
 }
+
+// CheckAlg answers for a header what Verify answers for its token.
+func TestCheckAlg(t *testing.T) {
+	for _, tc := range []struct {
+		alg     string
+		allowed []string
+		want    error
+	}{
+		{AlgES256, nil, nil},
+		{AlgES256K, nil, nil},
+		{AlgES256, []string{AlgES256K, AlgES256}, nil},
+		{AlgES256, []string{AlgES256K}, ErrAlgNotAllowed},
+		{"none", nil, ErrAlgNotAllowed},
+		{"RS256", []string{AlgES256}, ErrAlgNotAllowed},
+		{"", nil, ErrAlgNotAllowed},
+		{"RS256", []string{"RS256"}, jose.ErrUnsupportedAlg},
+		{AlgES256, []string{AlgES256, "none"}, jose.ErrUnsupportedAlg},
+	} {
+		if err := CheckAlg(Header{"alg": tc.alg}, tc.allowed); !errors.Is(err, tc.want) {
+			t.Errorf("alg %q, allowed %v: %v, want %v", tc.alg, tc.allowed, err, tc.want)
+		}
+	}
+}
+
+// A kid with a broken byte would name a key that does not exist.
+func TestSignRefusesAHeaderThatIsNotUTF8(t *testing.T) {
+	inner, pub := newP256Signer(t)
+	s := &countingSigner{Signer: inner}
+
+	_, err := Sign(context.Background(), s, pub, Header{"kid": "did:x#\xff"}, []byte(`{}`))
+	wantErr(t, err, jose.ErrInvalidArgument)
+
+	if s.calls != 0 {
+		t.Errorf("the signer was called %d times", s.calls)
+	}
+}

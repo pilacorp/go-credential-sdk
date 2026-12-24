@@ -55,7 +55,8 @@ type Decoy struct {
 // (a name before an index, names by bytes, indices by value).
 //
 //  1. claims is copied through JSON (jose.EncodeJSON, jose.DecodeJSON), so
-//     any JSON-encodable Go value works, numbers come back as json.Number,
+//     any Go value jose.EncodeJSON encodes works (a string that is not valid
+//     UTF-8 is refused, as it says there), numbers come back as json.Number,
 //     nesting is at most jose.MaxJSONDepth, and the caller's map is never
 //     modified.
 //  2. claims must not hold _sd or ... at any depth (§4.1 rule 7), nor
