@@ -1,10 +1,13 @@
 package vc
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -173,4 +176,81 @@ func TestStatusLists_ListDroppedAfterLastEntry(t *testing.T) {
 	require.NoError(t, lists.check(url, "revocation", 2))
 	assert.Empty(t, lists.verified, "released after the last entry")
 	assert.Equal(t, int32(1), hits.Load())
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// authen-service's old list form, an encodedList with no multibase prefix, is
+// read under WithLegacyStatusList only, for a credential of either format.
+func TestCheckRevocation_ListWithoutMultibasePrefix(t *testing.T) {
+	const listURL = "https://status.example.test/0"
+	sp, opts := p256TestIssuer(t, entriesIssuer)
+	resolver := opts[1] // opts[0] pins the kid, which a JWT takes at build time only
+
+	bits := make([]byte, 16384)
+	bits[1] = 0x80 // position 15: this form counts from the least significant bit
+	encoded, err := util.CompressToBase64URL(bits)
+	require.NoError(t, err)
+	list := jsonmap.JSONMap{
+		"@context":          []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		"type":              []interface{}{"VerifiableCredential", "BitstringStatusListCredential"},
+		"issuer":            entriesIssuer,
+		"credentialSubject": map[string]interface{}{"type": "BitstringStatusList", "statusPurpose": "revocation", "encodedList": encoded},
+	}
+	require.NoError(t, list.AddECDSAProof(sp, entriesIssuer+"#key-1", "assertionMethod"))
+	body, err := json.Marshal(list)
+	require.NoError(t, err)
+	credentialstatus.SetDefaultHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != listURL {
+			return nil, errors.New("unexpected request for " + r.URL.String())
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})})
+	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
+
+	contents := func(index string) CredentialContents {
+		return CredentialContents{
+			Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			ID:        "urn:uuid:8c4e2a10-5a0f-4d0e-9a55-6f1f0d7c2b31",
+			Types:     []string{"VerifiableCredential"},
+			Issuer:    entriesIssuer,
+			ValidFrom: time.Now().Add(-time.Hour),
+			Subject:   []Subject{{ID: "did:example:subject"}},
+			CredentialStatus: []Status{{
+				ID: listURL + "#" + index, Type: "BitstringStatusListEntry", StatusPurpose: "revocation",
+				StatusListIndex: index, StatusListCredential: listURL,
+			}},
+		}
+	}
+	type credential interface {
+		Credential
+		AddProofByProvider(signer.SignerProvider, ...CredentialOpt) error
+	}
+	for format, build := range map[string]func(CredentialContents) (credential, error){
+		"JSON-LD": func(c CredentialContents) (credential, error) { return NewJSONCredential(c) },
+		"JWT":     func(c CredentialContents) (credential, error) { return NewJWTCredential(vc11(c), resolver) },
+	} {
+		signed := func(index string) []byte {
+			cred, err := build(contents(index))
+			require.NoError(t, err, format)
+			require.NoError(t, cred.AddProofByProvider(sp, resolver), format)
+			out, err := cred.Serialize()
+			require.NoError(t, err, format)
+			if token, ok := out.(string); ok {
+				return []byte(token)
+			}
+			raw, err := json.Marshal(out)
+			require.NoError(t, err, format)
+			return raw
+		}
+		check := func(index string, more ...CredentialOpt) error {
+			_, err := ParseCredential(signed(index), append(more, WithVerifyProof(), WithCheckRevocation(), resolver)...)
+			return err
+		}
+		assert.ErrorContains(t, check("15", WithLegacyStatusList()), "credential status is set for purpose", format)
+		assert.NoError(t, check("17", WithLegacyStatusList()), format)
+		assert.ErrorContains(t, check("17"), "WithLegacyStatusList", format)
+	}
 }

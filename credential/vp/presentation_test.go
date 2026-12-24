@@ -697,12 +697,11 @@ func TestPresentationSignatureFlows(t *testing.T) {
 }
 
 func TestPresentationAddProofNilSigner(t *testing.T) {
-	// Keep this test network-free: only assert AddProof(nil) fails.
 	vpc := vp.PresentationContents{
 		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"},
 		ID:      "urn:uuid:nil-signer-test",
 		Types:   []string{"VerifiablePresentation"},
-		Holder:  "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce",
+		Holder:  testDID,
 	}
 
 	t.Run("JSON", func(t *testing.T) {
@@ -717,7 +716,7 @@ func TestPresentationAddProofNilSigner(t *testing.T) {
 	})
 
 	t.Run("JWT", func(t *testing.T) {
-		p, err := vp.NewJWTPresentation(vp11(vpc))
+		p, err := vp.NewJWTPresentation(vp11(vpc), vp.WithResolver(testResolver(t)))
 		if err != nil {
 			t.Fatalf("NewJWTPresentation: %v", err)
 		}

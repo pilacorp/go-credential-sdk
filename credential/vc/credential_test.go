@@ -13,13 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"net/http"
-
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
@@ -367,54 +364,6 @@ func TestParseStringField(t *testing.T) {
 	assert.Contains(t, err.Error(), "field \"id\" must be a string")
 }
 
-func TestCheckRevocation_RevokedJSONCredential(t *testing.T) {
-	// auth-dev.pila.vn resolves to a private address; bypass SSRF for this test.
-	credentialstatus.SetDefaultHTTPClient(&http.Client{Timeout: 10 * time.Second})
-	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
-
-	credentialJSON := []byte(`{
-	  "id": "did:nda:testnet:95c00e62-76ff-46a1-b2bc-f1d3b80d0aa9",
-	  "type": "VerifiableCredential",
-	  "proof": {
-	    "type": "DataIntegrityProof",
-	    "created": "2025-12-03T14:31:25Z",
-	    "proofValue": "e693cea7102b8edee4ccc12a48682fe2836a28c52cc6936600ec39e962cec89b729ccf98d96c2124ee23cee9cdacaef0c31565a98a09b3a5087bb0c7cdf1df48",
-	    "cryptosuite": "ecdsa-rdfc-2019",
-	    "proofPurpose": "assertionMethod",
-	    "verificationMethod": "did:nda:testnet:0x222137fb0099115bd0b0446c4d66c81ccf41e0bb#key-1"
-	  },
-	  "issuer": "did:nda:testnet:0x222137fb0099115bd0b0446c4d66c81ccf41e0bb",
-	  "@context": [
-	    "https://www.w3.org/ns/credentials/v2",
-	    "https://www.w3.org/ns/credentials/examples/v2"
-	  ],
-	  "validFrom": "2025-08-29T09:01:51Z",
-	  "validUntil": "2026-08-29T09:01:51Z",
-	  "credentialSchema": {
-	    "id": "https://auth-dev.pila.vn/api/v1/schemas/71a14ce1-c8fa-4df4-960b-e18bb6282cee",
-	    "type": "JsonSchema"
-	  },
-	  "credentialStatus": {
-	    "id": "did:nda:testnet:0x222137fb0099115bd0b0446c4d66c81ccf41e0bb/credentials/status/0#18",
-	    "type": "BitstringStatusListEntry",
-	    "statusPurpose": "revocation",
-	    "statusListIndex": "18",
-	    "statusListCredential": "https://auth-dev.pila.vn/api/v1/issuers/did:nda:testnet:0x222137fb0099115bd0b0446c4d66c81ccf41e0bb/credentials/status/0"
-	  },
-	  "credentialSubject": {
-	    "id": "did:nda:testnet:0x222137fb0099115bd0b0446c4d66c81ccf41e0bb",
-	    "age": 10,
-	    "name": "Test Create",
-	    "salary": 50000,
-	    "department": "Engineering"
-	  }
-	}`)
-
-	_, err := ParseCredential(credentialJSON, WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "credential status is set for purpose")
-}
-
 func TestCheckRevocation_NotRevokedJSONCredential(t *testing.T) {
 	credentialJSON := []byte(`{
 	  "id": "did:nda:testnet:593c544e-6df8-4bfa-bc61-c45b53b07b03",
@@ -580,50 +529,9 @@ func TestCheckRevocation_UnsupportedStatusSize_Refused(t *testing.T) {
 	assert.Contains(t, err.Error(), "not supported")
 }
 
-func TestCheckRevocation_RevokedJWTCredential(t *testing.T) {
-	// auth-dev.pila.vn resolves to a private address; bypass SSRF for this test.
-	credentialstatus.SetDefaultHTTPClient(&http.Client{Timeout: 10 * time.Second})
-	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
-
-	revokedJWT := "eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6bmRhOnRlc3RuZXQ6MHgyMjIxMzdmYjAwOTkxMTViZDBiMDQ0NmM0ZDY2YzgxY2NmNDFlMGJiI2tleS0xIiwidHlwIjoiSldUIn0.eyJleHAiOjE3ODc5OTQxMTEsImlhdCI6MTc1NjQ1ODExMSwiaXNzIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsImp0aSI6ImRpZDpuZGE6dGVzdG5ldDpjOGFjZjdmNC05ZDQzLTRhYjctYWRhOC03NjZmYmU3NTA2ZDMiLCJuYmYiOjE3NTY0NTgxMTEsInN1YiI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiLCJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvZXhhbXBsZXMvdjIiXSwiY3JlZGVudGlhbFNjaGVtYSI6eyJpZCI6Imh0dHBzOi8vYXV0aC1kZXYucGlsYS52bi9hcGkvdjEvc2NoZW1hcy83MWExNGNlMS1jOGZhLTRkZjQtOTYwYi1lMThiYjYyODJjZWUiLCJ0eXBlIjoiSnNvblNjaGVtYSJ9LCJjcmVkZW50aWFsU3RhdHVzIjp7ImlkIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYi9jcmVkZW50aWFscy9zdGF0dXMvMCMxNSIsInN0YXR1c0xpc3RDcmVkZW50aWFsIjoiaHR0cHM6Ly9hdXRoLWRldi5waWxhLnZuL2FwaS92MS9pc3N1ZXJzL2RpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIvY3JlZGVudGlhbHMvc3RhdHVzLzAiLCJzdGF0dXNMaXN0SW5kZXgiOiIxNSIsInN0YXR1c1B1cnBvc2UiOiJyZXZvY2F0aW9uIiwidHlwZSI6IkJpdHN0cmluZ1N0YXR1c0xpc3RFbnRyeSJ9LCJjcmVkZW50aWFsU3ViamVjdCI6eyJhZ2UiOjEwLCJkZXBhcnRtZW50IjoiRW5naW5lZXJpbmciLCJpZCI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJuYW1lIjoiVGVzdCBDcmVhdGUiLCJzYWxhcnkiOjUwMDAwfSwiaWQiOiJkaWQ6bmRhOnRlc3RuZXQ6YzhhY2Y3ZjQtOWQ0My00YWI3LWFkYTgtNzY2ZmJlNzUwNmQzIiwiaXNzdWVyIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsInR5cGUiOiJWZXJpZmlhYmxlQ3JlZGVudGlhbCIsInZhbGlkRnJvbSI6IjIwMjUtMDgtMjlUMDk6MDE6NTFaIiwidmFsaWRVbnRpbCI6IjIwMjYtMDgtMjlUMDk6MDE6NTFaIn19.P5ulGrKwY9KlxwqSN3Bs6aTQSGqS4z--brmJp3XtcTomXe8mse7gD3MHZF8C74V9zvgXV6RIM0vFzqdxzVUfnQ"
-
-	_, err := ParseCredential([]byte(revokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "credential status is set for purpose")
-}
-
-// devTokenLeeway lets the proof check pass on the dev server's tokens, whose
-// exp (2026-08-29T09:01:51Z) has passed and whose key this repo does not hold
-// to sign fresh ones. The tests that use it are about the status list.
-func devTokenLeeway() CredentialOpt {
-	return WithLeeway(time.Since(time.Unix(1787994111, 0)) + time.Hour)
-}
-
-func TestCheckRevocation_NotRevokedJWTCredential(t *testing.T) {
-	// auth-dev.pila.vn resolves to a private address; bypass SSRF for this test.
-	credentialstatus.SetDefaultHTTPClient(&http.Client{Timeout: 10 * time.Second})
-	t.Cleanup(func() { credentialstatus.SetDefaultHTTPClient(nil) })
-
-	notRevokedJWT := "eyJhbGciOiJFUzI1NksiLCJraWQiOiJkaWQ6bmRhOnRlc3RuZXQ6MHgyMjIxMzdmYjAwOTkxMTViZDBiMDQ0NmM0ZDY2YzgxY2NmNDFlMGJiI2tleS0xIiwidHlwIjoiSldUIn0.eyJleHAiOjE3ODc5OTQxMTEsImlhdCI6MTc1NjQ1ODExMSwiaXNzIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsImp0aSI6ImRpZDpuZGE6dGVzdG5ldDpjMGExNDU3YS1kYTdmLTRlYTQtOWZmOC0xYTgxMDFhZjViMjAiLCJuYmYiOjE3NTY0NTgxMTEsInN1YiI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJ2YyI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvdjIiLCJodHRwczovL3d3dy53My5vcmcvbnMvY3JlZGVudGlhbHMvZXhhbXBsZXMvdjIiXSwiY3JlZGVudGlhbFNjaGVtYSI6eyJpZCI6Imh0dHBzOi8vYXV0aC1kZXYucGlsYS52bi9hcGkvdjEvc2NoZW1hcy83MWExNGNlMS1jOGZhLTRkZjQtOTYwYi1lMThiYjYyODJjZWUiLCJ0eXBlIjoiSnNvblNjaGVtYSJ9LCJjcmVkZW50aWFsU3RhdHVzIjp7ImlkIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYi9jcmVkZW50aWFscy9zdGF0dXMvMCMxNyIsInN0YXR1c0xpc3RDcmVkZW50aWFsIjoiaHR0cHM6Ly9hdXRoLWRldi5waWxhLnZuL2FwaS92MS9pc3N1ZXJzL2RpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIvY3JlZGVudGlhbHMvc3RhdHVzLzAiLCJzdGF0dXNMaXN0SW5kZXgiOiIxNyIsInN0YXR1c1B1cnBvc2UiOiJyZXZvY2F0aW9uIiwidHlwZSI6IkJpdHN0cmluZ1N0YXR1c0xpc3RFbnRyeSJ9LCJjcmVkZW50aWFsU3ViamVjdCI6eyJhZ2UiOjEwLCJkZXBhcnRtZW50IjoiRW5naW5lZXJpbmciLCJpZCI6ImRpZDpuZGE6dGVzdG5ldDoweDIyMjEzN2ZiMDA5OTExNWJkMGIwNDQ2YzRkNjZjODFjY2Y0MWUwYmIiLCJuYW1lIjoiVGVzdCBDcmVhdGUiLCJzYWxhcnkiOjUwMDAwfSwiaWQiOiJkaWQ6bmRhOnRlc3RuZXQ6YzBhMTQ1N2EtZGE3Zi00ZWE0LTlmZjgtMWE4MTAxYWY1YjIwIiwiaXNzdWVyIjoiZGlkOm5kYTp0ZXN0bmV0OjB4MjIyMTM3ZmIwMDk5MTE1YmQwYjA0NDZjNGQ2NmM4MWNjZjQxZTBiYiIsInR5cGUiOiJWZXJpZmlhYmxlQ3JlZGVudGlhbCIsInZhbGlkRnJvbSI6IjIwMjUtMDgtMjlUMDk6MDE6NTFaIiwidmFsaWRVbnRpbCI6IjIwMjYtMDgtMjlUMDk6MDE6NTFaIn19.95u0K9WTZdmAr-s7jCTppk75VqpM-vyMZVARhopZBoE418g4T3tT_1UhNZMrgFmPgvEqvLl1xJ-ZvHXqpwMKqw"
-
-	// The dev server still serves the legacy list format. Without
-	// WithLegacyStatusList it is refused, because Bitstring Status List v1.0
-	// requires the multibase form; with it, it is read.
-	_, err := ParseCredential([]byte(notRevokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "WithLegacyStatusList")
-
-	_, err = ParseCredential([]byte(notRevokedJWT), WithLegacyDocuments(), WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"), devTokenLeeway())
-	assert.NoError(t, err)
-}
-
 func TestCreateCredentialJWT(t *testing.T) {
-	// Initialize the credential package
-	Init("https://auth-dev.pila.vn/api/v1/did")
-
 	// Test data
-	testIssuerPrivateKey := "e5c9a597b20e13627a3850d38439b61ec9ee7aefd77c7cb6c01dc3866e1db19a"
-	issuerDID := "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce"
+	issuerDID := testIssuerDID
 	subjectDID := "did:key:z2dmzD81cgPx8Vki7JbuuMmFYrWPgYoytykUZ3eyqht1j9KbsEYvdrjxMjQ4tpnje9BDBTzuNDP3knn6qLZErzd4bJ5go2CChoPjd5GAH3zpFJP5fuwSk66U5Pq6EhF4nKnHzDnznEP8fX99nZGgwbAh1o7Gj1X52Tdhf7U4KTk66xsA5r"
 
 	// Create credential contents
@@ -669,7 +577,7 @@ func TestCreateCredentialJWT(t *testing.T) {
 	}
 
 	// Create credential from contents
-	credential, err := NewJWTCredential(vc11(credentialContents))
+	credential, err := NewJWTCredential(vc11(credentialContents), secpVMResolver(t, issuerDID))
 	require.NoError(t, err, "Failed to create credential from contents")
 
 	// Add proof to the credential
@@ -708,17 +616,13 @@ func TestCreateCredentialJWT(t *testing.T) {
 	assert.Equal(t, credentialContents.Issuer, payloadMap["issuer"], "Issuer should match")
 
 	// Verify the credential
-	err = credential.Verify()
+	err = credential.Verify(secpVMResolver(t, issuerDID))
 	require.NoError(t, err, "Failed to verify credential")
 }
 
 func TestCredentialSignatureFlows(t *testing.T) {
-	// Initialize the credential package
-	Init("https://auth-dev.pila.vn/api/v1/did")
-
 	// Test data
-	testIssuerPrivateKey := "e5c9a597b20e13627a3850d38439b61ec9ee7aefd77c7cb6c01dc3866e1db19a"
-	issuerDID := "did:nda:testnet:0x8b3b1dee8e00cb95f8b2a1d1a9a7cb8fe7d490ce"
+	issuerDID := testIssuerDID
 	subjectDID := "did:key:z2dmzD81cgPx8Vki7JbuuMmFYrWPgYoytykUZ3eyqht1j9KbsEYvdrjxMjQ4tpnje9BDBTzuNDP3knn6qLZErzd4bJ5go2CChoPjd5GAH3zpFJP5fuwSk66U5Pq6EhF4nKnHzDnznEP8fX99nZGgwbAh1o7Gj1X52Tdhf7U4KTk66xsA5r"
 
 	// Create credential contents
@@ -791,7 +695,7 @@ func TestCredentialSignatureFlows(t *testing.T) {
 
 	t.Run("JWT Credential - AddProof Flow", func(t *testing.T) {
 		// Create JWT credential
-		credential, err := NewJWTCredential(vc11(credentialContents))
+		credential, err := NewJWTCredential(vc11(credentialContents), secpVMResolver(t, issuerDID))
 		require.NoError(t, err, "Failed to create JWT credential")
 
 		// Add proof using AddProofByProvider method
@@ -819,7 +723,7 @@ func TestCredentialSignatureFlows(t *testing.T) {
 		assert.NotNil(t, parsedCredential, "Parsed credential should not be nil")
 
 		// verify
-		err = parsedCredential.Verify()
+		err = parsedCredential.Verify(secpVMResolver(t, issuerDID))
 		require.NoError(t, err, "Failed to verify JWT credential")
 	})
 
@@ -848,7 +752,7 @@ func TestCredentialAddProofNilSigner(t *testing.T) {
 	})
 
 	t.Run("JWT", func(t *testing.T) {
-		cred, err := NewJWTCredential(vc11(credentialContents))
+		cred, err := NewJWTCredential(vc11(credentialContents), secpVMResolver(t, issuerDID))
 		require.NoError(t, err)
 
 		err = cred.AddProofByProvider(nil)
@@ -2068,7 +1972,7 @@ func TestJWTCredentialHash_StableAcrossSerializeParseRoundTrip(t *testing.T) {
 
 func TestJWTCredentialHash_RequiresSignature(t *testing.T) {
 	contents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
-	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"))
+	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"), secpVMResolver(t, testIssuerDID))
 	require.NoError(t, err)
 
 	// Unsigned: must error.
@@ -2111,7 +2015,7 @@ func newSignedJSONCredential(t *testing.T) Credential {
 func newSignedJWTCredential(t *testing.T) Credential {
 	t.Helper()
 	contents := createBaseCredentialContents(testIssuerDID, createValidCustomFields())
-	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"))
+	cred, err := NewJWTCredential(vc11(contents), WithVerificationMethodKey("key-1"), secpVMResolver(t, testIssuerDID))
 	if err != nil {
 		t.Fatalf("NewJWTCredential failed: %v", err)
 	}
