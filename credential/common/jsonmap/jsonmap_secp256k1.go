@@ -14,6 +14,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -68,7 +69,7 @@ const (
 //
 // The data model does not decide this: either data model signs with either
 // suite, depending on the key. What the data model decides is whether the
-// suite's @context has to be added — see ensureSecp256k1SuiteContext.
+// suite's @context has to be added — see ensureSuiteContext and definesSuite.
 func SigningSuiteForKey(kind verificationmethod.KeyKind) (string, error) {
 	switch kind {
 	case verificationmethod.KeyP256:
@@ -255,7 +256,7 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 		return false, fmt.Errorf("%s signature verification failed", EcdsaSecp256k1Signature2019)
 	}
 
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {
+	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -452,13 +453,6 @@ func insertBeforeUndefinedTerms(contexts []interface{}, entry string) []interfac
 	}
 	return append(out, entry)
 }
-
-// ensureSecp256k1SuiteContext is ensureSuiteContext for the secp256k1 suite.
-func (m *JSONMap) ensureSecp256k1SuiteContext() error { return m.ensureSuiteContext(secp256k1Suite) }
-
-// definesSecp256k1Suite reports whether the document's @context defines
-// EcdsaSecp256k1Signature2019.
-func (m *JSONMap) definesSecp256k1Suite() bool { return m.definesSuite(secp256k1Suite) }
 
 // definesSuite reports whether a context URL of the document defines sc.
 func (m *JSONMap) definesSuite(sc suiteContext) bool {

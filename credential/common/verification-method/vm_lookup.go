@@ -7,23 +7,19 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
-// DIDFromVerificationMethodURL extracts the DID prefix from a verification
-// method URL such as "did:nda:0xabc#key-1". The split is at the first '#';
-// the URL must start with "did:" — empty input or non-DID URLs return an
-// error.
+// DIDFromVerificationMethodURL returns the DID of a verification method URL,
+// "did:nda:0xabc" of "did:nda:0xabc#key-1": the part before the first "#". A
+// URL that does not start with "did:", or has no "#", names no key of a DID
+// document; the error wraps ErrMethodNotFound.
 func DIDFromVerificationMethodURL(verificationMethodURL string) (string, error) {
-	if verificationMethodURL == "" {
-		return "", fmt.Errorf("verification method is empty")
+	if !strings.HasPrefix(verificationMethodURL, "did:") {
+		return "", fmt.Errorf("%q is not a DID URL; it must name a key in the signer's DID document: %w", errtext.Clip(verificationMethodURL), ErrMethodNotFound)
 	}
-
-	didPart, _, found := strings.Cut(verificationMethodURL, "#")
-	if !found || didPart == "" {
-		return "", fmt.Errorf("invalid verification method URL, could not extract DID: %q", errtext.Clip(verificationMethodURL))
+	did, _, found := strings.Cut(verificationMethodURL, "#")
+	if !found {
+		return "", fmt.Errorf("%q has no \"#\", so it names no key of the DID document: %w", errtext.Clip(verificationMethodURL), ErrMethodNotFound)
 	}
-	if !strings.HasPrefix(didPart, "did:") {
-		return "", fmt.Errorf("extracted DID %q is invalid, must start with 'did:'", errtext.Clip(didPart))
-	}
-	return didPart, nil
+	return did, nil
 }
 
 // FindVerificationMethod returns the VerificationMethodEntry that

@@ -593,16 +593,6 @@ func parseVerifiableCredentials(vp PresentationData, contents *PresentationConte
 	return nil
 }
 
-// parseProofs extracts the proof field from a Presentation.
-func parseProofs(vp PresentationData, contents *PresentationContents) error {
-	proofRaw := vp["proof"]
-	if proofRaw == nil {
-		return nil
-	}
-
-	return nil
-}
-
 // parsePresentationContents parses the Presentation into structured contents.
 func parsePresentationContents(vp PresentationData) (PresentationContents, error) {
 	var contents PresentationContents
@@ -613,7 +603,6 @@ func parsePresentationContents(vp PresentationData) (PresentationContents, error
 		parseHolder,
 		parseDates,
 		parseVerifiableCredentials,
-		parseProofs,
 	}
 
 	for _, parser := range parsers {

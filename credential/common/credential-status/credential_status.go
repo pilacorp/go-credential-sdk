@@ -516,9 +516,6 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 		if err != nil {
 			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d: %w", i, err))
 		}
-		if proofDID == "" {
-			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d has no DID in verificationMethod %q", i, errtext.Clip(p.VerificationMethod)))
-		}
 		if proofDID != sl.issuerDID {
 			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d signed by %q, but issuer is %q", i, errtext.Clip(proofDID), errtext.Clip(sl.issuerDID)))
 		}
@@ -816,11 +813,10 @@ func IsRevoked(position int, subject StatusListCredentialSubject) (bool, error) 
 // listProofSigner is the DID a proof of the list says signed it, read where
 // VerifyProof reads it: a JwtProof2020 proof names it in its signed JWT (iss,
 // else vc.issuer; signerkey.SignerOf) and may carry no verificationMethod, as
-// did-jwt-vc writes it; every other suite names it in verificationMethod. ""
-// when a verificationMethod is not a DID URL.
+// did-jwt-vc writes it; every other suite names it in verificationMethod.
 func listProofSigner(p dto.Proof) (string, error) {
 	if p.Type != jwtproof.ProofType {
-		return didFromVM(p.VerificationMethod), nil
+		return verificationmethod.DIDFromVerificationMethodURL(p.VerificationMethod)
 	}
 	jwtStr, _ := p.Extra["jwt"].(string)
 	tok, err := jwtproof.Parse(jwtStr)
@@ -828,18 +824,6 @@ func listProofSigner(p dto.Proof) (string, error) {
 		return "", err
 	}
 	return signerkey.SignerOf(jwtproof.ProofType, tok.Claims, tok.Claims, signerkey.AssertionMethod)
-}
-
-// didFromVM extracts the DID prefix from a verification method URL
-// ("did:x:y#key-1" -> "did:x:y"). Returns "" when vm is not a DID URL.
-func didFromVM(vm string) string {
-	if !strings.HasPrefix(vm, "did:") {
-		return ""
-	}
-	if i := strings.IndexByte(vm, '#'); i > 0 {
-		return vm[:i]
-	}
-	return vm
 }
 
 // decompressFromBase64URLWithLimit decodes a base64url-no-pad string, then

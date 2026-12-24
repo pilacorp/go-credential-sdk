@@ -21,10 +21,8 @@
 package didkeys
 
 import (
-	"bytes"
 	"context"
 	"crypto"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -124,35 +122,5 @@ func (p providerResolver) Resolve(ctx context.Context, did string) ([]byte, erro
 	case doc == nil:
 		return nil, fmt.Errorf("%w: didkeys: the provider returned no document", issuerkey.ErrNoUsableKey)
 	}
-	return marshalUnescaped(withArrays(doc))
-}
-
-// withArrays gives the lists didresolver reads as arrays an empty array in
-// place of null, so a document with no methods reads as one with no keys,
-// not as a malformed document.
-func withArrays(doc *verificationmethod.DIDDocument) *verificationmethod.DIDDocument {
-	out := *doc
-	if out.VerificationMethod == nil {
-		out.VerificationMethod = []verificationmethod.VerificationMethodEntry{}
-	}
-	if out.AssertionMethod == nil {
-		out.AssertionMethod = []string{}
-	}
-	if out.Authentication == nil {
-		out.Authentication = []string{}
-	}
-	return &out
-}
-
-// marshalUnescaped is json.Marshal without HTML escaping, which writes each
-// <, > and & of the document as six bytes, so didresolver gets the document
-// at the size the provider's JSON gives it.
-func marshalUnescaped(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	return doc.MarshalJSON()
 }

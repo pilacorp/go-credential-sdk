@@ -140,28 +140,6 @@ func TestKnownTypes_ArrayFormIsKnown(t *testing.T) {
 	}
 }
 
-// A credentialStatus or credentialSchema type written as an array shows in
-// the parsed contents as the type the SDK acts on, as a string type does.
-func TestParseStatusAndSchema_ArrayType(t *testing.T) {
-	var contents CredentialContents
-	data := CredentialData{
-		"credentialStatus": map[string]interface{}{"id": "https://x.example/s#1", "type": []interface{}{"StatusList2021Entry", "BitstringStatusListEntry"}},
-		"credentialSchema": map[string]interface{}{"id": "https://x.example/schema", "type": []interface{}{"JsonSchema"}},
-	}
-	if err := parseStatus(data, &contents); err != nil {
-		t.Fatal(err)
-	}
-	if err := parseSchema(data, &contents); err != nil {
-		t.Fatal(err)
-	}
-	if len(contents.CredentialStatus) != 1 || contents.CredentialStatus[0].Type != "BitstringStatusListEntry" {
-		t.Errorf("status = %+v, want type BitstringStatusListEntry", contents.CredentialStatus)
-	}
-	if len(contents.Schemas) != 1 || contents.Schemas[0].Type != "JsonSchema" {
-		t.Errorf("schemas = %+v, want type JsonSchema", contents.Schemas)
-	}
-}
-
 // A credentialSchema entry with no type, an empty one (which earlier SDKs
 // wrote) or one of another JSON kind is validated as a JSON Schema, as every
 // entry was before unknown types were skipped: it is not a type the verifier

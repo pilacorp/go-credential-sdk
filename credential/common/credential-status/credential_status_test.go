@@ -352,6 +352,23 @@ func TestVerifyAndCheckStatus_ProofForOtherPurpose_Refused(t *testing.T) {
 	assert.Contains(t, err.Error(), "proof")
 }
 
+// A proof of the list that names no key is refused before any DID is resolved,
+// and before the form of the list is judged.
+func TestVerifyAndCheckStatus_ProofNamesNoKey_Refused(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	for _, vmURL := range []string{testIssuerDID, "not-a-did#key-1"} {
+		vc := signStatusListCredential(t, priv, testIssuerDID, "revocation", buildLegacyEncodedList(t, 128, nil))
+		vc["proof"].(map[string]interface{})["verificationMethod"] = vmURL
+		server := serveStatusList(t, vc)
+
+		counter := &countingResolver{inner: resolver}
+		err := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(counter)).VerifyAndCheckStatus(server.URL, 7, "revocation", testIssuerDID)
+		assert.ErrorIs(t, err, ErrStatusVerification, vmURL)
+		assert.ErrorIs(t, err, verificationmethod.ErrMethodNotFound, vmURL)
+		assert.Zero(t, counter.n.Load(), vmURL)
+	}
+}
+
 func TestVerifyAndCheckStatus_Signed_Legacy(t *testing.T) {
 	priv, resolver := testKeyPair(t)
 	encoded := buildLegacyEncodedList(t, 128, []int{0})
