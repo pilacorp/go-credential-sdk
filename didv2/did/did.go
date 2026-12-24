@@ -186,7 +186,7 @@ func NewSpec(vm VerificationMethod, purposes ...VerificationPurpose) Verificatio
 // supportedPurposes instead of silently dropping the key from both arrays.
 //
 // A purpose no spec asks for comes back as an empty array, which
-// DIDDocument.Validate refuses: set it to nil, which the document writes as null.
+// DIDDocument.Validate refuses: set it to nil, which leaves the property out.
 //
 // A revoked time in a spec is written in UTC with the fraction of a second
 // dropped, also when the method comes from an existing document. To rebuild a
