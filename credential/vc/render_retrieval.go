@@ -45,7 +45,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, ref TemplateReference) ([]byte, 
 	}
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, ref.ID, nil)
 	if err != nil {
-		return nil, fmt.Errorf("create template request: %w", err)
+		return nil, fmt.Errorf("create template request: %w", boundedError{err})
 	}
 	clientCopy := *client
 	if f.MaxRedirects >= 0 {
@@ -83,7 +83,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, ref TemplateReference) ([]byte, 
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, readLimit))
 	if err != nil {
-		return nil, fmt.Errorf("read template response: %w", err)
+		return nil, fmt.Errorf("read template response: %w", boundedError{err})
 	}
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("template response exceeds %d bytes", limit)

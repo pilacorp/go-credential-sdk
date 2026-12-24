@@ -35,13 +35,11 @@ package vccontract
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
-)
 
-// hash32HexLen is the hex length of a 32-byte value without the "0x" prefix.
-const hash32HexLen = 64
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+)
 
 // VerifyRequest holds the Merkle proof components needed to verify that a VC hash
 // (the leaf) is included in an issuer's on-chain tree.
@@ -55,7 +53,9 @@ type VerifyRequest struct {
 	Leaf string
 	// Proof is the ordered list of sibling hashes (each a 32-byte hex string) that,
 	// folded with the leaf, reconstruct the tree root. It is empty for a
-	// single-leaf tree (in which case the root equals the leaf).
+	// single-leaf tree (in which case the root equals the leaf). It may come from
+	// the holder only if the issuer computed every leaf of its trees itself: the
+	// proof of an anchored keccak256(a, b) also proves a, one step longer.
 	Proof []string
 }
 
@@ -75,15 +75,15 @@ func (r *VerifyRequest) Validate() error {
 // rejected by one function and accepted by the other.
 func validateProofFields(issuerAddress, leaf string, proof []string) error {
 	if !common.IsHexAddress(issuerAddress) {
-		return fmt.Errorf("invalid issuer address: %q", issuerAddress)
+		return fmt.Errorf("invalid issuer address: %q", errtext.Clip(issuerAddress))
 	}
 
-	if err := validateHash32(leaf); err != nil {
+	if _, err := hexToBytes32(leaf); err != nil {
 		return fmt.Errorf("invalid leaf: %w", err)
 	}
 
 	for i, p := range proof {
-		if err := validateHash32(p); err != nil {
+		if _, err := hexToBytes32(p); err != nil {
 			return fmt.Errorf("invalid proof element at index %d: %w", i, err)
 		}
 	}
@@ -124,7 +124,9 @@ type VerifyByTxRequest struct {
 	Leaf string
 	// Proof is the ordered list of sibling hashes (each a 32-byte hex string) that,
 	// folded with the leaf, reconstruct the tree root. It is empty for a
-	// single-leaf tree (in which case the root equals the leaf).
+	// single-leaf tree (in which case the root equals the leaf). It may come from
+	// the holder only if the issuer computed every leaf of its trees itself: the
+	// proof of an anchored keccak256(a, b) also proves a, one step longer.
 	Proof []string
 	// TxHash is the hash (32-byte hex, with or without "0x") of the transaction
 	// that anchored the tree root this proof was generated against. The proof and
@@ -153,23 +155,12 @@ func (r *VerifyByTxRequest) Validate() error {
 		return err
 	}
 
-	if err := validateHash32(r.TxHash); err != nil {
+	if _, err := hexToBytes32(r.TxHash); err != nil {
 		return fmt.Errorf("invalid tx hash: %w", err)
 	}
 
 	if r.ContractAddress != "" && !common.IsHexAddress(r.ContractAddress) {
-		return fmt.Errorf("invalid contract address: %q", r.ContractAddress)
-	}
-
-	return nil
-}
-
-// validateHash32 verifies that s is a 32-byte value encoded as hex, with an
-// optional "0x" prefix.
-func validateHash32(s string) error {
-	trimmed := strings.TrimPrefix(s, "0x")
-	if len(trimmed) != hash32HexLen {
-		return fmt.Errorf("expected %d hex chars (32 bytes), got %d", hash32HexLen, len(trimmed))
+		return fmt.Errorf("invalid contract address: %q", errtext.Clip(r.ContractAddress))
 	}
 
 	return nil

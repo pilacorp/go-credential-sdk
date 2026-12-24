@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
 )
@@ -70,6 +73,68 @@ func TestHTTPResolverConnectionRefusedIsNotErrDIDNotFound(t *testing.T) {
 		t.Error("connection refused: err should not be ErrDIDNotFound")
 	}
 }
+
+// Callers log these errors: the resolver URL can hold an API key, and a DID or a
+// status line can be as long as its sender likes.
+func TestHTTPResolver_ErrorsLeaveOutTheURLAndStayShort(t *testing.T) {
+	const key = "s3cret-api-key"
+	did := "did:example:" + strings.Repeat("a", 200<<10)
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	longStatus := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadGateway, Status: "502 " + strings.Repeat("x", 1<<20),
+			Header: http.Header{}, Body: http.NoBody, Request: r,
+		}, nil
+	})}
+
+	brokenBody := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{}, Request: r,
+			Body: io.NopCloser(iotest.ErrReader(errors.New("malformed trailer " + strings.Repeat("x", 1<<20)))),
+		}, nil
+	})}
+	redStatus := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadGateway, Status: "502 \x1b[31mred", Header: http.Header{}, Body: http.NoBody, Request: r,
+		}, nil
+	})}
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://example.test:bad"+r.URL.Path)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+
+	for name, tc := range map[string]struct {
+		resolver *HTTPResolver
+		want     string
+	}{
+		"a key where the scheme belongs": {NewHTTPResolver(key + ":@example.test"), "does not start with http://"},
+		"a key before a path":            {NewHTTPResolver(key + ":/v3"), "does not start with http://"},
+		"a redirect that does not parse": {NewHTTPResolver(redirect.URL + "/" + key), "redirects to a URL that is not valid"},
+		"a body that breaks off":         {NewHTTPResolver("https://example.test/"+key, WithHTTPClient(brokenBody)), "malformed trailer xxx"},
+		"a status with an escape":        {NewHTTPResolver("https://example.test/"+key, WithHTTPClient(redStatus)), `502 \u001b[31mred`},
+		"refused port":                   {NewHTTPResolver(closed.URL + "/" + key), "connection refused"},
+		"a URL that does not parse":      {NewHTTPResolver("https://user:" + key + "%zz@example.test"), "the URL is not valid"},
+		"a long status":                  {NewHTTPResolver("https://example.test/"+key, WithHTTPClient(longStatus)), "502 xxx"},
+	} {
+		_, err := tc.resolver.ResolveDocument(context.Background(), did)
+		if err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		text := err.Error()
+		if strings.Contains(text, key) || len(text) > 2<<10 || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: %d bytes, want %q and not the key: %.300s", name, len(text), tc.want, text)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func serve(t *testing.T, body string) *HTTPResolver {
 	t.Helper()
@@ -334,6 +399,33 @@ func TestHTTPResolver_RefusesTheDocumentOfAnotherDID(t *testing.T) {
 		_, err := serve(t, body).ResolveDocument(context.Background(), "did:example:issuer")
 		if !errors.Is(err, ErrInvalidDocument) {
 			t.Errorf("%s: err = %v, want ErrInvalidDocument", body, err)
+		}
+	}
+}
+
+// Whoever wrote the document chose its numbers and member names; encoding/json
+// quotes them.
+func TestHTTPResolver_ADecodeErrorQuotesNothingOfTheDocument(t *testing.T) {
+	const did = "did:example:x"
+	digits := strings.Repeat("9", 1<<19)
+	for name, tc := range map[string]struct{ member, value string }{
+		"a number":                   {"controller", digits},
+		"a number in a list":         {"controller", "[" + digits + "]"},
+		"a number in the metadata":   {"didDocumentMetadata", `{"x":` + digits + "}"},
+		"a name above such a number": {"didDocumentMetadata", `{"SECRET\nname":{"y":1e999}}`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"id":%q,%q:%s}`, did, tc.member, tc.value)
+		}))
+		_, err := NewHTTPResolver(srv.URL).ResolveDocument(context.Background(), did)
+		srv.Close()
+		var typeErr *json.UnmarshalTypeError
+		if !errors.Is(err, ErrInvalidDocument) || !errors.As(err, &typeErr) {
+			t.Errorf("%s: err = %.300v, want ErrInvalidDocument and the cause", name, err)
+			continue
+		}
+		if want := ErrInvalidDocument.Error() + ": member \"" + tc.member + "\" does not decode as float64"; err.Error() != want {
+			t.Errorf("%s: err = %.300v, want %s", name, err, want)
 		}
 	}
 }

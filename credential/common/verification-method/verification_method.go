@@ -3,6 +3,7 @@ package verificationmethod
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -340,7 +341,7 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 		AssertionMethod []json.RawMessage `json:"assertionMethod"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+		return decodeError(err)
 	}
 	*d = DIDDocument(raw.plain)
 	d.Authentication, d.AssertionMethod, d.embedded = nil, nil, nil
@@ -378,6 +379,25 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// decodeError words an encoding/json error of a DIDDocument without what the
+// document holds: encoding/json quotes a number too long for a float64 in full,
+// and from Go 1.27 the member names above it. Only the member of DIDDocument is
+// named.
+func decodeError(err error) error {
+	var typeErr *json.UnmarshalTypeError
+	if !errors.As(err, &typeErr) {
+		return errtext.Reworded(errtext.Line(err.Error()), err)
+	}
+	member := ""
+	for _, name := range strings.Split(typeErr.Field, ".") {
+		if slices.Contains(documentMembers, name) {
+			member = name
+			break
+		}
+	}
+	return errtext.Reworded(fmt.Sprintf("member %q does not decode as %s", member, typeErr.Type), err)
 }
 
 // MarshalJSON writes the document back with each embedded method as the

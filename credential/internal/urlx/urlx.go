@@ -45,7 +45,7 @@ func Parse(raw, field string) (*whatwgurl.Url, error) {
 	}
 	u, err := lenientParser.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s %q must be a URL of the WHATWG URL Standard: %s", field, errtext.Clip(raw), errtext.Clip(err.Error()))
+		return nil, fmt.Errorf("%s %q must be a URL of the WHATWG URL Standard: %s", field, errtext.Clip(raw), errtext.Line(err.Error()))
 	}
 	return u, nil
 }
@@ -72,7 +72,7 @@ func CheckAnyLength(raw, field string) error {
 		return nil
 	}
 	// The parser's own text quotes the string it was given, not raw.
-	reason := errtext.Clip(err.Error())
+	reason := errtext.Line(err.Error())
 	var invalid *whatwgerrors.ValidationError
 	if errors.As(err, &invalid) {
 		reason = string(invalid.Type())

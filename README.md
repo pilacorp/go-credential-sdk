@@ -1741,8 +1741,13 @@ Sets a custom DID resolver base URL for proof verification. Unless
 which reads the HTTP(S) binding of DID Resolution v1.0 (CRD 28 November 2026) §9.1:
 
 - 404, 410, a deactivated DID and `NOT_FOUND` are `ErrDIDNotFound`; 400, 501 and
-  their error types are `ErrDIDNotSupported`; any other status or error type,
-  and a body over 1 MiB, are a failed retrieval.
+  their error types are `ErrDIDNotSupported`; any other status or error type, and a
+  body over 1 MiB, are a failed retrieval. The error text leaves out the resolver
+  URL, which can hold a key, and with it the DID; the error in the chain still has
+  both. Text the resolver wrote itself, such as its status line, is shown, cut; a
+  resolver that repeats the URL there shows it. A transport of your own that names
+  the URL in its own text is not reworded. A base URL without a scheme, such as
+  `localhost:8080`, is refused.
 - A body that breaks the rule of `didresolver.CheckDocument` (CID 1.0 §2.2,
   §2.3: each method with `id`, `type` and `controller` strings, `revoked` and
   `expires` as XML Schema dateTimeStamps but for 24:00:00 and years outside
@@ -3092,10 +3097,18 @@ from whoever is presenting the credential.
   address they control, and hand over a valid proof. `true` then means "that
   address anchored this" — true, and worthless.
 
-`TxHash`, `Proof` and `ContractAddress` are safe to take from the bundle: they
-cannot make a false claim verify. A bad one yields `false`, or an error —
-`ErrTxNotFound` for an unknown hash, `ErrUntrustedContract` for an untrusted
-pin — so cap retries on `ErrTxNotFound` when the hash came from the holder.
+`TxHash` and `ContractAddress` are safe to take from the bundle: they cannot make
+a false claim verify. A bad one yields `false`, or an error — `ErrTxNotFound` for
+an unknown hash, `ErrUntrustedContract` for an untrusted pin — so cap retries on
+`ErrTxNotFound` when the hash came from the holder.
+
+`Proof` is as safe as the way the issuer made its leaves. An issuer that anchors a
+hash someone handed it may be anchoring `keccak256(a, b)`: `a` then verifies, with
+`b` as its first sibling, though the issuer never saw it. The contract records no
+leaf count, so this package cannot tell. An issuer prevents it by computing every
+leaf from the credential it signed. A verifier that has the tree's leaf count from
+the issuer, not from the holder, can check it too: `IsRootAnchored`, then
+[`vcanchor.VerifyReceiptForVC`](credential/vcanchor/README.md#receipt), which refuses a proof of the wrong length.
 
 ### Reading the result
 
@@ -3137,7 +3150,7 @@ pinning can only narrow what is believed, never widen it.
 
 ## <a name="vccontract-api"></a>API
 
-- `NewCredentialRegistry(rpcURL, contractAddress string, alsoTrust ...string) (*CredentialRegistry, error)` — connect to the chain (RPC connection required). `alsoTrust` names earlier deployments whose anchoring logs are still to be believed.
+- `NewCredentialRegistry(rpcURL, contractAddress string, alsoTrust ...string) (*CredentialRegistry, error)` — a `ws` or IPC endpoint is connected here, an `http` one is contacted by the first call. `alsoTrust` names earlier deployments whose anchoring logs are still to be believed.
 - `(*CredentialRegistry) VerifyVCHashByTx(ctx, *VerifyByTxRequest) (bool, error)` — verify a VC hash against the transaction that anchored it. **This is the one to use.**
 - `(*CredentialRegistry) IsRootAnchored(ctx, txHash common.Hash, issuer common.Address, root [32]byte) (bool, error)` — whether a transaction records this issuer anchoring this root. Reports the chain's state rather than a verdict: returns `ErrTxNotFound` and `ErrTxReverted` instead of folding them into `false`.
 - `(*CredentialRegistry) IsRootAnchoredAtContract(ctx, txHash, issuer, root, contractAddress common.Address) (bool, error)` — the same, restricted to one deployment.
@@ -3151,6 +3164,10 @@ still keeps roots in storage.
 - `(*CredentialRegistry) GetTreeRoot(ctx, issuer string, treeIndex uint64) ([32]byte, error)`
 - `(*CredentialRegistry) HasTree(ctx, issuer string, treeIndex uint64) (bool, error)`
 - `(*CredentialRegistry) GetAnchoredRoot(ctx, txHash, issuer, treeIndex uint64) ([32]byte, error)` — kept for source compatibility with v1.9.x. Reads the legacy `BatchTreesUpdated` event only, so a root anchored by the current contract is never found through it (`ErrRootNotAnchored`). Use `IsRootAnchored`.
+
+A call whose context has no deadline ends after 30 seconds, and so does connecting.
+What an error text shows of the RPC URL and of the node's answer is described in
+[the package README](credential/vccontract/README.md#timeouts-and-error-texts).
 
 > Reuse a single `CredentialRegistry` across calls (it holds a live,
 > concurrency-safe RPC client) and `Close()` it on shutdown rather than creating

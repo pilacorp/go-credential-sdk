@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -18,6 +19,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 //go:embed smartcontract/credential_registry_smc_abi.json
@@ -85,6 +88,30 @@ var (
 	ErrUntrustedContract = errors.New("contract address is not in this client's trusted set")
 )
 
+// errNotInitialized is what a CredentialRegistry not made by
+// NewCredentialRegistry answers.
+var errNotInitialized = errors.New("registry is not initialized")
+
+// rpcTimeout bounds one connect or one read when the caller set no deadline. The
+// RPC client has none for a first connect or for an answer, so an endpoint that
+// accepts and never answers would hold the caller forever. A var so that a test
+// can shorten it.
+var rpcTimeout = 30 * time.Second
+
+// boundedContext returns ctx as it is when it has a deadline, and otherwise with
+// one rpcTimeout away. A nil ctx is context.Background().
+func boundedContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+
+	return context.WithTimeout(ctx, rpcTimeout)
+}
+
 // receiptSource reads transaction receipts from the chain.
 //
 // *ethclient.Client satisfies it. It exists so the log-filtering rules — which
@@ -131,8 +158,16 @@ type CredentialRegistry struct {
 // NewCredentialRegistry connects to the chain and returns a client for the
 // Credential Registry contract.
 //
-// rpcURL is required. Unlike a transaction client, a working RPC connection is
-// mandatory here because every operation is an on-chain read.
+// rpcURL is required, because every operation is an on-chain read. A ws, wss or
+// IPC endpoint is connected to here, for at most 30 seconds; an http or https URL
+// is first contacted by the first call. A call whose context has no deadline also
+// ends after 30 seconds.
+//
+// Error texts of this package leave out the path, query and credentials of rpcURL
+// and the body of an HTTP error response. The scheme and host can appear, and so
+// can text the node wrote itself, cut to 256 bytes; a node that repeats the URL
+// there shows it. The cause stays in the chain, so a reporter that prints each
+// error of the chain prints the URL.
 //
 // The two address parameters answer two different questions, and only the second
 // one matters to most callers:
@@ -200,9 +235,16 @@ func NewCredentialRegistry(rpcURL, contractAddress string, alsoTrust ...string) 
 		trusted[parsed] = struct{}{}
 	}
 
-	client, err := ethclient.Dial(rpcURL)
+	if err := checkScheme(rpcURL); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := boundedContext(context.Background())
+	defer cancel()
+
+	client, err := ethclient.DialContext(ctx, rpcURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to RPC %q: %w", rpcURL, err)
+		return nil, fmt.Errorf("failed to connect to the RPC endpoint: %w", rpcError(err))
 	}
 
 	contractABI, err := loadABI()
@@ -246,7 +288,7 @@ func NewCredentialRegistry(rpcURL, contractAddress string, alsoTrust ...string) 
 // worth refusing in both places rather than explaining as a special case.
 func parseContractAddress(value string) (common.Address, error) {
 	if !common.IsHexAddress(value) {
-		return common.Address{}, fmt.Errorf("%q is not a 20-byte hex address", value)
+		return common.Address{}, fmt.Errorf("%q is not a 20-byte hex address", errtext.Clip(value))
 	}
 
 	address := common.HexToAddress(value)
@@ -308,10 +350,8 @@ func (v *CredentialRegistry) VerifyVCHashOnChain(ctx context.Context, req *Verif
 		return false, err
 	}
 
-	var out []interface{}
-	err = v.contract.Call(
-		&bind.CallOpts{Context: ctx},
-		&out,
+	out, err := v.view(
+		ctx,
 		"verifyVC",
 		common.HexToAddress(req.IssuerAddress),
 		new(big.Int).SetUint64(req.TreeIndex),
@@ -319,19 +359,33 @@ func (v *CredentialRegistry) VerifyVCHashOnChain(ctx context.Context, req *Verif
 		proof,
 	)
 	if err != nil {
-		return false, fmt.Errorf("verifyVC call failed: %w", err)
+		return false, err
 	}
 
-	if len(out) == 0 {
-		return false, errors.New("verifyVC returned no data")
-	}
-
-	ok, isBool := out[0].(bool)
+	ok, isBool := out.(bool)
 	if !isBool {
-		return false, fmt.Errorf("unexpected verifyVC output type: %T", out[0])
+		return false, fmt.Errorf("unexpected verifyVC output type: %T", out)
 	}
 
 	return ok, nil
+}
+
+// view calls a one-value view function of the contract and returns its output. The
+// caller has checked that there is a contract to call.
+func (v *CredentialRegistry) view(ctx context.Context, method string, args ...any) (any, error) {
+	ctx, cancel := boundedContext(ctx)
+	defer cancel()
+
+	var out []any
+	if err := v.contract.Call(&bind.CallOpts{Context: ctx}, &out, method, args...); err != nil {
+		return nil, fmt.Errorf("%s call failed: %w", method, rpcError(err))
+	}
+
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s returned no data", method)
+	}
+
+	return out[0], nil
 }
 
 // VerifyVCHashByTx checks the client-supplied Merkle proof components against the
@@ -447,25 +501,9 @@ func (v *CredentialRegistry) rootAnchoredForRequest(ctx context.Context, req *Ve
 func (v *CredentialRegistry) GetAnchoredRoot(ctx context.Context, txHash common.Hash, issuer common.Address, treeIndex uint64) ([32]byte, error) {
 	var root [32]byte
 
-	if v.receipts == nil {
-		return root, errors.New("registry is not initialized")
-	}
-
-	receipt, err := v.receipts.TransactionReceipt(ctx, txHash)
+	receipt, err := v.successfulReceipt(ctx, txHash)
 	if err != nil {
-		if errors.Is(err, ethereum.NotFound) {
-			return root, ErrTxNotFound
-		}
-
-		return root, fmt.Errorf("failed to get transaction receipt: %w", err)
-	}
-
-	if receipt == nil {
-		return root, fmt.Errorf("receipt source returned no receipt and no error for tx %s", txHash.Hex())
-	}
-
-	if receipt.Status != types.ReceiptStatusSuccessful {
-		return root, ErrTxReverted
+		return root, err
 	}
 
 	eventID := v.abi.Events[legacyBatchEvent].ID
@@ -516,6 +554,42 @@ func (v *CredentialRegistry) GetAnchoredRoot(ctx context.Context, txHash common.
 	return root, ErrRootNotAnchored
 }
 
+// successfulReceipt returns the receipt of a mined transaction that did not
+// revert: ErrTxNotFound when the chain has none for txHash, ErrTxReverted when it
+// failed.
+func (v *CredentialRegistry) successfulReceipt(ctx context.Context, txHash common.Hash) (*types.Receipt, error) {
+	if v.receipts == nil {
+		return nil, errNotInitialized
+	}
+
+	ctx, cancel := boundedContext(ctx)
+	defer cancel()
+
+	receipt, err := v.receipts.TransactionReceipt(ctx, txHash)
+	if err != nil {
+		if errors.Is(err, ethereum.NotFound) {
+			return nil, ErrTxNotFound
+		}
+
+		return nil, fmt.Errorf("failed to get transaction receipt: %w", rpcError(err))
+	}
+
+	// TransactionReceipt is reached through an interface, so nothing here enforces
+	// that a nil error comes with a receipt. go-ethereum's own client maps a nil
+	// receipt to ethereum.NotFound, but another implementation — a test double, a
+	// wrapper around a different node client — may not, and dereferencing it here
+	// would panic instead of reporting anything.
+	if receipt == nil {
+		return nil, fmt.Errorf("receipt source returned no receipt and no error for tx %s", txHash.Hex())
+	}
+
+	if receipt.Status != types.ReceiptStatusSuccessful {
+		return nil, ErrTxReverted
+	}
+
+	return receipt, nil
+}
+
 // IsRootAnchored reports whether txHash records issuer anchoring root.
 //
 // The question used to run the other way — "what root did this tree get?" — and
@@ -554,7 +628,7 @@ func (v *CredentialRegistry) IsRootAnchoredAtContract(ctx context.Context, txHas
 
 func (v *CredentialRegistry) rootAnchored(ctx context.Context, txHash common.Hash, issuer common.Address, root [32]byte, emitter *common.Address) (bool, error) {
 	if v.receipts == nil {
-		return false, errors.New("registry is not initialized")
+		return false, errNotInitialized
 	}
 
 	// A zero root is a verdict, not a failure. FoldProof returns the leaf itself
@@ -568,26 +642,9 @@ func (v *CredentialRegistry) rootAnchored(ctx context.Context, txHash common.Has
 		return false, nil
 	}
 
-	receipt, err := v.receipts.TransactionReceipt(ctx, txHash)
+	receipt, err := v.successfulReceipt(ctx, txHash)
 	if err != nil {
-		if errors.Is(err, ethereum.NotFound) {
-			return false, ErrTxNotFound
-		}
-
-		return false, fmt.Errorf("failed to get transaction receipt: %w", err)
-	}
-
-	// TransactionReceipt is reached through an interface, so nothing here enforces
-	// that a nil error comes with a receipt. go-ethereum's own client maps a nil
-	// receipt to ethereum.NotFound, but another implementation — a test double, a
-	// wrapper around a different node client — may not, and dereferencing it here
-	// would panic instead of reporting anything.
-	if receipt == nil {
-		return false, fmt.Errorf("receipt source returned no receipt and no error for tx %s", txHash.Hex())
-	}
-
-	if receipt.Status != types.ReceiptStatusSuccessful {
-		return false, ErrTxReverted
+		return false, err
 	}
 
 	for _, log := range receipt.Logs {
@@ -756,28 +813,17 @@ func (v *CredentialRegistry) GetTreeRoot(ctx context.Context, issuerAddress stri
 	}
 
 	if !common.IsHexAddress(issuerAddress) {
-		return [32]byte{}, fmt.Errorf("invalid issuer address: %q", issuerAddress)
+		return [32]byte{}, fmt.Errorf("invalid issuer address: %q", errtext.Clip(issuerAddress))
 	}
 
-	var out []interface{}
-	err := v.contract.Call(
-		&bind.CallOpts{Context: ctx},
-		&out,
-		"getTreeRoot",
-		common.HexToAddress(issuerAddress),
-		new(big.Int).SetUint64(treeIndex),
-	)
+	out, err := v.view(ctx, "getTreeRoot", common.HexToAddress(issuerAddress), new(big.Int).SetUint64(treeIndex))
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("getTreeRoot call failed: %w", err)
+		return [32]byte{}, err
 	}
 
-	if len(out) == 0 {
-		return [32]byte{}, errors.New("getTreeRoot returned no data")
-	}
-
-	root, ok := out[0].([32]byte)
+	root, ok := out.([32]byte)
 	if !ok {
-		return [32]byte{}, fmt.Errorf("unexpected getTreeRoot output type: %T", out[0])
+		return [32]byte{}, fmt.Errorf("unexpected getTreeRoot output type: %T", out)
 	}
 
 	return root, nil
@@ -797,28 +843,17 @@ func (v *CredentialRegistry) HasTree(ctx context.Context, issuerAddress string, 
 	}
 
 	if !common.IsHexAddress(issuerAddress) {
-		return false, fmt.Errorf("invalid issuer address: %q", issuerAddress)
+		return false, fmt.Errorf("invalid issuer address: %q", errtext.Clip(issuerAddress))
 	}
 
-	var out []interface{}
-	err := v.contract.Call(
-		&bind.CallOpts{Context: ctx},
-		&out,
-		"treeExists",
-		common.HexToAddress(issuerAddress),
-		new(big.Int).SetUint64(treeIndex),
-	)
+	out, err := v.view(ctx, "treeExists", common.HexToAddress(issuerAddress), new(big.Int).SetUint64(treeIndex))
 	if err != nil {
-		return false, fmt.Errorf("treeExists call failed: %w", err)
+		return false, err
 	}
 
-	if len(out) == 0 {
-		return false, errors.New("treeExists returned no data")
-	}
-
-	exists, ok := out[0].(bool)
+	exists, ok := out.(bool)
 	if !ok {
-		return false, fmt.Errorf("unexpected treeExists output type: %T", out[0])
+		return false, fmt.Errorf("unexpected treeExists output type: %T", out)
 	}
 
 	return exists, nil
@@ -882,21 +917,18 @@ func decodeLeafAndProof(leafHex string, proofHex []string) ([32]byte, [][32]byte
 
 // hexToBytes32 decodes a hex string (with or without a "0x" prefix) into a
 // 32-byte array. It returns an error if the input is not valid hex or is not
-// exactly 32 bytes long.
+// exactly 32 bytes long. The length comes first, so a long value is not decoded.
 func hexToBytes32(s string) ([32]byte, error) {
-	s = strings.TrimPrefix(s, "0x")
+	var out [32]byte
 
-	b, err := hex.DecodeString(s)
-	if err != nil {
+	s = strings.TrimPrefix(s, "0x")
+	if len(s) != hex.EncodedLen(len(out)) {
+		return [32]byte{}, fmt.Errorf("expected %d hex chars (32 bytes), got %d", hex.EncodedLen(len(out)), len(s))
+	}
+
+	if _, err := hex.Decode(out[:], []byte(s)); err != nil {
 		return [32]byte{}, fmt.Errorf("invalid hex: %w", err)
 	}
-
-	if len(b) != 32 {
-		return [32]byte{}, fmt.Errorf("length must be 32 bytes, got %d", len(b))
-	}
-
-	var out [32]byte
-	copy(out[:], b)
 
 	return out, nil
 }
