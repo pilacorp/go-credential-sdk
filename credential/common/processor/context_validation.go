@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,46 +32,51 @@ var ErrInvalidContextEntry = fmt.Errorf("%w: the @context holds an entry that is
 // proof does not cover @context, so whoever holds the document can rewrite it
 // and change what each name means while the proof still holds.
 //
-// The @context ctx passes when every entry is a context this SDK bundles, or
-// when it is equal, as JSON, to one of approved: the @context values the
-// application knows. Anything else, no @context, an inline context or a URL
-// the SDK does not bundle, is refused with ErrUnknownContext.
+// The @context ctx passes when it is equal, as JSON, to one of approved, the
+// @context values the application knows, or when every entry is a URL that this
+// SDK bundles or that the ContextLoader of options answers. Such a loader is
+// the list of the contexts the application approves (§2.4.1), and they pass in
+// any combination with the bundled ones. A loader that answers every URL
+// approves every context: whoever holds the document can then name one of
+// their own, and the proof still holds. An inline context passes only as part
+// of an approved value. Anything else is refused with ErrUnknownContext.
+//
 // No @context is ErrEmptyContext, and a @context not approved with an entry
 // that is a number, a boolean or an array is ErrInvalidContextEntry, both
-// ErrUnknownContext too. Approval is judged before the type of the entries:
-// an approved value passes whatever they are. An empty @context (null or [])
-// is refused before approval, inside a @json value too: approving one would
-// approve a context reset wherever it stands. A @context built in Go
+// ErrUnknownContext too. A URL that is not bundled is also ErrContextLoad or
+// ErrContextOverflow when the loader does not answer it, and
+// ErrNoContextLoader when there is none. Approval is judged before the type of
+// the entries: an approved value passes whatever they are. An empty @context
+// (null or []) is refused before approval, inside a @json value too: approving
+// one would approve a context reset wherever it stands. A @context built in Go
 // ([]string, typed maps) is judged as the JSON it encodes to.
 //
 // It judges one @context. vc Verify, vp Verify and the status list check run
 // it on every @context of a document before they check its proof, in proofs,
 // carried credentials and @json values too; a direct caller walks the document
-// itself. An approved @context in the
-// document's own body, outside its root proof and @json values, is then still
-// refused by the compacted form check (ErrNotCompactedForm), which
-// WithLegacyDocuments lifts for a hex proof.
+// itself. An approved @context in the document's own body, outside its root
+// proof and @json values, is then still refused by the compacted form check
+// (ErrNotCompactedForm), which WithLegacyDocuments lifts for a hex proof.
 //
-// What it leaves to others: bundled contexts are served from embedded copies,
-// but a URL in an approved value is loaded like any context: pinning what it
-// serves (§4.6, the check of each context file) is the caller's, through the
-// HTTP client of SetDocumentLoaderHTTPClient. Bundled contexts pass in any
-// combination, as a loader that serves only approved contexts would (§2.4.1),
-// so a holder can drop any context but the base one and write its terms under
-// their full IRIs: only a term the base context (credentials v1 or v2) defines
-// is safe to read by name; any other is read by its IRI or after expansion.
-// The base comes first by the data model check, which WithLegacyDocuments
-// skips: there a holder can swap credentials/v2 for v1 and hide the terms only
-// v2 defines, so such a caller checks @context[0] before reading them.
+// What it leaves to others: what the loader returns for a URL is the caller's
+// to pin (§4.6, the check of each context file), and a URL inside an approved
+// value goes to the loader only when the document is processed. Since bundled
+// and loaded contexts pass in any combination, a holder can drop any context
+// but the base one and write its terms under their full IRIs: only a term the
+// base context (credentials v1 or v2) defines is safe to read by name; any
+// other is read by its IRI or after expansion. The base comes first by the data
+// model check, which WithLegacyDocuments skips: there a holder can swap
+// credentials/v2 for v1 and hide the terms only v2 defines, so such a caller
+// checks @context[0] before reading them.
 //
-// limits, when given, may count the spellings of
-// JSONLDLimits.LegacyContextSpellings as bundled; nothing else in it is read.
-func ValidateContext(ctx interface{}, approved []interface{}, limits ...JSONLDLimits) error {
-	legacySpellings := false
-	for _, l := range limits {
-		legacySpellings = legacySpellings || l.legacyContextSpellings
+// Besides the loader, options may count the spellings of
+// JSONLDOptions.LegacyContextSpellings as bundled; its limits are not read.
+func ValidateContext(ctx interface{}, approved []interface{}, options ...JSONLDOptions) error {
+	o, err := optionsFor(nil, options)
+	if err != nil {
+		return err
 	}
-	if firstUnbundled(contextEntries(ctx), legacySpellings) < 0 {
+	if firstUnbundled(contextEntries(ctx), o.legacyContextSpellings) < 0 {
 		return nil
 	}
 	// A @context built in Go ([]string, typed maps) is judged as the JSON it
@@ -83,8 +89,7 @@ func ValidateContext(ctx interface{}, approved []interface{}, limits ...JSONLDLi
 	if len(entries) == 0 {
 		return ErrEmptyContext
 	}
-	unknown := firstUnbundled(entries, legacySpellings)
-	if unknown < 0 {
+	if firstUnbundled(entries, o.legacyContextSpellings) < 0 {
 		return nil
 	}
 	for _, a := range approved {
@@ -99,8 +104,27 @@ func ValidateContext(ctx interface{}, approved []interface{}, limits ...JSONLDLi
 	if err := invalidEntry(got); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: @context entry %d (%s) is not a context the SDK bundles, and the whole @context is not one approved",
-		ErrUnknownContext, unknown, errtext.Value(entries[unknown]))
+	for i, e := range entries {
+		if _, isURL := e.(string); !isURL {
+			return fmt.Errorf("%w: @context entry %d (%s) is not a URL, and the whole @context is not one approved",
+				ErrUnknownContext, i, errtext.Value(e))
+		}
+	}
+	return loadUnbundled(entries, o)
+}
+
+// loadUnbundled asks the loader for each URL of entries the SDK does not
+// bundle: the loader answers the contexts the application approves (§2.4.1).
+func loadUnbundled(entries []interface{}, o JSONLDOptions) error {
+	for i, e := range entries {
+		if isBundled(e, o.legacyContextSpellings) {
+			continue
+		}
+		if _, err := o.contexts.get(context.Background(), e.(string)); err != nil {
+			return fmt.Errorf("%w: @context entry %d: %w", ErrUnknownContext, i, err)
+		}
+	}
+	return nil
 }
 
 // firstUnbundled returns the index of the first entry that is not a context

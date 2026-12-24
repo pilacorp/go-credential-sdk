@@ -42,7 +42,7 @@ func TestCanonicalizeDocumentLossless_BlankNodeProperty(t *testing.T) {
 	}
 	for key, value := range map[string]string{"_:vip": "gold", "@type": "Person", "@id": "#me"} {
 		literal := doc(map[string]interface{}{"id": "did:example:s", "data": map[string]interface{}{key: value}})
-		for name, canonicalize := range map[string]func(map[string]interface{}, ...JSONLDLimits) ([]byte, error){
+		for name, canonicalize := range map[string]func(map[string]interface{}, ...JSONLDOptions) ([]byte, error){
 			"Canonicalize": Canonicalize, "CanonicalizeDocumentLossless": CanonicalizeDocumentLossless,
 		} {
 			out, err := canonicalize(literal)

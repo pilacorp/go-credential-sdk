@@ -6,6 +6,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/ecdsasd"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -137,6 +138,7 @@ func (m *JSONMap) AddECDSASDBaseProof(
 		mandatoryPointers,
 		signerProvider,
 		options.vmPub,
+		options.jsonld,
 	)
 	if err != nil {
 		return fmt.Errorf("jsonmap: create ecdsa-sd base proof: %w", err)
@@ -150,8 +152,9 @@ func (m *JSONMap) AddECDSASDBaseProof(
 // DeriveECDSASD produces a new JSONMap revealing only the mandatory claims plus
 // the claims addressed by selectivePointers (JSON Pointers, RFC 6901), carrying
 // a derived ecdsa-sd-2023 proof. The receiver (a credential with an
-// ecdsa-sd-2023 base proof) is left unchanged.
-func (m *JSONMap) DeriveECDSASD(selectivePointers []string) (JSONMap, error) {
+// ecdsa-sd-2023 base proof) is left unchanged. opts carries the loader of the
+// contexts this SDK does not bundle.
+func (m *JSONMap) DeriveECDSASD(selectivePointers []string, opts ...processor.JSONLDOptions) (JSONMap, error) {
 	if m == nil {
 		return nil, fmt.Errorf("jsonmap: JSONMap is nil")
 	}
@@ -165,7 +168,7 @@ func (m *JSONMap) DeriveECDSASD(selectivePointers []string) (JSONMap, error) {
 		return nil, err
 	}
 
-	revealDoc, derivedValue, err := ecdsasd.DeriveProof(docNoProof, baseProof.ProofValue, selectivePointers)
+	revealDoc, derivedValue, err := ecdsasd.DeriveProof(docNoProof, baseProof.ProofValue, selectivePointers, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("jsonmap: derive ecdsa-sd proof: %w", err)
 	}
@@ -205,7 +208,7 @@ func (m *JSONMap) verifyECDSASDProof(doc *verificationmethod.DIDDocument, proof 
 		return false, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
 
-	if err := sdverify.VerifyProof(canon, proofConfig, proof.ProofValue, pub, cache.jsonldLimits()); err != nil {
+	if err := sdverify.VerifyProof(canon, proofConfig, proof.ProofValue, pub, cache.jsonld); err != nil {
 		return false, err
 	}
 	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose); err != nil {

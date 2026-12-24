@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 )
@@ -87,8 +86,7 @@ func TestContextTerms_InlineCountReachesEveryContext(t *testing.T) {
 
 func TestContextTerms_RemoteLimit(t *testing.T) {
 	bodies := map[string]string{}
-	srv := contextServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, bodies[r.URL.Path]) })
-	useTestClient(t, srv)
+	o := serve(func(url string) string { return bodies[url] })
 	context := func(n int) string {
 		var b strings.Builder
 		b.WriteString(`{"@context":{"t0":"https://example.org/t0"`)
@@ -98,13 +96,13 @@ func TestContextTerms_RemoteLimit(t *testing.T) {
 		b.WriteString(`}}`)
 		return b.String()
 	}
-	bodies["/at"] = context(maxContextTerms)
-	bodies["/past"] = context(maxContextTerms + 1)
+	bodies[loaderHost+"at"] = context(maxContextTerms)
+	bodies[loaderHost+"past"] = context(maxContextTerms + 1)
 
-	if _, err := CanonicalizeDocument(docUsing(srv.URL+"/at", "t0")); err != nil {
+	if _, err := CanonicalizeDocument(docUsing(loaderHost+"at", "t0"), o); err != nil {
 		t.Fatalf("at the limit: %v", err)
 	}
-	if _, err := CanonicalizeDocument(docUsing(srv.URL+"/past", "t0")); !errors.Is(err, ErrTooManyContextTerms) {
+	if _, err := CanonicalizeDocument(docUsing(loaderHost+"past", "t0"), o); !errors.Is(err, ErrTooManyContextTerms) {
 		t.Fatalf("one past the limit: %v", err)
 	}
 }
@@ -112,21 +110,20 @@ func TestContextTerms_RemoteLimit(t *testing.T) {
 // A context named many times is many parses of the same terms, not more terms:
 // a presentation repeats one context per credential.
 func TestContextTerms_RepeatedContextCountsOnce(t *testing.T) {
-	srv := contextServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	o := serve(func(string) string {
 		var b strings.Builder
 		b.WriteString(`{"@context":{"t0":"https://example.org/t0"`)
 		for i := 1; i < maxContextTerms/2; i++ {
 			fmt.Fprintf(&b, `,"t%d":"https://example.org/t%d"`, i, i)
 		}
 		b.WriteString(`}}`)
-		fmt.Fprint(w, b.String())
+		return b.String()
 	})
-	useTestClient(t, srv)
 
-	doc := docUsing(srv.URL, "t0")
-	doc["knows"] = map[string]interface{}{"@context": []interface{}{srv.URL, map[string]interface{}{"knows": "https://example.org/knows"}}, "t0": "value"}
-	doc["@context"] = []interface{}{srv.URL, map[string]interface{}{"knows": "https://example.org/knows"}}
-	if _, err := Canonicalize(doc); err != nil {
+	doc := docUsing(loaderHost+"ctx", "t0")
+	doc["knows"] = map[string]interface{}{"@context": []interface{}{loaderHost + "ctx", map[string]interface{}{"knows": "https://example.org/knows"}}, "t0": "value"}
+	doc["@context"] = []interface{}{loaderHost + "ctx", map[string]interface{}{"knows": "https://example.org/knows"}}
+	if _, err := Canonicalize(doc, o); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -233,17 +230,14 @@ func TestContextTerms_ChainShapes(t *testing.T) {
 // chain, whichever of the two the budget reads first.
 func TestContextTerms_ChainCrossesInlineAndRemote(t *testing.T) {
 	suffix := strings.Repeat("x", 1000) + "/"
-	srv := contextServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"@context":{"t1":"t0:%[1]s","t3":"t2:%[1]s"}}`, suffix)
-	})
-	useTestClient(t, srv)
+	o := serve(func(string) string { return fmt.Sprintf(`{"@context":{"t1":"t0:%[1]s","t3":"t2:%[1]s"}}`, suffix) })
 
 	ctx := []interface{}{
 		map[string]interface{}{"t0": "https://example.org/"},
-		srv.URL,
+		loaderHost + "ctx",
 		map[string]interface{}{"t2": "t1:" + suffix, "t4": "t3:" + suffix, "last": "t4:last"},
 	}
-	if _, err := ExpandJSONLD(docWithContext(ctx, "last")); !errors.Is(err, ErrContextTermTooLong) {
+	if _, err := ExpandJSONLD(docWithContext(ctx, "last"), o); !errors.Is(err, ErrContextTermTooLong) {
 		t.Fatalf("got %v", err)
 	}
 }

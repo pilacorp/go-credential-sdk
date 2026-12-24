@@ -62,13 +62,13 @@ func TestCheckSigned_TheSignersOwnForm(t *testing.T) {
 		"the name of the document in a language":  signedDoc(object{"name_vi": object{"@id": "https://schema.org/name", "@language": "vi"}}, object{"name": "A degree", "name_vi": "Bằng cử nhân"}),
 		"their own name for the issuer":           signedDoc(object{"fullName": "https://schema.org/name"}, object{"issuer": object{"id": "did:example:issuer", "fullName": "A university"}}),
 	} {
-		if err := CheckSigned(doc, signedRules, processor.JSONLDLimits{}); err != nil {
+		if err := CheckSigned(doc, signedRules, processor.JSONLDOptions{}); err != nil {
 			t.Errorf("%s: CheckSigned = %v", name, err)
 		}
 		if passes[name] {
 			continue
 		}
-		if err := Check(doc, signedRules, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrNotCompactedForm) {
+		if err := Check(doc, signedRules, processor.JSONLDOptions{}); !errors.Is(err, processor.ErrNotCompactedForm) {
 			t.Errorf("%s: Check = %v, want ErrNotCompactedForm", name, err)
 		}
 	}
@@ -88,7 +88,7 @@ func TestCheckSigned_WhatAReaderTakesByName(t *testing.T) {
 		}
 		return object{"credentialStatus": e}
 	}
-	if err := CheckSigned(signedDoc(object{}, entry(nil)), signedRules, processor.JSONLDLimits{}); err != nil {
+	if err := CheckSigned(signedDoc(object{}, entry(nil)), signedRules, processor.JSONLDOptions{}); err != nil {
 		t.Fatalf("a plain status entry: %v", err)
 	}
 	for name, tc := range map[string]struct {
@@ -114,18 +114,18 @@ func TestCheckSigned_WhatAReaderTakesByName(t *testing.T) {
 		"a subject in a @graph":                    {signedDoc(object{"a": "https://example.org/a"}, object{"credentialSubject": object{"@graph": []interface{}{object{"a": "1"}}}}), "credentialSubject"},
 		"another term of the data model as an IRI": {signedDoc(object{}, object{vcdmTerms + "unheardOf": "x"}), vcdmTerms + "unheardOf"},
 	} {
-		err := CheckSigned(tc.doc, signedRules, processor.JSONLDLimits{})
+		err := CheckSigned(tc.doc, signedRules, processor.JSONLDOptions{})
 		if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), `"`+tc.path+`"`) {
 			t.Errorf("%s: err = %v, want ErrNotCompactedForm at %s", name, err, tc.path)
 		}
-		if err := Check(tc.doc, signedRules, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrNotCompactedForm) {
+		if err := Check(tc.doc, signedRules, processor.JSONLDOptions{}); !errors.Is(err, processor.ErrNotCompactedForm) {
 			t.Errorf("%s: Check = %v, but CheckSigned refuses it", name, err)
 		}
 	}
 }
 
 func TestCheckSigned_TakesTheLimits(t *testing.T) {
-	if err := CheckSigned(signedDoc(object{}, nil), signedRules, processor.JSONLDLimits{MaxValues: 1}); !errors.Is(err, processor.ErrTooManyValues) {
+	if err := CheckSigned(signedDoc(object{}, nil), signedRules, processor.JSONLDOptions{JSONLDLimits: processor.JSONLDLimits{MaxValues: 1}}); !errors.Is(err, processor.ErrTooManyValues) {
 		t.Errorf("err = %v, want ErrTooManyValues", err)
 	}
 }
@@ -138,11 +138,11 @@ func TestCheckSigned_TheNumberOfCarriedCredentials(t *testing.T) {
 	}
 	doc := object{"@context": []interface{}{vcdmV2}, "type": []interface{}{"VerifiablePresentation"}, "verifiableCredential": []interface{}{carried("urn:example:1")}}
 	rules := Rules{Nodes: []string{"holder"}, Counts: []string{"verifiableCredential"}}
-	if err := CheckSigned(doc, rules, processor.JSONLDLimits{}); err != nil {
+	if err := CheckSigned(doc, rules, processor.JSONLDOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	doc["@nest"] = object{"verifiableCredential": []interface{}{carried("urn:example:2")}}
-	if err := CheckSigned(doc, rules, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), "verifiableCredential") {
+	if err := CheckSigned(doc, rules, processor.JSONLDOptions{}); !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), "verifiableCredential") {
 		t.Fatalf("err = %v, want ErrNotCompactedForm naming verifiableCredential", err)
 	}
 }
@@ -176,7 +176,7 @@ func TestCheckSigned_TheDatesOfAPresentation(t *testing.T) {
 		"an extension that is a VCDM term":    doc(object{"confidenceMethod": object{"@id": vcdmTerms + "confidenceMethod", "@type": "@id"}}, object{"confidenceMethod": []interface{}{object{"id": "urn:example:1"}, object{"id": "urn:example:2"}}}),
 		"two values of an own member":         doc(object{"a": "https://example.org/a"}, object{"a": []interface{}{"1", "2"}}),
 	} {
-		if err := CheckSigned(d, rules, processor.JSONLDLimits{}); err != nil {
+		if err := CheckSigned(d, rules, processor.JSONLDOptions{}); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -201,11 +201,11 @@ func TestCheckSigned_TheDatesOfAPresentation(t *testing.T) {
 		"a holder that is a string, as an IRI":                 {doc(object{}, object{vcdmTerms + "holder": "did:example:another"}), "holder"},
 		"a credential that is no graph, as an IRI":             {doc(object{}, object{vcdmTerms + "verifiableCredential": object{"id": "urn:example:1"}}), "verifiableCredential"},
 	} {
-		err := CheckSigned(tc.doc, rules, processor.JSONLDLimits{})
+		err := CheckSigned(tc.doc, rules, processor.JSONLDOptions{})
 		if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), `"`+tc.path+`"`) {
 			t.Errorf("%s: err = %v, want ErrNotCompactedForm at %s", name, err, tc.path)
 		}
-		if err := Check(tc.doc, rules, processor.JSONLDLimits{}); !errors.Is(err, processor.ErrNotCompactedForm) {
+		if err := Check(tc.doc, rules, processor.JSONLDOptions{}); !errors.Is(err, processor.ErrNotCompactedForm) {
 			t.Errorf("%s: Check = %v, but CheckSigned refuses it", name, err)
 		}
 	}
@@ -223,10 +223,10 @@ func TestCheckSigned_LeavesCarriedCredentialsToTheirOwnCheck(t *testing.T) {
 			"credentialSubject": object{"id": "did:example:subject"}, vcdmTerms + "unheardOf": "x",
 		}},
 	}
-	if err := CheckSigned(doc, rules, processor.JSONLDLimits{}); err != nil {
+	if err := CheckSigned(doc, rules, processor.JSONLDOptions{}); err != nil {
 		t.Errorf("CheckSigned = %v", err)
 	}
-	if err := Check(doc, rules, processor.JSONLDLimits{}); err != nil {
+	if err := Check(doc, rules, processor.JSONLDOptions{}); err != nil {
 		t.Errorf("Check = %v", err)
 	}
 }

@@ -31,21 +31,21 @@ import (
 // writes the rest is not judged (compactform.CheckSigned).
 //
 // doc is the document alone: the caller leaves out the claims of the token.
-func Check(doc map[string]interface{}, rules compactform.Rules, limits processor.JSONLDLimits) error {
+func Check(doc map[string]interface{}, rules compactform.Rules, jsonld processor.JSONLDOptions) error {
 	stripped, _ := withoutMisplacedUndefinedTerms(doc)
-	if err := expand(stripped, "VC-JOSE-COSE §5.4, VC Data Model 2.0 §5.2", limits); err != nil {
+	if err := expand(stripped, "VC-JOSE-COSE §5.4, VC Data Model 2.0 §5.2", jsonld); err != nil {
 		return err
 	}
-	return compacted(doc, rules, "VC-JOSE-COSE §5.4", limits)
+	return compacted(doc, rules, "VC-JOSE-COSE §5.4", jsonld)
 }
 
 // CheckPayload is Check for a payload being signed and CheckToken for one
 // received.
-func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool, limits processor.JSONLDLimits) error {
+func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool, jsonld processor.JSONLDOptions) error {
 	if sign {
-		return Check(doc, rules, limits)
+		return Check(doc, rules, jsonld)
 	}
-	return CheckToken(doc, rules, limits)
+	return CheckToken(doc, rules, jsonld)
 }
 
 // CheckToken is Check for the payload of a received JWT, less the claims of
@@ -65,16 +65,16 @@ func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool
 // A document being signed goes to Check: whoever writes it owes every term a
 // definition, and a misspelt member would reach every verifier as an ignored
 // claim.
-func CheckToken(payload map[string]interface{}, rules compactform.Rules, limits processor.JSONLDLimits) error {
-	claims, err := processor.UndefinedMembers(payload, limits)
+func CheckToken(payload map[string]interface{}, rules compactform.Rules, jsonld processor.JSONLDOptions) error {
+	claims, err := processor.UndefinedMembers(payload, jsonld)
 	if processor.NotWellFormed(err) {
-		return Check(payload, rules, limits) // it says what is wrong with the document
+		return Check(payload, rules, jsonld) // it says what is wrong with the document
 	}
 	if err != nil {
 		return err // the document was not judged: a context could not be loaded, a limit was reached
 	}
 	claims = slices.DeleteFunc(claims, compactform.IsVCDMIRI)
-	return Check(jwtutil.WithoutMembers(payload, claims...), rules, limits)
+	return Check(jwtutil.WithoutMembers(payload, claims...), rules, jsonld)
 }
 
 // Covered says what making or checking the proofs of a JSON document, and the
@@ -96,20 +96,20 @@ type Covered struct {
 // undefined-terms/v2 is named, wherever that stands. So the document is
 // expanded here when it names that context elsewhere than last, also when
 // covered.Terms is set.
-func CheckJSON(doc map[string]interface{}, rules compactform.Rules, covered Covered, limits processor.JSONLDLimits) error {
+func CheckJSON(doc map[string]interface{}, rules compactform.Rules, covered Covered, jsonld processor.JSONLDOptions) error {
 	if !vcdm.StartsWithV2(doc["@context"]) {
 		return nil
 	}
 	stripped, misplaced := withoutMisplacedUndefinedTerms(doc)
 	if !covered.Terms || misplaced {
-		if err := expand(withoutProofs(stripped), "VC Data Model 2.0 §5.2", limits); err != nil {
+		if err := expand(withoutProofs(stripped), "VC Data Model 2.0 §5.2", jsonld); err != nil {
 			return err
 		}
 	}
 	if covered.CompactedForm {
 		return nil
 	}
-	return compacted(withoutProofs(doc), rules, "VC Data Model 2.0 §1.3", limits)
+	return compacted(withoutProofs(doc), rules, "VC Data Model 2.0 §1.3", jsonld)
 }
 
 // After runs check on a document the by-name rules returned byName for. A
@@ -146,8 +146,8 @@ func withoutProofs(doc map[string]interface{}) map[string]interface{} {
 	return out
 }
 
-func expand(doc map[string]interface{}, cite string, limits processor.JSONLDLimits) error {
-	_, err := processor.ExpandJSONLD(doc, limits)
+func expand(doc map[string]interface{}, cite string, jsonld processor.JSONLDOptions) error {
+	_, err := processor.ExpandJSONLD(doc, jsonld)
 	if err == nil {
 		return nil
 	}
@@ -158,8 +158,8 @@ func expand(doc map[string]interface{}, cite string, limits processor.JSONLDLimi
 	return fmt.Errorf("the document could not be processed as JSON-LD (%s): %w", cite, err)
 }
 
-func compacted(doc map[string]interface{}, rules compactform.Rules, cite string, limits processor.JSONLDLimits) error {
-	err := compactform.CheckSigned(doc, rules, limits)
+func compacted(doc map[string]interface{}, rules compactform.Rules, cite string, jsonld processor.JSONLDOptions) error {
+	err := compactform.CheckSigned(doc, rules, jsonld)
 	if errors.Is(err, processor.ErrNotCompactedForm) {
 		return fmt.Errorf("%w (%s): %w", err, cite, vcdm.ErrNonConformingDocument)
 	}

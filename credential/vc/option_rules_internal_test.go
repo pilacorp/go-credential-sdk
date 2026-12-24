@@ -56,6 +56,7 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithResolver":                resolving,
 		"WithBaseURL":                 resolving,
 		"WithJSONLDLimits":            verifying,
+		"WithContextLoader":           "used wherever a context is read, which every entry may do",
 	}
 	optrulestest.Covered(t, credentialRules, "CredentialOpt", samples, unrestricted)
 }

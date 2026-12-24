@@ -10,7 +10,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
-	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/sdjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
@@ -29,6 +28,7 @@ import (
 // In vc-jose-cose, the unsecured Verifiable Credential is the unencoded JWS payload (flat,
 // without the legacy "vc" wrapper claim), and the header carries typ: "vc+jwt".
 type JOSECredential struct {
+	keptLoader
 	tok         joseenv.Token  // the token as signed, or to be signed
 	payloadData CredentialData // Unsecured VC as CredentialData, disclosures put back
 	signingKey  jwt.SigningKey // Verification method the header names; zero for a parsed credential
@@ -67,7 +67,7 @@ var _ Credential = (*JOSECredential)(nil)
 // NewJOSECredential creates a new Verifiable Credential secured with JOSE per W3C vc-jose-cose.
 //
 // The credential is expanded as JSON-LD, so a context the SDK does not bundle
-// is fetched over the network during this call.
+// needs WithContextLoader.
 func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECredential, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.JOSE)
 	if err != nil {
@@ -100,7 +100,9 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 		return nil, err
 	}
 	// The whole credential is checked here, before any member is concealed.
-	if err := requireConformingJOSE(CredentialData(vcMap), true, processor.JSONLDLimits{}); err != nil {
+	kept := keptLoader{options.contextLoader}
+	jsonld := options.pinToSign()
+	if err := requireConformingJOSE(CredentialData(vcMap), true, jsonld); err != nil {
 		return nil, err
 	}
 
@@ -188,13 +190,14 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	if err != nil {
 		return nil, err
 	}
-	e := &JOSECredential{tok: tok, payloadData: CredentialData(vcMap), signingKey: signingKey}
+	e := &JOSECredential{keptLoader: kept, tok: tok, payloadData: CredentialData(vcMap), signingKey: signingKey}
 	return e, e.executeOptions(opts...)
 }
 
 // ParseJOSECredential parses a W3C vc-jose-cose (vc+jwt) token.
 func ParseJOSECredential(rawJWT string, opts ...CredentialOpt) (*JOSECredential, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JOSE)
+	if err != nil {
 		return nil, err
 	}
 	tok, claims, err := joseenv.Open(rawJWT, credentialProfile)
@@ -210,7 +213,7 @@ func ParseJOSECredential(rawJWT string, opts ...CredentialOpt) (*JOSECredential,
 	}
 	// A KB-JWT is kept for Verify(WithKBJWT) and checked only when the
 	// caller asks for one (RFC 9901 §7.3).
-	e := &JOSECredential{tok: tok, payloadData: CredentialData(claims)}
+	e := &JOSECredential{keptLoader: keptLoader{options.contextLoader}, tok: tok, payloadData: CredentialData(claims)}
 	return e, e.executeOptions(opts...)
 }
 
@@ -325,9 +328,7 @@ func (j *JOSECredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
 		return err
 	}
-	// The caller owns opts: append to a copy, never into its spare capacity.
-	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
-	return j.executeOptions(opts...)
+	return j.executeOptions(append(j.with(opts), WithVerifyProof())...)
 }
 
 // Serialize returns the token to hand to someone else: the issuer-signed JWT,
@@ -371,7 +372,7 @@ func (j *JOSECredential) present(selectedDisclosures []string) (*JOSECredential,
 	if err != nil {
 		return nil, err
 	}
-	return ParseJOSECredential(tok.String())
+	return ParseJOSECredential(tok.String(), WithContextLoader(j.load))
 }
 
 // PresentWithKBJWT creates a selective-disclosure presentation of this
@@ -445,6 +446,7 @@ func (j *JOSECredential) ExtractField(path string) any {
 
 func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
+	jsonld := options.pinJSONLD()
 
 	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
 	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
@@ -513,7 +515,10 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	// (verifiesConformance). For a vc+sd-jwt the document is the processed
 	// payload (VC-JOSE-COSE §5.2, RFC 9901 §7.1): what the holder disclosed.
 	if options.verifiesConformance() {
-		if err := requireConformingJOSE(j.payloadData, false, options.jsonldLimits); err != nil {
+		if err := requireConformingJOSE(j.payloadData, false, jsonld); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
+		if err := options.relatedDigests(j.payloadData).CheckContexts(jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}

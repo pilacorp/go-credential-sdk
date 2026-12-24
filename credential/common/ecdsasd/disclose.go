@@ -19,7 +19,7 @@ type disclosureData struct {
 // createDisclosureData derives the data needed for a disclosure (derived) proof
 // from the base proof and the holder's selective pointers. Ports
 // ecdsa-sd-2023-cryptosuite createDisclosureData.
-func createDisclosureData(document map[string]interface{}, baseProofValue string, selectivePointers []string) (*disclosureData, error) {
+func createDisclosureData(document map[string]interface{}, baseProofValue string, selectivePointers []string, jsonld processor.JSONLDOptions) (*disclosureData, error) {
 	// 1. Parse base proof value.
 	bp, err := parseBaseProofValue(baseProofValue)
 	if err != nil {
@@ -32,7 +32,7 @@ func createDisclosureData(document map[string]interface{}, baseProofValue string
 		"mandatory": bp.MandatoryPointers,
 		"selective": selectivePointers,
 		"combined":  combined,
-	})
+	}, jsonld)
 	if err != nil {
 		return nil, err
 	}

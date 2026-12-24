@@ -23,6 +23,7 @@ import (
 type JWTHeaders map[string]interface{}
 
 type JWTCredential struct {
+	keptLoader                          // for the status lists: the credential itself is not read as JSON-LD
 	signingInput string                 // JWT header.payload (base64 encoded)
 	payloadData  CredentialData         // The vc claim, parsed as CredentialData
 	jwtClaims    map[string]interface{} // Top-level JWT claims (iss, sub, exp, nbf, iat, jti)
@@ -120,6 +121,7 @@ func NewJWTCredential(vcc CredentialContents, opts ...CredentialOpt) (*JWTCreden
 	}
 
 	e := &JWTCredential{
+		keptLoader:   keptLoader{options.contextLoader},
 		signingInput: headerEncoded + "." + payloadEncoded,
 		payloadData:  payloadData,
 		jwtClaims:    otherClaims,
@@ -143,7 +145,8 @@ func encodeJWTHeader(key jwt.SigningKey) (string, error) {
 }
 
 func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JWT11)
+	if err != nil {
 		return nil, err
 	}
 	rawJWT = strings.TrimSpace(strings.Trim(rawJWT, "\""))
@@ -217,6 +220,7 @@ func ParseJWTCredential(rawJWT string, opts ...CredentialOpt) (*JWTCredential, e
 	signingInput := headerEncoded + "." + payloadEncoded
 
 	e := &JWTCredential{
+		keptLoader:   keptLoader{options.contextLoader},
 		signingInput: signingInput,
 		payloadData:  CredentialData(vcMap),
 		jwtClaims:    payloadMap,
@@ -323,9 +327,7 @@ func (j *JWTCredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
 		return err
 	}
-	// The caller owns opts: append to a copy, never into its spare capacity.
-	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
-	return j.executeOptions(opts...)
+	return j.executeOptions(append(j.with(opts), WithVerifyProof())...)
 }
 
 func (j *JWTCredential) Serialize() (any, error) {
@@ -396,6 +398,7 @@ func (j *JWTCredential) Present(selectedDisclosures []string) (Credential, error
 
 func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
+	options.pinJSONLD() // one loader for all the status lists
 
 	if options.isCheckRevocation && !options.isVerifyProof {
 		return fmt.Errorf("credential verification failed: WithCheckRevocation requires WithVerifyProof — the credential's proof must be verified before fetching its status list")

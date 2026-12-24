@@ -38,7 +38,7 @@ func scopedDoc(n int, key string) map[string]interface{} {
 // The limit counts every application of a scoped context, not every key: one
 // key over many objects is refused.
 func TestMaxScopedContextUses_ObjectsUnderOneKey(t *testing.T) {
-	limits := JSONLDLimits{MaxScopedContextUses: 10}
+	limits := JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxScopedContextUses: 10}}
 	if _, err := CanonicalizeNQuads(scopedDoc(8, "p"), limits); err != nil {
 		t.Fatalf("at the limit: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestMaxScopedContextUses_ObjectsUnderOneKey(t *testing.T) {
 func TestMaxScopedContextUses_CompactionOfFullIRIKey(t *testing.T) {
 	doc := scopedDoc(20, "https://ex.org/p")
 	doc["@context"] = []interface{}{"https://www.w3.org/ns/credentials/v2", doc["@context"]}
-	_, _, err := CompactedForms(doc, JSONLDLimits{MaxScopedContextUses: 10})
+	_, _, err := CompactedForms(doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxScopedContextUses: 10}})
 	if !errors.Is(err, ErrTooManyScopedContextUses) {
 		t.Fatalf("err = %v, want ErrTooManyScopedContextUses", err)
 	}
@@ -65,38 +65,38 @@ func TestMaxScopedContextUses_CompactionOfFullIRIKey(t *testing.T) {
 // and refuses a second limits value rather than dropping it.
 func TestEntryPointLimits(t *testing.T) {
 	doc := scopedDoc(10, "p")
-	if _, err := CanonicalizeNQuads(doc, JSONLDLimits{MaxValues: 5}); !errors.Is(err, ErrTooManyValues) {
+	if _, err := CanonicalizeNQuads(doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: 5}}); !errors.Is(err, ErrTooManyValues) {
 		t.Fatalf("MaxValues: err = %v, want ErrTooManyValues", err)
 	}
-	if _, err := ExpandJSONLD(doc, JSONLDLimits{}, JSONLDLimits{MaxValues: 5}); err == nil {
+	if _, err := ExpandJSONLD(doc, JSONLDOptions{}, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: 5}}); err == nil {
 		t.Fatal("two limits values were accepted")
 	}
 }
 
 // limitEntries are the entry points that count MaxValues on their input.
-var limitEntries = map[string]func(map[string]interface{}, JSONLDLimits) error{
-	"CheckJSONLDLimits": CheckJSONLDLimits,
-	"CanonicalizeDocument": func(d map[string]interface{}, l JSONLDLimits) error {
+var limitEntries = map[string]func(map[string]interface{}, JSONLDOptions) error{
+	"CheckJSONLDLimits": func(d map[string]interface{}, o JSONLDOptions) error { return CheckJSONLDLimits(d, o.JSONLDLimits) },
+	"CanonicalizeDocument": func(d map[string]interface{}, l JSONLDOptions) error {
 		_, err := CanonicalizeDocument(d, l)
 		return err
 	},
-	"Canonicalize": func(d map[string]interface{}, l JSONLDLimits) error {
+	"Canonicalize": func(d map[string]interface{}, l JSONLDOptions) error {
 		_, err := Canonicalize(d, l)
 		return err
 	},
-	"LegacyCanonicalizeDocument": func(d map[string]interface{}, l JSONLDLimits) error {
+	"LegacyCanonicalizeDocument": func(d map[string]interface{}, l JSONLDOptions) error {
 		_, err := LegacyCanonicalizeDocument(d, l)
 		return err
 	},
-	"LegacyCanonicalize": func(d map[string]interface{}, l JSONLDLimits) error {
+	"LegacyCanonicalize": func(d map[string]interface{}, l JSONLDOptions) error {
 		_, err := LegacyCanonicalize(d, l)
 		return err
 	},
-	"ExpandJSONLD": func(d map[string]interface{}, l JSONLDLimits) error {
+	"ExpandJSONLD": func(d map[string]interface{}, l JSONLDOptions) error {
 		_, err := ExpandJSONLD(d, l)
 		return err
 	},
-	"CompactedForms": func(d map[string]interface{}, l JSONLDLimits) error {
+	"CompactedForms": func(d map[string]interface{}, l JSONLDOptions) error {
 		_, _, err := CompactedForms(d, l)
 		return err
 	},
@@ -115,10 +115,10 @@ func TestCheckJSONLDLimits_MaxValuesGoTyped(t *testing.T) {
 	}
 	for name, entry := range limitEntries {
 		t.Run(name, func(t *testing.T) {
-			if err := entry(newDoc(), JSONLDLimits{MaxValues: 5}); err != nil {
+			if err := entry(newDoc(), JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: 5}}); err != nil {
 				t.Fatalf("at the limit: %v", err)
 			}
-			if err := entry(newDoc(), JSONLDLimits{MaxValues: 4}); !errors.Is(err, ErrTooManyValues) {
+			if err := entry(newDoc(), JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: 4}}); !errors.Is(err, ErrTooManyValues) {
 				t.Fatalf("over the limit: err = %v, want ErrTooManyValues", err)
 			}
 		})
@@ -151,14 +151,14 @@ func TestCanonicalizeDocument_MaxValuesCountsTheDocument(t *testing.T) {
 			if err != nil {
 				t.Fatalf("no limits: %v", err)
 			}
-			got, err := CanonicalizeDocument(tc.doc, JSONLDLimits{MaxValues: tc.values})
+			got, err := CanonicalizeDocument(tc.doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: tc.values}})
 			if err != nil {
 				t.Fatalf("at the limit: %v", err)
 			}
 			if !bytes.Equal(got, want) {
 				t.Fatalf("limits changed the output")
 			}
-			if _, err := CanonicalizeDocument(tc.doc, JSONLDLimits{MaxValues: tc.values - 1}); !errors.Is(err, ErrTooManyValues) {
+			if _, err := CanonicalizeDocument(tc.doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: tc.values - 1}}); !errors.Is(err, ErrTooManyValues) {
 				t.Fatalf("over the limit: err = %v, want ErrTooManyValues", err)
 			}
 			if err := CheckJSONLDLimits(tc.doc, JSONLDLimits{MaxValues: tc.values}); err != nil {
@@ -176,7 +176,7 @@ func TestMaxValues_CountedBeforeConversion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			doc := map[string]interface{}{"@context": "https://www.w3.org/ns/credentials/v2", "type": "VerifiableCredential"}
 			doc["self"] = doc
-			if err := entry(doc, JSONLDLimits{MaxValues: 10}); !errors.Is(err, ErrTooManyValues) {
+			if err := entry(doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxValues: 10}}); !errors.Is(err, ErrTooManyValues) {
 				t.Fatalf("err = %v, want ErrTooManyValues", err)
 			}
 		})

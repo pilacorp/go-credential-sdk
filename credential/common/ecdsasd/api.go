@@ -19,21 +19,22 @@ const Cryptosuite = "ecdsa-sd-2023"
 // JSON Pointers (RFC 6901) the issuer forces to always be disclosed; every
 // other statement becomes selectively disclosable. issuerSigner signs the base
 // signature with the issuer's P-256 key. The document body is left unchanged.
-// An optional issuerPub is the key the verification method publishes; when
-// given, the base signature is checked against it. Every mandatory pointer must
-// be "" or start with "/", and must match document.
-func CreateBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub ...*ecdsa.PublicKey) (string, error) {
+// issuerPub is the key the verification method publishes; when it is not nil,
+// the base signature is checked against it. Every mandatory pointer must be ""
+// or start with "/", and must match document. opts carries the loader of the
+// contexts this SDK does not bundle.
+func CreateBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) (string, error) {
+	jsonld, err := processor.PinOptions(opts...)
+	if err != nil {
+		return "", err
+	}
 	if err := checkPointers(document, mandatoryPointers); err != nil {
 		return "", err
 	}
-	var pub *ecdsa.PublicKey
-	if len(issuerPub) > 0 {
-		pub = issuerPub[0]
-	}
-	if pub != nil && !eckey.IsPoint(pub) {
+	if issuerPub != nil && !eckey.IsPoint(issuerPub) {
 		return "", errIssuerKeyNotPoint
 	}
-	return createBaseProof(document, proofConfig, mandatoryPointers, issuerSigner, pub)
+	return createBaseProof(document, proofConfig, mandatoryPointers, issuerSigner, issuerPub, jsonld)
 }
 
 // errIssuerKeyNotPoint refuses an issuer key that is not a point on its
@@ -48,11 +49,16 @@ var errIssuerKeyNil = errors.New("ecdsasd: issuer public key is nil")
 // selectivePointers (JSON Pointers). The base credential is not modified. Every
 // selective pointer must be "" or start with "/", and must match document; the
 // mandatory pointers stored in the base proof are read as they were issued.
-func DeriveProof(document map[string]interface{}, baseProofValue string, selectivePointers []string) (map[string]interface{}, string, error) {
+// opts carries the loader of the contexts this SDK does not bundle.
+func DeriveProof(document map[string]interface{}, baseProofValue string, selectivePointers []string, opts ...processor.JSONLDOptions) (map[string]interface{}, string, error) {
+	jsonld, err := processor.PinOptions(opts...)
+	if err != nil {
+		return nil, "", err
+	}
 	if err := checkPointers(document, selectivePointers); err != nil {
 		return nil, "", err
 	}
-	dd, err := createDisclosureData(document, baseProofValue, selectivePointers)
+	dd, err := createDisclosureData(document, baseProofValue, selectivePointers, jsonld)
 	if err != nil {
 		return nil, "", err
 	}
@@ -71,15 +77,25 @@ func DeriveProof(document map[string]interface{}, baseProofValue string, selecti
 
 // VerifyBaseProof verifies an ecdsa-sd-2023 base proof. It is the check an
 // issuer runs on a proof it still holds. Verifiers use VerifyProof, which
-// refuses this header because the base proof carries the HMAC key.
-func VerifyBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey) error {
-	return verifyBaseProof(document, proofConfig, proofValue, issuerPub)
+// refuses this header because the base proof carries the HMAC key. opts carries
+// the loader of the contexts this SDK does not bundle.
+func VerifyBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) error {
+	jsonld, err := processor.PinOptions(opts...)
+	if err != nil {
+		return err
+	}
+	return verifyBaseProof(document, proofConfig, proofValue, issuerPub, jsonld)
 }
 
 // VerifyProof verifies an ecdsa-sd-2023 derived proof against the issuer's
 // public key. DI ECDSA 1.0 §3.5.8 accepts only the derived header 0xd95d01.
 // A base proof (0xd95d00) carries the HMAC key and is refused here; the issuer
-// checks that proof when it is created, inside CreateBaseProof.
-func VerifyProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey) error {
-	return verifyProof(canonicalizer(document), proofConfig, proofValue, issuerPub, processor.JSONLDLimits{})
+// checks that proof when it is created, inside CreateBaseProof. opts carries the
+// loader of the contexts this SDK does not bundle, and the limits on the work.
+func VerifyProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) error {
+	jsonld, err := processor.PinOptions(opts...)
+	if err != nil {
+		return err
+	}
+	return verifyProof(canonicalizer(document, jsonld), proofConfig, proofValue, issuerPub, jsonld)
 }

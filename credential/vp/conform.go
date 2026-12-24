@@ -37,8 +37,8 @@ var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
 // signature and after what bounds it (the proof's expiry, the JWT's exp and
 // nbf, challenge and domain, the key binding JWT). VC Data Model 2.0 §7.1
 // allows that order, and it keeps the securing mechanism's errors first and a
-// document nobody signed away from JSON-LD processing, which may fetch a
-// context.
+// document nobody signed away from JSON-LD processing, which may ask
+// the loader for a context.
 func (o *presentationOptions) verifiesConformance() bool {
 	return o.isVerifyProof && !o.acceptsLegacyDocuments()
 }
@@ -55,7 +55,7 @@ func wireForm(m PresentationData) (map[string]interface{}, error) {
 // VC Data Model 2.0 §4.13 has a presentation carry objects. Building, signing
 // and a proof over the canonical form check that for every presentation
 // (checkCarriedCredentials); under a JwtProof2020 only a 2.0 one owes it.
-func requireConformingJSONLD(m PresentationData, o vcdm.Options, covered jsonldform.Covered, limits processor.JSONLDLimits) error {
+func requireConformingJSONLD(m PresentationData, o vcdm.Options, covered jsonldform.Covered, jsonld processor.JSONLDOptions) error {
 	doc, err := wireForm(m)
 	if err != nil {
 		return err
@@ -68,21 +68,21 @@ func requireConformingJSONLD(m PresentationData, o vcdm.Options, covered jsonldf
 			return fmt.Errorf("%w (VC Data Model 2.0 §4.13): %w", err, ErrNonConformingDocument)
 		}
 	}
-	return jsonldform.CheckJSON(doc, vpCompactedForm, covered, limits)
+	return jsonldform.CheckJSON(doc, vpCompactedForm, covered, jsonld)
 }
 
 // requireConformingToSign is requireConformingJSONLD for a document about to
 // be signed, or to have a proof attached: the caller's own, so no verifier
 // limit applies. Every route that calls it checks the compacted form itself,
 // after its options.
-func requireConformingToSign(m PresentationData) error {
-	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, processor.JSONLDLimits{})
+func requireConformingToSign(m PresentationData, jsonld processor.JSONLDOptions) error {
+	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, jsonld)
 }
 
 // requireConformingToBuild holds a presentation being built to the rules read
 // by member name; NewJSONPresentation checks the credentials it carries. What
 // needs JSON-LD processing (the terms, the compacted form) waits for
-// requireConformingToSign, so a build fetches no context.
+// requireConformingToSign, so a build reads no context.
 func requireConformingToBuild(m PresentationData) error {
 	doc, err := wireForm(m)
 	if err != nil {
@@ -125,9 +125,9 @@ func requireConformingJWT11(m PresentationData, claims map[string]interface{}, s
 // signed and ignored in a received one (jsonldform.CheckToken).
 // The builders and the parsers have already held it to the 2.0 context
 // (requireV2Presentation).
-func requireConformingJOSE(m PresentationData, sign bool, limits processor.JSONLDLimits) error {
+func requireConformingJOSE(m PresentationData, sign bool, jsonld processor.JSONLDOptions) error {
 	return requireConformingPayload(m, sign, func(payload map[string]interface{}) error {
-		return jsonldform.CheckPayload(jwtutil.WithoutRegisteredClaims(payload), vpCompactedForm, sign, limits)
+		return jsonldform.CheckPayload(jwtutil.WithoutRegisteredClaims(payload), vpCompactedForm, sign, jsonld)
 	})
 }
 
@@ -135,9 +135,9 @@ func requireConformingJOSE(m PresentationData, sign bool, limits processor.JSONL
 // the token are in the CWT Claims header; only the challenge and the domain
 // are in the payload, as nonce and aud, where the SDK writes them
 // (NewCOSEPresentation).
-func requireConformingCOSE(m PresentationData, sign bool, limits processor.JSONLDLimits) error {
+func requireConformingCOSE(m PresentationData, sign bool, jsonld processor.JSONLDOptions) error {
 	return requireConformingPayload(m, sign, func(payload map[string]interface{}) error {
-		return jsonldform.Check(jwtutil.WithoutMembers(payload, "nonce", "aud"), vpCompactedForm, limits)
+		return jsonldform.Check(jwtutil.WithoutMembers(payload, "nonce", "aud"), vpCompactedForm, jsonld)
 	})
 }
 

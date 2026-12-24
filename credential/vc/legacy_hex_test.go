@@ -11,10 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"math/big"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -379,7 +376,7 @@ func TestVC_LegacyDocumentsGateRefusalNamesTheOption(t *testing.T) {
 	if err := json.Unmarshal([]byte(legacyHexUntypedVC), &doc); err != nil {
 		t.Fatal(err)
 	}
-	doc["evidence"] = map[string]interface{}{"@context": "https://attacker.example/ctx", "name": "x"}
+	doc["evidence"] = map[string]interface{}{"@context": map[string]interface{}{"note": "https://attacker.example/note"}, "name": "x"}
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -792,9 +789,6 @@ func TestVC_EmptySignedFormError(t *testing.T) {
 // that names one verifies offline under WithLegacyDocuments, over the
 // standard form and over the lossy one, and is refused without it.
 func TestVC_LegacyDocumentsReadsTheOldContextSpellingsOffline(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
-
 	const did = "did:example:jsonld-spelling"
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -880,11 +874,8 @@ func TestVC_LegacyDocumentsReadsTheOldContextSpellingsOffline(t *testing.T) {
 
 // Under WithLegacyDocuments a hex proof skips the compacted form check, which
 // is what refuses a bundled or approved @context below the root. Each nested @context is held to
-// the bundled and approved ones before any proof runs, so none is fetched.
+// the bundled and approved ones before any proof runs.
 func TestVC_LegacyDocumentsChecksNestedContextsBeforeTheProof(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
-
 	const did = "did:example:nested-context"
 	for _, nested := range []interface{}{
 		"https://attacker.example/ctx",
@@ -949,8 +940,6 @@ func TestVC_LegacyHashNilCredentials(t *testing.T) {
 // is a literal), but the check cannot tell, so with and without the option it
 // is refused before any DID is resolved, until its value is approved.
 func TestVC_LegacyDocumentsRefusesAContextInsideAJSONValue(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	const did = "did:example:json-value"
 	ctx := []interface{}{contextV2, map[string]interface{}{"data": map[string]interface{}{"@id": "https://ex.example/data", "@type": "@json"}}}
 	for name, value := range map[string]interface{}{
@@ -979,11 +968,9 @@ func TestVC_LegacyDocumentsRefusesAContextInsideAJSONValue(t *testing.T) {
 // A credential a presentation carries is a subtree of the presentation, and
 // its canonical form reads it, so an unknown @context anywhere in it, its
 // proof's own included, is refused under vp.WithLegacyDocuments before any DID
-// is resolved and without a request, whether or not the carried credentials
+// is resolved, whether or not the carried credentials
 // are validated.
 func TestVP_LegacyDocumentsRefusesAnUnknownContextInACarriedProof(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	const did = "did:example:carried-proof"
 	for name, set := range map[string]func(credential map[string]interface{}){
 		"proof's own @context": func(c map[string]interface{}) {
@@ -1031,19 +1018,8 @@ func TestVP_LegacyDocumentsRefusesAnUnknownContextInACarriedProof(t *testing.T) 
 	}
 }
 
-const carriedContext = "https://issuer-ctx.example/v1"
-
-// servesCarriedContext serves carriedContext and counts every request.
-type servesCarriedContext struct{ requests *int }
-
-func (s servesCarriedContext) RoundTrip(r *http.Request) (*http.Response, error) {
-	*s.requests++
-	if r.URL.String() != carriedContext {
-		return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
-	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/ld+json"}},
-		Body: io.NopCloser(strings.NewReader(`{"@context":{"issuerTerm":"https://issuer-ctx.example/issuerTerm"}}`)), Request: r}, nil
-}
+// carriedContext is inline: only WithKnownContexts approves one.
+var carriedContext = map[string]interface{}{"issuerTerm": "https://issuer-ctx.example/issuerTerm"}
 
 // carriedHexPresentation returns a presentation with a hex proof carrying one
 // hex-signed credential whose @context is [v2, carriedContext], and a resolver
@@ -1092,9 +1068,6 @@ func resolvedDocs(t *testing.T, r vmpkg.ResolverProvider, did string) []*vmpkg.D
 // under vp.WithLegacyDocuments as without it: in its root, its body and its
 // proof's members, as a list or as one object.
 func TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList(t *testing.T) {
-	requests := 0
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesCarriedContext{&requests}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	approved := vc.WithKnownContexts([]interface{}{contextV2, carriedContext}, carriedContext)
 	for name, tc := range map[string]struct {
 		sign, proof func(map[string]interface{})
@@ -1128,13 +1101,10 @@ func TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList(t *te
 			t.Errorf("%s with the option: %v, want accepted", name, err)
 		}
 		// AC-14d. When the carried credentials are not verified, no credential
-		// option is in force: the list approves nothing, and nothing is fetched.
-		// A fresh loader, so a fetch of the context is counted.
-		processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesCarriedContext{&requests}})
-		requests = 0
+		// option is in force: the list approves nothing.
 		err = p.Verify(vp.WithResolver(resolver), vp.WithVCValidation(approved), vp.WithSkipVCValidation(), vp.WithLegacyDocuments())
-		if !errors.Is(err, vc.ErrUnknownContext) || requests != 0 {
-			t.Errorf("%s, WithSkipVCValidation: err = %v after %d requests, want ErrUnknownContext and none", name, err, requests)
+		if !errors.Is(err, vc.ErrUnknownContext) {
+			t.Errorf("%s, WithSkipVCValidation: err = %v, want ErrUnknownContext", name, err)
 		}
 	}
 }
@@ -1145,9 +1115,6 @@ func TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList(t *te
 // credentials passes it, so such a presentation verifies; approved nowhere,
 // the presentation is refused before its proof is checked.
 func TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext(t *testing.T) {
-	requests := 0
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesCarriedContext{&requests}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	const issuer, holder = "did:example:old-form-issuer", "did:example:old-form-holder"
 	raw, issuerKeys := signedHexVC(t, issuer, map[string]interface{}{
 		"@context": []interface{}{contextV2, carriedContext}, "type": []interface{}{"VerifiableCredential"}, "issuer": issuer,
@@ -1205,7 +1172,7 @@ func signOldFormMultibase(t *testing.T, doc map[string]interface{}, vm string) *
 	for k, v := range proof {
 		config[k] = v
 	}
-	configForm, err := diproof.LegacyCanonicalConfig(config, processor.JSONLDLimits{})
+	configForm, err := diproof.LegacyCanonicalConfig(config, processor.JSONLDOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1257,8 +1224,6 @@ func TestVC_LegacyDocumentsGateRefusalWithNothingToApproveGetsNoHint(t *testing.
 // an approved value there verifies as before, whatever its entries; not
 // approved, a number entry is ErrInvalidContextEntry.
 func TestVC_LegacyDocumentsApprovedContextInsideJSONValueVerifies(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	const did = "did:example:json-value"
 	ctx := []interface{}{contextV2, map[string]interface{}{"data": map[string]interface{}{"@id": "https://ex.example/data", "@type": "@json"}}}
 	inner := []interface{}{contextV2, 42.0}
@@ -1281,8 +1246,6 @@ func TestVC_LegacyDocumentsApprovedContextInsideJSONValueVerifies(t *testing.T) 
 // value from a node, and an approved empty @context would approve a context
 // reset at every node.
 func TestVC_LegacyDocumentsEmptyContextInsideJSONValueIsRefused(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	const did = "did:example:json-empty"
 	ctx := []interface{}{contextV2, map[string]interface{}{"data": map[string]interface{}{"@id": "https://ex.example/data", "@type": "@json"}}}
 	for _, inner := range []interface{}{nil, []interface{}{}} {

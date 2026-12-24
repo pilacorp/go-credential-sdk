@@ -26,6 +26,7 @@ import (
 )
 
 type JSONPresentation struct {
+	keptLoader
 	presentationData PresentationData
 }
 
@@ -33,15 +34,14 @@ var _ Presentation = (*JSONPresentation)(nil)
 
 // NewJSONPresentation builds a presentation to secure with an embedded proof.
 // A term no context defines is refused when the presentation is signed, not
-// here, unless a 2.0 @context names undefined-terms/v2 elsewhere than last: such
-// a presentation is expanded here, which fetches any context the SDK does not
-// bundle.
+// here.
 //
 // It does not check the credentials it carries, and Verify refuses a
 // presentation with one that does not verify: Verify each first, or pass
 // WithVCValidation.
 func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JSONPresentation, error) {
-	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
+	options, err := checkOptions(opts, optrules.Build, optrules.JSONLD)
+	if err != nil {
 		return nil, err
 	}
 	m, err := serializePresentationContents(&vpc, carryForJSON)
@@ -55,7 +55,7 @@ func NewJSONPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JS
 		return nil, err
 	}
 
-	e := &JSONPresentation{presentationData: m}
+	e := &JSONPresentation{keptLoader: keptLoader{options.contextLoader}, presentationData: m}
 
 	return e, e.executeOptions(opts...)
 }
@@ -129,7 +129,8 @@ func requireV2ForEnvelopes(m PresentationData) error {
 }
 
 func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresentation, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JSONLD)
+	if err != nil {
 		return nil, err
 	}
 	if len(rawJSON) == 0 {
@@ -159,7 +160,7 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 		return nil, err
 	}
 
-	e := &JSONPresentation{presentationData: m}
+	e := &JSONPresentation{keptLoader: keptLoader{options.contextLoader}, presentationData: m}
 
 	return e, e.executeOptions(opts...)
 }
@@ -192,23 +193,25 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
+	options, err := checkOptions(e.with(opts), optrules.Sign, optrules.JSONLD)
+	if err != nil {
 		return err
 	}
+	jsonld := options.pinToSign()
 	if err := checkCarriedCredentials(e.presentationData); err != nil {
 		return err
 	}
 	// Before the options, which may resolve DIDs and check the credentials.
-	if err := requireConformingToSign(e.presentationData); err != nil {
+	if err := requireConformingToSign(e.presentationData, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 
-	if err := e.executeOptions(signingOptions(opts)...); err != nil {
+	if err := e.executeOptions(handDown(signingOptions(opts), jsonld)...); err != nil {
 		return err
 	}
 	// Verify refuses a presentation whose JSON is not in compacted form, so
 	// the SDK does not sign one.
-	if err := e.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
+	if err := e.verifyCompactedForm(jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 
@@ -222,7 +225,6 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vmURL))
 	}
 
-	options := getOptions(opts...)
 	suite, err := jsonmap.SigningSuiteForKey(kind)
 	if err != nil {
 		return err
@@ -238,6 +240,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 		jsonmap.WithVMPublicKey(vmPub),
 		jsonmap.WithChallenge(options.challenge),
 		jsonmap.WithDomain(options.domain),
+		jsonmap.WithContextLoader(jsonld.ContextLoader),
 	}
 
 	if suite == jsonmap.EcdsaSecp256k1Signature2019 {
@@ -271,13 +274,13 @@ func (e *JSONPresentation) GetSigningInput() ([]byte, error) {
 	if err := checkCarriedCredentials(e.presentationData); err != nil {
 		return nil, err
 	}
-	return (*jsonmap.JSONMap)(&e.presentationData).DocumentDigest()
+	return (*jsonmap.JSONMap)(&e.presentationData).DocumentDigest(e.jsonld())
 }
 
 // CreateProofSigning returns the 32-byte digest the external signer signs:
 // SHA-256 of the section 3.2.4 hashData built from docHash and the proof options.
 func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) ([]byte, error) {
-	hashData, err := (*jsonmap.JSONMap)(&e.presentationData).ProofHashData(docHash, proof)
+	hashData, err := (*jsonmap.JSONMap)(&e.presentationData).ProofHashData(docHash, proof, e.jsonld())
 	if err != nil {
 		return nil, err
 	}
@@ -311,10 +314,11 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
-	options, err := checkOptions(opts, optrules.Attach, optrules.JSONLD)
+	options, err := checkOptions(e.with(opts), optrules.Attach, optrules.JSONLD)
 	if err != nil {
 		return err
 	}
+	jsonld := options.pinToSign()
 	if err := checkCarriedCredentials(e.presentationData); err != nil {
 		return err
 	}
@@ -323,7 +327,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
 	}
-	if err := requireConformingToSign(e.presentationData); err != nil {
+	if err := requireConformingToSign(e.presentationData, jsonld); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 	m := (*jsonmap.JSONMap)(&e.presentationData)
@@ -332,7 +336,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	// asked by handing over a proof, and before attaching, so a proof that does
 	// not check out leaves nothing behind.
 	if options.isVerifyProof {
-		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose())); err != nil {
+		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose()), jsonmap.WithJSONLDOptions(jsonld)); err != nil {
 			return err
 		}
 		if err := diproof.CheckExpires([]dto.Proof{*proof}, options.leeway); err != nil {
@@ -340,10 +344,10 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 		}
 	}
 
-	if err := e.executeOptions(signingOptions(opts)...); err != nil {
+	if err := e.executeOptions(handDown(signingOptions(opts), jsonld)...); err != nil {
 		return err
 	}
-	if err := e.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
+	if err := e.verifyCompactedForm(jsonld); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 
@@ -354,7 +358,7 @@ func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
 		return err
 	}
-	opts = append(verifyOptions(opts), WithVerifyProof())
+	opts = append(verifyOptions(e.with(opts)), WithVerifyProof())
 
 	return e.executeOptions(opts...)
 }
@@ -432,9 +436,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// As for a credential, the context validation of VC Data Integrity 1.0
 	// §4.6 runs before the proof, whose check resolves the holder's DID and
 	// loads the contexts the presentation and its credentials name.
-	legacyOpts, jsonldLimits := legacydoc.Options(options.acceptsLegacyDocuments(), legacyHex, options.jsonldLimits)
+	legacyOpts, jsonld := legacydoc.Options(options.acceptsLegacyDocuments(), legacyHex, options.pinJSONLD())
 	if options.isVerifyProof {
-		if err := contextgate.Check((*jsonmap.JSONMap)(&e.presentationData), options.knownContexts, carriedContexts(options), jsonldLimits); err != nil {
+		if err := contextgate.Check((*jsonmap.JSONMap)(&e.presentationData), options.knownContexts, carriedContexts(options), jsonld); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", gateContextHint(err, options.isValidateVC))
 		}
 	}
@@ -450,7 +454,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Presentation),
 			jsonmap.WithMaxProofs(options.maxProofs),
-			jsonmap.WithJSONLDLimits(jsonldLimits),
+			jsonmap.WithJSONLDOptions(jsonld),
 		}, legacyOpts...)
 		isValid, err := (*jsonmap.JSONMap)(&e.presentationData).VerifyProof(
 			options.resolver, options.proofVerificationMethod, proofOpts...)
@@ -465,7 +469,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// document says (see vpCompactedForm). As for a credential, a
 		// JwtProof2020 binds its body key by key, and the conformance check
 		// below holds a 2.0 document to its form.
-		signsCanonical, err := e.verifyReceivedForm(jsonldLimits)
+		signsCanonical, err := e.verifyReceivedForm(jsonld)
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it, as for a legacy hex credential.
 			err = nil
@@ -494,7 +498,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// (verifiesConformance).
 		if options.verifiesConformance() {
 			covered := jsonldform.Covered{Terms: jsonmap.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
-			if err := requireConformingJSONLD(e.presentationData, vcdm.Options{}, covered, options.jsonldLimits); err != nil {
+			if err := requireConformingJSONLD(e.presentationData, vcdm.Options{}, covered, jsonld); err != nil {
 				return fmt.Errorf("failed to verify presentation: %w", err)
 			}
 		}
@@ -551,10 +555,10 @@ var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a presentation whose proof
 // is over its RDF and which names, at its root or anywhere below, the
-// credentials it carries included, a @context neither bundled nor approved (VC
-// Data Integrity 1.0 §4.6; WithKnownContexts says which values approve which
-// nodes). It is returned before the DID is resolved or a context requested. It
-// is processor.ErrUnknownContext.
+// credentials it carries included, a @context neither bundled, nor answered by
+// the loader of WithContextLoader, nor approved (VC Data Integrity 1.0 §4.6;
+// WithKnownContexts says which values approve which nodes). It is returned
+// before the DID is resolved. It is processor.ErrUnknownContext.
 var ErrUnknownContext = processor.ErrUnknownContext
 
 // ErrEmptyContext is the ErrUnknownContext of a presentation with no @context,
@@ -570,12 +574,12 @@ var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 // verifyReceivedForm reports whether the presentation's proof is over its RDF
 // and, if so, holds it to its compacted form as received. Its @context has
 // passed contextgate.Check, so the names mean what the verifier approved.
-func (e *JSONPresentation) verifyReceivedForm(limits processor.JSONLDLimits) (signsCanonical bool, err error) {
+func (e *JSONPresentation) verifyReceivedForm(jsonld processor.JSONLDOptions) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.presentationData)
 	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
-	return true, e.verifyCompactedForm(limits)
+	return true, e.verifyCompactedForm(jsonld)
 }
 
 // gateContextHint tells the caller of a @context contextgate.Check refused
@@ -597,13 +601,13 @@ func gateContextHint(err error, carriedVerified bool) error {
 // verifyCompactedForm refuses a presentation whose JSON, for a property in
 // vpCompactedForm, does not say what its signed meaning says. The raw data is
 // never mutated.
-func (e *JSONPresentation) verifyCompactedForm(limits processor.JSONLDLimits) error {
+func (e *JSONPresentation) verifyCompactedForm(jsonld processor.JSONLDOptions) error {
 	body, err := (*jsonmap.JSONMap)(&e.presentationData).ToMap()
 	if err != nil {
 		return fmt.Errorf("compact form check: serialize body: %w", err)
 	}
 	delete(body, "proof")
-	return compactform.Check(body, vpCompactedForm, limits)
+	return compactform.Check(body, vpCompactedForm, jsonld)
 }
 
 // checkChallengeAndDomain enforces WithExpectedChallenge / WithExpectedDomain

@@ -44,6 +44,7 @@ func TestEveryPresentationOptionIsDecided(t *testing.T) {
 		"WithSkipVCValidation":        embedded,
 		"WithResolver":                resolving,
 		"WithBaseURL":                 resolving,
+		"WithContextLoader":           "used wherever a context is read, which every entry may do",
 	}
 	optrulestest.Covered(t, presentationRules, "PresentationOpt", samples, unrestricted)
 }

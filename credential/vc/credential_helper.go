@@ -11,6 +11,7 @@ import (
 	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -616,6 +617,7 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 		}
 	}
 
+	digests := opts.relatedDigests(m)
 	for _, schema := range schemaList {
 		var schemaMap map[string]interface{}
 
@@ -658,9 +660,18 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 			if len(schemaBytes) == 0 {
 				return fmt.Errorf("failed to load schema via custom loader: schema is empty")
 			}
+			// Before the schema is evaluated: a digest that differs is an error
+			// (VC Data Model 2.0 §5.3), and its rules are then not the ones the
+			// issuer meant.
+			if err := digests.Check(schemaID, schemaBytes); err != nil {
+				return err
+			}
 			schemaLoader = gojsonschema.NewStringLoader(string(schemaBytes))
 		} else {
 			// Fallback to default behavior: load schema by reference (remote URL or file).
+			if digests.Names(schemaID) {
+				return fmt.Errorf("%w: %q: pass its bytes with WithSchemaLoader", ErrRelatedResourceUnchecked, errtext.Clip(schemaID))
+			}
 			schemaLoader = gojsonschema.NewReferenceLoader(schemaID)
 		}
 		credentialLoader := gojsonschema.NewGoLoader(copyMap)
@@ -734,11 +745,14 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 		issuerDID, _ = jsonmap.DIDFromField(c["issuer"])
 	}
 
+	digests := options.relatedDigests(c)
 	clientOpts := []credentialstatus.Option{
 		credentialstatus.WithResolver(options.resolver),
 		credentialstatus.WithMaxProofs(options.maxProofs),
 		credentialstatus.WithExpectedAudience(options.expectedAudience),
 		credentialstatus.WithKnownContexts(options.knownContexts...),
+		credentialstatus.WithContextLoader(options.contextLoader),
+		credentialstatus.WithBodyCheck(digests.Check),
 	}
 	if options.acceptLegacyStatusList {
 		clientOpts = append(clientOpts, credentialstatus.WithLegacyStatusList())

@@ -14,10 +14,6 @@ import (
 // canonicalization cost once per distinct canonical form rather than once per
 // proof.
 //
-// Every method is nil-receiver-safe: a nil cache computes fresh from the
-// JSONMap without storing, so callers always go through the cache method —
-// no wrapper functions or if-nil branches at the call site.
-//
 // The cache is not safe for concurrent use: it is scoped to a single
 // VerifyProof call which runs the loop sequentially.
 type digestCache struct {
@@ -45,8 +41,8 @@ type digestCache struct {
 	hexDigestErr [2]error
 	hexDigestOK  [2]bool
 
-	// limits bounds the JSON-LD work of each canonicalization.
-	limits processor.JSONLDLimits
+	// jsonld is what each canonicalization takes from the caller, pinned.
+	jsonld processor.JSONLDOptions
 	// lossyLegacyHex is WithLossyLegacyHex.
 	lossyLegacyHex bool
 	// legacyForm is WithLegacyCanonicalForm.
@@ -63,11 +59,8 @@ type digestCache struct {
 }
 
 // documentDigest returns SHA-256 of the canonical body, with the errors of
-// JSONMap.DocumentDigest. A nil receiver computes fresh without storing.
+// JSONMap.DocumentDigest.
 func (c *digestCache) documentDigest(m *JSONMap) ([]byte, error) {
-	if c == nil {
-		return m.DocumentDigest()
-	}
 	if !c.bodyDigestOK {
 		c.bodyDigest, c.bodyDigestErr = c.computeDocumentDigest(m)
 		c.bodyDigestOK = true
@@ -81,7 +74,7 @@ func (c *digestCache) computeDocumentDigest(m *JSONMap) ([]byte, error) {
 		return nil, err
 	}
 	if c.oldForm {
-		canonical, err := processor.LegacyCanonicalize(body, c.limits)
+		canonical, err := processor.LegacyCanonicalize(body, c.jsonld)
 		if err != nil {
 			return nil, err
 		}
@@ -102,7 +95,7 @@ func (c *digestCache) computeDocumentDigest(m *JSONMap) ([]byte, error) {
 // bodyWithoutProof result.
 func (c *digestCache) canonicalNQuads(body map[string]interface{}) ([]string, error) {
 	if !c.bodyNQuadsOK {
-		c.bodyNQuads, c.bodyNQuadsErr = processor.CanonicalizeNQuads(body, c.limits)
+		c.bodyNQuads, c.bodyNQuadsErr = processor.CanonicalizeNQuads(body, c.jsonld)
 		c.bodyNQuadsOK = true
 		if c.bodyNQuadsErr == nil {
 			c.misses++
@@ -112,28 +105,20 @@ func (c *digestCache) canonicalNQuads(body map[string]interface{}) ([]string, er
 }
 
 // legacyHexCanonicalize returns the legacy digest over the form the cache's
-// lossyLegacyHex picks. A nil receiver computes the standard one fresh without
-// storing.
+// lossyLegacyHex picks.
 func (c *digestCache) legacyHexCanonicalize(m *JSONMap) ([]byte, error) {
-	if c == nil {
-		return m.LegacyHexCanonicalize()
-	}
 	return c.legacyHexDigest(m, c.lossyLegacyHex)
 }
 
 // legacyHexDigest returns the legacy digest over the standard canonical form,
-// or over the lossy one when lossy is set, caching each result. A nil receiver
-// computes fresh without storing.
+// or over the lossy one when lossy is set, caching each result.
 func (c *digestCache) legacyHexDigest(m *JSONMap, lossy bool) ([]byte, error) {
-	if c == nil {
-		return m.legacyHexCanonicalize(processor.JSONLDLimits{}, lossy)
-	}
 	i := 0
 	if lossy {
 		i = 1
 	}
 	if !c.hexDigestOK[i] {
-		c.hexDigest[i], c.hexDigestErr[i] = m.legacyHexCanonicalize(c.limits, lossy)
+		c.hexDigest[i], c.hexDigestErr[i] = m.legacyHexCanonicalize(c.jsonld, lossy)
 		c.hexDigestOK[i] = true
 		if c.hexDigestErr[i] == nil {
 			c.misses++
@@ -145,14 +130,10 @@ func (c *digestCache) legacyHexDigest(m *JSONMap, lossy bool) ([]byte, error) {
 // checksLossyHex reports whether a legacy hex proof that does not verify over
 // the standard canonical form is checked again over the lossy one
 // (WithLossyLegacyHex).
-func (c *digestCache) checksLossyHex() bool { return c != nil && c.lossyLegacyHex }
+func (c *digestCache) checksLossyHex() bool { return c.lossyLegacyHex }
 
-// bodyWithoutProof returns the body-without-proof, caching the result when the
-// receiver is non-nil. A nil receiver computes fresh without storing.
+// bodyWithoutProof returns the body-without-proof, caching the result.
 func (c *digestCache) bodyWithoutProof(m *JSONMap) (map[string]interface{}, error) {
-	if c == nil {
-		return m.bodyWithoutProof()
-	}
 	if !c.bodyNoProofOK {
 		c.bodyNoProof, c.bodyNoProofErr = m.bodyWithoutProof()
 		c.bodyNoProofOK = true
@@ -161,16 +142,12 @@ func (c *digestCache) bodyWithoutProof(m *JSONMap) (map[string]interface{}, erro
 }
 
 // sdCanonicalizer returns the canon function an ecdsa-sd-2023 proof check
-// calls once the proof value has passed its header and parse checks. With a
-// cache it shares the N-Quads that documentDigest hashes; a nil receiver
-// canonicalizes on each call (the single-proof path).
+// calls once the proof value has passed its header and parse checks. It shares
+// the N-Quads that documentDigest hashes.
 func (c *digestCache) sdCanonicalizer(m *JSONMap) (func() ([]string, error), error) {
 	body, err := c.bodyWithoutProof(m)
 	if err != nil {
 		return nil, err
-	}
-	if c == nil {
-		return func() ([]string, error) { return processor.CanonicalizeNQuads(body) }, nil
 	}
 	return func() ([]string, error) { return c.canonicalNQuads(body) }, nil
 }
@@ -181,7 +158,7 @@ func (c *digestCache) sdCanonicalizer(m *JSONMap) (func() ([]string, error), err
 // proofs of v1.8.0 to v1.15.1 signed.
 func (c *digestCache) legacyView() *digestCache {
 	if c.legacy == nil {
-		c.legacy = &digestCache{limits: c.limits, oldForm: true, lossyLegacyHex: true}
+		c.legacy = &digestCache{jsonld: c.jsonld, oldForm: true, lossyLegacyHex: true}
 	}
 	return c.legacy
 }
@@ -200,7 +177,7 @@ func (c *digestCache) orLegacyForm(verify func(*digestCache) (bool, error)) (boo
 // own: legacy runs on legacyView in place of verify.
 func (c *digestCache) orLegacy(verify, legacy func(*digestCache) (bool, error)) (bool, error) {
 	ok, err := verify(c)
-	if ok || c == nil || !c.legacyForm {
+	if ok || !c.legacyForm {
 		return ok, err
 	}
 	lok, lerr := legacy(c.legacyView())
@@ -234,11 +211,3 @@ func eitherCheck(ok bool, err error, lok bool, lerr error) (bool, error) {
 // errSignatureMismatch stands for a check that returned no error but did not
 // verify, when the other check of orLegacy has an error to name.
 var errSignatureMismatch = errors.New("signature does not verify")
-
-// jsonldLimits returns the limits of a verification, none for a nil cache.
-func (c *digestCache) jsonldLimits() processor.JSONLDLimits {
-	if c == nil {
-		return processor.JSONLDLimits{}
-	}
-	return c.limits
-}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	commoncrypto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
@@ -19,9 +20,9 @@ import (
 // ecdsa-sd-2023 createSignData + createBaseProofValue steps.
 // issuerPub, when non-nil, is the key the verification method publishes; the
 // base signature is checked against it.
-func createBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub *ecdsa.PublicKey) (string, error) {
+func createBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub *ecdsa.PublicKey, jsonld processor.JSONLDOptions) (string, error) {
 	// 1. proofHash over the proof configuration.
-	proofHash, err := hashProofConfig(proofConfig)
+	proofHash, err := hashProofConfig(proofConfig, jsonld)
 	if err != nil {
 		return "", err
 	}
@@ -33,7 +34,7 @@ func createBaseProof(document map[string]interface{}, proofConfig map[string]int
 	}
 
 	// 3. Canonicalize + group by mandatory pointers.
-	grouped, err := canonicalizeAndGroup(document, hmacKey, map[string][]string{"mandatory": mandatoryPointers})
+	grouped, err := canonicalizeAndGroup(document, hmacKey, map[string][]string{"mandatory": mandatoryPointers}, jsonld)
 	if err != nil {
 		return "", err
 	}

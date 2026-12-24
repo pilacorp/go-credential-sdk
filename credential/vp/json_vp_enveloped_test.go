@@ -6,9 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -525,25 +522,13 @@ func TestJSONPresentation_ReadingChecksTheContextFirst(t *testing.T) {
 	}
 }
 
-const envelopeContext = "https://issuer-ctx.example/v1"
-
-// servesEnvelopeContext serves envelopeContext and refuses any other URL.
-type servesEnvelopeContext struct{}
-
-func (servesEnvelopeContext) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.String() != envelopeContext {
-		return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
-	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/ld+json"}},
-		Body: io.NopCloser(strings.NewReader(`{"@context":{"issuerTerm":"https://issuer-ctx.example/issuerTerm"}}`)), Request: r}, nil
-}
+// envelopeContext is inline: only WithKnownContexts approves one.
+var envelopeContext = map[string]interface{}{"issuerTerm": "https://issuer-ctx.example/issuerTerm"}
 
 // An envelope is a node below verifiableCredential: under WithLegacyDocuments
 // its own @context meets the contexts approved for credentials, as a carried
 // credential's does, though vc reads the token and never the envelope.
 func TestJSONPresentation_LegacyDocumentsApprovesAnEnvelopeContextThroughTheCredentialList(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: servesEnvelopeContext{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	resolver, prov := joseVPFixture(t, envelopeDID)
 	cred := signedJOSECredential(t, resolver, prov, "urn:uuid:enveloped-legacy")
 	doc := signedJSONVP(t, resolver, prov, envelopedVPContents(cred))

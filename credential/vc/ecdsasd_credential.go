@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
-	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -46,7 +45,9 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // disclosable. Each path is either a JSON Pointer ("/credentialSubject/name",
 // as in the W3C spec) or a dot path ("credentialSubject.name"). Include
 // "/renderMethod" when the credential has render methods: otherwise a holder
-// can drop or trim them in Derive and the derived proof still verifies.
+// can drop or trim them in Derive and the derived proof still verifies. Include
+// "/relatedResource" for the same reason: without it a holder can drop the
+// digests a verifier checks.
 //
 // The proof is bound to the VM WithVerificationMethodKey pins, or by default
 // the assertionMethod VM verificationmethod.SelectDefaultSigningVM picks; it must
@@ -56,17 +57,19 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
+	options, err := checkOptions(e.base.with(opts), optrules.Sign, optrules.JSONLD)
+	if err != nil {
 		return err
 	}
-	if err := requireConformingToSign(e.base.credentialData); err != nil {
+	jsonld := options.pinToSign()
+	if err := requireConformingToSign(e.base.credentialData, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 	if err := e.base.executeOptions(signingOptions(opts)...); err != nil {
 		return err
 	}
 	// The derived credential would be refused for it at Verify.
-	if err := e.base.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
+	if err := e.base.verifyCompactedForm(jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 	vm, vmURL, err := e.base.resolveSigningVMEntry(opts...)
@@ -88,7 +91,7 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 
 		return (*jsonmap.JSONMap)(&e.base.credentialData).AddECDSASDBaseProof(
 			signerProvider, vmURL, "assertionMethod", dotPathsToPointers(mandatoryPaths),
-			jsonmap.WithVMPublicKey(vmPub))
+			jsonmap.WithVMPublicKey(vmPub), jsonmap.WithContextLoader(jsonld.ContextLoader))
 	default:
 		return fmt.Errorf("unsupported key kind %v for ecdsa-sd-2023 credential", kind)
 	}
@@ -102,16 +105,14 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 // VerifiableCredential, with any paths. The receiver is unchanged. The result is a plain
 // *JSONCredential — a derived SD credential cannot be derived again.
 func (e *ECDSASDCredential) Derive(selectivePaths []string) (*JSONCredential, error) {
-	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(dotPathsToPointers(selectivePaths))
+	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(dotPathsToPointers(selectivePaths), e.base.jsonld())
 	if err != nil {
 		return nil, fmt.Errorf("failed to derive selective disclosure: %w", err)
 	}
 	if err := checkDerived(e.base.credentialData, CredentialData(derived)); err != nil {
 		return nil, err
 	}
-	return &JSONCredential{
-		credentialData: CredentialData(derived),
-	}, nil
+	return &JSONCredential{keptLoader: e.base.keptLoader, credentialData: CredentialData(derived)}, nil
 }
 
 // checkDerived refuses a derived credential that misses a member the data model

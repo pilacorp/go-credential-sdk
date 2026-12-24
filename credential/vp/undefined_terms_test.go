@@ -6,13 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"testing"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
@@ -22,14 +19,6 @@ const (
 	undefinedTermsV2Ctx = "https://www.w3.org/ns/credentials/undefined-terms/v2"
 	undefinedTermsDID   = "did:nda:testnet:undefined-terms-vp"
 )
-
-// noNetworkTransport refuses every request, so a context that is not bundled
-// fails the test instead of being fetched.
-type noNetworkTransport struct{}
-
-func (noNetworkTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
-}
 
 // VCDM 2.0 §5.2: undefined-terms/v2 is the last value of @context. A VP that
 // names it signs and verifies with no network on P-256 (ecdsa-rdfc-2019) and
@@ -60,9 +49,6 @@ func TestUndefinedTermsV2_VP_SignVerify_NoNetwork(t *testing.T) {
 		hex.EncodeToString(ethcrypto.FromECDSAPub(&secpPriv.PublicKey)))
 	resolver := verificationmethod.NewStaticResolver(
 		verificationmethod.NewDIDDocument(undefinedTermsDID, p256VM, secpVM))
-
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: noNetworkTransport{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 
 	for _, tc := range []struct {
 		name     string

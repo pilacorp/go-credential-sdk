@@ -21,7 +21,7 @@ func TestProofHashData_LimitsProofMembers(t *testing.T) {
 	proof := &dto.Proof{Type: DataIntegrityProof, Cryptosuite: ECDSARDFC2019, ProofPurpose: "assertionMethod",
 		VerificationMethod: "did:example:i#key-1", Created: "2026-01-01T00:00:00Z",
 		Extra: map[string]interface{}{"p": items}}
-	_, err := m.proofHashData(make([]byte, 32), proof, processor.JSONLDLimits{MaxScopedContextUses: 10})
+	_, err := m.proofHashData(make([]byte, 32), proof, processor.JSONLDOptions{JSONLDLimits: processor.JSONLDLimits{MaxScopedContextUses: 10}})
 	if !errors.Is(err, processor.ErrTooManyScopedContextUses) {
 		t.Fatalf("err = %v, want ErrTooManyScopedContextUses", err)
 	}

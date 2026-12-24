@@ -27,6 +27,7 @@ import (
 )
 
 type JSONCredential struct {
+	keptLoader
 	credentialData CredentialData
 }
 
@@ -37,12 +38,12 @@ var _ Credential = (*JSONCredential)(nil)
 // ParseJSONCredential the JSON with its issuanceDate, which CredentialContents
 // does not hold.
 //
-// A term no context defines is refused when the credential is signed, not here,
-// unless the @context names undefined-terms/v2 elsewhere than last: such a
-// credential is expanded here, which fetches any context the SDK does not
-// bundle.
+// A term no context defines is refused when the credential is signed, not here:
+// a build does not ask the loader of WithContextLoader for a context, only
+// keeps it for the calls that do.
 func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCredential, error) {
-	if _, err := checkOptions(opts, optrules.Build, optrules.JSONLD); err != nil {
+	options, err := checkOptions(opts, optrules.Build, optrules.JSONLD)
+	if err != nil {
 		return nil, err
 	}
 	m, err := serializeCredentialContents(&vcc)
@@ -56,14 +57,13 @@ func NewJSONCredential(vcc CredentialContents, opts ...CredentialOpt) (*JSONCred
 		return nil, err
 	}
 
-	e := &JSONCredential{
-		credentialData: m,
-	}
+	e := &JSONCredential{keptLoader: keptLoader{options.contextLoader}, credentialData: m}
 	return e, e.executeOptions(opts...)
 }
 
 func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.JSONLD)
+	if err != nil {
 		return nil, err
 	}
 	if !isJSONCredential(rawJSON) {
@@ -88,7 +88,7 @@ func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential
 	if err := refusePresentationType(m["type"]); err != nil {
 		return nil, err
 	}
-	e := &JSONCredential{credentialData: m}
+	e := &JSONCredential{keptLoader: keptLoader{options.contextLoader}, credentialData: m}
 
 	return e, e.executeOptions(opts...)
 }
@@ -166,13 +166,13 @@ func requireV2Context(v interface{}) error {
 // be signed, or to have a proof attached: the caller's own, so no verifier
 // limit applies. Every route that calls it checks the compacted form itself,
 // after its options.
-func requireConformingToSign(m CredentialData) error {
-	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, processor.JSONLDLimits{})
+func requireConformingToSign(m CredentialData, jsonld processor.JSONLDOptions) error {
+	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, jsonld)
 }
 
 // requireConformingToBuild holds a credential being built to the rules read by
 // member name. What needs JSON-LD processing (the terms, the compacted form)
-// waits for requireConformingToSign, so a build fetches no context.
+// waits for requireConformingToSign, so a build reads no context.
 func requireConformingToBuild(m CredentialData) error {
 	doc, err := wireForm(m)
 	if err != nil {
@@ -231,12 +231,14 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if _, err := checkOptions(opts, optrules.Sign, optrules.JSONLD); err != nil {
+	options, err := checkOptions(e.with(opts), optrules.Sign, optrules.JSONLD)
+	if err != nil {
 		return err
 	}
+	jsonld := options.pinToSign()
 
 	// Before the options, which may go to the network for a schema.
-	if err := requireConformingToSign(e.credentialData); err != nil {
+	if err := requireConformingToSign(e.credentialData, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
@@ -244,7 +246,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 	}
 	// Verify refuses a credential whose JSON is not in compacted form, so the
 	// SDK does not sign one.
-	if err := e.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
+	if err := e.verifyCompactedForm(jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 
@@ -272,10 +274,10 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 
 	if suite == jsonmap.EcdsaSecp256k1Signature2019 {
 		return m.AddEcdsaSecp256k1Proof(
-			provider, vmURL, "assertionMethod", jsonmap.WithVMPublicKey(vmPub))
+			provider, vmURL, "assertionMethod", jsonmap.WithVMPublicKey(vmPub), jsonmap.WithContextLoader(jsonld.ContextLoader))
 	}
 	return m.AddECDSAProof(
-		provider, vmURL, "assertionMethod", jsonmap.WithVMPublicKey(vmPub))
+		provider, vmURL, "assertionMethod", jsonmap.WithVMPublicKey(vmPub), jsonmap.WithContextLoader(jsonld.ContextLoader))
 }
 
 // resolveSigningVMEntry resolves the verification method to sign with and
@@ -300,13 +302,13 @@ func (e *JSONCredential) resolveSigningVMEntry(opts ...CredentialOpt) (*verifica
 // the external signer has signed. A credential NewJSONCredential built conforms
 // already, less its compacted form; one that was parsed may not.
 func (e *JSONCredential) GetSigningInput() ([]byte, error) {
-	return (*jsonmap.JSONMap)(&e.credentialData).DocumentDigest()
+	return (*jsonmap.JSONMap)(&e.credentialData).DocumentDigest(e.jsonld())
 }
 
 // CreateProofSigning returns the 32-byte digest the external signer signs:
 // SHA-256 of the section 3.2.4 hashData built from docHash and the proof options.
 func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([]byte, error) {
-	hashData, err := (*jsonmap.JSONMap)(&e.credentialData).ProofHashData(docHash, proof)
+	hashData, err := (*jsonmap.JSONMap)(&e.credentialData).ProofHashData(docHash, proof, e.jsonld())
 	if err != nil {
 		return nil, err
 	}
@@ -337,16 +339,17 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
-	options, err := checkOptions(opts, optrules.Attach, optrules.JSONLD)
+	options, err := checkOptions(e.with(opts), optrules.Attach, optrules.JSONLD)
 	if err != nil {
 		return err
 	}
+	jsonld := options.pinToSign()
 
 	if proof.Type == jsonmap.DataIntegrityProof && proof.Cryptosuite == jsonmap.ECDSARDFC2019 &&
 		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
 	}
-	if err := requireConformingToSign(e.credentialData); err != nil {
+	if err := requireConformingToSign(e.credentialData, jsonld); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 	m := (*jsonmap.JSONMap)(&e.credentialData)
@@ -355,7 +358,7 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	// asked by handing over a proof, and before attaching, so a proof that does
 	// not check out leaves nothing behind.
 	if options.isVerifyProof {
-		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose())); err != nil {
+		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose()), jsonmap.WithJSONLDOptions(jsonld)); err != nil {
 			return err
 		}
 		if err := diproof.CheckExpires([]dto.Proof{*proof}, options.leeway); err != nil {
@@ -366,7 +369,7 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
 		return err
 	}
-	if err := e.verifyCompactedForm(processor.JSONLDLimits{}); err != nil {
+	if err := e.verifyCompactedForm(jsonld); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 
@@ -377,10 +380,7 @@ func (e *JSONCredential) Verify(opts ...CredentialOpt) error {
 	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
 		return err
 	}
-	// The caller owns opts: append to a copy, never into its spare capacity.
-	opts = append(opts[:len(opts):len(opts)], WithVerifyProof())
-
-	return e.executeOptions(opts...)
+	return e.executeOptions(append(e.with(opts), WithVerifyProof())...)
 }
 
 func (e *JSONCredential) Serialize() (any, error) {
@@ -400,7 +400,9 @@ func (e *JSONCredential) Serialize() (any, error) {
 // piprate/json-gold"; LegacyHash returns the earlier digest. Only the first
 // proof decides.
 //
-// Hash loads every @context the credential names, approved or not. For a
+// Hash loads every @context the credential names, approved or not, those the
+// SDK does not bundle from the loader the credential was built or parsed with
+// (WithContextLoader). For a
 // credential you received, call Verify first: with a proof over its RDF it
 // refuses one that names a @context you have not approved, with
 // ErrUnknownContext, before it reads the type: when it refuses a credential
@@ -409,7 +411,7 @@ func (e *JSONCredential) Serialize() (any, error) {
 // JwtProof2020 proofs only, Verify does not refuse a credential for its
 // contexts, and a holder can add a @context to the proof:
 // first pass every member named @context, at any depth, to
-// processor.ValidateContext.
+// processor.ValidateContext, with the loader in processor.JSONLDOptions.
 //
 // A legacy hex proof signs the body only, with or without WithLegacyDocuments.
 // Whoever holds the credential can change or add members of the proof such as
@@ -437,7 +439,7 @@ func (e *JSONCredential) Hash() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		canonical, err := processor.Canonicalize(full)
+		canonical, err := processor.Canonicalize(full, e.jsonld())
 		if err != nil {
 			return "", fmt.Errorf("failed to canonicalize credential: %w", explainEmptyCanonicalForm(e.credentialData, err))
 		}
@@ -445,7 +447,7 @@ func (e *JSONCredential) Hash() (string, error) {
 		digest = sum[:]
 	} else {
 		var err error
-		if digest, err = m.CanonicalizeFull(); err != nil {
+		if digest, err = m.CanonicalizeFull(e.jsonld()); err != nil {
 			return "", fmt.Errorf("failed to canonicalize credential: %w", explainEmptyCanonicalForm(e.credentialData, err))
 		}
 	}
@@ -511,9 +513,9 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	// The context validation of VC Data Integrity 1.0 §4.6 runs before the
 	// proof: checking the proof resolves the DID and loads the contexts the
 	// credential names, and until then anyone may have written it.
-	legacyOpts, jsonldLimits := legacydoc.Options(options.acceptsLegacyDocuments(), legacyHex, options.jsonldLimits)
+	legacyOpts, jsonld := legacydoc.Options(options.acceptsLegacyDocuments(), legacyHex, options.pinJSONLD())
 	if options.isVerifyProof {
-		if err := contextgate.Check((*jsonmap.JSONMap)(&e.credentialData), options.knownContexts, nil, jsonldLimits); err != nil {
+		if err := contextgate.Check((*jsonmap.JSONMap)(&e.credentialData), options.knownContexts, nil, jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", contextHint(err))
 		}
 		// The gate passes a proof list it cannot read. Report it here, or the type
@@ -540,7 +542,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Credential),
 			jsonmap.WithMaxProofs(options.maxProofs),
-			jsonmap.WithJSONLDLimits(jsonldLimits),
+			jsonmap.WithJSONLDOptions(jsonld),
 		}, legacyOpts...)
 		isValid, err := (*jsonmap.JSONMap)(&e.credentialData).VerifyProof(
 			options.resolver, options.proofVerificationMethod, proofOpts...)
@@ -573,7 +575,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// from what the keys say. A JwtProof2020 binds its body key by key, so
 		// under it the form is a matter of the data model alone: the
 		// conformance check below holds a 2.0 document to it.
-		signsCanonical, err := e.verifyReceivedForm(jsonldLimits)
+		signsCanonical, err := e.verifyReceivedForm(jsonld)
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it. Checking the form only in part would
 			// not help: one undefined type added to the document stops the
@@ -587,7 +589,10 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// a conforming one.
 		if options.verifiesConformance() {
 			covered := jsonldform.Covered{Terms: jsonmap.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
-			if err := requireConformingJSONLD(e.credentialData, vcdm.Options{}, covered, options.jsonldLimits); err != nil {
+			if err := requireConformingJSONLD(e.credentialData, vcdm.Options{}, covered, jsonld); err != nil {
+				return fmt.Errorf("credential verification failed: %w", err)
+			}
+			if err := options.relatedDigests(e.credentialData).CheckContexts(jsonld); err != nil {
 				return fmt.Errorf("credential verification failed: %w", err)
 			}
 		}
@@ -656,9 +661,9 @@ var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a credential whose proof
 // is over its RDF and which names, at its root or anywhere below, a @context
-// neither bundled nor approved with WithKnownContexts (VC Data Integrity 1.0
-// §4.6). It is returned before the DID is resolved or a context requested. It
-// is processor.ErrUnknownContext.
+// neither bundled, nor answered by the loader of WithContextLoader, nor approved
+// with WithKnownContexts (VC Data Integrity 1.0 §4.6). It is returned before the
+// DID is resolved. It is processor.ErrUnknownContext.
 var ErrUnknownContext = processor.ErrUnknownContext
 
 // ErrEmptyContext is the ErrUnknownContext of a @context below the root that is
@@ -674,12 +679,12 @@ var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 // verifyReceivedForm reports whether the credential's proof is over its RDF
 // and, if so, holds it to its compacted form as received. Its @context has
 // passed contextgate.Check, so the names mean what the verifier approved.
-func (e *JSONCredential) verifyReceivedForm(limits processor.JSONLDLimits) (signsCanonical bool, err error) {
+func (e *JSONCredential) verifyReceivedForm(jsonld processor.JSONLDOptions) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.credentialData)
 	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
-	return true, e.verifyCompactedForm(limits)
+	return true, e.verifyCompactedForm(jsonld)
 }
 
 // contextHint tells the caller of a refused @context which option approves
@@ -695,11 +700,11 @@ func contextHint(err error) error {
 // verifyCompactedForm refuses a credential whose JSON, for a property in
 // vcCompactedForm, does not say what its signed meaning says. The raw data is
 // never mutated.
-func (e *JSONCredential) verifyCompactedForm(limits processor.JSONLDLimits) error {
+func (e *JSONCredential) verifyCompactedForm(jsonld processor.JSONLDOptions) error {
 	body, err := (*jsonmap.JSONMap)(&e.credentialData).ToMap()
 	if err != nil {
 		return fmt.Errorf("compact form check: serialize body: %w", err)
 	}
 	delete(body, "proof")
-	return compactform.Check(body, vcCompactedForm, limits)
+	return compactform.Check(body, vcCompactedForm, jsonld)
 }

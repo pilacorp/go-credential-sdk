@@ -1,8 +1,9 @@
 // Package contextgate is the context validation a verifier runs before it acts
 // on a document whose proof is over its RDF (VC Data Integrity 1.0 §4.6). vc
 // Verify, vp Verify and the status list client call it before the proof is
-// checked, so no DID is resolved and no context requested for a document that
-// names one the verifier has not approved.
+// checked, so no DID is resolved for a document that names a context the
+// verifier has not approved. It asks the caller's loader for each URL the SDK
+// does not bundle, up to the first one the loader does not answer.
 package contextgate
 
 import (
@@ -32,8 +33,8 @@ import (
 // Below the root member verifiableCredential the values in carried are
 // approved as well as those in approved. vp passes as carried the values given
 // to vc.WithKnownContexts through vp.WithVCValidation while the carried
-// credentials are verified, and nil otherwise. limits may count the old
-// spellings as bundled (JSONLDLimits.LegacyContextSpellings).
+// credentials are verified, and nil otherwise. jsonld may count the old
+// spellings as bundled (JSONLDOptions.LegacyContextSpellings).
 //
 // §2.4.1 runs this validation after the proof and lets an implementation order
 // the steps another way that protects the same. It does: the check reads only
@@ -44,7 +45,7 @@ import (
 // JwtProof2020 covers the body's @context key by key. It does too when there is no proof
 // or the proofs cannot be read, which jsonmap.JSONMap.VerifyProof reports
 // before it loads anything.
-func Check(doc *jsonmap.JSONMap, approved, carried []interface{}, limits processor.JSONLDLimits) error {
+func Check(doc *jsonmap.JSONMap, approved, carried []interface{}, jsonld processor.JSONLDOptions) error {
 	if signs, err := doc.SignsCanonicalForm(); err != nil || !signs {
 		return nil
 	}
@@ -54,12 +55,12 @@ func Check(doc *jsonmap.JSONMap, approved, carried []interface{}, limits process
 	if err != nil {
 		return fmt.Errorf("context validation: %w", err)
 	}
-	if err := processor.ValidateContext(body["@context"], approved, limits); err != nil {
+	if err := processor.ValidateContext(body["@context"], approved, jsonld); err != nil {
 		return err
 	}
-	c := newNestedCheck(approved, limits)
+	c := newNestedCheck(approved, jsonld)
 	if len(carried) > 0 {
-		c.carried = newNestedCheck(slices.Concat(approved, carried), limits)
+		c.carried = newNestedCheck(slices.Concat(approved, carried), jsonld)
 	}
 	return c.walk(body, true)
 }
@@ -70,7 +71,7 @@ func Check(doc *jsonmap.JSONMap, approved, carried []interface{}, limits process
 // in every node.
 type nestedCheck struct {
 	approved []interface{}
-	limits   processor.JSONLDLimits
+	jsonld   processor.JSONLDOptions
 	passed   map[string]bool // by the value's JSON encoding
 	// carried, when set, checks the root member verifiableCredential over its
 	// own list, with its own cache: a value it passes has not passed for the
@@ -78,8 +79,8 @@ type nestedCheck struct {
 	carried *nestedCheck
 }
 
-func newNestedCheck(approved []interface{}, limits processor.JSONLDLimits) *nestedCheck {
-	return &nestedCheck{approved: approved, limits: limits, passed: map[string]bool{}}
+func newNestedCheck(approved []interface{}, jsonld processor.JSONLDOptions) *nestedCheck {
+	return &nestedCheck{approved: approved, jsonld: jsonld, passed: map[string]bool{}}
 }
 
 // contextPathError is a refusal of a @context below the root, with the JSON
@@ -155,7 +156,7 @@ func (c *nestedCheck) check(ctx interface{}) error {
 	if encErr == nil && c.passed[key] {
 		return nil
 	}
-	if err := processor.ValidateContext(ctx, c.approved, c.limits); err != nil {
+	if err := processor.ValidateContext(ctx, c.approved, c.jsonld); err != nil {
 		return err
 	}
 	if encErr == nil {

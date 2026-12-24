@@ -16,8 +16,8 @@ import (
 // differs. CanonicalConfig rejects a configuration whose terms no context
 // defines, rather than hashing an empty N-Quads set, and one whose members do
 // not say what is hashed.
-func hashProofConfig(proofConfig map[string]interface{}, limits ...processor.JSONLDLimits) ([]byte, error) {
-	nquads, err := diproof.CanonicalConfig(proofConfig, limits...)
+func hashProofConfig(proofConfig map[string]interface{}, jsonld processor.JSONLDOptions) ([]byte, error) {
+	nquads, err := diproof.CanonicalConfig(proofConfig, jsonld)
 	if err != nil {
 		return nil, fmt.Errorf("ecdsasd: hash proof config: %w", err)
 	}

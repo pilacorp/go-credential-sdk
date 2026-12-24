@@ -16,8 +16,10 @@ import (
 // MUST of its data model (VC Data Model 2.0 §4 to §6, VC Data Model 1.1 §4 to
 // §6), such as a VC 1.1 JWT under the 2.0 context or an id that is no URL.
 // Without it Verify refuses such a document with ErrNonConformingDocument, as
-// VC Data Model 2.0 §1.3 and 1.1 §1.4 require. The dates and every other check
-// run either way; the signature check changes only as the last paragraph says.
+// VC Data Model 2.0 §1.3 and 1.1 §1.4 require. The dates and the other checks
+// run either way, except the relatedResource digests of the credentials
+// (vc.WithLegacyDocuments); the signature check changes only as the last
+// paragraph says.
 //
 // It covers the presentation and every credential Verify verifies inside it,
 // as vc.WithLegacyDocuments does for one credential, whose godoc says which

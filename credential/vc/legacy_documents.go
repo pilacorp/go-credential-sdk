@@ -21,8 +21,11 @@ import (
 // VC 1.1 JWT under the 2.0 context, an id that is no URL, or a
 // credentialSchema without a type. Without it Verify refuses such a document
 // with ErrNonConformingDocument, as VC Data Model 2.0 §1.3 and 1.1 §1.4 require. The
-// dates, the status and every other check run either way; the signature check
-// changes only as the two paragraphs below say.
+// dates, the status and the other checks run either way, except that the
+// digests the credential states in relatedResource (VC Data Model 2.0 §5.3) are
+// not checked: a context, schema or status list that differs from its digest is
+// accepted. Those a status list states for its own contexts still are. The
+// signature check changes only as the two paragraphs below say.
 //
 // On a JSON-LD credential whose every proof has the hex proofValue of SDK
 // v1.10.0 and earlier it also verifies what v1.14.0 verified, once its

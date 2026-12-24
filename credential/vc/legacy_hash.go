@@ -28,8 +28,8 @@ import (
 // limits with a lower MaxValues, as for WithJSONLDLimits, when your
 // credentials are smaller.
 //
-// It loads the contexts the credential names as Hash does, whose godoc says
-// what to check first.
+// It loads the contexts the credential names as Hash does, with the same loader;
+// the godoc of Hash says what to check first.
 //
 // c must be a credential of this package: a type of your own that wraps one is
 // refused, since its Hash may be the new value.
@@ -55,7 +55,15 @@ func LegacyHash(c Credential, limits ...processor.JSONLDLimits) (string, error) 
 		if v.credentialData["proof"] == nil {
 			return "", fmt.Errorf("credential must have proof before hashing")
 		}
-		digest, err := (*jsonmap.JSONMap)(&v.credentialData).LegacyDigest(limits...)
+		jsonld := v.jsonld()
+		switch len(limits) {
+		case 0:
+		case 1:
+			jsonld.JSONLDLimits = limits[0]
+		default:
+			return "", fmt.Errorf("legacy hash: pass at most one JSONLDLimits, got %d", len(limits))
+		}
+		digest, err := (*jsonmap.JSONMap)(&v.credentialData).LegacyDigest(jsonld)
 		if err != nil {
 			return "", fmt.Errorf("failed to canonicalize credential: %w", err)
 		}

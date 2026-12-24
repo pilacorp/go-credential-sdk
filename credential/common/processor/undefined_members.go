@@ -16,10 +16,10 @@ import (
 //   - an IRI no context maps, through a term or a prefix. Expansion keeps it,
 //     but its meaning is in its own name and not in the document's contexts.
 //
-// limits, when given, bounds the work (JSONLDLimits).
-func UndefinedMembers(doc map[string]interface{}, limits ...JSONLDLimits) (undefined []string, err error) {
+// options, when given, bounds the work (JSONLDOptions).
+func UndefinedMembers(doc map[string]interface{}, options ...JSONLDOptions) (undefined []string, err error) {
 	defer finishJSONLD(&err, "undefined members")
-	l, err := limitsFor(doc, limits)
+	o, err := optionsFor(doc, options)
 	if err != nil {
 		return nil, fmt.Errorf("undefined members: %w", err)
 	}
@@ -27,7 +27,7 @@ func UndefinedMembers(doc map[string]interface{}, limits ...JSONLDLimits) (undef
 	if err != nil {
 		return nil, fmt.Errorf("undefined members: %w", err)
 	}
-	opts := sdOptions(l)
+	opts := sdOptions(o)
 	if err := limitInlineContexts(opts, std); err != nil {
 		return nil, fmt.Errorf("undefined members: %w", err)
 	}
@@ -50,8 +50,8 @@ func UndefinedMembers(doc map[string]interface{}, limits ...JSONLDLimits) (undef
 		if def := byType.GetTermDefinition(t); def != nil && def.HasContext {
 			// json-gold counts the uses of an expansion, not of Parse. A type
 			// named n times applies its context n times, as it does there.
-			if uses++; l.MaxScopedContextUses > 0 && uses > l.MaxScopedContextUses {
-				return nil, fmt.Errorf("undefined members: %w: limit is %d", ErrTooManyScopedContextUses, l.MaxScopedContextUses)
+			if uses++; o.MaxScopedContextUses > 0 && uses > o.MaxScopedContextUses {
+				return nil, fmt.Errorf("undefined members: %w: limit is %d", ErrTooManyScopedContextUses, o.MaxScopedContextUses)
 			}
 			if active, err = active.Parse(def.Context); err != nil {
 				return nil, fmt.Errorf("undefined members: %w", err)

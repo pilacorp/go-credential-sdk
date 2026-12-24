@@ -97,7 +97,8 @@ func renderMethodError(err error) error {
 // approved context URL serves is the caller's. It checks neither the proof
 // nor the contexts. A credential with JwtProof2020 proofs only gets no such
 // check from Verify: first pass every member named @context in it, at any
-// depth, to processor.ValidateContext.
+// depth, to processor.ValidateContext, with the loader in
+// processor.JSONLDOptions.
 //
 // An entry without a type, or a SuiteRenderMethod without a string
 // renderSuite, does not conform (WD-20261013 §2.1, §2.2) and is an error.
@@ -116,14 +117,17 @@ func renderMethodError(err error) error {
 // still relies on the VC Data Integrity 1.0 §4.6 check above. A credential
 // secured outside the document, such as JOSE, has no proof member and skips
 // that step.
-func ParseRenderMethods(data CredentialData) ([]RenderMethod, error) {
+//
+// Of opts only WithContextLoader is read: it supplies the contexts that
+// expansion needs and the SDK does not bundle.
+func ParseRenderMethods(data CredentialData, opts ...CredentialOpt) ([]RenderMethod, error) {
 	raw, ok := data["renderMethod"]
 	if !ok || raw == nil {
 		return nil, nil
 	}
 	if _, embeddedProof := data["proof"]; embeddedProof {
 		// SafeMode refuses a term the @context does not define.
-		if _, err := processor.ExpandJSONLD(normalizeCredentialData(data)); err != nil {
+		if _, err := processor.ExpandJSONLD(normalizeCredentialData(data), keptLoader{readOptions(opts).contextLoader}.jsonld()); err != nil {
 			return nil, fmt.Errorf("expand credential with renderMethod: %w", err)
 		}
 	}

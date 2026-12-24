@@ -21,6 +21,7 @@ expected value.
 | File | Content | Spec reference |
 |---|---|---|
 | `credential.json` | Unsigned input credential | Worked-example input document |
+| `citizenship-v4rc1.json` | The context `credential.json` names that the SDK does not bundle, as https://w3id.org/citizenship/v4rc1 served it on 2026-12-24 (SHA-256 `5038c7383afd7ab2158f1b997913a8f60978a0abcf96e0b0d08e29f146d2db1e`) | Named by the worked example |
 | `keys.json` | `baseKeyPair` + `proofKeyPair` (P-256 Multikey) | Example key material |
 | `pointers.json` | Mandatory JSON pointers | Worked-example mandatory pointers |
 | `reveal.json` | Selective-disclosure (reveal) pointers | Worked-example reveal document |

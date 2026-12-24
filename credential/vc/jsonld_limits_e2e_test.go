@@ -274,7 +274,7 @@ func TestWithJSONLDLimits_DetachedProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(body, "proof")
-	err = body.VerifyDetachedProof(resolver, &proof, jsonmap.WithJSONLDLimits(processor.JSONLDLimits{MaxScopedContextUses: 20}))
+	err = body.VerifyDetachedProof(resolver, &proof, jsonmap.WithJSONLDOptions(processor.JSONLDOptions{JSONLDLimits: processor.JSONLDLimits{MaxScopedContextUses: 20}}))
 	if !errors.Is(err, processor.ErrTooManyScopedContextUses) {
 		t.Fatalf("err = %v, want ErrTooManyScopedContextUses", err)
 	}

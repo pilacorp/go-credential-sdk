@@ -2,7 +2,6 @@ package processor
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 )
@@ -29,25 +28,22 @@ func TestCanonicalize_EscapesControlCharacters(t *testing.T) {
 // #192. JSON-LD 1.1 API §4.1.2 step 5.6.3 resolves @import against the base
 // URL, which for a remote context is that context's own URL (step 5.2.6).
 func TestCanonicalize_RelativeImportResolvesAgainstTheContextURL(t *testing.T) {
-	srv := contextServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/ld+json")
-		switch r.URL.Path {
-		case "/ctx/a.jsonld":
-			_, _ = fmt.Fprint(w, `{"@context": {"@version": 1.1, "@import": "b.jsonld", "x": "https://example.org/x"}}`)
-		case "/ctx/b.jsonld":
-			_, _ = fmt.Fprint(w, `{"@context": {"y": "https://example.org/y"}}`)
-		default:
-			http.NotFound(w, r)
+	o := serve(func(url string) string {
+		switch url {
+		case loaderHost + "ctx/a.jsonld":
+			return `{"@context": {"@version": 1.1, "@import": "b.jsonld", "x": "https://example.org/x"}}`
+		case loaderHost + "ctx/b.jsonld":
+			return `{"@context": {"y": "https://example.org/y"}}`
 		}
+		return ""
 	})
-	useTestClient(t, srv)
 
 	out, err := Canonicalize(map[string]interface{}{
-		"@context": srv.URL + "/ctx/a.jsonld",
+		"@context": loaderHost + "ctx/a.jsonld",
 		"@id":      "urn:s:1",
 		"x":        "1",
 		"y":        "2",
-	})
+	}, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,13 +55,11 @@ func TestCanonicalize_RelativeImportResolvesAgainstTheContextURL(t *testing.T) {
 // #193. Using a type whose scoped context imports credentials/v2 many times
 // must not count the imported bytes again on every use.
 func TestCanonicalize_RepeatedScopedImportFitsTheBudget(t *testing.T) {
-	srv := contextServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/ld+json")
-		_, _ = fmt.Fprint(w, `{"@context": {"@version": 1.1,
+	o := serve(func(string) string {
+		return `{"@context": {"@version": 1.1,
 		  "Item": {"@id": "https://example.org/Item", "@context": {"@import": "https://www.w3.org/ns/credentials/v2"}},
-		  "items": {"@id": "https://example.org/items", "@container": "@set"}}}`)
+		  "items": {"@id": "https://example.org/items", "@container": "@set"}}}`
 	})
-	useTestClient(t, srv)
 
 	const uses = 1000 // over 4 MiB if each use counted credentials/v2's bytes
 	items := make([]interface{}, uses)
@@ -73,10 +67,10 @@ func TestCanonicalize_RepeatedScopedImportFitsTheBudget(t *testing.T) {
 		items[i] = map[string]interface{}{"@type": "Item", "name": fmt.Sprintf("i%d", i)}
 	}
 	if _, err := Canonicalize(map[string]interface{}{
-		"@context": srv.URL + "/s.jsonld",
+		"@context": loaderHost + "s.jsonld",
 		"@id":      "urn:s:1",
 		"items":    items,
-	}); err != nil {
+	}, o); err != nil {
 		t.Fatal(err)
 	}
 }

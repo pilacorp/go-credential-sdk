@@ -110,7 +110,7 @@ func TestSafeModeIsLostByNormalize(t *testing.T) {
 	opts := ld.NewJsonLdOptions("")
 	opts.Format = "application/n-quads"
 	opts.Algorithm = ld.AlgorithmURDNA2015
-	opts.DocumentLoader = defaultDocumentLoader
+	opts.DocumentLoader = newContextBudget(JSONLDOptions{})
 	opts.SafeMode = true
 
 	// (a) What Normalize does internally (json-gold processor.go:572-576).
@@ -182,7 +182,7 @@ func docWithUndefinedType() map[string]interface{} {
 // wrappers: SafeMode refuses an undefined property and an undefined type.
 // checkExpandedTypes still runs first, because its error names the type.
 func TestSafeModeCoversPropertiesAndTypes(t *testing.T) {
-	opts := sdOptions(JSONLDLimits{})
+	opts := sdOptions(JSONLDOptions{})
 	opts.Format = ""
 	proc := ld.NewJsonLdProcessor()
 

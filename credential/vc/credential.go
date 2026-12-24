@@ -201,6 +201,8 @@ type credentialOptions struct {
 	maxProofs int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
 	jsonldLimits processor.JSONLDLimits
+	// contextLoader returns the contexts the SDK does not bundle.
+	contextLoader processor.ContextLoaderFunc
 	// maxStatusLists caps the status lists WithCheckRevocation fetches; 0 means no cap.
 	maxStatusLists int
 	// statusListIssuers maps a credential issuer to list issuers trusted for
@@ -218,18 +220,12 @@ func init() {
 		return CredentialOpt(func(c *credentialOptions) { c.didTable = t })
 	}
 	vcknown.Contexts = func(vcOpts any) []interface{} {
-		opts, ok := vcOpts.([]CredentialOpt)
-		if !ok {
-			return nil
-		}
-		// Not getOptions: it builds a resolver, and only this one field is read.
-		var c credentialOptions
-		for _, opt := range opts {
-			if opt != nil {
-				opt(&c)
-			}
-		}
-		return c.knownContexts
+		opts, _ := vcOpts.([]CredentialOpt)
+		return readOptions(opts).knownContexts
+	}
+	vcknown.Loader = func(vcOpts any) processor.ContextLoaderFunc {
+		opts, _ := vcOpts.([]CredentialOpt)
+		return readOptions(opts).contextLoader
 	}
 }
 
@@ -447,12 +443,15 @@ func WithLegacyStatusList() CredentialOpt {
 // bundles, for Verify of a credential whose proof is over its RDF (Data
 // Integrity, the legacy hex proofValue). Such a proof does not cover
 // @context, so Verify runs the context validation of VC Data Integrity 1.0
-// §4.6 before it checks the proof, resolves a DID or loads a context: every
+// §4.6 before it checks the proof or resolves a DID: every
 // member named @context, at the root, in a proof and in @json values such as a
-// JSON Schema too, holds bundled contexts only or equals one of these values,
-// compared as JSON, or Verify refuses the credential with ErrUnknownContext.
-// Null and an empty array cannot be approved (ErrEmptyContext). Pass a value only if you trust what it defines; a
-// URL in it is fetched like any other context. Repeated calls add values.
+// JSON Schema too, holds only contexts that are bundled or that the loader of
+// WithContextLoader answers, or equals one of these values, compared as JSON,
+// or Verify refuses the credential with ErrUnknownContext.
+// Null and an empty array cannot be approved (ErrEmptyContext). Pass a value
+// only if you trust what it defines. It approves a value and supplies no
+// content: a URL in it that the SDK does not bundle still needs
+// WithContextLoader. Repeated calls add values.
 // Pass the @context as signed: a proof suite may add its own context when it
 // signs, so read it from the signed credential, not from the contents built.
 // With WithCheckRevocation the values are approved for the status lists the
@@ -621,6 +620,8 @@ func WithSDDecoyDigests(decoys []Decoy) CredentialOpt {
 // WithSchemaLoader allows callers to provide a custom schema loader function.
 // This enables loading schemas from different sources (e.g., files, caches, or remote services).
 // If no custom loader is provided, the SDK will fall back to its default behavior.
+// A schema named by the credential's relatedResource needs one at Verify: the
+// digest stated there is checked against the bytes the loader returns.
 func WithSchemaLoader(loader SchemaLoaderFunc) CredentialOpt {
 	return func(c *credentialOptions) {
 		if loader == nil {

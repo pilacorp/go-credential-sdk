@@ -99,9 +99,9 @@ type Rules struct {
 // under rules. The error wraps processor.ErrNotCompactedForm and names the
 // property path.
 //
-// limits bounds the JSON-LD work of the compactions (processor.JSONLDLimits).
-func Check(body map[string]interface{}, rules Rules, limits processor.JSONLDLimits) error {
-	own, known, err := processor.CompactedForms(body, limits)
+// jsonld bounds the JSON-LD work of the compactions (processor.JSONLDOptions).
+func Check(body map[string]interface{}, rules Rules, jsonld processor.JSONLDOptions) error {
+	own, known, err := processor.CompactedForms(body, jsonld)
 	if err != nil {
 		return err
 	}

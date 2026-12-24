@@ -134,14 +134,14 @@ func TestCOSECredential_VerifyHoldsThePayloadToTheDataModel(t *testing.T) {
 		}
 	})
 
-	// A context the SDK does not fetch says nothing about the document: the
+	// A context the SDK was given no loader for says nothing about the document: the
 	// refusal is the processor's alone, and the caller can tell the two apart.
 	t.Run("a context that cannot be loaded", func(t *testing.T) {
 		doc := payload(map[string]interface{}{"@context": []interface{}{
-			"https://www.w3.org/ns/credentials/v2", "http://127.0.0.1:1/ctx.jsonld"}})
+			"https://www.w3.org/ns/credentials/v2", "https://contexts.invalid/v1"}})
 		err := verify(doc)
-		if !errors.Is(err, processor.ErrContextAddress) {
-			t.Fatalf("err = %v, want processor.ErrContextAddress", err)
+		if !errors.Is(err, processor.ErrNoContextLoader) {
+			t.Fatalf("err = %v, want processor.ErrNoContextLoader", err)
 		}
 		if errors.Is(err, vc.ErrNonConformingDocument) || errors.Is(err, jose.ErrMalformed) {
 			t.Fatalf("err = %v, must not call the document non-conforming or malformed", err)
@@ -865,7 +865,7 @@ func TestBuild_JudgesTheJSONTheContentsAreWrittenAs(t *testing.T) {
 	}
 }
 
-// A build of a JSON credential processes no JSON-LD, so it fetches no context:
+// A build of a JSON credential processes no JSON-LD, so it reads no context:
 // what only JSON-LD shows is refused when the credential is signed.
 func TestNewJSONCredential_LeavesJSONLDToSigning(t *testing.T) {
 	did, priv, resolver := customProofDIDs(t)
@@ -880,7 +880,7 @@ func TestNewJSONCredential_LeavesJSONLDToSigning(t *testing.T) {
 	}{
 		"an undefined term":           {[]interface{}{contextV2}, vc.ErrNonConformingDocument},
 		"undefined-terms/v2 not last": {[]interface{}{contextV2, undefinedTerms, map[string]interface{}{"other": "https://example.org/#other"}}, vc.ErrNonConformingDocument},
-		"a context no one serves":     {[]interface{}{contextV2, undefinedTerms, "http://127.0.0.1:1/ctx.jsonld"}, processor.ErrContextAddress},
+		"a context with no loader":    {[]interface{}{contextV2, undefinedTerms, "https://contexts.invalid/v1"}, processor.ErrNoContextLoader},
 	} {
 		t.Run(name, func(t *testing.T) {
 			contents := joseContents(did)

@@ -1,6 +1,6 @@
 // Package safehttp provides an HTTP client and dialer control that refuse
 // connections to non-public (RFC 1918, loopback, link-local, etc.) addresses.
-// The @context document loader and the status-list credential fetcher share it.
+// The status-list credential fetcher uses it.
 // digitalcredential/internal/safehttp keeps its own table because that module
 // cannot import this one: change the two tables together, no build or test
 // compares them.

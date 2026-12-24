@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -211,8 +210,6 @@ func TestVP_LegacyDocumentsChecksTheContextBeforeTheOldForms(t *testing.T) {
 // resolved, and the .jsonld spellings v1.15.1 bundled verify offline under
 // vp.WithLegacyDocuments only.
 func TestVP_LegacyDocumentsNestedContextsAndOldSpellings(t *testing.T) {
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: refuseNetwork{}})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
 	read := func() map[string]any {
 		var doc map[string]any
 		if err := json.Unmarshal([]byte(legacyOwnProofVPs["hex, undefined term"]), &doc); err != nil {
@@ -247,12 +244,6 @@ func TestVP_LegacyDocumentsNestedContextsAndOldSpellings(t *testing.T) {
 	}
 }
 
-type refuseNetwork struct{}
-
-func (refuseNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
-	return nil, errors.New("network access is forbidden: " + r.URL.String())
-}
-
 // legacyHexVPWith returns the hex presentation of legacyOwnProofVPs with one
 // member replaced; the gate refuses it before the signature is checked.
 func legacyHexVPWith(t *testing.T, member string, value any) []byte {
@@ -274,7 +265,7 @@ func legacyHexVPWith(t *testing.T, member string, value any) []byte {
 // approved through vc.WithKnownContexts, so the hint names both lists, and
 // only vp.WithKnownContexts otherwise.
 func TestVP_LegacyDocumentsGateRefusalNamesTheOption(t *testing.T) {
-	raw := legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder, "@context": "https://attacker.example/ctx"})
+	raw := legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder, "@context": map[string]any{"note": "https://attacker.example/note"}})
 	pres, err := vp.ParsePresentation(raw)
 	if err != nil {
 		t.Fatal(err)

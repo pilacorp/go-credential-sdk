@@ -2,6 +2,7 @@ package legacydoc
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
@@ -10,11 +11,11 @@ import (
 const v2 = "https://www.w3.org/ns/credentials/v2"
 
 func TestOptions(t *testing.T) {
-	limits := processor.JSONLDLimits{MaxValues: 7}
+	limits := processor.JSONLDOptions{JSONLDLimits: processor.JSONLDLimits{MaxValues: 7}}
 	spelled := []interface{}{v2 + ".jsonld", "https://www.w3.org/ns/credentials/examples/v2.jsonld"}
 
 	opts, got := Options(false, true, limits)
-	if opts != nil || got != limits {
+	if opts != nil || !reflect.DeepEqual(got, limits) {
 		t.Fatalf("Options(false) = %d opts, %+v; want no option and the limits given", len(opts), got)
 	}
 	if err := processor.ValidateContext(spelled, nil, got); !errors.Is(err, processor.ErrUnknownContext) {

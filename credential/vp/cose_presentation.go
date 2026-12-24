@@ -12,7 +12,6 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jwt"
-	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/coseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
@@ -30,6 +29,7 @@ import (
 // RFC 9597). iss, exp, nbf and iat are read from that header only; members
 // of those names in the payload are presentation data.
 type COSEPresentation struct {
+	keptLoader
 	// env is the signed message, or the payload to sign until it is signed,
 	// with the one decode of that payload every check reads. ExtractField
 	// hands out copies of its values only.
@@ -65,7 +65,7 @@ const (
 // challenge and domain from one place on both envelopes.
 //
 // The presentation is expanded as JSON-LD, so a context the SDK does not bundle
-// is fetched over the network during this call.
+// needs WithContextLoader.
 func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*COSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Build, optrules.COSE)
 	if err != nil {
@@ -92,7 +92,9 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		return nil, fmt.Errorf("failed to serialize presentation contents: %w", err)
 	}
 
-	if err := requireConformingCOSE(payloadData, true, processor.JSONLDLimits{}); err != nil {
+	kept := keptLoader{options.contextLoader}
+	jsonld := options.pinToSign()
+	if err := requireConformingCOSE(payloadData, true, jsonld); err != nil {
 		return nil, err
 	}
 
@@ -125,10 +127,11 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 	// The presentation keeps the encoded payload and a decode of it, not the
 	// maps the caller passed.
 	p := &COSEPresentation{
+		keptLoader: kept,
 		env:        parsed.env.Unsigned(),
 		signingKey: signingKey,
 	}
-	return p, p.executeOptions(opts...)
+	return p, p.executeOptions(handDown(opts, jsonld)...)
 }
 
 // ParseCOSEPresentation parses a COSE_Sign1 presentation. The input is raw
@@ -136,7 +139,8 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 // *COSEPresentation; when a check an option asks for fails, the parsed presentation
 // comes back with the error, as from every other parser in this package.
 func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentation, error) {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+	options, err := checkOptions(opts, optrules.Verify, optrules.COSE)
+	if err != nil {
 		return nil, err
 	}
 	env, err := presentationCOSE.Open(data)
@@ -155,7 +159,7 @@ func ParseCOSEPresentation(data []byte, opts ...PresentationOpt) (*COSEPresentat
 		return nil, err
 	}
 
-	p := &COSEPresentation{env: env}
+	p := &COSEPresentation{keptLoader: keptLoader{options.contextLoader}, env: env}
 
 	return p, p.executeOptions(opts...)
 }
@@ -218,7 +222,7 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 	// presentation as it found it, as on vp+jwt.
 	prev := *p
 	p.env = env
-	if err := p.executeOptions(signingOptions(opts)...); err != nil {
+	if err := p.executeOptions(signingOptions(p.with(opts))...); err != nil {
 		*p = prev
 		return err
 	}
@@ -255,7 +259,7 @@ func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 	if !p.env.Signed() {
 		return fmt.Errorf("presentation must be signed before verifying")
 	}
-	opts = append(verifyOptions(opts), WithVerifyProof())
+	opts = append(verifyOptions(p.with(opts)), WithVerifyProof())
 	return p.executeOptions(opts...)
 }
 
@@ -294,6 +298,7 @@ func (p *COSEPresentation) ExtractField(path string) any {
 
 func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
+	jsonld := options.pinJSONLD()
 	doc := PresentationData(p.env.Document())
 
 	if err := checkCredentialCount(doc, options); err != nil {
@@ -324,7 +329,7 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 		// VC-JOSE-COSE §5.4, after the signature, as on vp+jwt.
 		if options.verifiesConformance() {
-			if err := requireConformingCOSE(doc, false, options.jsonldLimits); err != nil {
+			if err := requireConformingCOSE(doc, false, jsonld); err != nil {
 				return fmt.Errorf("presentation verification failed: %w", err)
 			}
 		}

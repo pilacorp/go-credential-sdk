@@ -37,8 +37,7 @@ import (
 // ---------------------------------------------------------------------------
 
 // testHTTPClient returns a plain HTTP client without the SSRF-safe dialer,
-// so tests can reach httptest servers on 127.0.0.1. This mirrors the pattern
-// the @context loader tests use (SetDocumentLoaderHTTPClient(srv.Client())).
+// so tests can reach httptest servers on 127.0.0.1.
 func testHTTPClient() *http.Client {
 	return &http.Client{Timeout: 10 * time.Second}
 }

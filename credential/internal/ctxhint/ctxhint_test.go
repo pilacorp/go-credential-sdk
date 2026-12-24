@@ -11,7 +11,7 @@ import (
 
 func TestApprovable(t *testing.T) {
 	v2 := "https://www.w3.org/ns/credentials/v2"
-	unknown := processor.ValidateContext([]interface{}{v2, "https://example.org/ctx"}, nil)
+	unknown := processor.ValidateContext([]interface{}{v2, map[string]interface{}{"a": "https://example.org/a"}}, nil)
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -19,6 +19,7 @@ func TestApprovable(t *testing.T) {
 	}{
 		{"unknown entry", unknown, true},
 		{"unknown entry, wrapped", fmt.Errorf("gate: %w", unknown), true},
+		{"URL no loader answers", processor.ValidateContext([]interface{}{v2, "https://contexts.invalid/a"}, nil), false},
 		{"empty @context", processor.ValidateContext(nil, nil), false},
 		{"number entry", processor.ValidateContext([]interface{}{v2, 42.0}, nil), false},
 		{"other error", errors.New("boom"), false},

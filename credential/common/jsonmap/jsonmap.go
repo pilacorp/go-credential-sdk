@@ -81,14 +81,19 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 // any proof option (challenge, domain, created, ...), so it must only be used
 // to verify those proofs, never to issue new ones — ecdsaHashData is the Data
 // Integrity replacement.
-// Undefined terms are an error: they were never signed.
-func (m *JSONMap) LegacyHexCanonicalize() ([]byte, error) {
-	return m.legacyHexCanonicalize(processor.JSONLDLimits{}, false)
+// Undefined terms are an error: they were never signed. opts carries the loader
+// of the contexts this SDK does not bundle.
+func (m *JSONMap) LegacyHexCanonicalize(opts ...processor.JSONLDOptions) ([]byte, error) {
+	jsonld, err := processor.PinOptions(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return m.legacyHexCanonicalize(jsonld, false)
 }
 
 // legacyHexCanonicalize is LegacyHexCanonicalize; lossy picks the canonical
 // form SDK v1.15.1 and earlier hashed (WithLossyLegacyHex).
-func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits, lossy bool) ([]byte, error) {
+func (m *JSONMap) legacyHexCanonicalize(jsonld processor.JSONLDOptions, lossy bool) ([]byte, error) {
 	mCopy := make(JSONMap)
 	for k, v := range *m {
 		if k != proofField {
@@ -110,7 +115,7 @@ func (m *JSONMap) legacyHexCanonicalize(limits processor.JSONLDLimits, lossy boo
 	if lossy {
 		canonicalize = processor.LegacyCanonicalizeDocument
 	}
-	canonicalDoc, err := canonicalize(doc, limits)
+	canonicalDoc, err := canonicalize(doc, jsonld)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
@@ -170,8 +175,9 @@ func (m *JSONMap) OnlyLegacyHexProofs() bool {
 // CanonicalizeFull canonicalizes the full JSONMap, including the proof field,
 // with the legacy canonicalizer and returns its SHA-256 digest. Unlike
 // LegacyHexCanonicalize, nothing is excluded. A document that yields no
-// N-Quads is an error.
-func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
+// N-Quads is an error. opts carries the loader of the contexts this SDK does
+// not bundle.
+func (m *JSONMap) CanonicalizeFull(opts ...processor.JSONLDOptions) ([]byte, error) {
 	encoded, err := json.Marshal(m)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal JSONMap: %w", err)
@@ -182,7 +188,7 @@ func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
 		return nil, fmt.Errorf("failed to unmarshal JSONMap: %w", err)
 	}
 
-	canonicalDoc, err := processor.CanonicalizeDocument(doc)
+	canonicalDoc, err := processor.CanonicalizeDocument(doc, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
@@ -197,11 +203,11 @@ func (m *JSONMap) CanonicalizeFull() ([]byte, error) {
 // LegacyDigest returns the SHA-256 digest SDK v1.15.1 and earlier gave the full
 // JSONMap, proof included. They picked the canonicalizer by the first proof's
 // proofValue alone, so this does not use HasMultibaseProof, which reads the
-// proof type too. limits is LegacyCanonicalizeDocument's.
+// proof type too. jsonld is LegacyCanonicalizeDocument's.
 //
 // It serves only documents and records of SDK v1.15.1 and earlier, and is
 // removed together with vc.WithLegacyDocuments in a later minor release.
-func (m *JSONMap) LegacyDigest(limits ...processor.JSONLDLimits) ([]byte, error) {
+func (m *JSONMap) LegacyDigest(jsonld ...processor.JSONLDOptions) ([]byte, error) {
 	doc, err := m.ToMap()
 	if err != nil {
 		return nil, err
@@ -213,7 +219,7 @@ func (m *JSONMap) LegacyDigest(limits ...processor.JSONLDLimits) ([]byte, error)
 			canonicalize = processor.LegacyCanonicalize
 		}
 	}
-	canonicalDoc, err := canonicalize(doc, limits...)
+	canonicalDoc, err := canonicalize(doc, jsonld...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
 	}
@@ -232,6 +238,19 @@ type proofOptions struct {
 	vmPub     *ecdsa.PublicKey
 	challenge string
 	domain    string
+
+	contextLoader processor.ContextLoaderFunc
+	// jsonld is contextLoader pinned for the one signature being made.
+	jsonld processor.JSONLDOptions
+}
+
+// cache returns a digest cache for one signature.
+func (o *proofOptions) cache() *digestCache { return &digestCache{jsonld: o.jsonld} }
+
+// WithContextLoader gives signing the @context documents this SDK does not
+// bundle. Without it a document that names one is not signed.
+func WithContextLoader(load processor.ContextLoaderFunc) ProofOpt {
+	return func(o *proofOptions) { o.contextLoader = load }
 }
 
 // WithVMPublicKey verifies the fresh signature against the key the verification
@@ -273,6 +292,7 @@ func newProofOptions(opts ...ProofOpt) (*proofOptions, error) {
 	if o.vmPub != nil && !eckey.IsPoint(o.vmPub) {
 		return nil, fmt.Errorf("jsonmap: the key passed with WithVMPublicKey: %w", eckey.ErrNotPoint)
 	}
+	o.jsonld = processor.JSONLDOptions{ContextLoader: o.contextLoader}.Pinned()
 	return o, nil
 }
 
@@ -320,7 +340,7 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 		Domain:             domainValue(options.domain),
 	}
 
-	hashData, err := m.ecdsaHashData(proof, nil)
+	hashData, err := m.ecdsaHashData(proof, options.cache())
 	if err != nil {
 		return fmt.Errorf("jsonmap: failed to build hash data: %w", err)
 	}
@@ -427,7 +447,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	}
 
 	cfg := proofVerifyConfigFrom(opts)
-	ok, err := m.verifyOneProof(resolver, proof, cfg, &digestCache{limits: cfg.jsonldLimits, lossyLegacyHex: cfg.lossyLegacyHex, legacyForm: cfg.legacyForm}, nil)
+	ok, err := m.verifyOneProof(resolver, proof, cfg, &digestCache{jsonld: cfg.jsonld, lossyLegacyHex: cfg.lossyLegacyHex, legacyForm: cfg.legacyForm}, nil)
 	if err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
@@ -486,7 +506,7 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 		return false, fmt.Errorf("credential has no proof")
 	}
 	raw := m.rawProofList()
-	cache := &digestCache{limits: cfg.jsonldLimits, lossyLegacyHex: cfg.lossyLegacyHex, legacyForm: cfg.legacyForm}
+	cache := &digestCache{jsonld: cfg.jsonld, lossyLegacyHex: cfg.lossyLegacyHex, legacyForm: cfg.legacyForm}
 
 	// Verify a single, caller-selected proof.
 	if targetVM != "" {
@@ -541,8 +561,7 @@ func (m *JSONMap) verifyProofSet(resolver verificationmethod.ResolverProvider, p
 
 // verifyOneProof verifies a single proof against the DID document resolved from
 // that proof's own verification method. cache shares canonicalization results
-// across the proofs of one call and carries its JSON-LD limits; a nil cache
-// computes them fresh with no limits. keys is the budget of key tries for a
+// across the proofs of one call and carries its JSONLDOptions. keys is the budget of key tries for a
 // JwtProof2020 JWT that names no key (signerkey.KeyBudget); nil is a budget
 // for this proof alone.
 func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, cfg proofVerifyConfig, cache *digestCache, keys *signerkey.KeyBudget) (bool, error) {
@@ -742,29 +761,28 @@ func concatHashData(proofConfigHash, transformedDocumentHash [sha256.Size]byte) 
 
 // ecdsaHashData builds the 64-byte hashData of section 3.2.4,
 // proofConfigHash || transformedDocumentHash, for both signing and verifying.
-// When cache is non-nil, the DocumentDigest is fetched from (or stored in) the
-// cache instead of being recomputed.
+// The DocumentDigest is fetched from, or stored in, cache.
 func (m *JSONMap) ecdsaHashData(proof *dto.Proof, cache *digestCache) ([]byte, error) {
 	docHash, err := cache.documentDigest(m)
 	if err != nil {
 		return nil, fmt.Errorf("failed to hash document: %w", err)
 	}
-	if cache != nil && cache.oldForm {
-		return m.legacyProofHashData(docHash, proof, cache.limits)
+	if cache.oldForm {
+		return m.legacyProofHashData(docHash, proof, cache.jsonld)
 	}
-	return m.proofHashData(docHash, proof, cache.jsonldLimits())
+	return m.proofHashData(docHash, proof, cache.jsonld)
 }
 
 // legacyProofHashData is proofHashData over the proof configuration's
 // canonical form of SDK v1.11.0 to v1.15.1 (diproof.LegacyCanonicalConfig),
 // with the same members check. It only checks proofs those releases signed;
 // nothing signs with it.
-func (m *JSONMap) legacyProofHashData(docHash []byte, proof *dto.Proof, limits processor.JSONLDLimits) ([]byte, error) {
+func (m *JSONMap) legacyProofHashData(docHash []byte, proof *dto.Proof, jsonld processor.JSONLDOptions) ([]byte, error) {
 	cfg, err := m.ecdsaProofConfig(proof)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
-	cfgCanonical, err := diproof.LegacyCanonicalConfig(cfg, limits)
+	cfgCanonical, err := diproof.LegacyCanonicalConfig(cfg, jsonld)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize proof configuration: %w", err)
 	}
@@ -1146,8 +1164,9 @@ type proofVerifyConfig struct {
 	kind DocumentKind
 	// maxProofs caps the proofs a document may carry; 0 means no cap.
 	maxProofs int
-	// jsonldLimits bounds the JSON-LD work of canonicalizing the document.
-	jsonldLimits processor.JSONLDLimits
+	// jsonld is what canonicalizing the document takes from the caller, pinned
+	// for the one verification.
+	jsonld processor.JSONLDOptions
 	// lossyLegacyHex checks a legacy hex proof over the lossy canonical form
 	// too (WithLossyLegacyHex).
 	lossyLegacyHex bool
@@ -1162,6 +1181,7 @@ func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
 			opt(&cfg)
 		}
 	}
+	cfg.jsonld = cfg.jsonld.Pinned()
 	return cfg
 }
 
@@ -1252,15 +1272,16 @@ func WithMaxProofs(n int) ProofVerifyOpt {
 	}
 }
 
-// WithJSONLDLimits bounds the JSON-LD work of canonicalizing the document for
-// its proofs: json-gold refuses an operation that applies scoped contexts more
-// times than limits.MaxScopedContextUses, with
+// WithJSONLDOptions sets what canonicalizing the document for its proofs takes
+// from the caller: the loader of the contexts this SDK does not bundle, and the
+// limits. json-gold refuses an operation that applies scoped contexts more
+// times than jsonld.MaxScopedContextUses, with
 // processor.ErrTooManyScopedContextUses, and the processor refuses a body or a
-// proof configuration that holds more values than limits.MaxValues, with
+// proof configuration that holds more values than jsonld.MaxValues, with
 // processor.ErrTooManyValues, before json-gold runs.
-func WithJSONLDLimits(limits processor.JSONLDLimits) ProofVerifyOpt {
+func WithJSONLDOptions(jsonld processor.JSONLDOptions) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
-		cfg.jsonldLimits = limits
+		cfg.jsonld = jsonld
 	}
 }
 
@@ -1317,12 +1338,13 @@ func strictPurposeCheck(doc *verificationmethod.DIDDocument, vm *verificationmet
 }
 
 // DocumentDigest returns the SHA-256 digest of the canonicalized document body.
-func (m *JSONMap) DocumentDigest() ([]byte, error) {
+// opts carries the loader of the contexts this SDK does not bundle.
+func (m *JSONMap) DocumentDigest(opts ...processor.JSONLDOptions) ([]byte, error) {
 	body, err := m.bodyWithoutProof()
 	if err != nil {
 		return nil, err
 	}
-	bodyCanonical, err := processor.Canonicalize(body)
+	bodyCanonical, err := processor.Canonicalize(body, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1332,14 +1354,19 @@ func (m *JSONMap) DocumentDigest() ([]byte, error) {
 
 // ProofHashData builds the 64-byte hashData of section 3.2.4 from an
 // already computed document digest (GetSigningInput) and the proof options.
-// The signer must sign SHA-256(hashData), not hashData itself.
-func (m *JSONMap) ProofHashData(docHash []byte, proof *dto.Proof) ([]byte, error) {
-	return m.proofHashData(docHash, proof, processor.JSONLDLimits{})
+// The signer must sign SHA-256(hashData), not hashData itself. opts carries the
+// loader of the contexts this SDK does not bundle.
+func (m *JSONMap) ProofHashData(docHash []byte, proof *dto.Proof, opts ...processor.JSONLDOptions) ([]byte, error) {
+	jsonld, err := processor.PinOptions(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return m.proofHashData(docHash, proof, jsonld)
 }
 
 // proofHashData is ProofHashData with limits on canonicalizing the proof
 // configuration, which carries every member of the proof.
-func (m *JSONMap) proofHashData(docHash []byte, proof *dto.Proof, limits processor.JSONLDLimits) ([]byte, error) {
+func (m *JSONMap) proofHashData(docHash []byte, proof *dto.Proof, jsonld processor.JSONLDOptions) ([]byte, error) {
 	if len(docHash) != sha256.Size {
 		return nil, fmt.Errorf("document digest must be %d bytes, got %d", sha256.Size, len(docHash))
 	}
@@ -1347,7 +1374,7 @@ func (m *JSONMap) proofHashData(docHash []byte, proof *dto.Proof, limits process
 	if err != nil {
 		return nil, fmt.Errorf("failed to build proof configuration: %w", err)
 	}
-	cfgCanonical, err := diproof.CanonicalConfig(cfg, limits)
+	cfgCanonical, err := diproof.CanonicalConfig(cfg, jsonld)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize proof configuration: %w", err)
 	}

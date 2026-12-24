@@ -37,10 +37,8 @@ func NotWellFormed(err error) bool {
 
 // notJudged reports whether err itself is a JSON-LD error about the context
 // resources a document names and not about the document.
-// LoadingDocumentFailed and RecursiveContextInclusion do not reach it today:
-// the loader's failure arrives wrapped as a remote-context failure, and the
-// recursion code is JSON-LD 1.0's name for the overflow. They stay in the list
-// so the class is whole.
+// RecursiveContextInclusion does not reach it today: it is JSON-LD 1.0's name
+// for the overflow. It stays in the list so the class is whole.
 func notJudged(err error) bool {
 	ldErr, ok := err.(*ld.JsonLdError)
 	if !ok {

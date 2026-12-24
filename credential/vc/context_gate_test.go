@@ -8,9 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -18,31 +15,10 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
 
-const (
-	gateAttackerCtx = "https://attacker.example/ctx"
-	gateServedCtx   = "https://issuer-ctx.example/v1"
-)
+const gateAttackerCtx = "https://attacker.example/ctx"
 
-// gateTransport records every request a @context causes. It serves
-// gateServedCtx and refuses any other URL.
-type gateTransport struct{ urls []string }
-
-func (g *gateTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	g.urls = append(g.urls, r.URL.String())
-	if r.URL.String() != gateServedCtx {
-		return nil, fmt.Errorf("network access is forbidden: %s", r.URL)
-	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/ld+json"}},
-		Body: io.NopCloser(strings.NewReader(`{"@context":{"note":"https://issuer-ctx.example/note"}}`)), Request: r}, nil
-}
-
-func recordContextRequests(t *testing.T) *gateTransport {
-	t.Helper()
-	g := &gateTransport{}
-	processor.SetDocumentLoaderHTTPClient(&http.Client{Transport: g})
-	t.Cleanup(func() { processor.SetDocumentLoaderHTTPClient(nil) })
-	return g
-}
+// gateApprovedCtx is inline: only WithKnownContexts approves one.
+var gateApprovedCtx = map[string]interface{}{"note": "https://issuer-ctx.example/note"}
 
 // gateResolver counts the DIDs it is asked for and knows none, unless it
 // wraps a resolver that does.
@@ -67,7 +43,7 @@ const gateCredential = `{
 // Anyone can write a document with a signature that was never one, so what it
 // names is acted on by whoever verifies it. For every suite over the RDF and
 // every place a @context can stand, an unapproved one is refused before a DID
-// is resolved or a context requested, with and without WithLegacyDocuments
+// is resolved, with and without WithLegacyDocuments
 // (VC Data Integrity 1.0 §4.6, #240).
 func TestVerify_RefusesAnUnapprovedContextBeforeActingOnIt(t *testing.T) {
 	suites := map[string]map[string]interface{}{
@@ -113,7 +89,7 @@ func TestVerify_RefusesAnUnapprovedContextBeforeActingOnIt(t *testing.T) {
 		for place, edit := range places {
 			for mode, extra := range map[string][]CredentialOpt{"default": nil, "legacy": {WithLegacyDocuments()}} {
 				t.Run(suite+"/"+place+"/"+mode, func(t *testing.T) {
-					requests, resolver := recordContextRequests(t), &gateResolver{}
+					resolver := &gateResolver{}
 					raw := editJSON(t, []byte(gateCredential), func(doc map[string]interface{}) {
 						proof := map[string]interface{}{
 							"created": "2025-01-01T00:00:00Z", "proofPurpose": "assertionMethod",
@@ -126,11 +102,11 @@ func TestVerify_RefusesAnUnapprovedContextBeforeActingOnIt(t *testing.T) {
 						edit(doc, proof)
 					})
 					err := verifyJSON(t, raw, append([]CredentialOpt{WithResolver(resolver)}, extra...))
-					if !errors.Is(err, ErrUnknownContext) || !strings.Contains(err.Error(), "vc.WithKnownContexts") {
-						t.Errorf("err = %v, want ErrUnknownContext that names vc.WithKnownContexts", err)
+					if !errors.Is(err, ErrUnknownContext) || !strings.Contains(err.Error(), "WithContextLoader") {
+						t.Errorf("err = %v, want ErrUnknownContext that names WithContextLoader", err)
 					}
-					if resolver.calls != 0 || len(requests.urls) != 0 {
-						t.Errorf("%d DIDs resolved, contexts requested %q, want none", resolver.calls, requests.urls)
+					if resolver.calls != 0 {
+						t.Errorf("%d DIDs resolved, want none", resolver.calls)
 					}
 				})
 			}
@@ -141,9 +117,8 @@ func TestVerify_RefusesAnUnapprovedContextBeforeActingOnIt(t *testing.T) {
 // ecdsa-jcs-2019 writes the document's @context into the proof (VC DI ECDSA
 // 1.0 §3.3.1), so a proof's own @context is held to the list, not forbidden.
 func TestVerify_AnApprovedContextInTheRootProofPasses(t *testing.T) {
-	recordContextRequests(t)
-	ctx := []interface{}{"https://www.w3.org/ns/credentials/v2", gateServedCtx}
-	unsigned := strings.Replace(gateCredential, `credentials/v2"]`, `credentials/v2", "`+gateServedCtx+`"]`, 1)
+	ctx := []interface{}{"https://www.w3.org/ns/credentials/v2", gateApprovedCtx}
+	unsigned := strings.Replace(gateCredential, `credentials/v2"]`, `credentials/v2", {"note": "https://issuer-ctx.example/note"}]`, 1)
 	for form, sign := range map[string]func(*testing.T, string) ([]byte, []CredentialOpt){"multibase": signCredentialJSON, "hex": signLegacyHexJSON} {
 		raw, opts := sign(t, unsigned)
 		for name, own := range map[string]interface{}{"the document's": ctx, "a bundled one": ctx[0]} {
@@ -158,8 +133,8 @@ func TestVerify_AnApprovedContextInTheRootProofPasses(t *testing.T) {
 }
 
 // A holder can add a @context to the proof of a signed credential, and the
-// calls a verifier makes next load every @context the credential names. So
-// Verify refuses the credential, or those calls request nothing.
+// calls a verifier makes next ask the loader for every @context the credential
+// names. So Verify refuses the credential.
 func TestVerify_LeavesNoUnapprovedContextForLaterCalls(t *testing.T) {
 	raw, opts := signCredentialJSON(t, gateCredential)
 	for name, edit := range map[string]func(proof map[string]interface{}){
@@ -169,30 +144,8 @@ func TestVerify_LeavesNoUnapprovedContextForLaterCalls(t *testing.T) {
 		},
 	} {
 		doc := editJSON(t, raw, func(doc map[string]interface{}) { edit(doc["proof"].(map[string]interface{})) })
-		if err := verifyJSON(t, doc, opts[:1]); err != nil {
-			if !errors.Is(err, ErrUnknownContext) {
-				t.Errorf("%s: err = %v, want ErrUnknownContext", name, err)
-			}
-			continue
-		}
-		cred, err := ParseJSONCredential(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// ParseRenderMethods reads nothing of a credential without the member.
-		withMethods := CredentialData{"renderMethod": []interface{}{}}
-		for k, v := range cred.credentialData {
-			withMethods[k] = v
-		}
-		for call, do := range map[string]func(){
-			"Hash":               func() { _, _ = cred.Hash() },
-			"LegacyHash":         func() { _, _ = LegacyHash(cred) },
-			"ParseRenderMethods": func() { _, _ = ParseRenderMethods(withMethods) },
-		} {
-			requests := recordContextRequests(t)
-			if do(); len(requests.urls) != 0 {
-				t.Errorf("%s: Verify accepted the credential and %s requested %q", name, call, requests.urls)
-			}
+		if err := verifyJSON(t, doc, opts[:1]); !errors.Is(err, ErrUnknownContext) {
+			t.Errorf("%s: err = %v, want ErrUnknownContext", name, err)
 		}
 	}
 }
@@ -321,19 +274,17 @@ func signWithProofMember(t *testing.T, member string, value interface{}) ([]byte
 // A @context the signer itself put in a proof member is held to the approved
 // ones too: the signature does not say what it defines.
 func TestVerify_ASignedProofMemberContextNeedsApproval(t *testing.T) {
-	requests := recordContextRequests(t)
 	raw, inner := signWithProofMember(t, "@included", []interface{}{
-		map[string]interface{}{"@context": gateServedCtx, "id": "urn:x", "note": "signed"}})
-	requests.urls = nil
+		map[string]interface{}{"@context": gateApprovedCtx, "id": "urn:x", "note": "signed"}})
 
 	resolver := &gateResolver{inner: inner}
 	if err := verifyJSON(t, raw, []CredentialOpt{WithResolver(resolver)}); !errors.Is(err, ErrUnknownContext) {
 		t.Errorf("not approved: err = %v, want ErrUnknownContext", err)
 	}
-	if resolver.calls != 0 || len(requests.urls) != 0 {
-		t.Errorf("not approved: %d DIDs resolved, contexts requested %q, want none", resolver.calls, requests.urls)
+	if resolver.calls != 0 {
+		t.Errorf("not approved: %d DIDs resolved, want none", resolver.calls)
 	}
-	if err := verifyJSON(t, raw, []CredentialOpt{WithResolver(resolver), WithKnownContexts(gateServedCtx)}); err != nil {
+	if err := verifyJSON(t, raw, []CredentialOpt{WithResolver(resolver), WithKnownContexts(gateApprovedCtx)}); err != nil {
 		t.Errorf("approved: %v", err)
 	}
 }
@@ -341,7 +292,6 @@ func TestVerify_ASignedProofMemberContextNeedsApproval(t *testing.T) {
 // Values built in Go are judged as the JSON they encode to, and a document
 // that cannot be written as JSON is refused rather than passed unchecked.
 func TestVerify_ContextGateReadsGoValuesAsJSON(t *testing.T) {
-	requests := recordContextRequests(t)
 	raw, _ := signCredentialJSON(t, gateCredential)
 	for name, tc := range map[string]struct {
 		subject interface{}
@@ -356,14 +306,13 @@ func TestVerify_ContextGateReadsGoValuesAsJSON(t *testing.T) {
 				t.Fatal(err)
 			}
 			doc["credentialSubject"] = tc.subject
-			requests.urls = nil
 			resolver := &gateResolver{}
 			err := (&JSONCredential{credentialData: doc}).Verify(WithResolver(resolver))
 			if err == nil || errors.Is(err, ErrUnknownContext) != tc.unknown {
 				t.Errorf("err = %v, want ErrUnknownContext = %v", err, tc.unknown)
 			}
-			if resolver.calls != 0 || len(requests.urls) != 0 {
-				t.Errorf("%d DIDs resolved, contexts requested %q, want none", resolver.calls, requests.urls)
+			if resolver.calls != 0 {
+				t.Errorf("%d DIDs resolved, want none", resolver.calls)
 			}
 		})
 	}

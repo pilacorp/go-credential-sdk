@@ -34,7 +34,7 @@ func TestVerifyDerivedProof_RefusesAnEmptyRevealedForm(t *testing.T) {
 		"verificationMethod": "did:example:issuer#key-1",
 		"proofPurpose":       "assertionMethod",
 	}
-	proofHash, err := hashProofConfig(cfg)
+	proofHash, err := hashProofConfig(cfg, processor.JSONLDOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestVerifyDerivedProof_RefusesAnEmptyRevealedForm(t *testing.T) {
 	}
 
 	noStatements := func() ([]string, error) { return nil, nil }
-	err = verifyDerivedProof(noStatements, cfg, proofValue, &issuer.PublicKey, processor.JSONLDLimits{})
+	err = verifyDerivedProof(noStatements, cfg, proofValue, &issuer.PublicKey, processor.JSONLDOptions{})
 	if !errors.Is(err, nquads.ErrEmpty) {
 		t.Fatalf("err = %v, want nquads.ErrEmpty", err)
 	}

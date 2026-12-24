@@ -67,8 +67,8 @@ func skolemizeExpanded(expanded []interface{}, l *skolemLabeler) []interface{} {
 
 // skolemizeCompactJsonLd expands, skolemizes, then re-compacts the document.
 // Returns the skolemized expanded and compact forms.
-func skolemizeCompactJsonLd(document map[string]interface{}) ([]interface{}, map[string]interface{}, error) {
-	expanded, err := processor.ExpandJSONLD(document)
+func skolemizeCompactJsonLd(document map[string]interface{}, jsonld processor.JSONLDOptions) ([]interface{}, map[string]interface{}, error) {
+	expanded, err := processor.ExpandJSONLD(document, jsonld)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -78,7 +78,7 @@ func skolemizeCompactJsonLd(document map[string]interface{}) ([]interface{}, map
 	}
 	labeler := &skolemLabeler{prefix: "urn:bnid:", random: random}
 	skolemized := skolemizeExpanded(expanded, labeler)
-	compact, err := processor.CompactJSONLD(skolemized, document["@context"])
+	compact, err := processor.CompactJSONLD(skolemized, document["@context"], jsonld)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -98,8 +98,8 @@ func deskolemizeNQuads(lines []string) []string {
 
 // toDeskolemizedNQuads converts a (skolemized) JSON-LD document to N-Quads with
 // blank-node labels restored.
-func toDeskolemizedNQuads(document interface{}) ([]string, error) {
-	lines, err := processor.ToRDFNQuads(document)
+func toDeskolemizedNQuads(document interface{}, jsonld processor.JSONLDOptions) ([]string, error) {
+	lines, err := processor.ToRDFNQuads(document, jsonld)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func labelReplacementCanonicalizeNQuads(nquads []string, hmacKey []byte) ([]stri
 // selectCanonicalNQuads selects a sub-document by pointers and returns its
 // deskolemized N-Quads (input bnode labels) and the HMAC-relabeled N-Quads
 // (consistent with the full document).
-func selectCanonicalNQuads(compact map[string]interface{}, pointers []string, labelMap map[string]string) (deskolemized, relabeled []string, err error) {
+func selectCanonicalNQuads(compact map[string]interface{}, pointers []string, labelMap map[string]string, jsonld processor.JSONLDOptions) (deskolemized, relabeled []string, err error) {
 	selection, err := selectJsonLd(compact, pointers)
 	if err != nil {
 		return nil, nil, err
@@ -170,7 +170,7 @@ func selectCanonicalNQuads(compact map[string]interface{}, pointers []string, la
 	if selection == nil {
 		return nil, nil, nil
 	}
-	deskolemized, err = toDeskolemizedNQuads(selection)
+	deskolemized, err = toDeskolemizedNQuads(selection, jsonld)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -194,12 +194,12 @@ type groupedCanon struct {
 // canonicalizeAndGroup produces the HMAC-relabeled canonical N-Quads for the
 // document and, for each named group of JSON pointers, the indexes of the
 // matching (selected) and non-matching N-Quads (ports canonicalizeAndGroup).
-func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, groups map[string][]string) (*groupedCanon, error) {
-	expanded, compact, err := skolemizeCompactJsonLd(document)
+func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, groups map[string][]string, jsonld processor.JSONLDOptions) (*groupedCanon, error) {
+	expanded, compact, err := skolemizeCompactJsonLd(document, jsonld)
 	if err != nil {
 		return nil, err
 	}
-	deskolemized, err := toDeskolemizedNQuads(expanded)
+	deskolemized, err := toDeskolemizedNQuads(expanded, jsonld)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		groups:            make(map[string]*groupIndexes, len(groups)),
 	}
 	for name, pointers := range groups {
-		deskolemized, selNQuads, err := selectCanonicalNQuads(compact, pointers, labelMap)
+		deskolemized, selNQuads, err := selectCanonicalNQuads(compact, pointers, labelMap, jsonld)
 		if err != nil {
 			return nil, err
 		}
