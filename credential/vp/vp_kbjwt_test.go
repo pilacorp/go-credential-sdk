@@ -147,24 +147,68 @@ func testECPublicKeyToJWK(t *testing.T, pub *ecdsa.PublicKey) map[string]interfa
 	return m
 }
 
-// F2a (TC-C19, no policy): a VP with a KB-JWT parses without the policy and
-// keeps it; Verify without WithKBJWT leaves it unchecked (RFC 9901 §7.3
-// steps 1 and 3), and Verify with WithKBJWT checks it.
-func TestVPKBJWT_IgnoredWithoutPolicy(t *testing.T) {
+// F2a: a VP bound to a holder key (cnf) parses without a policy; Verify refuses
+// it until the verifier decides on key binding (RFC 9901 §9.5), leaves its
+// KB-JWT unchecked under WithKBJWTNotRequired and checks it under WithKBJWT.
+func TestVPKBJWT_BoundPresentationNeedsADecision(t *testing.T) {
 	token, resolver := vpKBJWTFixture(t, "verifier-1", "nonce-1")
 
 	parsed, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver))
 	if err != nil {
 		t.Fatalf("parse without WithKBJWT: %v", err)
 	}
-	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
-		t.Fatalf("Verify() without WithKBJWT = %v, want the KB-JWT left unchecked", err)
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); !errors.Is(err, vp.ErrKeyBinding) {
+		t.Fatalf("Verify() undecided = %v, want ErrKeyBinding", err)
+	}
+	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience), vp.WithKBJWTNotRequired()); err != nil {
+		t.Fatalf("Verify(WithKBJWTNotRequired) = %v, want the KB-JWT left unchecked", err)
 	}
 	if err := parsed.Verify(vp.WithResolver(resolver), vp.WithKBJWT("verifier-1", "nonce-1"), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 		t.Fatalf("Verify(WithKBJWT) after parse: %v", err)
 	}
-	if _, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
-		t.Fatalf("parse with WithVerifyProof and no WithKBJWT = %v, want the KB-JWT left unchecked", err)
+	if _, err := vp.ParseJOSEPresentation(token, vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience)); !errors.Is(err, vp.ErrKeyBinding) {
+		t.Fatalf("parse with WithVerifyProof, undecided = %v, want ErrKeyBinding", err)
+	}
+}
+
+// Any cnf in the signed payload binds the presentation. One that was concealed
+// and left out cannot be seen: only WithKBJWT refuses that presentation.
+func TestVPKBJWT_UnreadableCNF(t *testing.T) {
+	k := newAudKey(t, "did:example:vp-kb-unreadable")
+	resolver := vmpkg.NewStaticResolver(k.doc)
+	holder, err := jws.PrivateKeySigner(k.priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, member string
+		value        interface{}
+		undecided    error
+	}{
+		{"null", "cnf", nil, vp.ErrKeyBinding},
+		{"a string", "cnf", "x", vp.ErrKeyBinding},
+		{"concealed, undisclosed", "_sd", []interface{}{josesdjwt.SDHash("a disclosure of cnf")}, nil},
+	} {
+		token := confSignJWS(t, k, "vp+sd-jwt", map[string]interface{}{
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"}, "type": []interface{}{"VerifiablePresentation"},
+			"holder": k.did, "aud": testVerifierAudience, "nbf": 1700000000, "exp": 4000000000, "_sd_alg": "sha-256", tc.member: tc.value,
+		}) + "~"
+		kb, err := josesdjwt.NewKBJWT(context.Background(), holder, &k.priv.PublicKey, josesdjwt.KBClaims{Audience: "v", Nonce: "n", IssuedAt: time.Now(), SDHash: josesdjwt.SDHash(token)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for form, raw := range map[string]string{"bare": token, "with KB-JWT": token + kb} {
+			verify := func(opt ...vp.PresentationOpt) error {
+				_, err := vp.ParsePresentation([]byte(raw), append(opt, vp.WithResolver(resolver), vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience), vp.WithSkipVCValidation())...)
+				return err
+			}
+			if err := verify(); !errors.Is(err, tc.undecided) {
+				t.Errorf("%s, %s, undecided: err = %v, want %v", tc.name, form, err, tc.undecided)
+			}
+			if err := verify(vp.WithKBJWT("v", "n")); !errors.Is(err, vp.ErrKeyBinding) {
+				t.Errorf("%s, %s, WithKBJWT: err = %v, want ErrKeyBinding", tc.name, form, err)
+			}
+		}
 	}
 }
 

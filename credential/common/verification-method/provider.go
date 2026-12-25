@@ -15,10 +15,13 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ErrDIDNotFound is returned by a ResolverProvider when the DID does not
-// exist or has been deactivated. Callers can distinguish this from a
+// exist or has been deactivated. RequireDocumentOf and the selectors return it
+// for the document of a deactivated DID, but SelectVMForPurpose with a kid does
+// not check that. Callers can distinguish this from a
 // transport failure using errors.Is.
 var ErrDIDNotFound = errors.New("verificationmethod: DID not found or deactivated")
 
@@ -45,8 +48,10 @@ var ErrDIDNotSupported = errors.New("verificationmethod: the DID resolver does n
 // didresolver.ReadResolution refuses, or a document didresolver.CheckDocument
 // refuses (CID 1.0 §2.2, §2.3; a method with no material is not refused),
 // or one that does not decode as a DIDDocument (a single-string
-// @context). Callers can distinguish this from a
-// transport failure.
+// @context). RequireDocumentOf returns it too, for no document, for the document
+// of another DID and for a deactivated that is not a boolean; the selectors
+// that refuse a deactivated DID return it for the last of these. Callers can
+// distinguish this from a transport failure.
 var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 
 // ErrKeyRevoked is returned when a verification method is revoked: on signing,
@@ -72,9 +77,10 @@ var ErrKeyRevoked = errors.New("verificationmethod: key revoked")
 // the underlying I/O (HTTP, gRPC, etc.). Implementations that do no I/O
 // (e.g. an in-memory test resolver) may ignore it.
 //
-// The caller does not read the document's metadata, so an implementation
-// refuses a deactivated DID itself, with an error that wraps ErrDIDNotFound as
-// HTTPResolver does.
+// An implementation reports a deactivated DID with an error that wraps
+// ErrDIDNotFound, as HTTPResolver does, or with the document and deactivated
+// true in its DIDDocumentMetadata, which RequireDocumentOf refuses the same way.
+// One that does neither has the DID treated as active.
 type ResolverProvider interface {
 	ResolveDocument(ctx context.Context, did string) (*DIDDocument, error)
 }
@@ -127,11 +133,14 @@ func NewHTTPResolver(baseURL string, opts ...Option) *HTTPResolver {
 // didresolver.CheckDocument refuses, or one that does not decode as a
 // DIDDocument (a single-string @context), is ErrInvalidDocument. A method
 // embedded in a relationship is read as written for it
-// (DIDDocument.MethodFor). An empty did, a failed request, any other status
+// (DIDDocument.MethodFor). An empty base URL is jose.ErrInvalidArgument. An empty did, a failed request, any other status
 // or error type, and a body over 1 MiB are other errors.
 func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
 	if did == "" {
 		return nil, fmt.Errorf("did is empty")
+	}
+	if r.baseURL == "" {
+		return nil, fmt.Errorf("%w: the DID resolver base URL is empty, so no DID can be read: set it, or pass a resolver", jose.ErrInvalidArgument)
 	}
 
 	apiURL := r.baseURL + "/" + url.PathEscape(did)

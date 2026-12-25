@@ -332,8 +332,8 @@ func resignES256(t *testing.T, priv *ecdsa.PrivateKey, header []byte, payloadB64
 
 // --- #99 item 12: KB-JWT acceptance ---
 
-// RFC 9901 section 7.3: without WithKBJWT a KB-JWT is split off and not
-// checked, so a well-formed one and an opaque one both verify. Parsing keeps
+// RFC 9901 section 7.3: on a credential bound to no key a KB-JWT is split off
+// and not checked without WithKBJWT, so a well-formed one and an opaque one both verify. Parsing keeps
 // it for Verify(WithKBJWT) (kb_jwt_test.go).
 func TestJOSEStrict_KBJWTIgnoredWithoutPolicy(t *testing.T) {
 	did, priv, resolver := joseSetup(t)

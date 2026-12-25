@@ -105,13 +105,16 @@ func vmMatchesKind(vm *VerificationMethodEntry, kind KeyKind) bool {
 // it passes over a JsonWebKey whose key another listed method that can sign
 // publishes in another form, and takes a key that a method reports lost only
 // when nothing else is active.
-// Active means the method may sign now: no revoked time, a future one included,
-// no hard reason (keyCompromise) and not expired. It may still hold a key the
+// Active means the method may sign now: the DID is not deactivated
+// (RequireDocumentOf says how that is read), and the method has no revoked
+// time, a future one included, no hard reason (keyCompromise) and is not expired. It may still hold a key the
 // SDK cannot sign with, such as RSA, or name a controller other than the
-// document's DID, and then no proof made with it verifies. When no listed method is active, the error
-// reads "no active verification method" and wraps the latest listed one's
-// refusal, so it wraps ErrKeyRevoked when that key was revoked or carries a hard
-// reason.
+// document's DID, and then no proof made with it verifies.
+//
+// A deactivated DID is refused first, with ErrDIDNotFound. When no listed method
+// is active, the error reads "no active verification method" and wraps the
+// latest listed one's refusal, so it wraps ErrKeyRevoked when that key was
+// revoked or carries a hard reason.
 func SelectLatestActiveVMForPurpose(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
 	return latestActiveVM(doc, purpose, "", nil, time.Now())
 }
@@ -130,10 +133,6 @@ func SelectLatestActiveVMForKey(doc *DIDDocument, purpose string, kind KeyKind) 
 // purposeMethods returns the methods purpose lists, those it embeds included,
 // each with its absolute id.
 func purposeMethods(doc *DIDDocument, purpose string) ([]*VerificationMethodEntry, error) {
-	if doc == nil {
-		return nil, fmt.Errorf("did document is nil")
-	}
-
 	var purposeArr []string
 	switch purpose {
 	case "authentication":
@@ -230,7 +229,7 @@ func latestVM(doc *DIDDocument, vms []*VerificationMethodEntry) *VerificationMet
 //
 // No standard defines a default; this is SDK policy.
 //
-// When methods are active but none can sign, it returns the latest active one
+// A deactivated DID is refused first, with ErrDIDNotFound. When methods are active but none can sign, it returns the latest active one
 // and no error, and signing with it fails for its own reason. When none is
 // active, the error reads "no active verification method" and wraps the latest
 // listed one's, so it wraps ErrKeyRevoked when that key was revoked or carries a
@@ -258,6 +257,9 @@ func SelectDefaultJOSESigningVM(doc *DIDDocument, purpose string) (*Verification
 func defaultSigningVM(doc *DIDDocument, purpose string, preferJWK bool) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
+	}
+	if err := requireActive(doc); err != nil {
+		return nil, err
 	}
 	now := time.Now()
 	if len(doc.VerificationMethod) == 1 && len(doc.embeddedFor(purpose)) == 0 {
@@ -296,6 +298,12 @@ func defaultSigningVM(doc *DIDDocument, purpose string, preferJWK bool) (*Verifi
 // can tell "every key is revoked" (ErrKeyRevoked) from "no key is listed"
 // (ErrMethodNotFound).
 func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationMethodEntry) bool, now time.Time) ([]*VerificationMethodEntry, error) {
+	if doc == nil {
+		return nil, fmt.Errorf("did document is nil")
+	}
+	if err := requireActive(doc); err != nil {
+		return nil, err
+	}
 	matching, err := purposeMethods(doc, purpose)
 	if err != nil {
 		return nil, err
@@ -371,8 +379,9 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //     keyCompromise reason, even one a verifier could still accept. A verifier
 //     should pass the kid.
 //   - kid non-empty → look up by id (full URL "did:...#key-1", "#key-1", or
-//     bare "key-1"); the returned VM may be revoked. Apply revocation timing
-//     and purpose authorization checks separately at the verifier.
+//     bare "key-1"); the returned VM may be revoked and its DID deactivated.
+//     Apply RequireDocumentOf, revocation timing and purpose authorization
+//     checks separately at the verifier.
 func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMethodEntry, error) {
 	if kid == "" {
 		return SelectLatestActiveVMForPurpose(doc, purpose)
