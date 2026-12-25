@@ -445,11 +445,11 @@ A key reaches the chain only through an attribute: `setDocumentHash` anchors a h
 
 The attribute follows from what changed, not from the helper. `RevokeVerificationMethod` revokes a key in every method that holds it, so it gives `vm` when two methods change. `RotateVerificationMethod` adds one method and revokes another, so it always gives `vm`. The other helpers are `AddVerificationMethod`, `AddVerificationMethodPurposes` and `RemoveVerificationMethodPurposes`.
 
-did-registrar refuses a document that changes a method its attribute does not write, so take the attribute from the same `Update` as the document.
+The registrar, the service that takes the transactions and publishes the documents, refuses a document that changes a method its attribute does not write, so take the attribute from the same `Update` as the document.
 
 A helper makes one change, and returns an error when `Validate` still refuses the document after it, also for a method the change does not touch. Revoking one of two methods that [show a private key](#what-a-method-may-publish) is refused for the other. Make every change in the document, such as `doc.RevokeVerificationMethod` for each, then [publish it](#publish-the-changed-document) with `BundleAttribute`, or with `KeyAttribute` when at most one method changed. Do not correct a method in the document and then call a helper: when the helper gives the `key/N` of another method, that attribute does not write your correction.
 
-Read the document right before each change, once the DID's previous update is confirmed. did-registrar does not refuse every update made from an older document: a `vm` attribute drops a method added in between, `AddVerificationMethod` can take the same `#key-N` and replace it, and purposes or metadata changed in between can go back to their old values. After `TARGET_BUSY`, read the document and make the change again; do not send the same request again.
+Read the document right before each change, once the DID's previous update is confirmed. The registrar does not refuse every update made from an older document: a `vm` attribute drops a method added in between, `AddVerificationMethod` can take the same `#key-N` and replace it, and purposes or metadata changed in between can go back to their old values. After `TARGET_BUSY`, read the document and make the change again; do not send the same request again.
 
 A `JsonWebKey` method cannot be published yet: a helper that has to write one returns `attribute.ErrJsonWebKeyNotAccepted`.
 
@@ -458,7 +458,7 @@ Two signers can write it:
 - **The issuer**, holding its own key: `GenerateSetAttributeByIssuerTransaction` (`setAttributeByIssuer`).
 - **The DID itself**, holding its own key: the issuer signs a `CAP_UPDATE` with `GenerateUpdateCapability`, the DID signs `setAttribute` with `GenerateSetAttributeTransaction`. A `GenerateIssuerSignature` output is a `CAP_CREATE` and the contract refuses it for an update.
 
-did-registrar takes a `setAttribute` update from pilacorp/did-registrar#350 on. Before that is deployed, only `setAttributeByIssuer` works.
+An older registrar takes only `setAttributeByIssuer`. Check that yours takes `setAttribute` before you use the second way.
 
 A capability names no document and no nonce: it covers every later update of that DID until the issuer revokes its `capId` or bumps its epoch. A used capability is public in the transaction and stays valid; minting a new one does not end it. For approval per update, the issuer must also call `revokeCapability(capId)` on each chain's registry after use. This SDK builds no transaction for it.
 
@@ -466,9 +466,9 @@ A capability names no document and no nonce: it covers every later update of tha
 
 A DID anchored on several chains needs one transaction per chain, each with that chain's id, registry address and nonce, and all committing to the same `DocHash`. Build one generator per chain.
 
-#### What authen-service returns
+#### What the signing routes return
 
-Three routes give what a transaction is signed with. They, and the route under [Submitting](#submitting), need an authen-service release that has them. They take the issuer's credential (`Authorization` or `x-api-key`) and answer only chains granted to it. `{code}` is the chain code from the catalog.
+Three routes give what a transaction is signed with. They, and the route under [Submitting](#submitting), need a gateway that has them. They take the issuer's credential (`Authorization` or `x-api-key`) and answer only chains granted to it. `{code}` is the chain code from the catalog.
 
 | Route | Response body |
 |---|---|
@@ -495,7 +495,7 @@ The nonce is per address: read it for the address that **signs the transaction**
 ```
 
 - `document` is `update.Document`; one transaction per chain the DID is on.
-- `TxHex` and `TxHash` are spelled exactly so: that is how authen's proto names them, and `json.Marshal` of a `*didcontract.Transaction` writes them that way. The gateway drops unknown fields without an error. A body with `tx_hex` or `txHex` arrives with an empty transaction, and the registrar refuses it as `CHAIN_TX_UNDECODABLE` without naming the field.
+- `TxHex` and `TxHash` are spelled exactly so: that is how the gateway's proto names them, and `json.Marshal` of a `*didcontract.Transaction` writes them that way. The gateway drops unknown fields without an error. A body with `tx_hex` or `txHex` arrives with an empty transaction, and the registrar refuses it as `CHAIN_TX_UNDECODABLE` without naming the field.
 - `TxHash` may be left out. If it is sent, the registrar checks it against the hash of `TxHex`.
 - `kind` may be left out. The registrar reads it off the calldata and ignores a kind that is sent.
 
@@ -517,11 +517,11 @@ import (
     "github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
-const authenURL = "https://authen.example.com/api/v3"
+const gatewayURL = "https://gateway.example.com/api/v3"
 
 var apiKey string // the issuer's API key
 
-// The bodies of authen-service's signing routes. 64-bit integers are JSON strings.
+// The bodies of the signing routes. 64-bit integers are JSON strings.
 type signingParams struct {
     EVMChainID  int64  `json:"evm_chain_id,string"`
     DIDRegistry string `json:"did_registry"`
@@ -546,7 +546,7 @@ type updateDocumentReq struct {
 }
 
 func call(ctx context.Context, method, path string, body []byte, out any) error {
-    req, err := http.NewRequestWithContext(ctx, method, authenURL+path, bytes.NewReader(body))
+    req, err := http.NewRequestWithContext(ctx, method, gatewayURL+path, bytes.NewReader(body))
     if err != nil {
         return err
     }
@@ -649,13 +649,13 @@ func publishUpdate(
 
 Call it with the `Update` from one of the helpers, for example `attribute.RevokeVerificationMethod(&doc, "#key-2", "keyCompromise", time.Time{})`.
 
-The capability is signed per chain because it binds the registry address (not the chain id), and it records that registry: `GenerateSetAttributeTransaction` refuses one signed for another registry address. Two chains whose registries share an address accept the same capability while the issuer's epoch is the same on both. Take the nonce from authen rather than `WithSyncNonce`: the node's pending nonce does not count transactions the registrar has reserved but not yet sent. Read the nonce once per signer per request. A second read before the first transaction is recorded returns the same number.
+The capability is signed per chain because it binds the registry address (not the chain id), and it records that registry: `GenerateSetAttributeTransaction` refuses one signed for another registry address. Two chains whose registries share an address accept the same capability while the issuer's epoch is the same on both. Take the nonce from the gateway rather than `WithSyncNonce`: the node's pending nonce does not count transactions the registrar has reserved but not yet sent. Read the nonce once per signer per request. A second read before the first transaction is recorded returns the same number.
 
 ## Updating an existing DID Document (multi verification methods, metadata, etc.)
 
 To update a DID after it has been registered, change its document, then sign the attribute that writes the change. For one change to the verification methods, the helpers of `attribute` above do both. This section is for any other change, such as metadata, or several changes in one update.
 
-`GenerateSetDocumentHashTransaction` and `GenerateSetDocumentHashByIssuerTransaction` are deprecated: did-registrar refuses their transactions for a document update.
+`GenerateSetDocumentHashTransaction` and `GenerateSetDocumentHashByIssuerTransaction` are deprecated: the registrar refuses their transactions for a document update.
 
 ### Modify the DID Document
 
@@ -705,7 +705,7 @@ and its entries in the purpose lists. Set a list to nil when that was its only
 entry. Revoking the method can also revoke the other methods of the key.
 
 Give a method with a wrong `id` another one, or revoke it when the `id` has a
-single `#`. `Validate` accepts a method once it is revoked, because did-registrar
+single `#`. `Validate` accepts a method once it is revoked, because the registrar
 refuses a document that drops a revoked key. Never mark a key revoked to get a new
 document past `Validate`.
 
@@ -723,7 +723,7 @@ An empty `Controller` passed to `AddVerificationMethod` or
   changed. When another method has another DID as its `controller`, `BundleAttribute`
   refuses the document and only `KeyAttribute` works.
 - For the document, set `controller` to the DID of the issuer that registered it, or
-  to the document's own `id` when the DID is its own issuer. did-registrar refuses
+  to the document's own `id` when the DID is its own issuer. The registrar refuses
   the document's `id` in an update that another issuer authorizes. No attribute
   carries this member: whether an update may correct it is up to the service that
   receives the document.
@@ -741,8 +741,7 @@ leaves the property out: no key gets more authority. Or give the purpose to a
 method, before you revoke or rotate a key: a revoked key takes no purpose, and a
 new key gets only those of the old one.
 
-The HTTP APIs of authen-service and domain-did write a list that the document
-leaves out as `[]`. Set it to nil before you validate a document read there.
+An HTTP API can write a list that the document leaves out as `[]`. Set it to nil before you validate a document read there.
 
 #### Revoke or rotate a key
 
@@ -823,7 +822,7 @@ if err != nil {
 update := &attribute.Update{Document: &doc, DocHash: docHash, Name: name, Value: value}
 ```
 
-`BundleAttribute` writes every method, so the loop above may touch them all. With `KeyAttribute`, put only that method's time in UTC. did-registrar compares the instants, so it accepts another method's time in a new text, but no record carries that text.
+`BundleAttribute` writes every method, so the loop above may touch them all. With `KeyAttribute`, put only that method's time in UTC. The registrar compares the instants, so it accepts another method's time in a new text, but no record carries that text.
 
 A `vm` attribute replaces the whole list of methods. Read the document right before the change, as in [Updating a DID's verification methods](#updating-a-dids-verification-methods).
 
@@ -1052,7 +1051,7 @@ res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
     didv2.WithSecp256k1JsonWebKeyVerificationMethod())
 ```
 
-did-registrar refuses the attribute record of a `JsonWebKey` method for now. A
+The registrar refuses the attribute record of a `JsonWebKey` method for now. A
 new DID with `#key-3`, or an update that adds it, cannot go through it yet, and
 `attribute` returns `attribute.ErrJsonWebKeyNotAccepted` for the record.
 
@@ -1341,7 +1340,7 @@ if err != nil {
 
 ## Behaviour changes
 
-What issuing a DID does differently from `didv2/v1.10.0`; the release notes list the other changes:
+What calls that worked in `didv2/v1.10.0` do differently; the release notes list what is new:
 
 - `GenerateIssuerSignature`, `GenerateDIDCreateTransaction` and `GenerateSetDocumentHashTransaction` need a CapID, from `WithCapID` or from the generator's own config. Without one they are an error. Before, each call made its own and returned it to nobody, so the signature and the transaction carried different ids. `GenerateDID`, `GenerateDIDTX` and `GenerateUpdateCapability` make one when none is set.
 - `GenerateIssuerSignature` and `issuer.GenerateIssueDIDSignature` refuse an issuer address that is not `issuerSigner.GetAddress()`. `GenerateDIDTX` and `GenerateDIDCreateTransaction` refuse a DID address that is not `DIDSigner.GetAddress()`. A custom DID signer whose `GetAddress` returns an empty string, a DID or the address as 32 bytes worked for creating a DID, and such an issuer signer worked in `GenerateIssuerSignature`; both are refused now: return `0x` and 40 hex digits.
@@ -1359,6 +1358,9 @@ What issuing a DID does differently from `didv2/v1.10.0`; the release notes list
 - `WithRPC`, `WithDIDChainID`, `WithDIDAddressSMC` and `WithDIDConfig` given to one call are used by it, so the nonce and the epoch come from the RPC of the call. Before, the call used the generator's own RPC, chain and registry. A `WithDIDConfig` without `DIDSMCAddr` or `ChainID`, a registry address that is not one, a chain id of 0 or less, and an empty RPC with `WithSyncNonce` or `WithSyncEpoch` are errors.
 - `Validate` refuses a `WithMethod` that forms no DID (`"nda"`, `""`), and an extra method whose controller is not a DID (empty, a bare address, a DID URL such as `did:nda:0x…#key-1`), whose id is not a valid DID URL (a character a URL cannot hold, a `%` without two hex digits, a second `#`), whose `publicKeyHex` has the size of a private key, or whose `publicKeyMultibase` is malformed. Negative zero in metadata is an error, and so is a `json.RawMessage` there that is not UTF-8.
 - `Validate` also refuses an empty `authentication` or `assertionMethod` list, and a `controller` that is empty or not a DID, on the document and on every method, revoked or not. An update of a published document that has one is refused until it is [repaired](#what-a-method-may-publish): scan the stored documents before you upgrade. A Sub-DID has no update: `VerifySubDID` answers an anchored one whose document `Validate` now refuses with `StatusInvalid` and reason `id_mismatch`, so issue it again.
+- `RevokeVerificationMethod` and `RotateVerificationMethod` act on [every form of the key](#revoke-or-rotate-a-key); v1.10.0 changed the one method named. When one form is revoked, `RotateVerificationMethod` and `AddVerificationMethodPurposes` refuse the others.
+- `AddVerificationMethod` refuses an id that a purpose list already names, unless you ask for that purpose.
+- `GenerateSetDocumentHashTransaction` and `GenerateSetDocumentHashByIssuerTransaction` are deprecated: the registrar refuses their transactions for a document update.
 - `RemoveVerificationMethodPurposes` refuses to take the last method out of a list. Grant the purpose to another method first.
 - `DIDDocument` leaves a nil `verificationMethod`, `authentication` or `assertionMethod` out of its JSON; it wrote `null`, which the readers of this SDK refuse. `Hash` gives the value it gave. Decode a refreshed document into a new `DIDDocument`: a list the JSON leaves out does not clear one the variable holds.
 - The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.

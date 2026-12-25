@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // extractFieldFromMap extracts a field value from a map using dot-notation path.
@@ -630,12 +631,18 @@ func convertToArray(value interface{}) []interface{} {
 // — the form the W3C spec and test suites use — and passes through unchanged;
 // anything else is a dot path ("credentialSubject.name") and is converted,
 // escaping "~" and "/" within segments. The two cannot collide: a dot path
-// never starts with "/" because JSON-LD drops such keys. The empty path is the
-// pointer to the whole document (RFC 6901 §5) and passes through too.
-func dotPathsToPointers(paths []string) []string {
+// never starts with "/" because JSON-LD drops such keys.
+//
+// An empty path is refused. RFC 6901 §5 reads it as the whole document, and it
+// is also what a setting nobody filled in holds: a holder would disclose every
+// claim without having asked for it.
+func dotPathsToPointers(paths []string) ([]string, error) {
 	out := make([]string, 0, len(paths))
-	for _, p := range paths {
-		if p == "" || strings.HasPrefix(p, "/") {
+	for i, p := range paths {
+		if p == "" {
+			return nil, fmt.Errorf("%w: path %d of %d is empty; to name the whole credential, list each of its top-level members except proof, such as \"/issuer\" and \"/credentialSubject\"", jose.ErrInvalidArgument, i+1, len(paths))
+		}
+		if strings.HasPrefix(p, "/") {
 			out = append(out, p)
 			continue
 		}
@@ -646,5 +653,5 @@ func dotPathsToPointers(paths []string) []string {
 		}
 		out = append(out, b.String())
 	}
-	return out
+	return out, nil
 }

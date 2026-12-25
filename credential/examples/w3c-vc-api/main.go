@@ -187,7 +187,8 @@ func (s *server) issueRDFC(raw json.RawMessage) (any, error) {
 }
 
 // issueSD signs an ecdsa-sd-2023 base proof. The suite sends mandatory
-// pointers as RFC 6901 JSON Pointers, which vc accepts as-is.
+// pointers as RFC 6901 JSON Pointers, which vc accepts as-is, except "", the
+// whole document, which it refuses.
 func (s *server) issueSD(raw json.RawMessage, mandatoryPointers []string) (any, error) {
 	cred, err := vc.ParseECDSASDCredential(raw)
 	if err != nil {

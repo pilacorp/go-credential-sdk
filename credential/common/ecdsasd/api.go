@@ -21,9 +21,9 @@ const Cryptosuite = "ecdsa-sd-2023"
 // other statement becomes selectively disclosable. issuerSigner signs the base
 // signature with the issuer's P-256 key. The document body is left unchanged.
 // issuerPub is the key the verification method publishes; when it is not nil,
-// the base signature is checked against it. Every mandatory pointer must be ""
-// or start with "/", and must match document. opts carries the loader of the
-// contexts this SDK does not bundle.
+// the base signature is checked against it. Every mandatory pointer must be "",
+// the whole document (RFC 6901 §5), or start with "/", and must match document.
+// opts carries the loader of the contexts this SDK does not bundle.
 func CreateBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) (string, error) {
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
@@ -48,9 +48,10 @@ var errIssuerKeyNil = errors.New("ecdsasd: issuer public key is nil")
 // DeriveProof produces a revealed document plus a derived (disclosure) proof
 // value, revealing the mandatory statements plus those addressed by
 // selectivePointers (JSON Pointers). The base credential is not modified. Every
-// selective pointer must be "" or start with "/", and must match document; the
-// mandatory pointers stored in the base proof are read as they were issued.
-// opts carries the loader of the contexts this SDK does not bundle.
+// selective pointer must be "", which reveals the whole document (RFC 6901 §5),
+// or start with "/", and must match document; the mandatory pointers stored in
+// the base proof are read as they were issued. opts carries the loader of the
+// contexts this SDK does not bundle.
 func DeriveProof(document map[string]interface{}, baseProofValue string, selectivePointers []string, opts ...processor.JSONLDOptions) (map[string]interface{}, string, error) {
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {

@@ -43,8 +43,9 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // AddProofByProvider signs the credential into an ecdsa-sd-2023 base proof.
 // mandatoryPaths are always disclosed; all other claims become selectively
 // disclosable. Each path is either a JSON Pointer ("/credentialSubject/name",
-// as in the W3C spec) or a dot path ("credentialSubject.name"); "" is the whole
-// document (RFC 6901 §5).
+// as in the W3C spec) or a dot path ("credentialSubject.name"). An empty path is
+// refused, wrapping jose.ErrInvalidArgument; to make the whole credential
+// mandatory, list each of its top-level members.
 //
 // A holder can leave out of a derived credential whatever is not mandatory,
 // and the verifier cannot tell: without credentialStatus it checks no status,
@@ -61,6 +62,10 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvider, mandatoryPaths []string, opts ...CredentialOpt) error {
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
+	}
+	mandatoryPointers, err := dotPathsToPointers(mandatoryPaths)
+	if err != nil {
+		return fmt.Errorf("mandatory paths: %w", err)
 	}
 	options, err := checkOptions(e.base.with(opts), optrules.Sign, optrules.JSONLD)
 	if err != nil {
@@ -95,7 +100,7 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 		}
 
 		return (*jsonmap.JSONMap)(&e.base.credentialData).AddECDSASDBaseProof(
-			signerProvider, vmURL, "assertionMethod", dotPathsToPointers(mandatoryPaths),
+			signerProvider, vmURL, "assertionMethod", mandatoryPointers,
 			jsonmap.WithVMPublicKey(vmPub), jsonmap.WithContextLoader(jsonld.ContextLoader))
 	default:
 		return fmt.Errorf("unsupported key kind %v for ecdsa-sd-2023 credential", kind)
@@ -103,14 +108,22 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 }
 
 // Derive returns a new credential revealing the mandatory claims plus
-// selectivePaths (JSON Pointers, dot paths or "", as for AddProofByProvider);
-// the rest are removed. Leaving out a member the data model requires (issuanceDate
-// under VC 1.1, credentialSubject) is refused with ErrNonConformingDocument:
-// Verify would refuse the result. So is a base whose type lacks
-// VerifiableCredential, with any paths. The receiver is unchanged. The result is a plain
-// *JSONCredential — a derived SD credential cannot be derived again.
+// selectivePaths (JSON Pointers or dot paths, as for AddProofByProvider); the
+// rest are removed. An empty path is refused, wrapping jose.ErrInvalidArgument;
+// to reveal the whole credential, list each of its top-level members except
+// proof.
+//
+// Leaving out a member the data model requires (issuanceDate under VC 1.1,
+// credentialSubject) is refused with ErrNonConformingDocument: Verify would
+// refuse the result. So is a base whose type lacks VerifiableCredential, with
+// any paths. The receiver is unchanged. The result is a plain *JSONCredential:
+// a derived SD credential cannot be derived again.
 func (e *ECDSASDCredential) Derive(selectivePaths []string) (*JSONCredential, error) {
-	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(dotPathsToPointers(selectivePaths), e.base.jsonld())
+	selectivePointers, err := dotPathsToPointers(selectivePaths)
+	if err != nil {
+		return nil, fmt.Errorf("selective paths: %w", err)
+	}
+	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(selectivePointers, e.base.jsonld())
 	if err != nil {
 		return nil, fmt.Errorf("failed to derive selective disclosure: %w", err)
 	}

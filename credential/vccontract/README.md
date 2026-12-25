@@ -84,10 +84,9 @@ can make up a receipt. Use a node you trust, over `https` or `wss`.
 
 ## Inputs
 
-You supply the proof components directly (this package does not call the
-authen-service API). They typically come from the authen-service proof endpoint
-`GetVCProofByHash` / `GetVCProofByID`, which returns exactly these fields
-(including `TxHash` for the by-transaction path):
+You supply the proof components directly (this package calls no service but the
+chain's node). They typically come from the service that anchored the credential
+(with `TxHash` for the by-transaction path):
 
 - `IssuerAddress` — issuer's Ethereum address (`0x…`). **Derive it from the VC's
   own `issuer` and check it against the issuers you trust; never take it from the
@@ -99,7 +98,7 @@ authen-service API). They typically come from the authen-service proof endpoint
 - `Proof` — ordered sibling hashes (32-byte hex each; empty for a single-leaf tree)
 - `TxHash` — hash of the anchoring transaction (32-byte hex) — **`VerifyVCHashByTx` only**
 - `ContractAddress` — optional, **`VerifyVCHashByTx` only.** The deployment that
-  anchored this proof, as the proof API reported it for that anchoring. Leave it
+  anchored this proof, as the service that anchored it reported it. Leave it
   empty and any trusted deployment may supply the root; set it and only that one
   may. Setting it is strictly safer, and it must name an address already passed
   to `NewCredentialRegistry` — pinning narrows what is believed and can never
@@ -207,7 +206,7 @@ complete answer, already known. Returning an error would claim the check never
 happened.
 
 It is also close to unreachable in practice: a `tx_hash` obtained from the
-authen-service proof API is always a successful anchoring, because the anchoring
+service that anchored the root is always a successful anchoring, because the anchoring
 row is only written after a successful receipt. A reverted hash arriving here
 means the caller supplied one that did not come from there.
 
@@ -283,16 +282,15 @@ The four marked ❌ all resolve `(issuer, treeIndex)`, and the current contract
 records no tree index anywhere — not in storage, not in an event. So there is no
 replacement that takes one, and none can be written: `(issuer, treeIndex) → root`
 is not derivable from chain data any more. That mapping now lives off-chain, in
-the issuer service's database.
+the database of the service that anchored the credential.
 
 Which is why migrating off them splits in two:
 
-- **A caller that can carry a tx hash** uses `VerifyVCHashByTx`. The proof API
-  already returns one alongside the proof, so usually nothing extra is needed.
+- **A caller that can carry a tx hash** uses `VerifyVCHashByTx`. Store
+  that hash with the proof; the service that anchored the credential has it.
 - **A caller that must keep the old call shape** — issuer, tree index, leaf,
-  proof — goes through the issuer service's `POST /api/v1/credentials/verify-hash`
-  instead. It holds the database that still maps a tree index to its anchoring
-  transaction; this package has no database and cannot.
+  proof — needs a service that stores which transaction anchored each tree index;
+  this package has no database and cannot.
 
 `GetAnchoredRoot` fails differently from the other three, and worse: they fail at
 the RPC layer, while it returns a **well-formed negative**, so a caller that

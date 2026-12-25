@@ -318,15 +318,27 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
 - **Breaking change.** `Verify` of a credential or presentation secured as a JWT or
   COSE_Sign1 refuses `WithProofVerificationMethod`, and `WithExpectedProofPurpose` with any
   other purpose than `assertionMethod` for a credential or `authentication` for a
-  presentation. Both were ignored there, so a verifier that pinned a key or a purpose
-  accepted any. Leave them out for these formats; to accept one key only, pass
+  presentation. v1.15.1 has no `WithExpectedProofPurpose`; it ignored
+  `WithProofVerificationMethod` there, so a verifier that pinned a key accepted any key of the
+  signer. Leave both out for these formats; to accept one key only, pass
   `WithResolver` a resolver whose documents list that key alone.
 - **Breaking change.** `Parse*` of any format refuses the same two options without
-  `WithVerifyProof`, with `ErrOptionNotApplicable`: it checks no proof then, and ignored them.
+  `WithVerifyProof`, with `ErrOptionNotApplicable`: it checks no proof then, and v1.15.1 ignored
+  the pinned method.
   Add `WithVerifyProof`, or pass them to `Verify`; a JWT or COSE_Sign1 refuses
   `WithProofVerificationMethod` there too, as above. On a JSON-LD document that option is still
   accepted beside `WithCheckExpiration`, where it says which `JwtProof2020` proof's `exp` and
   `nbf` count: that checks dates only, no signature. A method no proof names is an error there.
+- **Breaking change.** Calls refuse more of the options they cannot use, with
+  `ErrOptionNotApplicable`; v1.15.1 ignored most of these. Not every such option is refused:
+  `vc.WithVerificationMethodKey` passed to `Verify` gives no error and pins no key.
+  `vp.WithChallenge` and `vp.WithDomain` say what the holder signs, so `Verify`, a
+  `Parse` function, verifying or not, and `NewJSONPresentation` refuse them: pass them when
+  signing, and `vp.WithExpectedChallenge` and `vp.WithExpectedDomain` to check. A verifier that
+  passed `WithDomain` to `Verify` checked no domain. A `vc.WithSD*` option is refused by every
+  `Verify`, and by the constructors and signing calls of a format other than `vc+sd-jwt` (these
+  formats answer with `vc.ErrSDJWTRequiresJOSE`). `NewJOSECredential` refuses
+  `vc.WithSDHashAlgorithm` alone.
 - **Breaking change.** On the VC 1.1 JWT route and on a `JwtProof2020` proof, the JWT's
   `exp` and `nbf` are checked on every `Verify` (RFC 7519 §4.1.4, §4.1.5: the verifier
   MUST NOT accept the token outside them), as on `vc+jwt`, `vp+jwt` and the COSE routes.
@@ -383,19 +395,44 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   reader may take the first. An SDK release could write such a document from
   contents that held one as a `json.RawMessage` or through a type with its own `MarshalJSON`,
   or that held a Go map with two keys that are not UTF-8 (each is written as U+FFFD). No option
-  reads it, so have it issued again. Building and signing refuse one now, in every
-  format. Input that is empty or is not a JSON object wraps `jose.ErrMalformed` too.
+  reads it, so have it issued again. Building and signing refuse a repeated member now, in every
+  format, and a `json.RawMessage` that is not UTF-8. A Go string that is not UTF-8 they still write
+  with U+FFFD, except in an SD-JWT with selective paths or decoys, which refuses it. Input
+  that is empty or is not a JSON object wraps `jose.ErrMalformed` too.
 - `ExtractField` on a JSON credential you built returns `credentialSubject`,
   `credentialStatus`, `credentialSchema` and `termsOfUse` as the types it returns after
   parsing, `map[string]interface{}` and `[]interface{}`, not `vc.CredentialData`. A path into
   them, such as `credentialSubject.name`, now returns the value, and `WithCheckRevocation`
   works before the credential is parsed again.
-- `""` among the paths of an `ecdsa-sd-2023` credential is the whole document (RFC 6901 §5),
-  for `AddProofByProvider` and for `Derive`. v1.15.1 dropped it, so an issuer who passed it
-  got a credential with nothing mandatory.
+- **Breaking change.** An empty path (`""`) among the paths of an `ecdsa-sd-2023` credential is
+  refused by `AddProofByProvider` and by `Derive`, wrapping `jose.ErrInvalidArgument`. v1.15.1
+  dropped it, so an issuer who passed only that got a credential with nothing mandatory. Remove
+  it; to name the whole credential, list each of its top-level members except `proof`.
+- **Breaking change.** `Verify` of an `ecdsa-sd-2023` base credential is refused; v1.15.1 accepted
+  it, and checked every claim. A holder that checks a credential on receipt derives one that
+  reveals each of its top-level members except `proof`, and verifies that. `Verify` checks only
+  the claims a derived credential reveals.
+- **Breaking change.** A `vc+sd-jwt` that ends neither in `~` nor in a KB-JWT is refused when
+  parsed, wrapping `jose.ErrMalformed` (RFC 9901 §4); v1.15.1 read it. Its issuer
+  or holder adds the `~`.
+- **Breaking change.** A credential enveloped in a `vp+jwt` must name the 2.0 context in its own
+  `@context` (VC Data Model 2.0 §4.13); without it the presentation is refused when parsed. The
+  SDK always wrote it.
+- **Breaking change.** `Verify` refuses a JWT credential or presentation, VC 1.1 or 2.0, whose
+  header has `crit`, with `jws.ErrUnsupportedHeader`; v1.15.1 ignored the member (RFC 7515
+  §4.1.11: an extension not understood makes the JWS invalid).
+- An `ecdsa-sd-2023` proof value is refused when one of its components has another CBOR type or
+  a tag, when a label is not 32 bytes or is used twice, when an index lies past the
+  statements, and when
+  the credential holds no statement at all.
 - `vcanchor`: `MarkAnchored` refuses a value that is not a transaction hash, and another hash
-  than the stored one with `ErrAlreadyAnchored`; `GenerateReceipt` refuses a batch whose stored
-  value is not a transaction hash. See [its README](credential/vcanchor/README.md).
+  than the stored one with `ErrAlreadyAnchored`; `Batch.Receipt` and `GenerateReceipt` refuse a
+  batch whose stored value is not a transaction hash; `Manager` refuses a batch of another issuer
+  or tree than the one it asked the store for. `VerifyReceiptLocal` is deprecated: use
+  `VerifyReceiptForVC`. See [its README](credential/vcanchor/README.md#behaviour-changes).
+- `vccontract`: a call without a deadline ends after 30 seconds, and the error texts leave out the
+  path, the query and the credentials of the RPC URL. See
+  [its README](credential/vccontract/README.md#behaviour-changes).
 - A JSON-LD or VC 1.1 JWT credential whose `type` does not include `VerifiableCredential`,
   or presentation whose `type` does not include `VerifiablePresentation`, is refused with
   `jose.ErrMalformed` when it is built (`vc.NewJSONCredential`, `vc.NewJWTCredential`,
@@ -483,6 +520,14 @@ verifier make that choice before it verifies, and never by whether a KB-JWT came
 accepted such a token without a KB-JWT and refused every token that carried one. For a
 credential inside a presentation, pass the `vc` option through `vp.WithVCValidation`.
 
+**Breaking change, security fix.** `Verify` of a presentation now verifies each credential it
+carries. v1.15.1 did so only with `vp.WithVCValidation`, and checked the holder's proof alone
+otherwise, so a holder could present a credential they had altered. The resolver you pass must
+therefore know the issuers' DIDs too; to read them elsewhere, or to pass other options for the
+credentials, use `vp.WithVCValidation`. `vp.WithSkipVCValidation()` leaves the credentials
+unchecked: verify each of them yourself then. `ParsePresentation` still verifies them only with
+`vp.WithVCValidation`.
+
 **Breaking change.** `vp.WithCheckExpiration` now also holds each embedded credential, where
 those are verified, to its own validity period. v1.15.0 read the dates of the presentation
 alone, so an expired credential passed. To accept one, for example a diploma whose period has
@@ -500,6 +545,13 @@ replace a source given before it, and alone it fails as before, now with
 `jose.ErrInvalidArgument`. **Breaking change:** `vp.WithVCValidation(vc.WithBaseURL(""))`
 fails that way too when the presentation is given no source; v1.15.0 ignored the empty URL
 and read the issuers' DIDs where the presentation's are read. Leave the option out for that.
+
+**Breaking change.** A DID document whose `id` is not the DID asked for is refused with
+`verificationmethod.ErrInvalidDocument`, and a method without a `controller`, or with one
+that is not that DID, does not verify, whichever resolver returns the document. The SDK's own HTTP resolver also refuses, with
+`ErrInvalidDocument`, a document that breaks any rule listed under
+[`vc.WithBaseURL`](#vcwithbaseurlurl). v1.15.1 used many of them. The publisher of the document
+corrects it.
 
 A revoked verification method (W3C CID 1.0 §2.2) is judged at the time of verifying, on
 every `vc`, `vp` and `jsonmap` route, as `digitalcredential/didresolver.DefaultAcceptKey`
@@ -637,6 +689,10 @@ address the document named, since v1.14.1 only a public one, and signed or accep
   with `jsonmap.WithJSONLDOptions(...)` over those options, and the status list client with
   `credentialstatus.WithContextLoader(load)`. `ecdsasd.CreateBaseProof` takes the issuer's
   public key as a plain parameter, before those options.
+- Those functions, `vc.ParseCredentialWithValidation`, `vc.ParseRenderMethods` and
+  `vp.ParsePresentationWithValidation` take options at the end now. A call compiles as before, but
+  for `ecdsasd.CreateBaseProof` without the issuer's public key, which is now required; code that
+  keeps one as a function value of the old type wraps it in a closure.
 
 **Breaking change, security fix.** `Verify` holds what it uses to the digest a VC 2.0 credential
 states for it in `relatedResource` (VC Data Model 2.0 §5.3, "MUST compute the digest"): every
@@ -1045,7 +1101,7 @@ A list whose proof is a `JwtProof2020`, which signs a JWT, is not held to this.
 
 **Breaking change.** `WithCheckRevocation` reads less, and refuses more, than v1.15.1 did:
 
-- A list as authen-service and domain-did serve it, whose `encodedList` has no `u` prefix, is
+- A list in the older form, whose `encodedList` has no `u` prefix, is
   refused with `ErrMalformedValue`. Pass `vc.WithLegacyStatusList()` to read it.
 - Only a `credentialStatus` entry whose `type` is `BitstringStatusListEntry` is read. Any other
   type, such as `StatusList2021Entry`, is skipped (VC-JOSE-COSE §5.4: "If the extension mechanism
@@ -1059,6 +1115,9 @@ A list whose proof is a `JwtProof2020`, which signs a JWT, is not held to this.
   verifiers.
 - A list served as the credential itself is read. v1.15.1 read only one wrapped as
   `{"data": <credential>}`, and let every credential on any other list pass.
+- A list whose `type` does not name `BitstringStatusListCredential`, or whose
+  `credentialSubject.type` does not name `BitstringStatusList`, is refused, with
+  `vc.WithLegacyStatusList()` too; v1.15.1 read it. Its publisher corrects the types.
 - An expired or not yet valid list is refused, and so is a list, or a credential's
   `credentialStatus` entry, without a `statusPurpose`. No option reads such an entry, and the
   v1.15.1 builder wrote one when the caller left the purpose out: issue the credential again.
@@ -1132,6 +1191,15 @@ A presentation with a member whose name differs from `verifiableCredential` only
 such as `VerifiableCredential`, is refused when parsed, and so is an enveloped credential with
 `Id` in place of, or beside, `id`. Credentials there were never verified, yet Go's `encoding/json`
 reads them into a struct field tagged `verifiableCredential`.
+
+**Breaking change.** Three calls on a JWT that v1.15.1 let through are refused:
+
+- `NewJWTCredential` under the 1.1 context without `ValidFrom`: VC Data Model 1.1 §4.6 requires
+  `issuanceDate`, which the SDK states as `nbf`. Set it.
+- Building a presentation that carries a VC 1.1 JWT nobody has signed yet. Sign the credential
+  first.
+- `WithReplaceProof` on a parsed credential or presentation. v1.15.1 signed it again, with any
+  key. Build it again with `New*`.
 
 A VC 1.1 JWT credential or presentation the SDK builds now states its build time as `iat`
 (RFC 7519 §4.1.6), as `vc+jwt` and `vp+jwt` do, with or without `validFrom`; `nbf` still
@@ -1250,6 +1318,31 @@ key not derived that way, authenticated no header, and used one key for both dir
 - **Other languages.** An SDK in another language must move to this format and key derivation
   first; see [DIDComm Package](#didcomm-package).
 
+### `JsonWebSignature2020` proofs sign their options
+
+**Breaking change.** A `JsonWebSignature2020` proof now signs its own options beside the document,
+with ES256 or PS256; v1.15.1 signed the document alone, with RS256 by default. An earlier release
+does not verify a proof made now, and this one verifies an earlier proof only with
+`WithLegacyDocuments`. An RSA key under 2048 bits is refused. See
+[JsonWebSignature2020](#jsonwebsignature2020).
+
+### Modules `digitalcredential`, `jose` and `did`
+
+- **Breaking change.** Text that is not UTF-8 is refused with `jose.ErrInvalidArgument` by `Issue`,
+  `IssueToken`, `Present`, `jws.Sign` (in the header; it signs the payload as given),
+  `sdjwt.Conceal`, `sdjwt.NewKBJWT` and `jose.EncodeJSON`, which signed or wrote it before.
+  Correct the data.
+- **Breaking change.** A `sub` or an `aud` that RFC 7519 does not allow is refused by `Issue`, and
+  by `Verify` as `MALFORMED`: a number, or a string with a colon that is no URI, such as the `aud`
+  `x509_san_dns:client.example.org`. So is a `jti` that is not a string.
+- A token whose `alg` is not allowed is `ALG_NOT_ALLOWED` before its issuer key is fetched.
+- **Breaking change.** A key in a DID document whose `use`, `alg` or `key_ops` does not allow
+  verifying is passed over, and a document that does not conform gives no key. The publisher of
+  the document corrects it.
+- `jwk.ToPublicKey` refuses a JWK with any private member, such as `p` or `k`, not only `d`.
+- `typemeta` refuses to encode a type that extends itself, with `ErrCycle`.
+- `did` changes only its dependencies.
+
 ### Audience (`aud`) is checked on every JWT and CWT
 
 **Breaking change.** `vc` and `vp` `Verify`, and the status list check, now read `aud` on
@@ -1331,6 +1424,8 @@ What clients change:
   `vp.ErrAudienceUnbound` on every presentation, before any DID is resolved or any
   signature checked, since it depends on the options alone. v1.15.0 returned it after the
   signature check, so a token that was also badly signed now fails with this error instead.
+- `vp.WithExpectedChallenge("")` is now refused with `jose.ErrInvalidArgument`; v1.15.1 read it
+  as no challenge given.
 - `vp.WithExpectedDomain("")` is now refused with `jose.ErrInvalidArgument` and
   `vp.ErrAudienceUnbound` on every presentation, before any DID is resolved. v1.15.1 read it
   as the option left out and checked no domain. A verifier whose domain can be empty passes
@@ -1550,8 +1645,8 @@ credential has:
 - `/credentialStatus`, `/credentialSchema` and `/termsOfUse`;
 - `/relatedResource` and `/renderMethod`.
 
-A path to a member the credential does not have fails the signing. The path `""` makes the
-whole credential mandatory.
+A path to a member the credential does not have fails the signing, and so does an empty path
+(`""`). To make the whole credential mandatory, list each of its top-level members.
 
 ### Parsing a Verifiable Credential
 
@@ -2118,7 +2213,7 @@ proxies, which a caching or proxying transport does. Start from
 `credentialstatus.NewPublicOnlyHTTPClient()` and wrap its `Transport`, so the
 client still refuses non-public addresses.
 
-`vc.WithLegacyStatusList()` also reads the lists authen-service and domain-did serve: an
+`vc.WithLegacyStatusList()` also reads lists in an older form: an
 `encodedList` without the multibase prefix `u`, least significant bit first. Such a list is
 refused without it. Pass it only while the issuer still serves them.
 
@@ -3483,9 +3578,9 @@ verification needs the transaction hash the proof was issued against.
 
 ## <a name="vccontract-usage"></a>Usage
 
-You supply the proof components directly (this package does not call the
-authen-service API). They typically come from the authen-service proof endpoint
-`GetVCProofByHash` / `GetVCProofByID`, whose response carries the `TxHash`.
+You supply the proof components directly (this package calls no service but the
+chain's node). They typically come from the service that anchored the credential,
+with the `TxHash` of the anchoring.
 
 ```go
 import "github.com/pilacorp/go-credential-sdk/credential/vccontract"
@@ -3506,7 +3601,7 @@ ok, err := registry.VerifyVCHashByTx(context.Background(), &vccontract.VerifyByT
     IssuerAddress:   "0x...Issuer",
     Leaf:            "0x...vcHash",              // 32-byte hex
     Proof:           []string{"0x...", "0x..."}, // sibling hashes (empty for a single-leaf tree)
-    TxHash:          "0x...",                    // from the proof API — store it with the VC
+    TxHash:          "0x...",                    // from the service that anchored it — store it with the VC
     ContractAddress: "0x...",                    // optional; pins the lookup to one deployment
 })
 if errors.Is(err, vccontract.ErrTxNotFound) {
@@ -3515,7 +3610,8 @@ if errors.Is(err, vccontract.ErrTxNotFound) {
 ```
 
 > **`TxHash` is part of the proof, not metadata.** Store it alongside the VC: a
-> proof without it cannot be checked. If it is lost, the proof API can reissue it.
+> proof without it cannot be checked. If it is lost, ask the service that anchored the
+> credential for it.
 
 A runnable example lives in [`credential/examples/vccontract/verifybytx`](credential/examples/vccontract/verifybytx).
 
