@@ -149,7 +149,7 @@ func main() {
     Transaction: *newTx,
   }
 
-  apiURL := "https://auth-dev.pila.vn/api/v1/did/register"
+  apiURL := "https://gateway.example.com/api/v1/did/register"
   apiKey := "YOUR_API_KEY"
 
   responseBody, err := sendDIDToAPI(ctx, apiURL, apiKey, reqDID)
