@@ -30,7 +30,8 @@ func DIDFromVerificationMethodURL(verificationMethodURL string) (string, error) 
 // entry written in full is the one returned, whichever spelling the caller
 // passes. Callers that hold a bare fragment should normalize it first.
 // Only the methods verificationMethod lists are searched; a method a
-// relationship embeds is found with MethodFor.
+// relationship embeds is found with MethodFor. The method may be revoked and its
+// DID deactivated: apply RequireDocumentOf to the document first.
 func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
@@ -54,14 +55,32 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 }
 
 // RequireDocumentOf checks that doc, which a ResolverProvider returned for
-// did, is the document of did: a provider that answers with the document of
-// another DID gives no key of did. It wraps ErrInvalidDocument.
+// did, is the document of did and that did is active, so every provider is held
+// to what HTTPResolver refuses itself. The document of another DID gives no key
+// of did, and neither does a DIDDocumentMetadata whose deactivated is not a
+// boolean: both wrap ErrInvalidDocument. deactivated true (DID Resolution §4.3)
+// wraps ErrDIDNotFound.
 func RequireDocumentOf(doc *DIDDocument, did string) error {
 	if doc == nil {
 		return fmt.Errorf("%w: the resolver returned no document for %q", ErrInvalidDocument, errtext.Clip(did))
 	}
 	if doc.ID != did {
 		return fmt.Errorf("%w: document id %q is not the DID %q resolved", ErrInvalidDocument, errtext.Clip(doc.ID), errtext.Clip(did))
+	}
+	return requireActive(doc)
+}
+
+// requireActive refuses the document of a deactivated DID, as RequireDocumentOf
+// says. The selectors ask it too, for a caller that hands them a document.
+func requireActive(doc *DIDDocument) error {
+	if v, stated := doc.DIDDocumentMetadata["deactivated"]; stated {
+		deactivated, ok := v.(bool)
+		if !ok {
+			return fmt.Errorf("%w: didDocumentMetadata.deactivated of %q is not a boolean", ErrInvalidDocument, errtext.Clip(doc.ID))
+		}
+		if deactivated {
+			return fmt.Errorf("DID %q is deactivated: %w", errtext.Clip(doc.ID), ErrDIDNotFound)
+		}
 	}
 	return nil
 }

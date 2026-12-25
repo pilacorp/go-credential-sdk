@@ -1723,11 +1723,10 @@ func TestGetOptions_Defaults(t *testing.T) {
 	assert.False(t, opts.isVerifyProof)
 	assert.False(t, opts.isCheckExpiration)
 	assert.False(t, opts.isCheckRevocation)
-	assert.Equal(t, config.BaseURL, opts.didBaseURL)
+	assert.Equal(t, verificationmethod.NewHTTPResolver(config.BaseURL), opts.resolver)
 	// No kid pinned: signing resolves the DID and picks the default VM.
 	assert.Equal(t, "", opts.verificationMethodKey)
 	assert.Nil(t, opts.loadedSchemaLoader)
-	assert.NotNil(t, opts.resolver, "default resolver should not be nil")
 }
 
 func TestGetOptions_WithBaseURLAndVerificationMethodKey(t *testing.T) {
@@ -1736,16 +1735,8 @@ func TestGetOptions_WithBaseURLAndVerificationMethodKey(t *testing.T) {
 		WithVerificationMethodKey("key-custom"),
 	)
 
-	assert.Equal(t, "https://custom.example/did", opts.didBaseURL)
+	assert.Equal(t, verificationmethod.NewHTTPResolver("https://custom.example/did"), opts.resolver)
 	assert.Equal(t, "key-custom", opts.verificationMethodKey)
-}
-
-func TestGetOptions_WithResolverOverridesDefault(t *testing.T) {
-	// Simple sanity check that WithResolver compiles and does not panic
-	// when provided a nil resolver. Behaviour is implementation-defined.
-	opts := getOptions(WithResolver(nil))
-	assert.NotNil(t, opts.resolver)
-	assert.Equal(t, config.BaseURL, opts.didBaseURL)
 }
 
 func TestValidateCredential_WithCustomSchemaLoader_Succeeds(t *testing.T) {

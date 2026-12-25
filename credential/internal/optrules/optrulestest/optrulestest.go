@@ -71,6 +71,27 @@ func Covered[O any](t *testing.T, table optrules.Table[O], optType string, sampl
 	}
 }
 
+// Reach fails t unless reach names every exported With* function that returns
+// optType, and no other. Verifying one document leads on to others, embedded in
+// it or fetched for it, and what the caller set is handed on option by option, so
+// one left out holds for the outer document alone and nothing fails. reach is
+// where that is decided: for each option, whether it holds for the documents
+// further on, and why not when it does not.
+func Reach(t *testing.T, optType string, reach map[string]string) {
+	t.Helper()
+	declared := exportedOptions(t, optType)
+	for _, name := range declared {
+		if reach[name] == "" {
+			t.Errorf("%s does not say whether it holds for the documents verified with this one: hand it on and test that, or list why it stays", name)
+		}
+	}
+	for name := range reach {
+		if !slices.Contains(declared, name) {
+			t.Errorf("%s is listed but the package does not export it", name)
+		}
+	}
+}
+
 // expand turns a row's Options into option names, a trailing "*" matching
 // every declared name with that prefix. A pattern that matches nothing is
 // kept as written, so the caller reports it.

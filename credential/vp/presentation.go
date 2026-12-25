@@ -12,6 +12,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didsource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
@@ -25,7 +26,8 @@ var config = struct {
 	BaseURL: "https://api.ndadid.vn/api/v1/did",
 }
 
-// Init initializes the package with a base URL.
+// Init sets the URL DIDs are read from when a call passes neither WithBaseURL
+// nor a resolver. An empty baseURL changes nothing.
 func Init(baseURL string) {
 	if baseURL != "" {
 		config.BaseURL = baseURL
@@ -146,7 +148,7 @@ type presentationOptions struct {
 	knownContexts           []interface{}
 	isCheckExpiration       bool
 	leeway                  time.Duration
-	didBaseURL              string
+	didSource               didsource.Source // decides resolver, below
 	verificationMethodKey   string
 	resolver                verificationmethod.ResolverProvider
 	proofVerificationMethod string
@@ -227,9 +229,10 @@ func WithProofVerificationMethod(vm string) PresentationOpt {
 
 // WithMaxProofs makes Verify refuse a JSON-LD presentation that carries more
 // than n proofs, before its embedded credentials are verified and before any
-// DID is resolved. Embedded credentials are verified under their own options:
-// pass vc.WithMaxProofs through WithVCValidation to cap their proofs. A JWT
-// presentation holds one signature, so the option does not change it.
+// DID is resolved, and holds each embedded credential to the same n; a
+// vc.WithMaxProofs passed through WithVCValidation sets another cap for them,
+// or none with 0. A JWT presentation holds one signature, so there the option
+// only bounds the credentials.
 // JwtProof2020 proofs whose JWT names no kid try at most 16 keys in all across
 // the presentation's proof set, whatever this cap. n <= 0 leaves the proof set
 // unbounded, which is the default.
@@ -244,7 +247,7 @@ func WithMaxProofs(n int) PresentationOpt {
 var ErrTooManyCredentials = errors.New("too many credentials in the presentation")
 
 // WithMaxCredentials refuses a presentation that holds more than n
-// credentials with ErrTooManyCredentials, before the holder's proof is checked,
+// credentials with ErrTooManyCredentials, before its own proof is checked,
 // any DID is resolved or any credential is parsed as a credential. It applies
 // only where the enclosed credentials are verified: Verify unless
 // WithSkipVCValidation is passed, and ParsePresentation or a constructor with
@@ -260,13 +263,27 @@ func WithMaxCredentials(n int) PresentationOpt {
 }
 
 // WithVCValidation verifies every credential embedded in the presentation.
-// With no arguments only each credential's proof is verified; pass vc options
-// to add checks, which are forwarded to vc.Credential.Verify as given, e.g.
+// With no arguments each credential's proof is verified, and its validity
+// period under WithCheckExpiration; pass vc options to add checks, which are
+// forwarded to vc.Credential.Verify as given, e.g.
 //
-//	vp.WithVCValidation(vc.WithCheckExpiration(), vc.WithCheckRevocation())
+//	vp.WithVCValidation(vc.WithSchemaValidation(), vc.WithCheckRevocation())
 //
-// The presentation's resolver is passed along, so callers do not repeat
-// vc.WithResolver unless they want a different one for the credentials.
+// These options of the presentation hold for the credentials too, so callers
+// repeat one only to give the credentials another value: WithResolver,
+// WithBaseURL, WithLeeway, WithCheckExpiration, WithJSONLDLimits,
+// WithMaxProofs, WithContextLoader, WithLegacyDocuments and, as their
+// vc.WithExpectedAudience, WithExpectedDomain. With neither WithResolver nor
+// WithBaseURL that is the URL given to vp.Init: vc.Init does not reach a
+// credential inside a presentation. For the status lists those credentials name
+// they hold as well, but for WithLeeway, WithCheckExpiration and
+// WithLegacyDocuments: the dates of a list are always checked, with a skew of one
+// minute.
+//
+// vc.WithKBJWT passed here is required of every credential, and refuses one of
+// a format that carries no KB-JWT. To require it of some of them only, pass
+// WithSkipVCValidation and call Verify on each credential with its own options;
+// none of the presentation's reaches it then.
 //
 // Presentation.Verify verifies the embedded credentials by default, so there
 // WithVCValidation() with no arguments changes nothing and serves to forward vc
@@ -290,10 +307,12 @@ func WithSkipVCValidation() PresentationOpt {
 	}
 }
 
-// WithBaseURL sets the DID base URL for presentation processing.
+// WithBaseURL sets the URL DIDs are read from over HTTP: the holder's, and those
+// the embedded credentials need. Of this option and WithResolver the later one
+// is used. An empty baseURL is read as vc.WithBaseURL reads it.
 func WithBaseURL(baseURL string) PresentationOpt {
 	return func(p *presentationOptions) {
-		p.didBaseURL = baseURL
+		p.didSource.UseURL(baseURL)
 	}
 }
 
@@ -366,6 +385,15 @@ func WithKnownContexts(contexts ...interface{}) PresentationOpt {
 // §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
 // Verify reads them. A Data Integrity proof's expires bounds the proof too and
 // is read by Verify alone.
+//
+// Where the embedded credentials are verified, each is held to its own validity
+// period as vc.WithCheckExpiration says. To accept one outside it, for example
+// a diploma whose period has ended, pass vc.WithSkipExpirationCheck through
+// WithVCValidation. That lifts only the dates of the credential itself. Every
+// Verify still checks the exp and nbf of a JWT, a CWT or a JwtProof2020 proof
+// (a VC 1.1 JWT carries its expirationDate there), the expires of a Data
+// Integrity proof, the expires of the issuer's key and, under
+// vc.WithCheckRevocation, the dates of a status list.
 func WithCheckExpiration() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.isCheckExpiration = true
@@ -535,10 +563,12 @@ func requireVerifier(options *presentationOptions) error {
 	return nil
 }
 
-// WithResolver sets the document resolver for presentation signing/verification.
+// WithResolver sets the resolver DIDs are read with: the holder's, and those the
+// embedded credentials need. Of this option and WithBaseURL the later one is
+// used. A nil interface changes nothing.
 func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt {
 	return func(p *presentationOptions) {
-		p.resolver = resolver
+		p.didSource.UseResolver(resolver)
 	}
 }
 
@@ -583,18 +613,30 @@ func WithSDHashAlgorithm(alg string) PresentationOpt {
 }
 
 // ErrKeyBinding is wrapped by the error Verify returns when the presentation's
-// key binding is refused: WithKBJWT was given and the KB-JWT is missing or
-// does not verify (RFC 9901 §7.3 steps 2 and 5).
+// key binding is refused: a vp+sd-jwt with cnf came and neither WithKBJWT nor
+// WithKBJWTNotRequired was given, or WithKBJWT was given and the KB-JWT is
+// missing or does not verify (RFC 9901 §7.3 steps 2 and 5).
 var ErrKeyBinding = kbjwt.ErrKeyBinding
 
 // WithKBJWT (verifying) requires a Key Binding JWT (RFC 9901 §7.3) on a
 // vp+sd-jwt presentation. The audience is this verifier's identifier, the nonce
 // was given to the holder for this transaction. Pass it to Verify, or to
-// ParseJOSEPresentation with the token. Whether Key Binding is required is the
-// verifier's choice, never the token's (§7.3 step 1): without WithKBJWT a
-// KB-JWT the token carries is not checked and is no reason to refuse it.
-// With it, a missing KB-JWT or one that does not verify is refused with an
-// error wrapping ErrKeyBinding.
+// ParseJOSEPresentation with the token. A missing KB-JWT or one that does not
+// verify is refused with an error wrapping ErrKeyBinding.
+//
+// Whether Key Binding is required is the verifier's decision, made before it
+// verifies and never by what the presenter sent (§9.5). A vp+sd-jwt whose
+// signed payload has cnf, the holder key it is bound to, is therefore refused
+// until the caller decides: with WithKBJWT, or with WithKBJWTNotRequired.
+// Without cnf neither is needed, and a KB-JWT that comes along is not checked.
+//
+// A cnf the issuer concealed and the presenter did not disclose cannot be seen,
+// and without this option such a token is read as one bound to nobody. §9.7 lists
+// cnf among the claims issuers should not conceal and tells verifiers not to rely
+// on that, so pass WithKBJWT wherever a presenter must prove holding the key: it
+// refuses the token. A token that may conceal exp, nbf or aud is refused without
+// any option. For cnf that would refuse tokens bound to nobody, and push their
+// verifier to WithKBJWTNotRequired, which gives up the check for every token.
 //
 // Implies WithVerifyProof. A constructor, a signing call, a JSON-LD or a
 // VCDM 1.1 JWT presentation refuses it with ErrOptionNotApplicable. A vp+jwt
@@ -608,8 +650,26 @@ func WithKBJWT(audience, nonce string) PresentationOpt {
 	}
 }
 
+// WithKBJWTNotRequired (verifying) accepts a vp+sd-jwt that is bound to a
+// holder key without proof that its presenter holds that key; a KB-JWT it
+// carries is not checked. Anyone who got a copy of the presentation passes then
+// (RFC 9901 §9.5), so it is for a caller that is not being presented to, such
+// as a holder checking what it received, or that learns who presents in another
+// way. It concerns cnf alone and turns no other check off. Verify and the Parse
+// functions accept it on every format, so one option list can serve
+// presentations of several; WithKBJWT beside it, a constructor or a signing call
+// is refused with ErrOptionNotApplicable.
+func WithKBJWTNotRequired() PresentationOpt {
+	return func(p *presentationOptions) {
+		p.kb.NotRequired = true
+	}
+}
+
 // WithKBJWTMaxAge sets the maximum age of the iat claim in the KB-JWT. The
-// default is 5 minutes; a negative age is refused. It goes with WithKBJWT:
+// default is 5 minutes, and the clock skew comes on top (WithKBJWTClockSkew).
+// One KB-JWT passes from the skew before its iat to the age plus the skew after
+// it, so remember a used nonce for the age plus twice the skew, 7 minutes by
+// default. A negative age is refused. It goes with WithKBJWT:
 // a non-zero age without it is refused with ErrOptionNotApplicable, and zero
 // means the default.
 func WithKBJWTMaxAge(d time.Duration) PresentationOpt {
@@ -619,12 +679,12 @@ func WithKBJWTMaxAge(d time.Duration) PresentationOpt {
 }
 
 // WithKBJWTClockSkew sets the clock skew tolerance for KB-JWT time checks (iat,
-// exp, nbf). The default is zero; a negative skew is refused. It goes with
-// WithKBJWT: a non-zero skew without it is refused with
-// ErrOptionNotApplicable.
+// exp, nbf). Not passed, it is 1 minute; zero allows no skew, and a negative
+// skew is refused. It goes with WithKBJWT: a non-zero skew without it is
+// refused with ErrOptionNotApplicable. WithLeeway does not change it.
 func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
 	return func(p *presentationOptions) {
-		p.kb.ClockSkew = d
+		p.kb.ClockSkew = &d
 	}
 }
 
@@ -658,18 +718,14 @@ func getOptions(opts ...PresentationOpt) *presentationOptions {
 		isValidateVC:          false,
 		isVerifyProof:         false,
 		isCheckExpiration:     false,
-		didBaseURL:            config.BaseURL,
 		verificationMethodKey: "",
-		resolver:              nil,
 	}
 
 	for _, opt := range opts {
 		opt(options)
 	}
 
-	if options.resolver == nil {
-		options.resolver = verificationmethod.NewHTTPResolver(options.didBaseURL)
-	}
+	options.resolver = options.didSource.Resolver(config.BaseURL)
 
 	return options
 }
@@ -728,11 +784,12 @@ func parsePresentation(rawPresentation []byte, opts ...PresentationOpt) (Present
 }
 
 // ParsePresentationWithValidation parses a presentation into a Presentation with validation.
-// It names no verifier, so a presentation secured as a JWT or CWT that
-// carries aud fails with ErrAudienceUnbound; parse one with ParsePresentation
-// and WithExpectedDomain.
-func ParsePresentationWithValidation(rawPresentation []byte) (Presentation, error) {
-	return ParsePresentation(rawPresentation, WithVCValidation(), WithVerifyProof())
+// It adds opts to WithVCValidation and WithVerifyProof. A presentation secured
+// as a JWT or CWT that carries aud needs WithExpectedDomain, a vp+sd-jwt with
+// cnf WithKBJWT or WithKBJWTNotRequired, and a vc+sd-jwt with cnf inside the
+// presentation the same option of vc, through WithVCValidation.
+func ParsePresentationWithValidation(rawPresentation []byte, opts ...PresentationOpt) (Presentation, error) {
+	return ParsePresentation(rawPresentation, append([]PresentationOpt{WithVCValidation(), WithVerifyProof()}, opts...)...)
 }
 
 func isJSONPresentation(rawPresentation []byte) bool {

@@ -93,6 +93,18 @@ var credentialRules = optrules.Table[*credentialOptions]{
 			Why:     "they state what a verifier requires of a presented credential; pass them to Verify or ParseJOSECredential",
 		},
 		{
+			Options: []string{"WithKBJWTNotRequired"},
+			Set:     (*credentialOptions).waivesKB,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it states what a verifier accepts; pass it to Verify or a Parse function",
+		},
+		{
+			Options: []string{"WithKBJWTNotRequired"},
+			Set:     (*credentialOptions).contradictsKB,
+			Entries: []optrules.Entry{optrules.Verify},
+			Why:     "WithKBJWT was passed too, and requires what it waives; pass one of them",
+		},
+		{
 			Options: []string{"WithKBJWTMaxAge", "WithKBJWTClockSkew"},
 			Set:     (*credentialOptions).hasKBBoundsOnly,
 			Entries: []optrules.Entry{optrules.Verify},
@@ -188,6 +200,10 @@ func (o *credentialOptions) hasSDOptions() bool {
 func (o *credentialOptions) hasKBOptions() bool { return o.kb.Set() }
 
 func (o *credentialOptions) hasKBBoundsOnly() bool { return o.kb.BoundsOnly() }
+
+func (o *credentialOptions) waivesKB() bool { return o.kb.NotRequired }
+
+func (o *credentialOptions) contradictsKB() bool { return o.kb.Contradicts() }
 
 func (o *credentialOptions) bindsHolder() bool { return o.bindHolder }
 

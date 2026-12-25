@@ -456,13 +456,14 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	options := getOptions(opts...)
 	jsonld := options.pinJSONLD()
 
-	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
-	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
-	// a KB-JWT is not checked and refuses nothing; Hash and Serialize keep it
-	// apart from the SD-JWT. With it, a token without one is refused here,
-	// before any DID is resolved.
+	// The verifier decides on Key Binding before verifying (RFC 9901 §9.5);
+	// kbjwt.Policy.Admit holds the token to that decision before any DID is
+	// resolved. Hash and Serialize keep a KB-JWT apart from the SD-JWT.
 	if options.isVerifyProof {
-		if err := options.kb.Admit(j.tok.KBJWT); err != nil {
+		if j.tok.Signature == "" {
+			return fmt.Errorf("credential verification failed: credential is not signed")
+		}
+		if err := options.kb.Admit(j.tok); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}
@@ -475,9 +476,6 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	}
 
 	if options.isVerifyProof {
-		if j.tok.Signature == "" {
-			return fmt.Errorf("credential verification failed: credential is not signed")
-		}
 		// The JWS alone: the disclosures and KB-JWT are outside the
 		// signature, and fed to a JWS verifier they fail as base64 (#78).
 		verifier := jwt.NewJWTVerifier(options.resolver)
@@ -521,6 +519,7 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 // (joseenv.Token.RequireNotWithheld). The proof check reads exp, nbf and aud,
 // WithCheckExpiration both validity pairs (vcdm.ValidityPairs),
 // WithCheckRevocation credentialStatus, WithSchemaValidation credentialSchema.
+// It does not read cnf: see kbjwt.Policy.Admit.
 func (j *JOSECredential) requireClaimsNotWithheld(o *credentialOptions) error {
 	var read []string
 	if o.isVerifyProof {

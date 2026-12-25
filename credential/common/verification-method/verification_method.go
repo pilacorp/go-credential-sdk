@@ -288,7 +288,8 @@ func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
 // (authentication or assertionMethod): the method that relationship embeds
 // under that id if it embeds one, otherwise the one verificationMethod lists.
 // It does not check that the relationship grants the method; see
-// EnsureVMAuthorizedForPurpose. url is read as FindVerificationMethod reads
+// EnsureVMAuthorizedForPurpose. Neither checks that the DID is active; see
+// RequireDocumentOf. url is read as FindVerificationMethod reads
 // it: "#k1" as did#k1, and a bare "k1" as written, so a proof or JWT that
 // names its key "k1" finds none. A caller that accepts a bare fragment
 // normalizes it first, as SelectVMForPurpose does.

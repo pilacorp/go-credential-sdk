@@ -152,8 +152,11 @@ func envelopeCredential(i int, cred vc.Credential) (envelope map[string]interfac
 }
 
 // verifyCredentials verifies every embedded credential's proof, plus whatever
-// vc options WithVCValidation forwarded. The presentation resolver and leeway
-// go first so a caller-supplied vc.WithResolver or vc.WithLeeway overrides them.
+// vc options WithVCValidation forwarded. What the caller set on the
+// presentation to say who it is, where to read from, how much work to do and
+// which dates count holds for the credentials too, and goes first, so an option
+// passed through WithVCValidation overrides it. TestPresentationOptionReach
+// lists every option and how far it goes.
 //
 // An absent verifiableCredential is accepted: VCDM 2.0 §4.13 says the
 // property MAY be present. A present but null or empty value is rejected:
@@ -171,9 +174,15 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 
 	vcs := contents.VerifiableCredentials
 
-	vcOpts := make([]vc.CredentialOpt, 0, 9+len(options.vcOpts))
-	vcOpts = append(vcOpts, vc.WithResolver(options.resolver), vc.WithLeeway(options.leeway))
-	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits), vc.WithContextLoader(options.contextLoader))
+	vcOpts := make([]vc.CredentialOpt, 0, 11+len(options.vcOpts))
+	if options.didSource.IsNamed() {
+		vcOpts = append(vcOpts, vc.WithResolver(options.resolver))
+	}
+	vcOpts = append(vcOpts, vc.WithLeeway(options.leeway))
+	vcOpts = append(vcOpts, vc.WithJSONLDLimits(options.jsonldLimits), vc.WithContextLoader(options.contextLoader), vc.WithMaxProofs(options.maxProofs))
+	if options.isCheckExpiration {
+		vcOpts = append(vcOpts, vc.WithCheckExpiration())
+	}
 	if options.acceptsLegacyDocuments() {
 		vcOpts = append(vcOpts, vc.WithLegacyDocuments())
 	}
@@ -187,7 +196,7 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	// One answer per DID for the whole list, from whichever resolver the
 	// options end with: N credentials from one issuer resolved it N times, a
 	// network request each with an HTTP resolver.
-	if share, ok := didmemo.CredentialOption(&didmemo.Table{}).(vc.CredentialOpt); ok {
+	if share, ok := didmemo.CredentialOption(&didmemo.Table{}, options.resolver).(vc.CredentialOpt); ok {
 		vcOpts = append(vcOpts, share)
 	}
 

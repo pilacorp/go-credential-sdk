@@ -55,6 +55,17 @@ func TestVerify_DataIntegrityProofExpires(t *testing.T) {
 	if err := customProofCredential(t, did).AddCustomProof(proof, vc.WithVerifyProof(), vc.WithResolver(resolver)); !errors.Is(err, jwt.ErrExpired) {
 		t.Errorf("AddCustomProof of an expired proof: err = %v, want jwt.ErrExpired", err)
 	}
+	inExtra := *proof
+	inExtra.Expires, inExtra.Extra = "", map[string]interface{}{"expires": proof.Expires}
+	if err := customProofCredential(t, did).AddCustomProof(&inExtra, vc.WithVerifyProof(), vc.WithResolver(resolver)); !errors.Is(err, jwt.ErrExpired) {
+		t.Errorf("AddCustomProof of an expired proof with expires in Extra: err = %v, want jwt.ErrExpired", err)
+	}
+	// Written to JSON, the field wins over the same name in Extra.
+	inBoth := *proof
+	inBoth.Extra = map[string]interface{}{"expires": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	if err := customProofCredential(t, did).AddCustomProof(&inBoth, vc.WithVerifyProof(), vc.WithResolver(resolver)); !errors.Is(err, jwt.ErrExpired) {
+		t.Errorf("AddCustomProof of an expired proof with a later expires in Extra: err = %v, want jwt.ErrExpired", err)
+	}
 	if err := customProofCredential(t, did).AddCustomProof(proof, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithLeeway(time.Minute)); err != nil {
 		t.Errorf("AddCustomProof with a leeway over the overrun: %v", err)
 	}

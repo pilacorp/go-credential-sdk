@@ -214,7 +214,8 @@ var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.Security
 // signed one. A withheld one is absent: a missing nonce fails an expected
 // challenge and a missing aud an expected domain, and the claims a check
 // passes without (exp, nbf, aud, the validity pairs, verifiableCredential) are
-// refused while a root digest is undisclosed (requireClaimsNotWithheld). A signed iat is only
+// refused while a root digest is undisclosed (requireClaimsNotWithheld). cnf is
+// not among those: see kbjwt.Policy.Admit. A signed iat is only
 // checked to be a NumericDate and compared with no time: the key is judged at
 // the time of verifying.
 var vpSignedReadClaims = []string{"type", "holder", "iss", "cnf"}
@@ -484,13 +485,14 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 	jsonld := options.pinJSONLD()
 
-	// RFC 9901 §7.3 step 1: whether Key Binding is checked is the verifier's
-	// policy, WithKBJWT, never whether the token carries a KB-JWT. Without it
-	// a KB-JWT is not checked and refuses nothing; Hash and Serialize keep it
-	// apart from the SD-JWT. With it, a token without one is refused here,
-	// before any DID is resolved.
+	// The verifier decides on Key Binding before verifying (RFC 9901 §9.5);
+	// kbjwt.Policy.Admit holds the token to that decision before any DID is
+	// resolved. Hash and Serialize keep a KB-JWT apart from the SD-JWT.
 	if options.isVerifyProof {
-		if err := options.kb.Admit(j.tok.KBJWT); err != nil {
+		if j.tok.Signature == "" {
+			return fmt.Errorf("presentation verification failed: presentation is not signed")
+		}
+		if err := options.kb.Admit(j.tok); err != nil {
 			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 		if err := requireVerifier(options); err != nil {
@@ -511,9 +513,6 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		// unsigned two-segment input when there is no signature, leaving
 		// VerifyJWT to report "invalid JWT format" about a presentation whose
 		// only problem is that nobody signed it.
-		if j.tok.Signature == "" {
-			return fmt.Errorf("presentation verification failed: presentation is not signed")
-		}
 
 		verifier := jwt.NewJWTVerifier(options.resolver)
 		if err := verifier.VerifyJWT(j.tok.JWS()); err != nil {
@@ -557,6 +556,7 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 // credentials verifiableCredential, without which it would pass having checked
 // none. A withheld nonce needs no entry: an expected challenge already fails
 // when it is missing, and so does aud under WithExpectedDomain.
+// It does not read cnf: see kbjwt.Policy.Admit.
 func (j *JOSEPresentation) requireClaimsNotWithheld(o *presentationOptions) error {
 	var read []string
 	if o.isVerifyProof {

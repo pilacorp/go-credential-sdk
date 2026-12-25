@@ -42,18 +42,23 @@ func CheckDates(proofType string, raw map[string]interface{}) error {
 // its expires, at the current time less leeway: §2.1, expires "specifies when
 // the proof expires". It bounds the proof, not the document, so it is for a
 // document whose proofs verified. A created in the future is not refused, as
-// a JWT's iat is not.
+// a JWT's iat is not. A proof the caller built may hold expires in Extra, which
+// dto.Proof.ToMap writes out as proof.expires, so it is read there too.
 func CheckExpires(proofs []dto.Proof, leeway time.Duration) error {
 	for i := range proofs {
-		if proofs[i].Type == jwtproof.ProofType || proofs[i].Expires == "" {
+		stated := proofs[i].Expires
+		if stated == "" {
+			stated, _ = proofs[i].Extra["expires"].(string)
+		}
+		if proofs[i].Type == jwtproof.ProofType || stated == "" {
 			continue
 		}
-		expires, err := parseDate("expires", proofs[i].Expires)
+		expires, err := parseDate("expires", stated)
 		if err != nil {
 			return err
 		}
 		if !time.Now().Add(-leeway).Before(expires) {
-			return fmt.Errorf("the proof expired at its proof.expires, %s: %w", errtext.Clip(proofs[i].Expires), jwt.ErrExpired)
+			return fmt.Errorf("the proof expired at its proof.expires, %s: %w", errtext.Clip(stated), jwt.ErrExpired)
 		}
 	}
 	return nil

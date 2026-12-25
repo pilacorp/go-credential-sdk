@@ -204,40 +204,126 @@ func TestKBJWT_MissingKBJWT(t *testing.T) {
 	}
 }
 
-// TC-C04: vc+sd-jwt with KB-JWT, verified WITHOUT WithKBJWT, passes with the
-// KB-JWT unchecked. Whether Key Binding is required is the verifier's
-// decision, not the token's (RFC 9901 §7.3 step 1), and step 3 only splits
-// the KB-JWT off. A garbage KB-JWT shows it is not checked.
-func TestKBJWT_IgnoredWithoutOption(t *testing.T) {
-	issuerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen issuer key: %v", err)
-	}
-	holderPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen holder key: %v", err)
-	}
-
-	const issuerDID = "did:example:kb-ignore"
+// A credential bound to a holder key verifies only once the verifier has said
+// whether the presenter must prove holding it (RFC 9901 §9.5), and what the
+// presenter sent plays no part: a bare SD-JWT, one with the holder's KB-JWT and
+// one with an unreadable KB-JWT are refused and accepted alike.
+func TestKBJWT_BoundCredentialNeedsADecision(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-undecided"
 	cred := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
-	selected := kbDisclosures(t, cred)
-
 	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
-	presented, err := cred.PresentWithKBJWT(context.Background(), selected, holderSigner, "verifier-1", "abc")
+	presented, err := cred.PresentWithKBJWT(context.Background(), kbDisclosures(t, cred), holderSigner, "verifier-1", "abc")
 	if err != nil {
 		t.Fatalf("PresentWithKBJWT: %v", err)
 	}
-
 	serialized, _ := presented.Serialize()
 	token := serialized.(string)
-
+	bare := token[:strings.LastIndexByte(token, '~')+1]
 	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
-	if _, err := vc.ParseJOSECredential(token, vc.WithResolver(resolver), vc.WithVerifyProof()); err != nil {
-		t.Fatalf("a KB-JWT the verifier did not ask for was refused: %v", err)
+
+	for name, raw := range map[string]string{"bare": bare, "with KB-JWT": token, "with an unreadable KB-JWT": bare + "a.b.c"} {
+		_, err := vc.ParseCredential([]byte(raw), vc.WithResolver(vmpkg.NewStaticResolver()), vc.WithVerifyProof())
+		if !errors.Is(err, vc.ErrKeyBinding) || !strings.Contains(err.Error(), "WithKBJWT(") || !strings.Contains(err.Error(), "WithKBJWTNotRequired") {
+			t.Errorf("%s, undecided: err = %v, want ErrKeyBinding naming both options, before any DID is resolved", name, err)
+		}
+		if _, err := vc.ParseCredential([]byte(raw), vc.WithResolver(resolver), vc.WithVerifyProof(), vc.WithKBJWTNotRequired()); err != nil {
+			t.Errorf("%s, WithKBJWTNotRequired: %v", name, err)
+		}
 	}
-	garbage := token[:strings.LastIndexByte(token, '~')+1] + "a.b.c"
-	if _, err := vc.ParseJOSECredential(garbage, vc.WithResolver(resolver), vc.WithVerifyProof()); err != nil {
-		t.Fatalf("an unchecked KB-JWT was read: %v", err)
+	_, err = vc.ParseCredential([]byte(token), vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc"), vc.WithKBJWTNotRequired())
+	if !errors.Is(err, vc.ErrOptionNotApplicable) {
+		t.Errorf("both options: err = %v, want ErrOptionNotApplicable", err)
+	}
+
+	// Not signed yet, so no decision on key binding would help.
+	_, err = vc.NewJOSECredential(vc.CredentialContents{
+		Context: []interface{}{"https://www.w3.org/ns/credentials/v2"}, Types: []string{"VerifiableCredential"},
+		Issuer: issuerDID, Subject: []vc.Subject{{ID: "did:example:subject"}},
+	}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(resolver), vc.WithConfirmationKey(&holderPriv.PublicKey), vc.WithVerifyProof())
+	if err == nil || !strings.Contains(err.Error(), "not signed") {
+		t.Errorf("built with WithVerifyProof: err = %v, want the missing signature named", err)
+	}
+}
+
+// Any cnf in the signed payload binds the token. One the issuer concealed and
+// the presenter left out cannot be seen: only WithKBJWT refuses that token.
+func TestKBJWT_UnreadableCNF(t *testing.T) {
+	s := newAudSigner(t, "did:example:kb-unreadable")
+	holder, err := jws.PrivateKeySigner(s.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, member string
+		value        interface{}
+		undecided    error
+	}{
+		{"null", "cnf", nil, vc.ErrKeyBinding},
+		{"a string", "cnf", "x", vc.ErrKeyBinding},
+		{"concealed, undisclosed", "_sd", []interface{}{josesdjwt.SDHash("a disclosure of cnf")}, nil},
+	} {
+		token := s.jws(t, "vc+sd-jwt", map[string]interface{}{
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"}, "type": []interface{}{"VerifiableCredential"},
+			"issuer": s.did, "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+			"aud": audVerifier, "nbf": 1700000000, "exp": 4000000000, "_sd_alg": "sha-256", tc.member: tc.value,
+		}) + "~"
+		kb, err := josesdjwt.NewKBJWT(context.Background(), holder, &s.key.PublicKey, josesdjwt.KBClaims{Audience: "v", Nonce: "n", IssuedAt: time.Now(), SDHash: josesdjwt.SDHash(token)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for form, raw := range map[string]string{"bare": token, "with KB-JWT": token + kb} {
+			verify := func(opt ...vc.CredentialOpt) error {
+				_, err := vc.ParseCredential([]byte(raw), append(opt, vc.WithResolver(s.resolver), vc.WithVerifyProof(), vc.WithExpectedAudience(audVerifier))...)
+				return err
+			}
+			if err := verify(); !errors.Is(err, tc.undecided) {
+				t.Errorf("%s, %s, undecided: err = %v, want %v", tc.name, form, err, tc.undecided)
+			}
+			if err := verify(vc.WithKBJWT("v", "n")); !errors.Is(err, vc.ErrKeyBinding) {
+				t.Errorf("%s, %s, WithKBJWT: err = %v, want ErrKeyBinding", tc.name, form, err)
+			}
+		}
+	}
+}
+
+// The iat of a KB-JWT is allowed a minute of skew, as digitalcredential allows
+// it, unless the caller sets another; zero allows none.
+func TestKBJWT_ClockSkewDefault(t *testing.T) {
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	const issuerDID = "did:example:kb-skew"
+	cred := issueSDJWTWithCNF(t, issuerDID, issuerPriv, &holderPriv.PublicKey)
+	serialized, _ := cred.Serialize()
+	sdJWT := serialized.(string)
+	holderSigner, _ := jws.PrivateKeySigner(holderPriv)
+	resolver := kbIssuerResolver(t, issuerDID, issuerPriv)
+
+	for _, tc := range []struct {
+		ahead time.Duration
+		opts  []vc.CredentialOpt
+		ok    bool
+	}{
+		{30 * time.Second, nil, true},
+		{90 * time.Second, nil, false},
+		{30 * time.Second, []vc.CredentialOpt{vc.WithKBJWTClockSkew(0)}, false},
+		{90 * time.Second, []vc.CredentialOpt{vc.WithKBJWTClockSkew(2 * time.Minute)}, true},
+		// The skew widens the old end of the window too.
+		{-5*time.Minute - 30*time.Second, nil, true},
+		{-6*time.Minute - 30*time.Second, nil, false},
+		{-5*time.Minute - 30*time.Second, []vc.CredentialOpt{vc.WithKBJWTClockSkew(0)}, false},
+	} {
+		kb, err := josesdjwt.NewKBJWT(context.Background(), holderSigner, &holderPriv.PublicKey, josesdjwt.KBClaims{
+			Audience: "v", Nonce: "n", IssuedAt: time.Now().Add(tc.ahead), SDHash: josesdjwt.SDHash(sdJWT),
+		})
+		if err != nil {
+			t.Fatalf("NewKBJWT: %v", err)
+		}
+		_, err = vc.ParseCredential([]byte(sdJWT+kb), append(tc.opts, vc.WithResolver(resolver), vc.WithKBJWT("v", "n"))...)
+		if (err == nil) != tc.ok {
+			t.Errorf("iat %v ahead, %d options: err = %v, want accepted = %v", tc.ahead, len(tc.opts), err, tc.ok)
+		}
 	}
 }
 
@@ -611,8 +697,8 @@ func TestKBJWT_EmptyAudienceDoesNotSkipRequirement(t *testing.T) {
 }
 
 // The API keeps parse and verify apart: a token carrying a KB-JWT parses
-// without WithKBJWT, Verify with WithKBJWT checks it, and Verify without it
-// leaves it unchecked (RFC 9901 §7.3 steps 1 and 3).
+// without WithKBJWT, Verify with WithKBJWT checks it, and Verify with
+// WithKBJWTNotRequired leaves it unchecked (RFC 9901 §7.3 steps 1 and 3).
 func TestKBJWT_ParseThenVerifyWithKBJWT(t *testing.T) {
 	issuerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -639,8 +725,8 @@ func TestKBJWT_ParseThenVerifyWithKBJWT(t *testing.T) {
 	if err := parsed.Verify(vc.WithResolver(resolver), vc.WithKBJWT("verifier-1", "abc")); err != nil {
 		t.Fatalf("Verify(WithKBJWT): %v", err)
 	}
-	if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
-		t.Fatalf("Verify() without WithKBJWT = %v, want the KB-JWT left unchecked", err)
+	if err := parsed.Verify(vc.WithResolver(resolver), vc.WithKBJWTNotRequired()); err != nil {
+		t.Fatalf("Verify(WithKBJWTNotRequired) = %v, want the KB-JWT left unchecked", err)
 	}
 }
 

@@ -71,6 +71,7 @@ type Client struct {
 	acceptedListIssuers map[string]map[string]bool
 	knownContexts       []interface{}
 	contextLoader       processor.ContextLoaderFunc
+	jsonldLimits        processor.JSONLDLimits
 	bodyCheck           func(url string, body []byte) error
 }
 
@@ -151,6 +152,16 @@ func WithBodyCheck(check func(url string, body []byte) error) Option {
 // the default.
 func WithMaxProofs(n int) Option {
 	return func(c *Client) { c.maxProofs = n }
+}
+
+// WithJSONLDLimits bounds the JSON-LD work a fetched status list can cause, as
+// vc.WithJSONLDLimits does for a credential; vc Verify passes its own limits
+// here. The number of values is counted before any context is loaded or DID
+// resolved. A list over a limit is refused with an error wrapping
+// ErrStatusVerification and processor.ErrTooManyValues or
+// processor.ErrTooManyScopedContextUses. No limit is set by default.
+func WithJSONLDLimits(limits processor.JSONLDLimits) Option {
+	return func(c *Client) { c.jsonldLimits = limits }
 }
 
 // WithExpectedAudience names this verifier to VerifyStatusList. A status list
@@ -426,6 +437,9 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err != nil {
 		return nil, withKind(ErrStatusRetrieval, err)
 	}
+	if err := processor.CheckJSONLDLimits(vcMap, c.jsonldLimits); err != nil {
+		return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential: %w", err))
+	}
 	// Count the proofs before any of them is parsed: an oversized set is
 	// refused at the cost of the body decode alone.
 	if err := vcMap.CheckProofCount(c.maxProofs); err != nil {
@@ -444,7 +458,7 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 		return nil, err
 	}
 	// One value for the four steps, so each reads the same contexts.
-	jsonld := processor.JSONLDOptions{ContextLoader: c.contextLoader}.Pinned()
+	jsonld := processor.JSONLDOptions{JSONLDLimits: c.jsonldLimits, ContextLoader: c.contextLoader}.Pinned()
 	if err := c.checkListContext(vcMap, jsonld); err != nil {
 		return nil, withKind(ErrStatusVerification, err)
 	}

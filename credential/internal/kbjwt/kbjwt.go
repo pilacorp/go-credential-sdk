@@ -16,30 +16,41 @@ import (
 )
 
 // ErrKeyBinding is wrapped by every refusal of a token's key binding: a
-// KB-JWT the verifier asked for and did not get (RFC 9901 §7.3 step 2), and
-// one that does not verify (step 5).
+// token that binds a holder key while the verifier has not said whether that
+// binding counts, a KB-JWT the verifier asked for and did not get (RFC 9901
+// §7.3 step 2), and one that does not verify (step 5).
 var ErrKeyBinding = errors.New("key binding JWT refused")
 
-// defaultMaxAge is the oldest iat a KB-JWT may carry when the caller sets no
-// maximum age.
-const defaultMaxAge = 5 * time.Minute
+// The iat window when the caller sets none, the same as in package
+// digitalcredential: a holder's clock runs a few seconds apart from the
+// verifier's, and with no skew a KB-JWT stamped by a clock ahead is refused.
+const (
+	defaultMaxAge    = 5 * time.Minute
+	defaultClockSkew = time.Minute
+)
 
-// Policy is the verifier's expectation of a KB-JWT. The zero value requires
-// none. WithKBJWT, WithKBJWTMaxAge and WithKBJWTClockSkew set it.
+// Policy is the verifier's decision on key binding. WithKBJWT,
+// WithKBJWTNotRequired, WithKBJWTMaxAge and WithKBJWTClockSkew set it. The
+// zero value is a verifier that has not decided: see Admit.
 type Policy struct {
-	Required  bool
-	Audience  string
-	Nonce     string
-	MaxAge    time.Duration // 5 minutes when zero
-	ClockSkew time.Duration
+	Required    bool
+	NotRequired bool
+	Audience    string
+	Nonce       string
+	MaxAge      time.Duration  // defaultMaxAge when zero
+	ClockSkew   *time.Duration // defaultClockSkew when nil; zero allows none
 }
 
-// Set reports whether the caller set any part of the policy, so an option
-// table can refuse it where no KB-JWT is checked. A zero MaxAge or ClockSkew
-// is the default, the same as not passing the option, so it does not count.
+// Set reports whether the caller asked for a check of a KB-JWT, so an option
+// table can refuse it where none is made. A zero MaxAge or ClockSkew bounds
+// nothing on its own, so it does not count, and neither does NotRequired,
+// which asks for no check.
 func (p Policy) Set() bool {
-	return p.Required || p.MaxAge != 0 || p.ClockSkew != 0
+	return p.Required || p.MaxAge != 0 || p.ClockSkew != nil && *p.ClockSkew != 0
 }
+
+// Contradicts reports a policy that both requires a KB-JWT and waives it.
+func (p Policy) Contradicts() bool { return p.Required && p.NotRequired }
 
 // BoundsOnly reports a maximum age or clock skew without a requirement: a
 // bound on a KB-JWT nobody asked to check.
@@ -47,15 +58,27 @@ func (p Policy) BoundsOnly() bool {
 	return p.Set() && !p.Required
 }
 
-// Admit runs before the token's signature is checked. Whether a KB-JWT is
-// checked is the verifier's policy, never the token's (RFC 9901 §7.3 step 1).
-// Without a requirement a KB-JWT is split off and not checked (step 3), so it
-// is no reason to refuse the token. With one, Admit refuses a policy that
-// cannot be applied and a token without a KB-JWT (step 2), so the caller
-// learns of either before any DID is resolved.
-func (p Policy) Admit(kbJWT string) error {
-	if !p.Required {
+// Admit runs before the signature of t is checked, so a refusal costs no DID
+// resolution. RFC 9901 §9.5 has the verifier decide whether Key Binding is
+// required before it verifies, and never by whether a KB-JWT came:
+//   - not required (NotRequired): any token passes, its KB-JWT unread;
+//   - required (Required): a policy that cannot be applied and a token without
+//     a KB-JWT (§7.3 step 2) are refused;
+//   - not decided: an SD-JWT whose signed payload has cnf, the key it is bound
+//     to, is refused, with or without a KB-JWT, since anyone who got a copy
+//     could present it. One without cnf passes, also when it conceals a claim
+//     that could be cnf. §9.7 has a verifier make sure of the claims it needs,
+//     and Required is how it says that it needs cnf; a refusal here would push
+//     the verifier of a token that is bound to nobody to NotRequired, which
+//     gives up the check for every token.
+//
+// The payload is not verified yet: a forged cnf can only refuse the token here.
+func (p Policy) Admit(t joseenv.Token) error {
+	if p.NotRequired {
 		return nil
+	}
+	if !p.Required {
+		return requireUnbound(t)
 	}
 	if p.Audience == "" || p.Nonce == "" {
 		return fmt.Errorf("WithKBJWT needs a non-empty audience and nonce")
@@ -63,13 +86,31 @@ func (p Policy) Admit(kbJWT string) error {
 	if p.MaxAge < 0 {
 		return fmt.Errorf("WithKBJWTMaxAge cannot be negative")
 	}
-	if p.ClockSkew < 0 {
+	if p.ClockSkew != nil && *p.ClockSkew < 0 {
 		return fmt.Errorf("WithKBJWTClockSkew cannot be negative")
 	}
-	if kbJWT == "" {
+	if t.KBJWT == "" {
 		return fmt.Errorf("%w: WithKBJWT requires one and the token carries none", ErrKeyBinding)
 	}
 	return nil
+}
+
+// requireUnbound refuses an SD-JWT that names the key it is bound to. Only an
+// SD-JWT can carry a KB-JWT, so cnf in another token is a claim for the caller.
+func requireUnbound(t joseenv.Token) error {
+	if !t.SD {
+		return nil
+	}
+	signed, err := t.Signed()
+	if err != nil {
+		return err
+	}
+	if _, bound := signed["cnf"]; !bound {
+		return nil
+	}
+	return fmt.Errorf("%w: the token is bound to a holder key (cnf), and this verifier has not said whether its presenter must prove holding that key: "+
+		"pass WithKBJWT(audience, nonce) to require a KB-JWT, or WithKBJWTNotRequired to accept the token from anyone who has a copy; "+
+		"for a credential inside a presentation, pass vc's option through vp.WithVCValidation", ErrKeyBinding)
 }
 
 // Verify checks the KB-JWT of t against the holder key in the signed cnf.jwk
@@ -85,12 +126,16 @@ func (p Policy) Verify(t joseenv.Token) error {
 	if maxAge == 0 {
 		maxAge = defaultMaxAge
 	}
+	skew := defaultClockSkew
+	if p.ClockSkew != nil {
+		skew = *p.ClockSkew
+	}
 	if _, err := josesdjwt.VerifyKBJWT(t.KBJWT, holderKey, josesdjwt.KBVerifyParams{
 		Audience:  p.Audience,
 		Nonce:     p.Nonce,
 		SDHash:    sdHash,
 		MaxAge:    maxAge,
-		ClockSkew: p.ClockSkew,
+		ClockSkew: skew,
 	}); err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyBinding, err)
 	}

@@ -4,11 +4,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules/optrulestest"
 )
 
@@ -27,6 +29,7 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithSDShuffle":               getOptions(WithSDShuffle(true)),
 		"WithSDDecoyDigests":          getOptions(WithSDDecoyDigests([]Decoy{{Path: "credentialSubject", Count: 1}})),
 		"WithKBJWT":                   getOptions(WithKBJWT("verifier", "nonce")),
+		"WithKBJWTNotRequired":        getOptions(WithKBJWTNotRequired(), WithKBJWT("v", "n")),
 		"WithKBJWTMaxAge":             getOptions(WithKBJWTMaxAge(time.Minute)),
 		"WithKBJWTClockSkew":          getOptions(WithKBJWTClockSkew(time.Second)),
 		"WithConfirmationKey":         getOptions(WithConfirmationKey(&holder.PublicKey)),
@@ -48,6 +51,7 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithSchemaLoader":         verifying,
 		"WithVerifyProof":          verifying,
 		"WithCheckExpiration":      verifying,
+		"WithSkipExpirationCheck":  verifying,
 		"WithLeeway":               verifying,
 		"WithLegacyStatusList":     verifying,
 		"WithMaxStatusLists":       verifying,
@@ -59,6 +63,16 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithContextLoader":        "used wherever a context is read, which every entry may do",
 	}
 	optrulestest.Covered(t, credentialRules, "CredentialOpt", samples, unrestricted)
+}
+
+// WithKBJWTNotRequired alone is refused where nothing is verified.
+func TestCredentialRules_WithKBJWTNotRequired(t *testing.T) {
+	for entry, refused := range map[optrules.Entry]bool{optrules.Build: true, optrules.Sign: true, optrules.Attach: true, optrules.Verify: false} {
+		_, err := checkOptions([]CredentialOpt{WithKBJWTNotRequired()}, entry, optrules.JOSE)
+		if errors.Is(err, ErrOptionNotApplicable) != refused {
+			t.Errorf("entry %v: err = %v, want refused = %v", entry, err, refused)
+		}
+	}
 }
 
 // Verify leaves the caller's options as they are, also when the slice has
@@ -102,4 +116,54 @@ func TestVerify_LeavesTheCallersOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// How far each option goes when Verify fetches a status list, which is a
+// credential of its own.
+func TestCredentialOptionReach(t *testing.T) {
+	const (
+		handedOn = "holds for each status list: checkRevocation hands it on"
+		fetching = "says which lists are fetched, from where, and which are believed"
+		building = "shapes what the issuer builds or signs"
+		ownProof = "picks or judges the credential's own proof or key binding"
+	)
+	optrulestest.Reach(t, "CredentialOpt", map[string]string{
+		"WithResolver":         handedOn,
+		"WithBaseURL":          handedOn,
+		"WithContextLoader":    handedOn,
+		"WithKnownContexts":    handedOn,
+		"WithMaxProofs":        handedOn,
+		"WithJSONLDLimits":     handedOn,
+		"WithExpectedAudience": handedOn,
+
+		"WithCheckRevocation":      fetching,
+		"WithLegacyStatusList":     fetching,
+		"WithMaxStatusLists":       fetching,
+		"WithStatusListIssuers":    fetching,
+		"WithStatusListHTTPClient": fetching,
+
+		"WithLeeway":              "stays: a list has a fixed minute of skew, since a longer one would let whoever serves it hide a revocation behind an expired list for that long",
+		"WithCheckExpiration":     "stays: the dates of a list are always checked",
+		"WithSkipExpirationCheck": "stays: the dates of a list are always checked",
+		"WithLegacyDocuments":     "stays: a list is issued anew each time it is served, so its issuer can sign it in a current form",
+		"WithSchemaValidation":    "stays: the client checks the form of a list itself",
+		"WithSchemaLoader":        "stays: the client checks the form of a list itself",
+		"WithVerifyProof":         "stays: the proof of a list is always checked",
+
+		"WithProofVerificationMethod": ownProof,
+		"WithExpectedProofPurpose":    ownProof,
+		"WithKBJWT":                   ownProof,
+		"WithKBJWTNotRequired":        ownProof,
+		"WithKBJWTMaxAge":             ownProof,
+		"WithKBJWTClockSkew":          ownProof,
+
+		"WithVerificationMethodKey": building,
+		"WithReplaceProof":          building,
+		"WithConfirmationKey":       building,
+		"WithSDDisclosures":         building,
+		"WithSDSelectivePaths":      building,
+		"WithSDHashAlgorithm":       building,
+		"WithSDShuffle":             building,
+		"WithSDDecoyDigests":        building,
+	})
 }

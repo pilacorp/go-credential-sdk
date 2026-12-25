@@ -4,7 +4,7 @@ import "fmt"
 
 // checkAfterProof runs the checks a caller asks for beside the proof, on every
 // form of a presentation. The form calls it last: each credential costs a DID
-// resolution and a proof check, so a presentation the holder's own proof
+// resolution and a proof check, so a presentation its own proof
 // refuses costs none, and a forged one is reported as forged, not as expired.
 //
 // credentialsFailed is the text a form puts before the error of a credential.

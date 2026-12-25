@@ -17,6 +17,7 @@ import (
 	coseinternal "github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didsource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
@@ -50,7 +51,8 @@ var config = struct {
 	BaseURL: "https://api.ndadid.vn/api/v1/did",
 }
 
-// Init initializes the package with a base URL.
+// Init sets the URL DIDs are read from when a call passes neither WithBaseURL
+// nor a resolver. An empty baseURL changes nothing.
 func Init(baseURL string) {
 	if baseURL != "" {
 		config.BaseURL = baseURL
@@ -173,7 +175,7 @@ type credentialOptions struct {
 	legacyDocuments        bool
 	// knownContexts are the @context values WithKnownContexts approves.
 	knownContexts           []interface{}
-	didBaseURL              string
+	didSource               didsource.Source // decides resolver, below
 	verificationMethodKey   string
 	sdDisclosures           []string
 	sdSelectivePaths        []string
@@ -218,8 +220,11 @@ type credentialOptions struct {
 }
 
 func init() {
-	didmemo.CredentialOption = func(t *didmemo.Table) any {
-		return CredentialOpt(func(c *credentialOptions) { c.didTable = t })
+	didmemo.CredentialOption = func(t *didmemo.Table, fallback verificationmethod.ResolverProvider) any {
+		return CredentialOpt(func(c *credentialOptions) {
+			c.didTable = t
+			c.didSource.UseFallback(fallback)
+		})
 	}
 	vcknown.Contexts = func(vcOpts any) []interface{} {
 		opts, _ := vcOpts.([]CredentialOpt)
@@ -344,10 +349,15 @@ func WithMaxProofs(n int) CredentialOpt {
 	}
 }
 
-// WithBaseURL sets the DID base URL for credential processing.
+// WithBaseURL sets the URL DIDs are read from over HTTP: the issuer's and, under
+// WithCheckRevocation, those of the issuers of the status lists. Of this option
+// and WithResolver the later one is used. An empty baseURL, as from a setting
+// that was lost, does not replace a source given before it; when none is given,
+// every DID lookup fails with jose.ErrInvalidArgument and does not fall back to
+// the default, the URL given to Init.
 func WithBaseURL(baseURL string) CredentialOpt {
 	return func(c *credentialOptions) {
-		c.didBaseURL = baseURL
+		c.didSource.UseURL(baseURL)
 	}
 }
 
@@ -430,6 +440,18 @@ func WithVerifyProof() CredentialOpt {
 func WithCheckExpiration() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckExpiration = true
+	}
+}
+
+// WithSkipExpirationCheck undoes a WithCheckExpiration that comes before it.
+// It is for vp.WithVCValidation: a verifier that checks the dates of a
+// presentation with vp.WithCheckExpiration passes it to accept credentials
+// outside their validity period (VC Data Model 2.0 Appendix A.7 has uses for
+// one). It turns off that check alone: the exp and nbf of a JWT or CWT and the
+// expires of a Data Integrity proof are still held to on every Verify.
+func WithSkipExpirationCheck() CredentialOpt {
+	return func(c *credentialOptions) {
+		c.isCheckExpiration = false
 	}
 }
 
@@ -697,26 +719,40 @@ func WithSchemaLoader(loader SchemaLoaderFunc) CredentialOpt {
 	}
 }
 
-// WithResolver sets the resolver for credential verification.
+// WithResolver sets the resolver DIDs are read with: the issuer's and, under
+// WithCheckRevocation, those of the issuers of the status lists. Of this option
+// and WithBaseURL the later one is used. A nil interface changes nothing.
 func WithResolver(resolver verificationmethod.ResolverProvider) CredentialOpt {
 	return func(c *credentialOptions) {
-		c.resolver = resolver
+		c.didSource.UseResolver(resolver)
 	}
 }
 
 // ErrKeyBinding is wrapped by the error Verify returns when the credential's
-// key binding is refused: WithKBJWT was given and the KB-JWT is missing or
-// does not verify (RFC 9901 §7.3 steps 2 and 5).
+// key binding is refused: a vc+sd-jwt with cnf came and neither WithKBJWT nor
+// WithKBJWTNotRequired was given, or WithKBJWT was given and the KB-JWT is
+// missing or does not verify (RFC 9901 §7.3 steps 2 and 5).
 var ErrKeyBinding = kbjwt.ErrKeyBinding
 
 // WithKBJWT (verifying) requires a Key Binding JWT (RFC 9901 §7.3) on a
 // vc+sd-jwt credential. The audience is this verifier's identifier, the nonce
 // was given to the holder for this transaction. Pass it to Verify, or to
-// ParseJOSECredential with the token. Whether Key Binding is required is the
-// verifier's choice, never the token's (§7.3 step 1): without WithKBJWT a
-// KB-JWT the token carries is not checked and is no reason to refuse it.
-// With it, a missing KB-JWT or one that does not verify is refused with an
-// error wrapping ErrKeyBinding.
+// ParseJOSECredential with the token. A missing KB-JWT or one that does not
+// verify is refused with an error wrapping ErrKeyBinding.
+//
+// Whether Key Binding is required is the verifier's decision, made before it
+// verifies and never by what the presenter sent (§9.5). A vc+sd-jwt whose
+// signed payload has cnf, the holder key it is bound to, is therefore refused
+// until the caller decides: with WithKBJWT, or with WithKBJWTNotRequired.
+// Without cnf neither is needed, and a KB-JWT that comes along is not checked.
+//
+// A cnf the issuer concealed and the presenter did not disclose cannot be seen,
+// and without this option such a token is read as one bound to nobody. §9.7 lists
+// cnf among the claims issuers should not conceal and tells verifiers not to rely
+// on that, so pass WithKBJWT wherever a presenter must prove holding the key: it
+// refuses the token. A token that may conceal exp, nbf or aud is refused without
+// any option. For cnf that would refuse tokens bound to nobody, and push their
+// verifier to WithKBJWTNotRequired, which gives up the check for every token.
 //
 // Implies WithVerifyProof. A constructor, a signing call, a JSON-LD or a
 // VCDM 1.1 JWT credential refuses it with ErrOptionNotApplicable. A vc+jwt
@@ -730,8 +766,26 @@ func WithKBJWT(audience, nonce string) CredentialOpt {
 	}
 }
 
+// WithKBJWTNotRequired (verifying) accepts a vc+sd-jwt that is bound to a
+// holder key without proof that its presenter holds that key; a KB-JWT it
+// carries is not checked. Anyone who got a copy of the credential passes then
+// (RFC 9901 §9.5), so it is for a caller that is not being presented to, such
+// as a holder checking what it received, or that learns who presents in another
+// way. It concerns cnf alone and turns no other check off. Verify and the Parse
+// functions accept it on every format, so one option list can serve
+// credentials of several; WithKBJWT beside it, a constructor or a signing call
+// is refused with ErrOptionNotApplicable.
+func WithKBJWTNotRequired() CredentialOpt {
+	return func(c *credentialOptions) {
+		c.kb.NotRequired = true
+	}
+}
+
 // WithKBJWTMaxAge sets the maximum age of the iat claim in the KB-JWT. The
-// default is 5 minutes; a negative age is refused. It goes with WithKBJWT:
+// default is 5 minutes, and the clock skew comes on top (WithKBJWTClockSkew).
+// One KB-JWT passes from the skew before its iat to the age plus the skew after
+// it, so remember a used nonce for the age plus twice the skew, 7 minutes by
+// default. A negative age is refused. It goes with WithKBJWT:
 // a non-zero age without it is refused with ErrOptionNotApplicable, and zero
 // means the default.
 func WithKBJWTMaxAge(d time.Duration) CredentialOpt {
@@ -741,12 +795,12 @@ func WithKBJWTMaxAge(d time.Duration) CredentialOpt {
 }
 
 // WithKBJWTClockSkew sets the clock skew tolerance for KB-JWT time checks (iat,
-// exp, nbf). The default is zero; a negative skew is refused. It goes with
-// WithKBJWT: a non-zero skew without it is refused with
-// ErrOptionNotApplicable.
+// exp, nbf). Not passed, it is 1 minute; zero allows no skew, and a negative
+// skew is refused. It goes with WithKBJWT: a non-zero skew without it is
+// refused with ErrOptionNotApplicable. WithLeeway does not change it.
 func WithKBJWTClockSkew(d time.Duration) CredentialOpt {
 	return func(c *credentialOptions) {
-		c.kb.ClockSkew = d
+		c.kb.ClockSkew = &d
 	}
 }
 
@@ -774,6 +828,9 @@ func WithConfirmationKey(pub crypto.PublicKey) CredentialOpt {
 // is refused with processor.ErrTooManyValues or
 // processor.ErrTooManyScopedContextUses, never as non-conforming.
 //
+// Each status list WithCheckRevocation fetches is held to the same limits,
+// counted on its own.
+//
 // No limit is set by default. Applies to Verify and to Parse with
 // WithVerifyProof; signing calls ignore it.
 func WithJSONLDLimits(limits processor.JSONLDLimits) CredentialOpt {
@@ -799,18 +856,14 @@ func getOptions(opts ...CredentialOpt) *credentialOptions {
 		isVerifyProof:      false,
 		isCheckExpiration:  false,
 		isCheckRevocation:  false,
-		didBaseURL:         config.BaseURL,
 		loadedSchemaLoader: nil,
-		resolver:           nil,
 	}
 
 	for _, opt := range opts {
 		opt(options)
 	}
 
-	if options.resolver == nil {
-		options.resolver = verificationmethod.NewHTTPResolver(options.didBaseURL)
-	}
+	options.resolver = options.didSource.Resolver(config.BaseURL)
 	// After every option: the caller's vc.WithResolver is wrapped too.
 	if options.didTable != nil {
 		options.resolver = options.didTable.Wrap(options.resolver)
@@ -912,8 +965,9 @@ func parseCredential(rawCredential []byte, opts ...CredentialOpt) (Credential, e
 
 // ParseCredentialWithValidation parses a credential from various formats into a Credential with validation.
 // It adds opts to WithSchemaValidation and WithVerifyProof. A credential that
-// names a schema needs WithSchemaLoader, and one secured as a JWT or CWT that
-// carries aud needs WithExpectedAudience.
+// names a schema needs WithSchemaLoader, one secured as a JWT or CWT that
+// carries aud needs WithExpectedAudience, and a vc+sd-jwt with cnf needs
+// WithKBJWT or WithKBJWTNotRequired.
 func ParseCredentialWithValidation(rawCredential []byte, opts ...CredentialOpt) (Credential, error) {
 	return ParseCredential(rawCredential, append([]CredentialOpt{WithSchemaValidation(), WithVerifyProof()}, opts...)...)
 }

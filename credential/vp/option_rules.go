@@ -109,6 +109,18 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Why:     "they state what a verifier requires of a presentation; pass them to Verify or ParseJOSEPresentation",
 		},
 		{
+			Options: []string{"WithKBJWTNotRequired"},
+			Set:     (*presentationOptions).waivesKB,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it states what a verifier accepts; pass it to Verify or a Parse function",
+		},
+		{
+			Options: []string{"WithKBJWTNotRequired"},
+			Set:     (*presentationOptions).contradictsKB,
+			Entries: []optrules.Entry{optrules.Verify},
+			Why:     "WithKBJWT was passed too, and requires what it waives; pass one of them",
+		},
+		{
 			Options: []string{"WithKBJWTMaxAge", "WithKBJWTClockSkew"},
 			Set:     (*presentationOptions).hasKBBoundsOnly,
 			Entries: []optrules.Entry{optrules.Verify},
@@ -181,6 +193,10 @@ func (o *presentationOptions) hasSDOptions() bool {
 func (o *presentationOptions) hasKBOptions() bool { return o.kb.Set() }
 
 func (o *presentationOptions) hasKBBoundsOnly() bool { return o.kb.BoundsOnly() }
+
+func (o *presentationOptions) waivesKB() bool { return o.kb.NotRequired }
+
+func (o *presentationOptions) contradictsKB() bool { return o.kb.Contradicts() }
 
 func (o *presentationOptions) replacesProof() bool { return o.replaceProof }
 

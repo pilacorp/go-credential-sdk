@@ -108,5 +108,7 @@ func (r *resolver) ResolveDocument(ctx context.Context, did string) (*verificati
 // as any: this package cannot name vc's types) that wraps, in t, whatever
 // resolver the credential options end with — the caller's vc.WithResolver
 // included. Package vp gives every credential of one presentation the same
-// Table through it, without a public option.
-var CredentialOption func(t *Table) any
+// Table through it, without a public option. fallback is asked when the options
+// give no resolver and no URL, not even an empty one: the default of the presentation, which the
+// credential must not take for one the caller named.
+var CredentialOption func(t *Table, fallback verificationmethod.ResolverProvider) any

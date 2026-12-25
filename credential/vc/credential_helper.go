@@ -448,8 +448,9 @@ func checkExpiration(c CredentialData, leeway time.Duration) error {
 // Every entry's fields are checked against §2.1; a refresh entry's list is not
 // read.
 //
-// options supplies the resolver, WithLegacyStatusList, the proof cap of each
-// status list (the WithMaxProofs value) and WithMaxStatusLists.
+// A list is a credential the caller did not hand in, so what the caller set to
+// say who it is, where to read from and how much work to do holds for it too.
+// TestCredentialOptionReach lists every option and how far it goes.
 //
 // issuerDIDFallbacks supplies additional DID strings to try when c["issuer"]
 // is missing (e.g. the JWT "iss" claim for VC Data Model v1.1 §6.3.1).
@@ -493,6 +494,7 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 	clientOpts := []credentialstatus.Option{
 		credentialstatus.WithResolver(options.resolver),
 		credentialstatus.WithMaxProofs(options.maxProofs),
+		credentialstatus.WithJSONLDLimits(options.jsonldLimits),
 		credentialstatus.WithExpectedAudience(options.expectedAudience),
 		credentialstatus.WithKnownContexts(options.knownContexts...),
 		credentialstatus.WithContextLoader(options.contextLoader),
