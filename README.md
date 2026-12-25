@@ -175,7 +175,7 @@ renamed := legacyErr == nil && (err != nil || legacy != hash)
 ```
 
 - The time `LegacyHash` takes grows with the square of the values one property holds, so it
-  refuses a credential of more than `processor.LegacyMaxValues` (10,000) values. Pass a lower
+  refuses a credential of more than 10,000 values. Pass a lower
   limit if your credentials are smaller:
   `vc.LegacyHash(cred, processor.JSONLDLimits{MaxValues: n})`.
 - It runs `piprate/json-gold` v0.7.0, the version those releases used; another version can
@@ -1910,7 +1910,7 @@ from a presentation or from a credential it carries, and a credential missing fr
 that turns the option on takes that risk for the old documents it accepts. They run
 piprate/json-gold v0.7.0, whose time grows with the square of the values one property holds:
 10,000 values, the most they accept, cost about 2 s there against about 20 ms on the standard
-form. They refuse a credential of more than `processor.LegacyMaxValues` (10,000) values with
+form. They refuse a credential of more than 10,000 values with
 `processor.ErrLegacyTooManyValues`, whatever limits you pass: under the option such a
 credential verifies only if its proof verifies over the standard form.
 `MaxScopedContextUses` does not bound this; set it and a lower `MaxValues` when you use the

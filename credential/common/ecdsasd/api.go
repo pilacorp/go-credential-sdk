@@ -8,6 +8,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 )
 
 // Cryptosuite is the W3C Data Integrity cryptosuite identifier implemented here.
@@ -24,7 +25,7 @@ const Cryptosuite = "ecdsa-sd-2023"
 // or start with "/", and must match document. opts carries the loader of the
 // contexts this SDK does not bundle.
 func CreateBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) (string, error) {
-	jsonld, err := processor.PinOptions(opts...)
+	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return "", err
 	}
@@ -51,7 +52,7 @@ var errIssuerKeyNil = errors.New("ecdsasd: issuer public key is nil")
 // mandatory pointers stored in the base proof are read as they were issued.
 // opts carries the loader of the contexts this SDK does not bundle.
 func DeriveProof(document map[string]interface{}, baseProofValue string, selectivePointers []string, opts ...processor.JSONLDOptions) (map[string]interface{}, string, error) {
-	jsonld, err := processor.PinOptions(opts...)
+	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -80,7 +81,7 @@ func DeriveProof(document map[string]interface{}, baseProofValue string, selecti
 // refuses this header because the base proof carries the HMAC key. opts carries
 // the loader of the contexts this SDK does not bundle.
 func VerifyBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) error {
-	jsonld, err := processor.PinOptions(opts...)
+	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return err
 	}
@@ -93,7 +94,7 @@ func VerifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 // checks that proof when it is created, inside CreateBaseProof. opts carries the
 // loader of the contexts this SDK does not bundle, and the limits on the work.
 func VerifyProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) error {
-	jsonld, err := processor.PinOptions(opts...)
+	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return err
 	}

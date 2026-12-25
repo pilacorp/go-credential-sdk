@@ -15,7 +15,9 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
 )
 
-func init() { sdverify.Register(verifyProof) }
+func init() {
+	sdverify.Register(verifyProof, func(proofValue string) string { return lowSProofValue(proofValue, nil) })
+}
 
 // verifyBaseProof verifies an ecdsa-sd-2023 base proof on a full document,
 // against the issuer's public key (P-256 standard, or secp256k1 as a

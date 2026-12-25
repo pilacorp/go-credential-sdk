@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -66,8 +67,8 @@ func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool
 // definition, and a misspelt member would reach every verifier as an ignored
 // claim.
 func CheckToken(payload map[string]interface{}, rules compactform.Rules, jsonld processor.JSONLDOptions) error {
-	claims, err := processor.UndefinedMembers(payload, jsonld)
-	if processor.NotWellFormed(err) {
+	claims, err := ldproc.UndefinedMembers(payload, jsonld)
+	if ldproc.NotWellFormed(err) {
 		return Check(payload, rules, jsonld) // it says what is wrong with the document
 	}
 	if err != nil {
@@ -151,7 +152,7 @@ func expand(doc map[string]interface{}, cite string, jsonld processor.JSONLDOpti
 	if err == nil {
 		return nil
 	}
-	if processor.NotWellFormed(err) {
+	if ldproc.NotWellFormed(err) {
 		return fmt.Errorf("the document is not well-formed JSON-LD with every term defined by @context, or undefined-terms/v2 as its last value (%s): %w: %w",
 			cite, err, vcdm.ErrNonConformingDocument)
 	}

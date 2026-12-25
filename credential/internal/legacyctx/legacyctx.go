@@ -4,6 +4,9 @@
 // which generic code can still make, turns nothing on: only New does, so only
 // the module's legacy path (internal/legacydoc, under vc.WithLegacyDocuments
 // and vp.WithLegacyDocuments) turns them on. It is removed with those options.
+//
+// It also holds ProofOption, the hook through which that path reaches the proof
+// check of jsonmap.
 package legacyctx
 
 // Token is the argument of processor.JSONLDOptions.LegacyContextSpellings.

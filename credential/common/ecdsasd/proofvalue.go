@@ -211,7 +211,7 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 	return raw[len(header):], nil
 }
 
-// LowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
+// lowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
 // value, with its ECDSA signatures folded to low-S (signer.LowSSignature), so
 // a proof attached from outside the SDK is written in one form. The
 // per-statement signatures are made with a P-256 ephemeral key, so they are
@@ -219,7 +219,7 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 // curve of the issuer's key, is given: a 64-byte base signature may be P-256 or
 // secp256k1, and folding with the wrong order breaks it. A value it cannot read,
 // or that is already low-S, is returned as given.
-func LowSProofValue(proofValue string, baseCurve elliptic.Curve) string {
+func lowSProofValue(proofValue string, baseCurve elliptic.Curve) string {
 	foldAll := func(base []byte, sigs [][]byte) ([]byte, bool) {
 		changed := false
 		if baseCurve != nil {

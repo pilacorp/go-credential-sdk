@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
@@ -32,7 +33,7 @@ import (
 // @context is bundled or approved (WithKnownContexts): a type without
 // VerifiableCredential (a missing or empty type is still refused), a proof
 // that does not verify over the standard canonical form checked again over
-// the lossy one (jsonmap.WithLossyLegacyHex), and no ErrNotCompactedForm.
+// the lossy one, and no ErrNotCompactedForm.
 // The members that form drops are then unsigned: anyone holding the
 // credential can add or change them. That form keeps only what the @context
 // defines: under the bare VC 2.0 or 1.1 context it drops
@@ -58,7 +59,7 @@ import (
 // On a credential whose @context is bundled or approved, an
 // EcdsaSecp256k1Signature2019 or multibase ecdsa-rdfc-2019 proof that does not
 // verify over the standard canonical form is checked again over the form
-// v1.11.0 to v1.15.1 signed (jsonmap.WithLegacyCanonicalForm). That form writes
+// v1.11.0 to v1.15.1 signed. That form writes
 // an error text in place of an @json array, null or string (except a string
 // holding a JSON object or array that JCS accepts, which is signed in that
 // form), and drops an http(s) IRI the old URL check rejects (2,083 characters or
@@ -77,7 +78,7 @@ import (
 // The old forms (the hex path and the second check above) run
 // piprate/json-gold v0.7.0, whose time grows with the square of the values one
 // property holds, so they refuse a credential of more than
-// processor.LegacyMaxValues values whatever WithJSONLDLimits says; such a
+// 10,000 values whatever WithJSONLDLimits says; such a
 // credential verifies only over the standard form.
 //
 // On a VC 1.1 JWT it also accepts a type without VerifiableCredential, or no
@@ -114,7 +115,7 @@ func (o *credentialOptions) acceptsLegacyDocuments() bool { return o.legacyDocum
 // not check for m: only when every proof is a legacy hex one, so a holder
 // cannot strip the issuer's multibase proof of its checks by adding one.
 func liftsLegacyHex(o *credentialOptions, m CredentialData) bool {
-	return o.acceptsLegacyDocuments() && (*jsonmap.JSONMap)(&m).OnlyLegacyHexProofs()
+	return o.acceptsLegacyDocuments() && legacydoc.OnlyLegacyHexProofs((*jsonmap.JSONMap)(&m))
 }
 
 // ErrEmptyCanonicalForm is returned, wrapped, when the form a call signs or

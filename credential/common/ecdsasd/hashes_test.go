@@ -249,7 +249,7 @@ func TestCreateBaseProof_WritesLowSBaseSignature(t *testing.T) {
 }
 
 // A base or derived proof value attached from outside the SDK carries its base
-// signature low-S after LowSProofValue, and keeps every other component.
+// signature low-S after lowSProofValue, and keeps every other component.
 func TestLowSProofValue_FoldsBaseSignature(t *testing.T) {
 	n := elliptic.P256().Params().N
 	high := make([]byte, 64)
@@ -269,7 +269,7 @@ func TestLowSProofValue_FoldsBaseSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bp, err := parseBaseProofValue(LowSProofValue(base, elliptic.P256()))
+	bp, err := parseBaseProofValue(lowSProofValue(base, elliptic.P256()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,14 +281,14 @@ func TestLowSProofValue_FoldsBaseSignature(t *testing.T) {
 	}
 	// Without the issuer's curve the base signature is kept as given; the
 	// statement signatures, always P-256, are still folded.
-	kept, err := parseBaseProofValue(LowSProofValue(base, nil))
+	kept, err := parseBaseProofValue(lowSProofValue(base, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(kept.BaseSignature, high) || new(big.Int).SetBytes(kept.Signatures[0][32:]).Cmp(big.NewInt(1)) != 0 {
 		t.Fatal("nil curve: base signature changed or statement signature not folded")
 	}
-	dp, err := parseDisclosureProofValue(LowSProofValue(derived, elliptic.P256()))
+	dp, err := parseDisclosureProofValue(lowSProofValue(derived, elliptic.P256()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestLowSProofValue_FoldsBaseSignature(t *testing.T) {
 	if s := new(big.Int).SetBytes(dp.Signatures[0][32:]); s.Cmp(big.NewInt(1)) != 0 {
 		t.Fatalf("derived: statement signature s = %s, want 1", s)
 	}
-	if got := LowSProofValue("not a proof value", elliptic.P256()); got != "not a proof value" {
+	if got := lowSProofValue("not a proof value", elliptic.P256()); got != "not a proof value" {
 		t.Fatalf("an unreadable value changed: %q", got)
 	}
 }

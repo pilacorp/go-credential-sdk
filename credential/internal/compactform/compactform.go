@@ -31,7 +31,7 @@
 // any of these means a reader would read an unsigned member or miss a signed
 // one. Before either form is made, the document must hold no node with a
 // relative id or type and no property named by a blank node, which RDF
-// conversion drops (processor.CompactedForms).
+// conversion drops (ldproc.CompactedForms).
 //
 // RDF has no tree: what is said of a node can be written in any node object
 // with its id, at the same proof. So no node object below the root may hold,
@@ -65,6 +65,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 )
 
 // Rules names the properties a document type is checked on.
@@ -101,7 +102,7 @@ type Rules struct {
 //
 // jsonld bounds the JSON-LD work of the compactions (processor.JSONLDOptions).
 func Check(body map[string]interface{}, rules Rules, jsonld processor.JSONLDOptions) error {
-	own, known, err := processor.CompactedForms(body, jsonld)
+	own, known, err := ldproc.CompactedForms(body, jsonld)
 	if err != nil {
 		return err
 	}

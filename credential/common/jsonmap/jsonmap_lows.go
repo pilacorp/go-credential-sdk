@@ -8,9 +8,9 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
-	"github.com/pilacorp/go-credential-sdk/credential/common/ecdsasd"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -35,8 +35,8 @@ func lowSProof(p dto.Proof) dto.Proof {
 		}
 	case p.Type == DataIntegrityProof && p.Cryptosuite == ECDSASD2023:
 		// The issuer key is not known here, so the base signature is left as
-		// given (see ecdsasd.LowSProofValue); the ephemeral ones are folded.
-		p.ProofValue = ecdsasd.LowSProofValue(p.ProofValue, nil)
+		// given (see sdverify.LowS); the ephemeral ones are folded.
+		p.ProofValue = sdverify.LowS(p.ProofValue)
 	case p.Type == JsonWebSignature2020 || p.Type == EcdsaSecp256k1Signature2019:
 		p.JWS = lowSDetachedJWS(p.JWS)
 	case p.Type == JwtProof2020:

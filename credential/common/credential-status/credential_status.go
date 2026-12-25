@@ -24,6 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/relatedresource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
@@ -611,7 +612,7 @@ func (c *Client) checkListContext(vcMap jsonmap.JSONMap, jsonld processor.JSONLD
 // of the credential the caller handed in, are not passed on (readStatusList,
 // listFault). The kinds in errors.go say which document failed.
 func (c *Client) checkListForm(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOptions) error {
-	canonical, err := vcMap.SignsCanonicalForm()
+	canonical, err := proofset.SignsCanonicalForm(&vcMap)
 	if err != nil || !canonical {
 		return err
 	}

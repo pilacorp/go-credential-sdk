@@ -21,6 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -413,7 +414,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// is reported by VerifyProof below.
 	if options.isVerifyProof {
 		if err := checkCarriedCredentials(e.presentationData); err != nil {
-			if signs, perr := (*jsonmap.JSONMap)(&e.presentationData).SignsCanonicalForm(); perr == nil && signs {
+			if signs, perr := proofset.SignsCanonicalForm((*jsonmap.JSONMap)(&e.presentationData)); perr == nil && signs {
 				return fmt.Errorf("failed to verify presentation: %w", err)
 			}
 		}
@@ -473,7 +474,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// the JWT of a JwtProof2020 proof by its exp and nbf, once the
 		// signature holds; the JWT's nonce and aud are read by
 		// checkChallengeAndDomain.
-		proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 		if err == nil {
 			err = diproof.CheckExpires(proofs, options.leeway)
 		}
@@ -489,7 +490,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// The proof holds, so the document is held to its data model
 		// (verifiesConformance).
 		if options.verifiesConformance() {
-			covered := jsonldform.Covered{Terms: jsonmap.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
+			covered := jsonldform.Covered{Terms: proofset.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
 			if err := requireConformingJSONLD(e.presentationData, vcdm.Options{}, covered, jsonld); err != nil {
 				return fmt.Errorf("failed to verify presentation: %w", err)
 			}
@@ -497,7 +498,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	}
 
 	return checkAfterProof(PresentationData(e.presentationData), options, "failed to verify presentation", func() error {
-		proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 		if err != nil {
 			return err
 		}
@@ -544,7 +545,7 @@ var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 // passed contextgate.Check, so the names mean what the verifier approved.
 func (e *JSONPresentation) verifyReceivedForm(jsonld processor.JSONLDOptions) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.presentationData)
-	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
+	if signsCanonical, err = proofset.SignsCanonicalForm(m); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
 	return true, e.verifyCompactedForm(jsonld)
@@ -595,7 +596,7 @@ func (e *JSONPresentation) verifyCompactedForm(jsonld processor.JSONLDOptions) e
 // such a proof these values are not bound to the signer and prove nothing
 // about who the presentation was made for.
 func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+	proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 	if err != nil {
 		return err
 	}

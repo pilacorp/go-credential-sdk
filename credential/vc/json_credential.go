@@ -22,6 +22,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -549,7 +550,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// signature, so they belong here and not to WithCheckExpiration, which
 		// reads the document's dates. A Data Integrity proof's expires is the
 		// same kind of bound.
-		proofs, err := (*jsonmap.JSONMap)(&e.credentialData).VerifiedProofs(options.proofVerificationMethod)
+		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.credentialData), options.proofVerificationMethod)
 		if err == nil {
 			err = diproof.CheckExpires(proofs, options.leeway)
 		}
@@ -580,7 +581,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// VC Data Model 2.0 §7.1: once the proof holds, the document must be
 		// a conforming one.
 		if options.verifiesConformance() {
-			covered := jsonldform.Covered{Terms: jsonmap.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
+			covered := jsonldform.Covered{Terms: proofset.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
 			if err := requireConformingJSONLD(e.credentialData, vcdm.Options{}, covered, jsonld); err != nil {
 				return fmt.Errorf("credential verification failed: %w", err)
 			}
@@ -593,7 +594,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 	// Step 3: the remaining checks read the credential by name, which step 2
 	// proved says what the signed document says.
 	return checkAfterProof(e.credentialData, options, afterProof{tokenTimes: func() error {
-		proofs, err := (*jsonmap.JSONMap)(&e.credentialData).VerifiedProofs(options.proofVerificationMethod)
+		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.credentialData), options.proofVerificationMethod)
 		if err != nil {
 			return err
 		}
@@ -642,7 +643,7 @@ var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 // passed contextgate.Check, so the names mean what the verifier approved.
 func (e *JSONCredential) verifyReceivedForm(jsonld processor.JSONLDOptions) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.credentialData)
-	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
+	if signsCanonical, err = proofset.SignsCanonicalForm(m); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
 	return true, e.verifyCompactedForm(jsonld)

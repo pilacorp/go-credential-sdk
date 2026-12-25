@@ -1,335 +1,281 @@
+// Package processor is the JSON-LD API of this SDK: expansion, compaction,
+// RDFC-1.0 canonicalization, the context check of VC Data Integrity 1.0 §4.6 and
+// the bounds on that work. The implementation is internal/ldproc, which also
+// holds what only the SDK itself calls.
 package processor
 
 import (
-	"crypto/sha256"
-	_ "embed"
-	"errors"
-	"fmt"
-
 	"github.com/pilacorp/json-gold/ld"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 )
+
+// ContextLoaderFunc returns the document a @context URL names, as published,
+// for a URL this SDK does not bundle. The SDK fetches nothing itself.
+// vc.WithContextLoader says what an application must hold to when it writes one.
+type ContextLoaderFunc = ldproc.ContextLoaderFunc
+
+// JSONLDLimits bounds the JSON-LD work a document can cause when it is
+// verified. A zero or negative field sets no limit, and the zero value
+// changes nothing. The processor functions that take it enforce both fields,
+// MaxValues on their input before json-gold runs and MaxScopedContextUses
+// through json-gold, except CompactJSONLD, whose expanded input MaxValues
+// does not measure. The old canonical forms vc.LegacyHash and
+// WithLegacyDocuments read run piprate/json-gold, whose time grows with the
+// square of the values one property holds, so they also refuse more than 10,000
+// values whatever MaxValues says (ErrLegacyTooManyValues).
+//
+// The SDK sets no default: only a consumer knows the largest credential it
+// issues, and a limit below that would stop its own credentials verifying. A
+// consumer that verifies documents from untrusted callers sets both fields
+// from that credential, with headroom.
+type JSONLDLimits = ldproc.JSONLDLimits
+
+// JSONLDOptions is what the JSON-LD entry points of this package take besides
+// the document: the limits on the work, and the loader of the contexts this
+// SDK does not bundle. The zero value sets no limit and has no loader. A value
+// can be reused and shared between goroutines; only what Pinned returns serves
+// a single call.
+type JSONLDOptions = ldproc.JSONLDOptions
 
 // ProcessorOpt represents an option for JSON-LD processing.
 //
 // Deprecated: no function in this package takes a ProcessorOpt, so these
 // options have no effect. They will be removed.
-type ProcessorOpt func(*ProcessorOptions)
+type ProcessorOpt = ldproc.ProcessorOpt
 
 // ProcessorOptions holds configuration for JSON-LD processing.
 //
+// It holds SchemaLoader, a *CredentialSchemaLoader.
+//
 // Deprecated: nothing reads it; see ProcessorOpt.
-type ProcessorOptions struct {
-	documentLoader   ld.DocumentLoader
-	algorithm        string
-	removeInvalidRDF bool
-	SchemaLoader     *CredentialSchemaLoader
+type ProcessorOptions = ldproc.ProcessorOptions
+
+// CredentialSchemaLoader loads and validates credential schemas for verifiable credentials.
+// It holds Schema, the JSON schema as a string. LoadJSON returns it decoded, and
+// JsonSource returns it to gojsonschema.
+type CredentialSchemaLoader = ldproc.CredentialSchemaLoader
+
+// ErrBlankNodeWork is a dataset refused for the search it would take.
+var ErrBlankNodeWork = ldproc.ErrBlankNodeWork
+
+// ErrNotCompactedForm signals that a verified document's JSON does not say, for
+// a property the SDK reads by name, what its signed JSON-LD meaning says. A
+// holder rewrote it into an equivalent form (an alias, a full IRI, @nest) that
+// the proof still accepts but that hides or changes the property.
+var ErrNotCompactedForm = ldproc.ErrNotCompactedForm
+
+// Failures of a @context load. ErrContextLoad is every context that did not
+// load; ErrNoContextLoader and ErrContextScheme, both ErrContextLoad too, name
+// a refusal made before any loader is asked. ErrContextOverflow is a bound of
+// this package used up, and also marks json-gold's own limit on the remote
+// contexts one @context value processes.
+var (
+	ErrContextLoad     = ldproc.ErrContextLoad
+	ErrNoContextLoader = ldproc.ErrNoContextLoader
+	ErrContextScheme   = ldproc.ErrContextScheme
+	ErrContextOverflow = ldproc.ErrContextOverflow
+)
+
+// ErrUnknownContext signals that a document whose proof is over its RDF names
+// a @context the verifier has not approved (VC Data Integrity 1.0 §4.6).
+var ErrUnknownContext = ldproc.ErrUnknownContext
+
+// ErrEmptyContext is the ErrUnknownContext of a document with no @context, or
+// of a @context that is null or an empty array: approving a value does not
+// help, there is no context to approve. A credential with no @context at its
+// root fails the data model check of vc Verify first.
+var ErrEmptyContext = ldproc.ErrEmptyContext
+
+// ErrInvalidContextEntry is the ErrUnknownContext of a @context, not
+// approved, with an entry that is a number, a boolean or an array. At a node
+// such an entry is never a context (JSON-LD 1.1 §9.16, @context), so
+// approving it would not help: the document fails canonicalization. Inside a
+// @json value, which no processor reads, approving it does help.
+var ErrInvalidContextEntry = ldproc.ErrInvalidContextEntry
+
+// Refusals of what a document's contexts define, ahead of json-gold.
+var (
+	ErrTooManyContextTerms = ldproc.ErrTooManyContextTerms
+	ErrContextTermTooLong  = ldproc.ErrContextTermTooLong
+)
+
+// ErrTooManyValues is returned when the document holds more values than
+// JSONLDLimits.MaxValues.
+var ErrTooManyValues = ldproc.ErrTooManyValues
+
+// ErrTooManyScopedContextUses is returned when a JSON-LD operation would apply
+// scoped contexts more times than JSONLDLimits.MaxScopedContextUses.
+var ErrTooManyScopedContextUses = ldproc.ErrTooManyScopedContextUses
+
+// ErrLegacyTooManyValues is returned when a document holds more than the 10,000
+// values the old canonical forms take (vc.LegacyHash, WithLegacyDocuments). It is not ErrTooManyValues: the caller's limits did
+// not refuse the document, and the standard form may still take it.
+var ErrLegacyTooManyValues = ldproc.ErrLegacyTooManyValues
+
+// CanonicalizeWithIdMap canonicalizes a JSON-LD document with URDNA2015 and
+// returns the canonical N-Quads (each ending in "\n") plus a map from each
+// input blank-node label to its canonical label, e.g. "_:b0" -> "_:c14n0".
+//
+// options, when given, bounds the work and loads contexts (JSONLDOptions).
+func CanonicalizeWithIdMap(doc map[string]interface{}, options ...JSONLDOptions) ([]string, map[string]string, error) {
+	return ldproc.CanonicalizeWithIdMap(doc, options...)
 }
+
+// Canonicalize returns doc's canonical N-Quads as a single byte string.
+// Unlike CanonicalizeDocument it keeps JSON number types (xsd:integer /
+// xsd:double instead of xsd:string), so a signature over the result commits to
+// them, and it fails on undefined terms instead of silently returning nothing.
+// Both Data Integrity cryptosuites (ecdsa-rdfc-2019 and ecdsa-sd-2023) hash
+// their documents and proof configurations through here.
+//
+// options, when given, bounds the JSON-LD work, as for CanonicalizeNQuads.
+func Canonicalize(doc map[string]interface{}, options ...JSONLDOptions) ([]byte, error) {
+	return ldproc.Canonicalize(doc, options...)
+}
+
+// CanonicalizeNQuads is CanonicalizeWithIdMap without the blank-node map: the
+// same RDFC-1.0 N-Quads, one per element, each ending in "\n". options, when
+// given, bounds the work (JSONLDOptions).
+func CanonicalizeNQuads(doc map[string]interface{}, options ...JSONLDOptions) ([]string, error) {
+	return ldproc.CanonicalizeNQuads(doc, options...)
+}
+
+// CanonicalizeNQuadsWithIdMap canonicalizes an N-Quads dataset (the form used
+// by the selective-disclosure label-replacement step), as ToRDFNQuads writes it.
+func CanonicalizeNQuadsWithIdMap(lines []string) ([]string, map[string]string, error) {
+	return ldproc.CanonicalizeNQuadsWithIdMap(lines)
+}
+
+// ExpandJSONLD expands a compact JSON-LD document. options, when given, bounds
+// the work (JSONLDOptions).
+func ExpandJSONLD(doc map[string]interface{}, options ...JSONLDOptions) ([]interface{}, error) {
+	return ldproc.ExpandJSONLD(doc, options...)
+}
+
+// CompactJSONLD compacts an expanded JSON-LD document against ctx. Inline
+// contexts in ctx and in the input are held to the term limits of the other
+// entries. options, when given, bounds its scoped contexts
+// (MaxScopedContextUses). MaxValues is not counted here: it counts a compact
+// document, and the expanded input of one holds more values; it was bounded
+// when expanded.
+func CompactJSONLD(expanded []interface{}, ctx interface{}, options ...JSONLDOptions) (map[string]interface{}, error) {
+	return ldproc.CompactJSONLD(expanded, ctx, options...)
+}
+
+// ToRDFNQuads converts a JSON-LD document to N-Quads (each ending in "\n"),
+// in toRDF order (not canonicalized).
+//
+// options, when given, bounds the work and loads contexts (JSONLDOptions).
+func ToRDFNQuads(doc interface{}, options ...JSONLDOptions) ([]string, error) {
+	return ldproc.ToRDFNQuads(doc, options...)
+}
+
+// ValidateContext is the context validation of VC Data Integrity 1.0 §4.6,
+// without recompaction, for a document whose proof is over its RDF: such a
+// proof does not cover @context, so whoever holds the document can rewrite it
+// and change what each name means while the proof still holds.
+//
+// The @context ctx passes when it is equal, as JSON, to one of approved, the
+// @context values the application knows, or when every entry is a URL that this
+// SDK bundles or that the ContextLoader of options answers. Such a loader is
+// the list of the contexts the application approves (§2.4.1), and they pass in
+// any combination with the bundled ones. A loader that answers every URL
+// approves every context: whoever holds the document can then name one of
+// their own, and the proof still holds. An inline context passes only as part
+// of an approved value. Anything else is refused with ErrUnknownContext.
+//
+// No @context is ErrEmptyContext, and a @context not approved with an entry
+// that is a number, a boolean or an array is ErrInvalidContextEntry, both
+// ErrUnknownContext too. A URL that is not bundled is also ErrContextLoad or
+// ErrContextOverflow when the loader does not answer it, and
+// ErrNoContextLoader when there is none. Approval is judged before the type of
+// the entries: an approved value passes whatever they are. An empty @context
+// (null or []) is refused before approval, inside a @json value too: approving
+// one would approve a context reset wherever it stands. A @context built in Go
+// ([]string, typed maps) is judged as the JSON it encodes to.
+//
+// It judges one @context. vc Verify, vp Verify and the status list check run
+// it on every @context of a document before they check its proof, in proofs,
+// carried credentials and @json values too; a direct caller walks the document
+// itself. An approved @context in the document's own body, outside its root
+// proof and @json values, is then still refused by the compacted form check
+// (ErrNotCompactedForm), which WithLegacyDocuments lifts for a hex proof.
+//
+// What it leaves to others: what the loader returns for a URL is the caller's
+// to pin (§4.6, the check of each context file), and a URL inside an approved
+// value goes to the loader only when the document is processed. Since bundled
+// and loaded contexts pass in any combination, a holder can drop any context
+// but the base one and write its terms under their full IRIs: only a term the
+// base context (credentials v1 or v2) defines is safe to read by name; any
+// other is read by its IRI or after expansion. The base comes first by the data
+// model check, which WithLegacyDocuments skips: there a holder can swap
+// credentials/v2 for v1 and hide the terms only v2 defines, so such a caller
+// checks @context[0] before reading them.
+//
+// Besides the loader, options may count the spellings of
+// JSONLDOptions.LegacyContextSpellings as bundled; its limits are not read.
+func ValidateContext(ctx interface{}, approved []interface{}, options ...JSONLDOptions) error {
+	return ldproc.ValidateContext(ctx, approved, options...)
+}
+
+// CheckJSONLDLimits refuses doc when it holds more values than
+// limits.MaxValues. It counts the values as json-gold reads them and stops
+// once the count passes the limit, so a caller can run it on decoded JSON
+// before any other work. A value of another Go type, such as a []string or a
+// struct, is converted whole before it is counted, and one encoding/json
+// cannot read is refused. MaxScopedContextUses needs json-gold and is not
+// checked here.
+func CheckJSONLDLimits(doc map[string]interface{}, limits JSONLDLimits) error {
+	return ldproc.CheckJSONLDLimits(doc, limits)
+}
+
+// ToNQuads serializes a JSON-LD document (compact or expanded) to a sorted slice
+// of canonical N-Quad statements. When the document contains no blank nodes the
+// sorted N-Quads are already canonical per RDFC-1.0; callers that may have blank
+// nodes should canonicalize with an id map instead (see CanonicalizeWithIdMap).
+//
+// options, when given, bounds the work and loads contexts (JSONLDOptions).
+func ToNQuads(input interface{}, options ...JSONLDOptions) ([]string, error) {
+	return ldproc.ToNQuads(input, options...)
+}
+
+// SortNQuads returns the statements sorted lexicographically (canonical order
+// for a blank-node-free dataset).
+func SortNQuads(nquads []string) []string { return ldproc.SortNQuads(nquads) }
 
 // WithDocumentLoader sets the document loader for JSON-LD processing.
 //
 // Deprecated: it has no effect; see ProcessorOpt. A context loader is given in
 // JSONLDOptions.ContextLoader.
 func WithDocumentLoader(loader ld.DocumentLoader) ProcessorOpt {
-	return func(p *ProcessorOptions) {
-		p.documentLoader = loader
-	}
+	return ldproc.WithDocumentLoader(loader)
 }
 
 // WithAlgorithm sets the canonicalization algorithm.
 //
 // Deprecated: it has no effect; see ProcessorOpt.
-func WithAlgorithm(alg string) ProcessorOpt {
-	return func(p *ProcessorOptions) {
-		p.algorithm = alg
-	}
-}
+func WithAlgorithm(alg string) ProcessorOpt { return ldproc.WithAlgorithm(alg) }
 
 // WithRemoveAllInvalidRDF enables removal of invalid RDF during processing.
 //
 // Deprecated: it has no effect; see ProcessorOpt.
-func WithRemoveAllInvalidRDF() ProcessorOpt {
-	return func(p *ProcessorOptions) {
-		p.removeInvalidRDF = true
-	}
-}
-
-//go:embed w3c.credential.v2.json
-var w3cCredentialV2Context []byte
-
-//go:embed w3c.credential.examples.v2.json
-var w3cCredentialExamplesV2Context []byte
-
-//go:embed w3c.credential.v1.json
-var w3cCredentialV1Context []byte
-
-//go:embed w3c.security.data-integrity.v2.json
-var w3cSecurityDataIntegrityV2Context []byte
-
-//go:embed w3c.security.v1.json
-var w3cSecurityV1Context []byte
-
-//go:embed w3c.security.v2.json
-var w3cSecurityV2Context []byte
-
-//go:embed w3c.security.secp256k1-2019.v1.json
-var w3cSecuritySecp256k1V1Context []byte
-
-// Fetched 2026-11-21; sha256 82dab514ba44eb18f5d1b0f638c5e140c6a556fbfb5089601bdc0fa5eb8b2581.
-//
-//go:embed w3c.credential.undefined-terms.v2.json
-var w3cCredentialUndefinedTermsV2Context []byte
-
-//go:embed w3c.security.jws-2020.v1.json
-var w3cSecurityJWS2020V1Context []byte
-
-//go:embed w3c.security.multikey.v1.json
-var w3cSecurityMultikeyV1Context []byte
-
-//go:embed w3c.security.jwk.v1.json
-var w3cSecurityJWKV1Context []byte
-
-//go:embed w3c.cid.v1.json
-var w3cCIDV1Context []byte
-
-//go:embed w3c.credential.status.v1.json
-var w3cCredentialStatusV1Context []byte
-
-// Well-known W3C context URLs mapped to their embedded JSON bytes. These are
-// frozen, immutable published contexts, and each file holds the published bytes
-// (TestBundledContexts_HoldThePublishedBytes), so serving them from embedded
-// copies is equivalent to fetching them. Only a URL its publisher
-// serves goes here: an unpublished spelling would make the SDK accept, offline,
-// a document every other processor fails to load.
-//
-// Two URLs pointing at the same document is a fact callers outside this package
-// have to agree with: jsonmap's suite contexts decide whether a document
-// already defines the secp256k1 suite by comparing these URLs, so a spelling
-// known here but not there makes it append a context on top of @protected terms
-// and fail. Adding an entry means checking that list too.
-var wellKnownContexts = map[string][]byte{
-	"https://www.w3.org/2018/credentials/v1":        w3cCredentialV1Context,
-	"https://www.w3.org/2018/credentials/v1.jsonld": w3cCredentialV1Context,
-	"https://www.w3.org/ns/credentials/v2":          w3cCredentialV2Context,
-	"https://www.w3.org/ns/credentials/examples/v2": w3cCredentialExamplesV2Context,
-	// VCDM 2.0 §5.2: a document with terms no other context defines ends its
-	// @context with undefined-terms/v2.
-	"https://www.w3.org/ns/credentials/undefined-terms/v2": w3cCredentialUndefinedTermsV2Context,
-	"https://w3id.org/security/data-integrity/v2":          w3cSecurityDataIntegrityV2Context,
-	// security/v1 and /v2 define the Linked Data Signature terms
-	// (EcdsaSecp256k1Signature2019, jws, proofPurpose, challenge, domain).
-	// The SDK never writes either onto a document — it writes the narrow suite
-	// context below — but it accepts security/v2 when a caller put it there
-	// first, and then canonicalization has to load it. v2 imports v1 by URL, so
-	// without either one that credential would need a caller's loader.
-	"https://w3id.org/security/v1": w3cSecurityV1Context,
-	"https://w3id.org/security/v2": w3cSecurityV2Context,
-	// The narrow context for EcdsaSecp256k1Signature2019 alone. A VC 2.0
-	// document gets this one: credentials/v2 does not define the suite, and
-	// this defines nothing else that could collide with it.
-	"https://w3id.org/security/suites/secp256k1-2019/v1": w3cSecuritySecp256k1V1Context,
-	// The context of JsonWebSignature2020 (W3C CCG, CG-FINAL 2022-07-21). No
-	// base context defines that suite, so signing adds this one to the
-	// document, and the proof configuration is canonicalized against it.
-	"https://w3id.org/security/suites/jws-2020/v1": w3cSecurityJWS2020V1Context,
-	// An implementation MUST treat these as already resolved: VC Data
-	// Integrity 1.0 §2.4 (as data-integrity/v2 above), Controlled Identifiers
-	// 1.0 §4.2 and Bitstring Status List 1.0 §5.2.
-	"https://w3id.org/security/multikey/v1":       w3cSecurityMultikeyV1Context,
-	"https://w3id.org/security/jwk/v1":            w3cSecurityJWKV1Context,
-	"https://www.w3.org/ns/cid/v1":                w3cCIDV1Context,
-	"https://www.w3.org/ns/credentials/status/v1": w3cCredentialStatusV1Context,
-}
-
-// finishJSONLD runs deferred at every entry into json-gold. It converts a panic
-// from the library into an error, so adversarial input cannot crash the
-// process, and marks json-gold's own limit on remote contexts as
-// ErrContextOverflow, so callers check one sentinel whichever limit stopped the
-// operation. A context that did not load is reported by its own error: what
-// json-gold wraps around it repeats the URL as the sender wrote it.
-func finishJSONLD(err *error, op string) {
-	if r := recover(); r != nil {
-		*err = fmt.Errorf("%s: malformed JSON-LD input: %v", op, r)
-		return
-	}
-	var ctxErr *contextError
-	if errors.As(*err, &ctxErr) {
-		*err = fmt.Errorf("%s: %w", op, ctxErr)
-		return
-	}
-	*err = markScopedContextOverflow(markContextOverflow(*err))
-}
+func WithRemoveAllInvalidRDF() ProcessorOpt { return ldproc.WithRemoveAllInvalidRDF() }
 
 // CanonicalizeDocument drops what has no RDF form silently (an undefined term, a relative id), so it must not sign or
-// verify. A digest SDK v1.15.1 or earlier anchored can need LegacyCanonicalizeDocument.
+// verify. A digest SDK v1.15.1 or earlier anchored can need vc.LegacyHash.
 // options, when given, bounds the work (JSONLDOptions).
 func CanonicalizeDocument(doc map[string]interface{}, options ...JSONLDOptions) ([]byte, error) {
-	return canonicalizeDocument(doc, false, options)
+	return ldproc.CanonicalizeDocument(doc, options...)
 }
 
 // CanonicalizeDocumentLossless errors on a term or type no context defines, a relative id, a blank
 // node property, and an IRI or language tag that is not well-formed; otherwise same bytes as
-// CanonicalizeDocument. What else has no RDF form, such as @index, CompactedForms lets a caller see.
+// CanonicalizeDocument. What else has no RDF form, such as @index, is dropped.
 // options, when given, bounds the work (JSONLDOptions).
 func CanonicalizeDocumentLossless(doc map[string]interface{}, options ...JSONLDOptions) ([]byte, error) {
-	return canonicalizeDocument(doc, true, options)
-}
-
-func canonicalizeDocument(doc map[string]interface{}, safeMode bool, options []JSONLDOptions) (out []byte, err error) {
-	if doc == nil {
-		return nil, fmt.Errorf("failed to canonicalize document: document is nil")
-	}
-	defer finishJSONLD(&err, "canonicalize document")
-	o, err := optionsFor(doc, options)
-	if err != nil {
-		return nil, fmt.Errorf("failed to canonicalize document: %w", err)
-	}
-	processor := ld.NewJsonLdProcessor()
-	// The steps of processor.Normalize, which cannot stop between them to
-	// check the cost, and which drops SafeMode.
-	jsonldOptions := ld.NewJsonLdOptions("")
-	jsonldOptions.DocumentLoader = newContextBudget(o)
-	jsonldOptions.SafeMode = safeMode
-	o.apply(jsonldOptions)
-
-	standardizedDoc, err := standardizeToJSONLD(doc)
-	if err != nil {
-		return nil, fmt.Errorf("failed to standardize to JSON-LD: %w", err)
-	}
-	if err := limitInlineContexts(jsonldOptions, standardizedDoc); err != nil {
-		return nil, fmt.Errorf("failed to normalize document: %w", err)
-	}
-
-	// processor.ToRDF in its two steps, to check what expansion kept.
-	expanded, err := processor.Expand(standardizedDoc, jsonldOptions)
-	if err != nil {
-		return nil, fmt.Errorf("failed to normalize document: %w", err)
-	}
-	if safeMode {
-		if err := rejectDropped(expanded); err != nil {
-			return nil, fmt.Errorf("failed to normalize document: %w", err)
-		}
-	}
-	dataset, err := ld.NewJsonLdApi().ToRDF(expanded, jsonldOptions)
-	if err != nil {
-		return nil, fmt.Errorf("failed to normalize document: %w", err)
-	}
-
-	canonicalized, err := normalizeDataset(dataset)
-	if err != nil {
-		return nil, fmt.Errorf("failed to normalize document: %w", err)
-	}
-
-	return []byte(canonicalized), nil
+	return ldproc.CanonicalizeDocumentLossless(doc, options...)
 }
 
 // ComputeDigest computes the SHA-256 digest of the input data.
-func ComputeDigest(data []byte) ([]byte, error) {
-	if data == nil {
-		return nil, fmt.Errorf("failed to compute digest: input data is nil")
-	}
-	hash := sha256.Sum256(data)
-	return hash[:], nil
-}
-
-// standardizeForCanonicalization returns the document as the JSON json-gold
-// reads it (asJSONData), so the inline-context limits checked on the result read what
-// json-gold processes. Native JSON types are kept (numbers stay numeric,
-// booleans stay boolean), so json-gold assigns the XSD datatypes of the
-// JSON-LD 1.1 number rules (no fractional part -> xsd:integer, otherwise
-// xsd:double) and canonical N-Quads match other conformant processors (e.g.
-// digitalbazaar/rdf-canonize). The result is a deep copy, so nothing done to
-// the processed tree reaches the caller's document.
-//
-// The W3C-conformant multibase paths use this. The legacy
-// CanonicalizeDocument keeps standardizeToJSONLD (which coerces numbers to
-// xsd:string) unchanged, so already-issued ecdsa-rdfc-2019 / secp256k1
-// credentials verify exactly as before.
-func standardizeForCanonicalization(input map[string]interface{}) (map[string]interface{}, error) {
-	if input == nil {
-		return nil, fmt.Errorf("failed to standardize to JSON-LD: input is nil")
-	}
-	data, err := asJSONData(input)
-	if err != nil {
-		return nil, err
-	}
-	out, _ := preserveNativeTypes(data).(map[string]interface{})
-	return out, nil
-}
-
-// preserveNativeTypes deep-copies the maps and slices of a JSON tree and
-// keeps every other value as it is.
-func preserveNativeTypes(value interface{}) interface{} {
-	switch v := value.(type) {
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(v))
-		for k, val := range v {
-			out[k] = preserveNativeTypes(val)
-		}
-		return out
-	case []interface{}:
-		out := make([]interface{}, len(v))
-		for i, val := range v {
-			out[i] = preserveNativeTypes(val)
-		}
-		return out
-	default:
-		// numbers (float64/json.Number), bool, string, nil pass through as-is
-		return v
-	}
-}
-
-// standardizeToJSONLD converts a map to a JSON-LD-compatible format.
-func standardizeToJSONLD(input map[string]interface{}) (map[string]interface{}, error) {
-	if input == nil {
-		return nil, fmt.Errorf("failed to standardize to JSON-LD: input is nil")
-	}
-	result := make(map[string]interface{})
-	for key, value := range input {
-		result[key] = convertToJSONLDCompatible(value)
-	}
-	return result, nil
-}
-
-// convertToJSONLDCompatible converts a value to a JSON-LD-compatible format, forcing numeric values to strings.
-func convertToJSONLDCompatible(value interface{}) interface{} {
-	switch v := value.(type) {
-	case string:
-		return v // Strings are returned as-is
-	case map[string]interface{}:
-		result := make(map[string]interface{})
-		for key, val := range v {
-			result[key] = convertToJSONLDCompatible(val)
-		}
-		return result
-	case []string:
-		result := make([]interface{}, len(v))
-		for i, val := range v {
-			result[i] = convertToJSONLDCompatible(val)
-		}
-		return result
-	case []interface{}:
-		result := make([]interface{}, len(v))
-		for i, val := range v {
-			result[i] = convertToJSONLDCompatible(val)
-		}
-		return result
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		return map[string]interface{}{
-			"@value": fmt.Sprintf("%v", v),
-			"@type":  "http://www.w3.org/2001/XMLSchema#string",
-		}
-	case bool:
-		return map[string]interface{}{
-			"@value": fmt.Sprintf("%v", v),
-			"@type":  "http://www.w3.org/2001/XMLSchema#boolean",
-		}
-	case nil:
-		return nil
-	default:
-		// Fallback to string for any other types
-		return map[string]interface{}{
-			"@value": fmt.Sprintf("%v", v),
-			"@type":  "http://www.w3.org/2001/XMLSchema#string",
-		}
-	}
-}
+func ComputeDigest(data []byte) ([]byte, error) { return ldproc.ComputeDigest(data) }

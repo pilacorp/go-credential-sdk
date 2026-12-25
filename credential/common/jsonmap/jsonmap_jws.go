@@ -15,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/rsajws"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -197,7 +198,7 @@ func (m *JSONMap) verifyLegacyJWSProof(doc *verificationmethod.DIDDocument, proo
 	if err != nil {
 		return false, fmt.Errorf("canonicalize: %w", err)
 	}
-	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, payload), sig, crypto.VerifyRSAJWSAnySalt); err != nil {
+	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, payload), sig, verifyRSAAnySalt); err != nil {
 		return false, err
 	}
 	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
@@ -361,4 +362,11 @@ func containsString(arr []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// verifyRSAAnySalt is crypto.VerifyRSAJWS with a PSS salt of any length, as SDK
+// v1.15.1 and earlier verified (and signed) it. It is only for proofs those
+// releases made, and is removed with vc.WithLegacyDocuments.
+func verifyRSAAnySalt(alg string, pub *rsa.PublicKey, signingInput, sig []byte) error {
+	return rsajws.Verify(alg, pub, signingInput, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto})
 }

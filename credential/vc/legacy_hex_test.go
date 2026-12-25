@@ -24,6 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
@@ -290,7 +291,7 @@ func TestVC_LegacyDocumentsLeavesAMultibaseCredentialStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := processor.LegacyCanonicalizeDocument(doc)
+	canonical, err := ldproc.LegacyCanonicalizeDocument(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,11 +572,11 @@ func signedHex(t *testing.T, did, purpose string, doc map[string]interface{}) ([
 
 // A hex credential that verifies over the standard canonical form verifies
 // under WithLegacyDocuments too: the option only adds the lossy form as a
-// second check. Over processor.LegacyMaxValues values the lossy form refuses,
+// second check. Over ldproc.LegacyMaxValues values the lossy form refuses,
 // so a first check over it would refuse what Verify accepts without the option.
 func TestVC_LegacyDocumentsChecksAHexProofOverTheStandardFormFirst(t *testing.T) {
 	const did = "did:example:hex-many-values"
-	names := make([]interface{}, processor.LegacyMaxValues)
+	names := make([]interface{}, ldproc.LegacyMaxValues)
 	for i := range names {
 		names[i] = "v"
 	}
@@ -1176,7 +1177,7 @@ func signOldFormMultibase(t *testing.T, doc map[string]interface{}, vm string) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	docForm, err := processor.LegacyCanonicalize(doc)
+	docForm, err := ldproc.LegacyCanonicalize(doc)
 	if err != nil {
 		t.Fatal(err)
 	}

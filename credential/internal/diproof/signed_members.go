@@ -7,6 +7,7 @@ import (
 	"github.com/pilacorp/json-gold/ld"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 )
 
@@ -72,12 +73,12 @@ func CanonicalConfig(config map[string]interface{}, jsonld processor.JSONLDOptio
 }
 
 // LegacyCanonicalConfig is CanonicalConfig over the canonical form SDK v1.11.0
-// to v1.15.1 signed (processor.LegacyCanonicalize), for checking a proof those
+// to v1.15.1 signed (ldproc.LegacyCanonicalize), for checking a proof those
 // releases made: the members are held to what that form says, as on the
 // standard one, so a proof retried over it cannot hide a member the standard
 // check refuses. Removed with vc.WithLegacyDocuments.
 func LegacyCanonicalConfig(config map[string]interface{}, jsonld processor.JSONLDOptions) ([]byte, error) {
-	canonical, err := processor.LegacyCanonicalize(config, jsonld)
+	canonical, err := ldproc.LegacyCanonicalize(config, jsonld)
 	if err != nil {
 		return nil, err
 	}
