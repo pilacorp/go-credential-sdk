@@ -66,7 +66,8 @@ func (m *JSONMap) ensureDataIntegrityContext() {
 // is left unchanged (blank nodes preserved); holders can later derive
 // selective-disclosure proofs. mandatoryPointers lists claims (as JSON Pointers,
 // RFC 6901) the issuer forces to always be disclosed; all other claims become
-// selectively disclosable.
+// selectively disclosable. The pointer "" is the whole document (RFC 6901 §5):
+// every claim is mandatory.
 func (m *JSONMap) AddECDSASDBaseProof(
 	signerProvider signer.SignerProvider,
 	verificationMethod, proofPurpose string,
@@ -152,7 +153,8 @@ func (m *JSONMap) AddECDSASDBaseProof(
 
 // DeriveECDSASD produces a new JSONMap revealing only the mandatory claims plus
 // the claims addressed by selectivePointers (JSON Pointers, RFC 6901), carrying
-// a derived ecdsa-sd-2023 proof. The receiver (a credential with an
+// a derived ecdsa-sd-2023 proof. The pointer "" is the whole document (RFC 6901
+// §5): every claim is revealed. The receiver (a credential with an
 // ecdsa-sd-2023 base proof) is left unchanged. opts carries the loader of the
 // contexts this SDK does not bundle.
 func (m *JSONMap) DeriveECDSASD(selectivePointers []string, opts ...processor.JSONLDOptions) (JSONMap, error) {

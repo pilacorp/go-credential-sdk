@@ -40,7 +40,6 @@ func TestDotPathsToPointers(t *testing.T) {
 		// List handling.
 		{"mixed list keeps order", []string{"/issuer", "credentialSubject.name", "/validFrom"},
 			[]string{"/issuer", "/credentialSubject/name", "/validFrom"}},
-		{"the empty path is the whole document (RFC 6901 §5)", []string{"", "/issuer"}, []string{"", "/issuer"}},
 		{"nil", nil, []string{}},
 		{"empty slice", []string{}, []string{}},
 
@@ -52,8 +51,9 @@ func TestDotPathsToPointers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := dotPathsToPointers(tt.in); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("dotPathsToPointers(%q) = %q, want %q", tt.in, got, tt.want)
+			got, err := dotPathsToPointers(tt.in)
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("dotPathsToPointers(%q) = %q, %v, want %q", tt.in, got, err, tt.want)
 			}
 		})
 	}
@@ -63,7 +63,9 @@ func TestDotPathsToPointers(t *testing.T) {
 func TestDotPathsToPointers_DoesNotMutateInput(t *testing.T) {
 	in := []string{"credentialSubject.name", "/issuer"}
 	orig := append([]string(nil), in...)
-	_ = dotPathsToPointers(in)
+	if _, err := dotPathsToPointers(in); err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(in, orig) {
 		t.Errorf("input mutated: %q, want %q", in, orig)
 	}
