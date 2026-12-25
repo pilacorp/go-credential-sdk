@@ -254,6 +254,11 @@ func TestParse_JwtProof2020TimesWithoutAProofCheck(t *testing.T) {
 			if _, err := vc.ParseJSONCredential(raw, append(tc.opts, vc.WithCheckExpiration())...); !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
+			// A mistyped method must not leave the dates unread.
+			_, err = vc.ParseJSONCredential(raw, vc.WithCheckExpiration(), vc.WithProofVerificationMethod("did:example:signer#none"))
+			if err == nil || !strings.Contains(err.Error(), `no proof found for verification method "did:example:signer#none"`) {
+				t.Errorf("a method no proof names: err = %v, want it named", err)
+			}
 		})
 	}
 }

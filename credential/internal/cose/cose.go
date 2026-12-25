@@ -9,7 +9,6 @@ package cose
 import (
 	"crypto/ecdsa"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -295,7 +294,7 @@ func splitSign1(data []byte) (sign1Parts, error) {
 		return sign1Parts{}, fmt.Errorf("empty COSE_Sign1 input")
 	}
 	if err := decMode.Wellformed(data); err != nil {
-		return sign1Parts{}, decodeError("decode COSE_Sign1", err)
+		return sign1Parts{}, errtext.CBOR("decode COSE_Sign1", err)
 	}
 	h := readHead(data, 0)
 	if h.major != majorTag || h.arg != 18 {
@@ -338,32 +337,6 @@ func splitSign1(data []byte) (sign1Parts, error) {
 	parts.signature, _ = readString(elem[3], 0)
 	return parts, nil
 }
-
-// decodeError reports a CBOR decode failure. cbor.DupMapKeyError prints the
-// key raw, and the key comes from the input: a megabyte key or control bytes
-// would reach the caller's logs, so it is quoted and clipped here, as the JSON
-// routes quote input with errtext. The cbor error stays reachable through
-// errors.As.
-func decodeError(what string, err error) error {
-	var dup *cbor.DupMapKeyError
-	if errors.As(err, &dup) {
-		return &clippedError{
-			msg:   fmt.Sprintf("%s: duplicate map key %q at entry %d", what, errtext.Clip(fmt.Sprint(dup.Key)), dup.Index),
-			cause: err,
-		}
-	}
-	return fmt.Errorf("%s: %w", what, err)
-}
-
-// clippedError is an error whose text is written apart from its cause, so the
-// cause's own text, which may echo input raw, is not printed.
-type clippedError struct {
-	msg   string
-	cause error
-}
-
-func (e *clippedError) Error() string { return e.msg }
-func (e *clippedError) Unwrap() error { return e.cause }
 
 // IsCOSESign1 reports whether data starts with the head of CBOR tag 18, the
 // tag of a COSE_Sign1 (RFC 9052 §4.2). It routes input and judges nothing

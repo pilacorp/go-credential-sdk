@@ -10,6 +10,11 @@ import (
 // vcHash is a leaf of the anchored tree. Compute vcHash from the credential being
 // verified, never take it from the receipt or from its sender.
 //
+// The leaf of a credential anchored by v1.15.1 or earlier can be vc.LegacyHash
+// instead of Hash: try it when Hash gives false. Two credentials that differ only
+// in what those releases left unsigned share it, so a true then says nothing about
+// such a member.
+//
 // anchoredRoot is a root you have confirmed on chain. A receipt names one, and
 // anyone can build a tree and a receipt that agree with each other, so ask
 // vccontract's IsRootAnchored about receipt.TxHash, the issuer address taken from

@@ -18,6 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
 )
 
 // Check refuses doc when a @context in it is neither bundled nor approved
@@ -46,7 +47,7 @@ import (
 // or the proofs cannot be read, which jsonmap.JSONMap.VerifyProof reports
 // before it loads anything.
 func Check(doc *jsonmap.JSONMap, approved, carried []interface{}, jsonld processor.JSONLDOptions) error {
-	if signs, err := doc.SignsCanonicalForm(); err != nil || !signs {
+	if signs, err := proofset.SignsCanonicalForm(doc); err != nil || !signs {
 		return nil
 	}
 	// A copy read back from JSON, so a value built in Go ([]string, typed

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 )
 
 // CheckSigned is Check for a document whose signature covers its JSON: the
@@ -28,7 +29,7 @@ import (
 // Check refuses every document CheckSigned refuses: a JwtProof2020 is attached
 // under the first and verified under the second. The error is that of Check.
 func CheckSigned(body map[string]interface{}, rules Rules, jsonld processor.JSONLDOptions) error {
-	known, err := processor.KnownForm(body, jsonld)
+	known, err := ldproc.KnownForm(body, jsonld)
 	if err != nil {
 		return err
 	}

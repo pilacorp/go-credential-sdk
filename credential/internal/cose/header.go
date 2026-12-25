@@ -146,7 +146,7 @@ func scanLabelMap(m []byte, what, labelRule string, visit func(l label, value []
 		s.labels = append(s.labels, l)
 	}
 	if err := s.duplicate(); err != nil {
-		return decodeError("decode "+what, err)
+		return errtext.CBOR("decode "+what, err)
 	}
 	return nil
 }
@@ -190,7 +190,7 @@ func decodeProtected(data []byte) (p Protected, hasKid bool, err error) {
 		return Protected{}, false, errNoProtectedAlg
 	}
 	if err := decMode.Wellformed(data); err != nil {
-		return Protected{}, false, decodeError("decode protected header", err)
+		return Protected{}, false, errtext.CBOR("decode protected header", err)
 	}
 	var present []uint64
 	var crit []byte
@@ -377,7 +377,7 @@ func decodeNumericDate(v []byte, claim string) (NumericDate, error) {
 	case h.major == majorSimple && h.size > 2: // ai 25, 26, 27: half, single, double
 		var f float64
 		if err := decMode.Unmarshal(v, &f); err != nil {
-			return NumericDate{}, decodeError(claim, err)
+			return NumericDate{}, errtext.CBOR(claim, err)
 		}
 		if math.IsNaN(f) || f < math.MinInt64 || f >= -math.MinInt64 {
 			return NumericDate{}, fmt.Errorf("%s %v is out of range", claim, f)

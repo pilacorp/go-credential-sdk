@@ -135,6 +135,9 @@ does: verifying a hex proof refuses the document instead
 - for an `ecdsa-sd-2023` credential, a string with a backslash before `n`, `r` or `t`, such
   as `C:\new`, or with text like `<urn:bnid:b0>`: its base proof from an earlier release no
   longer verifies, so re-issue it;
+- a derived `ecdsa-sd-2023` credential that reveals only its mandatory statements: earlier
+  releases wrote its empty signature list as `null`, which VC-DI-ECDSA 1.0 §3.5.8 refuses, so
+  the holder derives it again from the base proof;
 - a value of an `@json` term that is an array, a string or null: earlier releases signed an
   error text in its place, so the signature did not cover the value. It is now signed in
   its JCS form, so re-issue it; until then `vc.WithLegacyDocuments` verifies a hex,
@@ -142,7 +145,10 @@ does: verifying a hex proof refuses the document instead
   over the old form. On the multibase path a fractional number that is itself the value of an
   `@json` term also changes, from `1.5E0` to `1.5`. On the legacy hex path a number or boolean
   inside the value is first written as the value object that path writes for it, so `[1]`
-  is signed as `[{"@type":"http://www.w3.org/2001/XMLSchema#string","@value":"1"}]`;
+  is signed as `[{"@type":"http://www.w3.org/2001/XMLSchema#string","@value":"1"}]`.
+  `[null]`, and some arrays that hold another array, such as `[[null]]` and `[1,[2,3]]`, cannot
+  be signed again as they are, nor can `[]` or `[1]` for a term of `credentials/examples/v2`: they
+  are not in compacted form (`vc.ErrNotCompactedForm`). Put the array in an object;
 - on the multibase path, an integer from 2^63 up to 10^21, such as `1e20`, or one below -2^63
   and above -10^21, such as `-1e19`: earlier releases
   wrote it as an `xsd:double` (and 2^63 on arm64 as the integer 9223372036854775807), and it
@@ -175,7 +181,7 @@ renamed := legacyErr == nil && (err != nil || legacy != hash)
 ```
 
 - The time `LegacyHash` takes grows with the square of the values one property holds, so it
-  refuses a credential of more than `processor.LegacyMaxValues` (10,000) values. Pass a lower
+  refuses a credential of more than 10,000 values. Pass a lower
   limit if your credentials are smaller:
   `vc.LegacyHash(cred, processor.JSONLDLimits{MaxValues: n})`.
 - It runs `piprate/json-gold` v0.7.0, the version those releases used; another version can
@@ -309,6 +315,18 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   credential's is checked under `assertionMethod` and a presentation's under
   `authentication`, and another expected purpose is refused. The option never makes a
   credential read as a presentation or the reverse.
+- **Breaking change.** `Verify` of a credential or presentation secured as a JWT or
+  COSE_Sign1 refuses `WithProofVerificationMethod`, and `WithExpectedProofPurpose` with any
+  other purpose than `assertionMethod` for a credential or `authentication` for a
+  presentation. Both were ignored there, so a verifier that pinned a key or a purpose
+  accepted any. Leave them out for these formats; to accept one key only, pass
+  `WithResolver` a resolver whose documents list that key alone.
+- **Breaking change.** `Parse*` of any format refuses the same two options without
+  `WithVerifyProof`, with `ErrOptionNotApplicable`: it checks no proof then, and ignored them.
+  Add `WithVerifyProof`, or pass them to `Verify`; a JWT or COSE_Sign1 refuses
+  `WithProofVerificationMethod` there too, as above. On a JSON-LD document that option is still
+  accepted beside `WithCheckExpiration`, where it says which `JwtProof2020` proof's `exp` and
+  `nbf` count: that checks dates only, no signature. A method no proof names is an error there.
 - **Breaking change.** On the VC 1.1 JWT route and on a `JwtProof2020` proof, the JWT's
   `exp` and `nbf` are checked on every `Verify` (RFC 7519 §4.1.4, §4.1.5: the verifier
   MUST NOT accept the token outside them), as on `vc+jwt`, `vp+jwt` and the COSE routes.
@@ -504,6 +522,14 @@ presentation carries are judged on their own. v1.15.1 signed and verified a cred
 - `@type` or `@id` where the context names the keyword `type` or `id`, as the published
   `credentials` contexts do, in a value object such as `{"@value": "5", "@type": "..."}` too;
 - `@nest`, a `null` in an array, and a value object with nothing but `@value`;
+- as the value of an `@json` term, `[null]` and some arrays that hold another array, because
+  compaction rewrites them: `[null]`, `[[null]]`, `[1,[2,3]]` and `[[1,2],3]` are refused;
+  `[1,2]`, `[1,null]`, `[[1,2]]` and `{"a":[1,[2,3]]}` pass. When the document names
+  `https://www.w3.org/ns/credentials/examples/v2` and the term keeps the IRI that context gives
+  it (`https://www.w3.org/ns/credentials/examples#` and the term's name), an array of fewer than
+  two elements is refused too: `[]`, `[1]`, `[{"a":1}]`, `[[1,2]]`. Under a term with a
+  `@container`, other arrays are refused. An array inside an object avoids all of this when the
+  term has no `@container`;
 - a value of an `@json` term that has `@type` or `@id` at its top level. The proof signs it as
   data, but the compaction of `pilacorp/json-gold` renames the key. Deeper in the value both pass.
 
@@ -605,7 +631,8 @@ states for it in `relatedResource` (VC Data Model 2.0 §5.3, "MUST compute the d
   credential, not that of a status list.
 - To issue one, take the digest of the exact bytes: the published file for a context the SDK
   bundles, what your loader returns for another context or a schema, and the response body of a
-  status list with any content coding removed.
+  status list with any content coding removed. Signing does not compare it: a wrong digest is
+  signed and then refused at `Verify`.
 
 **Breaking change, security fix.** `WithSchemaValidation` needs `vc.WithSchemaLoader`: the SDK no
 longer fetches schemas. The credential names the schema, so whoever wrote it chose what the
@@ -872,7 +899,11 @@ for one the SDK does not bundle: at `Verify`, after the signature and what bound
 `nbf`, `aud`, the key binding JWT) have been checked; and when a token is built, from the
 contents the caller passed. A verifier of tokens from issuers it does not know bounds the work
 with `vc.WithJSONLDLimits` or
-`vp.WithJSONLDLimits`: the SDK sets no limit by default. A token needed no JSON-LD
+`vp.WithJSONLDLimits`. A context has fixed limits of its own (the number of terms, the length of an
+IRI, the bytes loaded). On how a document uses its contexts the SDK sets one limit by default: the
+types at the root of a `vc+jwt`, `vc+sd-jwt`, `vp+jwt` or `vp+sd-jwt` may apply 1,024 scoped context
+entries in all, the contexts loaded for the document included. A token over it is refused with
+`processor.ErrContextOverflow`, when it is built and at `Verify`. A token needed no JSON-LD
 processing before, and its signer can now make it costly: 42 KB that define a scoped context
 of 900 terms and use it 1,000 times took 1.8 seconds of one core, and 78 KB with 4,000 uses
 took 7.
@@ -1000,6 +1031,9 @@ A list whose proof is a `JwtProof2020`, which signs a JWT, is not held to this.
 - An expired or not yet valid list is refused, and so is a list, or a credential's
   `credentialStatus` entry, without a `statusPurpose`. No option reads such an entry, and the
   v1.15.1 builder wrote one when the caller left the purpose out: issue the credential again.
+- `Verify` and the `Parse` functions take it. A constructor, `AddProofByProvider`, `AddProof`
+  and `AddCustomProof` refuse it with `vc.ErrOptionNotApplicable`: a status is read only for a
+  credential whose signature is verified.
 - On a `Parse` function it needs `vc.WithVerifyProof()`, and fails without it; v1.15.1 read the
   list of a credential whose proof nobody had checked.
 - A `credentialStatus` array is read, entry by entry; v1.15.1 refused it.
@@ -1098,9 +1132,9 @@ unless it names the one broken.
 | JSON-LD credential, `JsonWebSignature2020` (v1.8.0 to v1.15.1) | refused | verifies, but stays refused with a term, a type or a relative `id` no context defines: have it issued again. The values from the first list below and the proof options are not signed |
 | JSON-LD credential, `EcdsaSecp256k1Signature2019` or multibase `ecdsa-rdfc-2019` (v1.11.0 to v1.15.1) | verifies, unless it holds a value from the lists below | verifies; a value from the first list is not signed |
 | JSON-LD credential with a hex proof beside any other | verifies, unless it has a `JsonWebSignature2020` proof or holds a value from the lists below | verifies, but one with such a value can stay refused: have it issued again |
-| `ecdsa-sd-2023` derived credential | verifies, unless it holds a value from the lists below, or one its [upgrade entry](#upgrading-from-pipratejson-gold) names | refused where it is refused by default: have the credential issued again |
+| `ecdsa-sd-2023` derived credential | verifies, unless it holds a value from the lists below, or one its [upgrade entry](#upgrading-from-pipratejson-gold) names | refused where it is refused by default: derive one that reveals only its mandatory statements again from the base proof; have any other issued again |
 | JSON-LD credential under the VC 1.1 context without `issuanceDate`, any suite | refused | verifies, by the row of its suite |
-| JSON-LD, `vc+jwt` or `vc+sd-jwt` credential that breaks another MUST of its data model, such as an `id` that is no URL, a `credentialStatus` without an `id` under the 1.1 context, or a `credentialSchema` or `evidence` without a `type` | refused | verifies, by the row of its suite or format |
+| JSON-LD, `vc+jwt` or `vc+sd-jwt` credential that breaks another MUST of its data model, such as an `id` that is no URL, a `credentialStatus` without an `id` under the 1.1 context, or a `credentialSchema` or `evidence` without a `type` | refused | verifies, by the row of its suite or format; a JSON-LD one with `"type": ""`, which v1.15.1 wrote for an empty `vc.Schema.Type`, stays refused: have it issued again |
 | JSON-LD credential not in compacted form, or with a `type` that lacks `VerifiableCredential` | refused | verifies only when every proof is a hex one |
 | VC 1.1 JWT, credential or presentation, under the 2.0 context | refused | verifies |
 | VC 1.1 JWT under the 1.1 context | verifies when it has an `issuanceDate` or `nbf`, its `type` names `VerifiableCredential`, and its `credentialStatus`, if any, has an `id` | verifies |
@@ -1265,6 +1299,10 @@ What clients change:
   `vp.ErrAudienceUnbound` on every presentation, before any DID is resolved or any
   signature checked, since it depends on the options alone. v1.15.0 returned it after the
   signature check, so a token that was also badly signed now fails with this error instead.
+- `vp.WithExpectedDomain("")` is now refused with `jose.ErrInvalidArgument` and
+  `vp.ErrAudienceUnbound` on every presentation, before any DID is resolved. v1.15.1 read it
+  as the option left out and checked no domain. A verifier whose domain can be empty passes
+  its identity, or leaves the option out when it means to name no verifier.
 - `credential/common/jwt.JWTVerifier.VerifyJWT` checks the signature and the signer only,
   as before: it checks neither `aud` nor `exp` and `nbf`. A caller of it checks those
   claims itself.
@@ -1272,8 +1310,13 @@ What clients change:
   WithExpectedDomain with this verifier's identity` (it read `WithRequireAudience needs
   WithExpectedDomain`). Match it with `errors.Is`, not its text.
 
-Data Integrity presentations, bound by `proof.domain`, keep their behaviour: the Verify
-Proof algorithm of Data Integrity 1.0 checks the domain only when the verifier gives one.
+Data Integrity presentations are bound by `proof.domain`: the Verify Proof algorithm of Data
+Integrity 1.0 checks the domain only when the verifier gives one, and then compares the two as
+sets.
+**Breaking change.** A `proof.domain` that lists another domain beside the one
+`vp.WithExpectedDomain` names is now refused with `vp.ErrDomainMismatch`; v1.15.1 accepted it.
+`vp.WithDomain` writes one domain, so only a presentation signed elsewhere is affected: its
+holder signs one for this verifier alone.
 For JWT and CWT presentations, the table above is the rule; `vp.WithRequireAudience`
 turns leaving out `vp.WithExpectedDomain` into an error on every format.
 
@@ -1459,8 +1502,8 @@ refuses it, and so does verifying a legacy hex proof.
 Credentials signed by SDK releases before the `pilacorp/json-gold` fork kept such a type as
 a relative IRI in the signed bytes; their legacy hex proofs and `Hash()` no longer match, and
 `vc.LegacyHash` returns the old hash.
-JWT credentials do not canonicalize and are unaffected — but a credential issued today may
-be re-issued under a Data Integrity proof later.
+`vc+jwt`, `vc+sd-jwt` and `vc+cose` refuse such a type too, when building and when verifying.
+Only a VC 1.1 JWT takes it.
 
 #### Selective disclosure and `mandatoryPointers`
 
@@ -1718,8 +1761,8 @@ Enables schema validation during credential creation and parsing. Entries of
 type `JsonSchema` or `JsonSchemaValidator2018` are validated; an entry of
 another type is skipped, so a credential whose every entry has such a type
 passes: VC-JOSE-COSE §5.4 requires that for JOSE and COSE, and the other
-formats follow. An entry with no type, an empty one (which this SDK writes when
-`vc.Schema.Type` is empty, as earlier versions did) or one that is not a
+formats follow. An entry with no type, an empty one (which v1.15.1 and earlier
+wrote when `vc.Schema.Type` was empty; every builder now refuses it) or one that is not a
 string or array of strings is validated as a JSON Schema, as before.
 
 It needs `vc.WithSchemaLoader`: the credential names the schema, so the SDK does not fetch it, and
@@ -1910,7 +1953,7 @@ from a presentation or from a credential it carries, and a credential missing fr
 that turns the option on takes that risk for the old documents it accepts. They run
 piprate/json-gold v0.7.0, whose time grows with the square of the values one property holds:
 10,000 values, the most they accept, cost about 2 s there against about 20 ms on the standard
-form. They refuse a credential of more than `processor.LegacyMaxValues` (10,000) values with
+form. They refuse a credential of more than 10,000 values with
 `processor.ErrLegacyTooManyValues`, whatever limits you pass: under the option such a
 credential verifies only if its proof verifies over the standard form.
 `MaxScopedContextUses` does not bound this; set it and a lower `MaxValues` when you use the
@@ -2161,14 +2204,17 @@ err = pres.AddProofByProvider(holderSigner,
 #### **vp.WithExpectedChallenge(nonce)** / **vp.WithExpectedDomain(domain)**
 
 The verifying halves. `WithExpectedChallenge` refuses a presentation whose nonce is not
-the one this verifier issued — that is what makes it fresh. `WithExpectedDomain` names
+the one this verifier issued — that is what makes it fresh. An empty challenge is refused: it
+is a nonce the verifier lost, and v1.15.1 checked none then. `WithExpectedDomain` names
 this verifier and refuses a presentation not addressed to it — that is what makes it
 unreplayable. On a presentation secured as a JWT or CWT it compares `aud`, and refuses
-one with no `aud` (Data Integrity 1.0 §4.4 does the same for `proof.domain`). Without
+one with no `aud` (Data Integrity 1.0 §4.4 does the same for `proof.domain`). `aud` may list
+others beside this verifier; `proof.domain` must name it alone. Without
 the option, a presentation with no `aud` is accepted and one that carries `aud` fails
 with `vp.ErrAudienceUnbound`: a verifier that does not name itself cannot be the one
-`aud` names (RFC 7519 §4.1.3). Both imply `WithVerifyProof`, since neither value means
-anything on an unverified proof.
+`aud` names (RFC 7519 §4.1.3). An empty domain is refused, as an empty
+challenge is. Both imply `WithVerifyProof`, since neither value means anything on an
+unverified proof.
 
 ```go
 err = pres.Verify(
@@ -2196,8 +2242,8 @@ err = pres.Verify(
     vp.WithRequireAudience(),
     vp.WithExpectedDomain("https://verifier.example"))
 
-// ErrAudienceUnbound means this verifier did not name itself. With
-// WithRequireAudience and no WithExpectedDomain it is a configuration error;
+// ErrAudienceUnbound means this verifier did not name itself. With an empty
+// WithExpectedDomain, or WithRequireAudience and none, it is a configuration error;
 // otherwise the presentation carries an aud addressed to some verifier.
 if errors.Is(err, vp.ErrAudienceUnbound) {
     // name this verifier with vp.WithExpectedDomain
@@ -2255,7 +2301,7 @@ Selective disclosure is issued as **`vc+sd-jwt`**, the media type [vc-jose-cose]
 | `credentialSubject.tags[0]` | First element of array `tags` |
 | `credentialSubject.person.children[0].name` | Nested array element |
 
-Only the claims at these paths are put into disclosures; all other claims remain in the JWT payload. The Issuer signs the payload that contains digests (e.g. `_sd`) for those claims; the actual values are in the disclosure strings. Claims a verifier decides on may not be disclosable (vc-jose-cose §3.2.1, RFC 9901 §9.7): `@context`, `type`, `issuer`, both validity pairs, `credentialStatus`, `credentialSchema`, `relatedResource`, `iss`, `exp`, `nbf`, `cnf`, and `aud` as a whole (its entries may be). The SDK refuses a path to or inside one of them (except `aud` entries), at build and at parse. Other claims may be disclosable, below the top level for credentials this SDK builds. A token from another issuer may conceal top-level claims; a withheld top-level digest cannot be told from one of the claims above, so `Verify` then refuses a credential that lacks `exp`, `nbf` or `aud`, or a claim a requested check reads (both validity pairs for `WithCheckExpiration`, `credentialStatus` for `WithCheckRevocation`, `credentialSchema` for `WithSchemaValidation`).
+Only the claims at these paths are put into disclosures; all other claims remain in the JWT payload. The Issuer signs the payload that contains digests (e.g. `_sd`) for those claims; the actual values are in the disclosure strings. Claims a verifier decides on may not be disclosable (vc-jose-cose §3.2.1, RFC 9901 §9.7): `@context`, `type`, `issuer`, both validity pairs, `credentialStatus`, `credentialSchema`, `relatedResource`, `iss`, `exp`, `nbf`, `cnf`, and `aud` as a whole (its entries may be). The SDK refuses a path to or inside one of them (except `aud` entries), at build and at parse. Other claims may be disclosable, below the top level for credentials this SDK builds. A token from another issuer may conceal top-level claims; a withheld top-level digest cannot be told from one of the claims above, so `Verify` then refuses a credential that lacks `exp`, `nbf` or `aud`, or a claim a requested check reads (both validity pairs for `WithCheckExpiration`, `credentialStatus` for `WithCheckRevocation`, `credentialSchema` for `WithSchemaValidation`). `Verify` also holds what is left after a withheld claim to the data model, and `Present` does not check it: do not make disclosable alone a `type` whose context defines other claims, the `type` of a `termsOfUse` entry, or the only claim of a subject without `id`.
 
 ```go
 // Issuer: create a vc+sd-jwt with selective disclosure
@@ -2320,7 +2366,7 @@ cred, err := vc.NewJOSECredential(contents,
     vc.WithVerificationMethodKey("key-1"))
 ```
 
-The builder validates them against the digests in the payload before signing: a disclosure that matches nothing, the same one twice, or a digest referenced twice fails with `invalid SD-JWT disclosures`. Do not combine this with `WithSDSelectivePaths` for the same claim — those paths make the builder generate its own digests with a fresh salt, which no previously built disclosure can match. Combining them for other claims works: the digests already in the contents are kept beside the new ones. Both must use the same hash: pass the same `WithSDHashAlgorithm` you gave `BuildDisclosuresInput.HashAlgorithm`, or the build is refused.
+The builder validates them against the digests in the payload before signing: a disclosure that matches nothing, the same one twice, or a digest referenced twice fails with `invalid SD-JWT disclosures`. Do not combine this with `WithSDSelectivePaths` for the same claim — those paths make the builder generate its own digests with a fresh salt, which no previously built disclosure can match. Combining them for other claims works: the digests already in the contents are kept beside the new ones. Both must use the same hash: pass the same `WithSDHashAlgorithm` you gave `BuildDisclosuresInput.HashAlgorithm`, or the build is refused. The builder also holds the credential to the data model twice, with your claims concealed and with them disclosed, since `Verify` may meet either. One that does not conform both ways is refused with `vc.ErrNonConformingDocument`.
 
 #### Holder: Presenting an SD-JWT
 
@@ -2735,6 +2781,7 @@ cred.ExtractField("credentialSubject.email") // -> nil
 - **Paths** use dot-notation (`"credentialSubject.name"`), the same style as SD-JWT.
 - **Keys:** P-256 (secp256r1). VC DI-ECDSA §2.1.1 expresses the issuer's key as a `Multikey`; the SDK also accepts a P-256 `publicKeyJwk` (`kty: EC`, `crv: P-256`). The per-statement ephemeral key embedded in the proof is also P-256.
 - **Proof format:** `type: DataIntegrityProof`, `cryptosuite: ecdsa-sd-2023`. The `proofValue` is a multibase-base64url CBOR structure with a base (`0xd95d00`) or derived (`0xd95d01`) header.
+- **Repeated values:** a value written twice in two forms, such as `["a", {"type": "http://www.w3.org/2001/XMLSchema#string", "@value": "a"}]`, signs, but no credential derived from it verifies. Write it once.
 - **Blank nodes:** handled via the spec's HMAC blank-node label map. Internal `urn:bnid:` skolemization is only a canonicalization aid and does **not** appear in the issued or derived credential body.
 
 #### Summary
@@ -3029,7 +3076,7 @@ presentation, err := vp.ParsePresentation(data, vp.WithVerifyProof())
 presentation, err := vp.ParsePresentation(data, vp.WithVCValidation(), vp.WithVerifyProof())
 ```
 
-On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it — same rule as `vc.WithVerifyProof()`. Here the check covers `proof.challenge` and `proof.domain` as well, since both are part of the proof configuration the signature commits to: a proof whose challenge or domain was edited after signing is refused where it is attached, and so is one at or past its `expires`. This is not replay protection: an old proof with its original nonce still verifies, and the verifier rejects it with `vp.WithExpectedChallenge` / `vp.WithExpectedDomain`.
+On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it — same rule as `vc.WithVerifyProof()`. Here the check covers `proof.challenge` and `proof.domain` as well, since both are part of the proof configuration the signature commits to: a proof whose challenge or domain was edited after signing is refused where it is attached, and so is one at or past its `expires`. This is not replay protection: an old proof with its original nonce still verifies, and the verifier rejects it with `vp.WithExpectedChallenge` / `vp.WithExpectedDomain`. `AddCustomProof` compares nothing with those two options, so compare the proof's challenge and domain with the ones you asked to be signed yourself.
 
 ```go
 err := presentation.AddCustomProof(proof, vp.WithVerifyProof(), vp.WithResolver(resolver))
@@ -3427,7 +3474,9 @@ from whoever is presenting the credential.
   reproduces the anchored root one step shorter — and verification says true,
   correctly: that value really is in the tree. It says nothing about any
   credential. Only hashing the document in front of you ties the answer to that
-  document.
+  document. For one anchored by v1.15.1 or earlier, when `cred.Hash()` gives false,
+  try `vc.LegacyHash(cred)`: [some hashes changed](#upgrading-from-pipratejson-gold).
+  Two credentials that differ only in what those releases left unsigned share it.
 - **`IssuerAddress` — derive it from the VC's own `issuer`, and check it against
   the issuers you trust.** The contract lets any address anchor roots under itself
   (`anchorTreeRoot` and `batchAnchorIssuerTreeRoots` accept the caller as its own

@@ -18,6 +18,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
@@ -120,14 +121,14 @@ func TestVP_LegacyDocumentsLeavesAHexProofBesideAnotherStrict(t *testing.T) {
 }
 
 // Under vp.WithLegacyDocuments a hex proof is checked over the standard form
-// first: over processor.LegacyMaxValues values the lossy form refuses, and the
+// first: over ldproc.LegacyMaxValues values the lossy form refuses, and the
 // option must not refuse what Verify accepts without it.
 func TestVP_LegacyDocumentsChecksAHexProofOverTheStandardFormFirst(t *testing.T) {
 	key, err := gcrypto.HexToECDSA("4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318")
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := make([]any, processor.LegacyMaxValues)
+	names := make([]any, ldproc.LegacyMaxValues)
 	for i := range names {
 		names[i] = "v"
 	}

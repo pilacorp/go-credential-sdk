@@ -23,8 +23,8 @@ func TestOptions(t *testing.T) {
 	}
 
 	opts, got = Options(true, true, limits)
-	if len(opts) != 2 || got.MaxValues != 7 {
-		t.Fatalf("Options(true) = %d opts, MaxValues %d; want WithLossyLegacyHex, WithLegacyCanonicalForm and 7", len(opts), got.MaxValues)
+	if len(opts) != 1 || got.MaxValues != 7 {
+		t.Fatalf("Options(true) = %d opts, MaxValues %d; want 1 and 7", len(opts), got.MaxValues)
 	}
 	if err := processor.ValidateContext(spelled, nil, got); err != nil {
 		t.Errorf("with the option, old spellings: %v", err)

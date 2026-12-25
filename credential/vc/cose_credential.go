@@ -209,7 +209,7 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 	if c == nil {
 		return fmt.Errorf("credential is nil")
 	}
-	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+	if err := checkVerifyOptions(opts, optrules.COSE); err != nil {
 		return err
 	}
 	if !c.env.Signed() {

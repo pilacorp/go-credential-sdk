@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -33,6 +35,21 @@ var cborDet = func() cbor.EncMode {
 	}
 	return em
 }()
+
+// cborStrict decodes a proof value: no component carries a CBOR tag
+// (VC-DI-ECDSA 1.0 §3.5.2, §3.5.7), and a map names each key once, so a
+// component has one reading.
+var cborStrict = func() cbor.DecMode {
+	dm, err := cbor.DecOptions{TagsMd: cbor.TagsForbidden, DupMapKey: cbor.DupMapKeyEnforcedAPF}.DecMode()
+	if err != nil {
+		panic(err)
+	}
+	return dm
+}()
+
+// labelLen is the length of a blank node's label, an HMAC-SHA-256 output
+// (VC-DI-ECDSA 1.0 §3.5.8).
+const labelLen = 32
 
 type specBaseProof struct {
 	BaseSignature     []byte
@@ -70,30 +87,90 @@ func parseBaseProofValue(proofValue string) (*specBaseProof, error) {
 	if err != nil {
 		return nil, err
 	}
-	var arr []cbor.RawMessage
-	if err := cbor.Unmarshal(raw, &arr); err != nil {
-		return nil, fmt.Errorf("ecdsasd: cbor unmarshal base proof: %w", err)
-	}
-	if len(arr) != 5 {
-		return nil, fmt.Errorf("ecdsasd: base proof value: want 5 elements, got %d", len(arr))
-	}
-	out := &specBaseProof{}
-	if err := cbor.Unmarshal(arr[0], &out.BaseSignature); err != nil {
+	c, err := decodeComponents(raw, "base")
+	if err != nil {
 		return nil, err
 	}
-	if err := cbor.Unmarshal(arr[1], &out.PublicKey); err != nil {
-		return nil, err
+	out := &specBaseProof{
+		BaseSignature:     read(c, 0, one[[]byte]),
+		PublicKey:         read(c, 1, one[[]byte]),
+		HMACKey:           read(c, 2, one[[]byte]),
+		Signatures:        read(c, 3, list[[]byte]),
+		MandatoryPointers: read(c, 4, list[string]),
 	}
-	if err := cbor.Unmarshal(arr[2], &out.HMACKey); err != nil {
-		return nil, err
-	}
-	if err := cbor.Unmarshal(arr[3], &out.Signatures); err != nil {
-		return nil, err
-	}
-	if err := cbor.Unmarshal(arr[4], &out.MandatoryPointers); err != nil {
-		return nil, err
+	if c.err != nil {
+		return nil, c.err
 	}
 	return out, nil
+}
+
+// proofComponents is the CBOR array of a proof value, decoded without a Go type
+// to aim at, so what each component is stays visible: decoding into []byte also
+// takes an array of integers, and into a slice or a number also null, where
+// VC-DI-ECDSA 1.0 §3.5.8 has the verifier refuse any other type in a derived
+// proof. A base proof value, which §3.5.2 builds from the same types, is held to
+// them too.
+type proofComponents struct {
+	kind   string // "base" or "derived", for an error
+	values []interface{}
+	err    error // the first component that is not of its type
+}
+
+func decodeComponents(raw []byte, kind string) (*proofComponents, error) {
+	c := &proofComponents{kind: kind}
+	if err := cborStrict.Unmarshal(raw, &c.values); err != nil {
+		return nil, errtext.CBOR("ecdsasd: cbor unmarshal "+kind+" proof", err)
+	}
+	if len(c.values) != 5 {
+		return nil, fmt.Errorf("ecdsasd: %s proof value: want 5 elements, got %d", kind, len(c.values))
+	}
+	return c, nil
+}
+
+// read returns component i of c as as reads it, or records in c that it is not
+// of that type.
+func read[T any](c *proofComponents, i int, as func(interface{}) (T, bool)) T {
+	v, ok := as(c.values[i])
+	if !ok && c.err == nil {
+		c.err = fmt.Errorf("ecdsasd: %s proof value: element %d is not of the CBOR type it must have", c.kind, i)
+	}
+	return v
+}
+
+func one[T any](v interface{}) (T, bool) {
+	t, ok := v.(T)
+	return t, ok
+}
+
+func list[T any](v interface{}) ([]T, bool) {
+	items, ok := v.([]interface{})
+	if !ok {
+		return nil, false
+	}
+	out := make([]T, len(items))
+	for i, item := range items {
+		if out[i], ok = item.(T); !ok {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+func labelsByNode(v interface{}) (map[uint64][]byte, bool) {
+	entries, ok := v.(map[interface{}]interface{})
+	if !ok {
+		return nil, false
+	}
+	out := make(map[uint64][]byte, len(entries))
+	for node, label := range entries {
+		n, isIndex := node.(uint64)
+		l, isBytes := label.([]byte)
+		if !isIndex || !isBytes {
+			return nil, false
+		}
+		out[n] = l
+	}
+	return out, true
 }
 
 func serializeDisclosureProofValue(p *specDerivedProof) (string, error) {
@@ -118,37 +195,50 @@ func parseDisclosureProofValue(proofValue string) (*specDerivedProof, error) {
 	if err != nil {
 		return nil, err
 	}
-	var arr []cbor.RawMessage
-	if err := cbor.Unmarshal(raw, &arr); err != nil {
-		return nil, fmt.Errorf("ecdsasd: cbor unmarshal derived proof: %w", err)
-	}
-	if len(arr) != 5 {
-		return nil, fmt.Errorf("ecdsasd: derived proof value: want 5 elements, got %d", len(arr))
-	}
-	out := &specDerivedProof{}
-	if err := cbor.Unmarshal(arr[0], &out.BaseSignature); err != nil {
+	c, err := decodeComponents(raw, "derived")
+	if err != nil {
 		return nil, err
 	}
-	if err := cbor.Unmarshal(arr[1], &out.PublicKey); err != nil {
-		return nil, err
+	out := &specDerivedProof{
+		BaseSignature: read(c, 0, one[[]byte]),
+		PublicKey:     read(c, 1, one[[]byte]),
+		Signatures:    read(c, 2, list[[]byte]),
 	}
-	if err := cbor.Unmarshal(arr[2], &out.Signatures); err != nil {
-		return nil, err
+	compressed := read(c, 3, labelsByNode)
+	mandatory := read(c, 4, list[uint64])
+	if c.err != nil {
+		return nil, c.err
 	}
-	var compressed map[uint64][]byte
-	if err := cbor.Unmarshal(arr[3], &compressed); err != nil {
+	if err := checkLabels(compressed); err != nil {
 		return nil, err
 	}
 	out.LabelMap = decompressLabelMap(compressed)
-	var mIdx []uint64
-	if err := cbor.Unmarshal(arr[4], &mIdx); err != nil {
-		return nil, err
-	}
-	out.MandatoryIndexes = make([]int, len(mIdx))
-	for i, n := range mIdx {
+	out.MandatoryIndexes = make([]int, len(mandatory))
+	for i, n := range mandatory {
+		if n > math.MaxInt32 {
+			return nil, fmt.Errorf("ecdsasd: derived proof value: mandatory index %d is out of range", n)
+		}
 		out.MandatoryIndexes[i] = int(n)
 	}
 	return out, nil
+}
+
+// checkLabels holds a label map to one HMAC label per blank node. The labels
+// are an HMAC of distinct inputs, so the issuer never gives two nodes one
+// label. A map that does lets a holder show one signed object as several, or
+// its statements as several objects, each under the issuer's signatures.
+func checkLabels(labels map[uint64][]byte) error {
+	seen := make(map[string]bool, len(labels))
+	for _, label := range labels {
+		if len(label) != labelLen {
+			return fmt.Errorf("ecdsasd: derived proof value: a label is %d bytes, want %d", len(label), labelLen)
+		}
+		if seen[string(label)] {
+			return fmt.Errorf("ecdsasd: derived proof value: the label map gives two blank nodes one label")
+		}
+		seen[string(label)] = true
+	}
+	return nil
 }
 
 func compressLabelMap(labelMap map[string]string) (map[uint64][]byte, error) {
@@ -211,7 +301,7 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 	return raw[len(header):], nil
 }
 
-// LowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
+// lowSProofValue returns proofValue, a base or derived ecdsa-sd-2023 proof
 // value, with its ECDSA signatures folded to low-S (signer.LowSSignature), so
 // a proof attached from outside the SDK is written in one form. The
 // per-statement signatures are made with a P-256 ephemeral key, so they are
@@ -219,7 +309,7 @@ func decodeProofValue(proofValue string, header []byte) ([]byte, error) {
 // curve of the issuer's key, is given: a 64-byte base signature may be P-256 or
 // secp256k1, and folding with the wrong order breaks it. A value it cannot read,
 // or that is already low-S, is returned as given.
-func LowSProofValue(proofValue string, baseCurve elliptic.Curve) string {
+func lowSProofValue(proofValue string, baseCurve elliptic.Curve) string {
 	foldAll := func(base []byte, sigs [][]byte) ([]byte, bool) {
 		changed := false
 		if baseCurve != nil {

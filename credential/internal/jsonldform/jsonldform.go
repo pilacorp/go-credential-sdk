@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -40,12 +41,22 @@ func Check(doc map[string]interface{}, rules compactform.Rules, jsonld processor
 }
 
 // CheckPayload is Check for a payload being signed and CheckToken for one
-// received.
+// received. CheckToken looks for claims first, within limits Check does not
+// have, so a payload being signed goes through that step too: one over them
+// would be signed and then refused by CheckToken.
 func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool, jsonld processor.JSONLDOptions) error {
-	if sign {
-		return Check(doc, rules, jsonld)
+	if !sign {
+		return CheckToken(doc, rules, jsonld)
 	}
-	return CheckToken(doc, rules, jsonld)
+	if err := Check(doc, rules, jsonld); err != nil {
+		return err
+	}
+	// CheckToken leaves a document that is not well-formed to Check, which
+	// passed this one.
+	if _, err := ldproc.UndefinedMembers(doc, jsonld); err != nil && !ldproc.NotWellFormed(err) {
+		return err
+	}
+	return nil
 }
 
 // CheckToken is Check for the payload of a received JWT, less the claims of
@@ -66,8 +77,8 @@ func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool
 // definition, and a misspelt member would reach every verifier as an ignored
 // claim.
 func CheckToken(payload map[string]interface{}, rules compactform.Rules, jsonld processor.JSONLDOptions) error {
-	claims, err := processor.UndefinedMembers(payload, jsonld)
-	if processor.NotWellFormed(err) {
+	claims, err := ldproc.UndefinedMembers(payload, jsonld)
+	if ldproc.NotWellFormed(err) {
 		return Check(payload, rules, jsonld) // it says what is wrong with the document
 	}
 	if err != nil {
@@ -80,7 +91,7 @@ func CheckToken(payload map[string]interface{}, rules compactform.Rules, jsonld 
 // Covered says what making or checking the proofs of a JSON document, and the
 // checks its route runs with them, have already established.
 type Covered struct {
-	// Terms: no term is undefined (jsonmap.RefusesUndefinedTerms).
+	// Terms: no term is undefined (proofset.RefusesUndefinedTerms).
 	Terms bool
 	// CompactedForm: compactform.Check ran on the document. A document it did
 	// not run on has only proofs that sign its JSON (JwtProof2020).
@@ -151,7 +162,7 @@ func expand(doc map[string]interface{}, cite string, jsonld processor.JSONLDOpti
 	if err == nil {
 		return nil
 	}
-	if processor.NotWellFormed(err) {
+	if ldproc.NotWellFormed(err) {
 		return fmt.Errorf("the document is not well-formed JSON-LD with every term defined by @context, or undefined-terms/v2 as its last value (%s): %w: %w",
 			cite, err, vcdm.ErrNonConformingDocument)
 	}

@@ -15,7 +15,9 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
 )
 
-func init() { sdverify.Register(verifyProof) }
+func init() {
+	sdverify.Register(verifyProof, func(proofValue string) string { return lowSProofValue(proofValue, nil) })
+}
 
 // verifyBaseProof verifies an ecdsa-sd-2023 base proof on a full document,
 // against the issuer's public key (P-256 standard, or secp256k1 as a
@@ -130,6 +132,9 @@ func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]i
 	// Split into mandatory / non-mandatory by the relative mandatory indexes.
 	mandatorySet := make(map[int]bool, len(dp.MandatoryIndexes))
 	for _, i := range dp.MandatoryIndexes {
+		if i >= len(relabeled) {
+			return fmt.Errorf("ecdsasd: mandatory index %d is out of range: the revealed document has %d statements", i, len(relabeled))
+		}
 		mandatorySet[i] = true
 	}
 	var mandatory, nonMandatory []string

@@ -102,7 +102,7 @@ Non-goals:
     example in `evidence`, which verify under the option, so the rule of D1 applies: documented,
     not refused. A verifier compares the DID of `proof.verificationMethod` with `issuer` and
     requires the `type` it expects.
-- The old engine reads at most `processor.LegacyMaxValues` (10,000) values, whatever limits the
+- The old engine reads at most `ldproc.LegacyMaxValues` (10,000) values, whatever limits the
   caller passes. Reason: its time grows with the square of the values one property holds (about
   2 s at 10,000 against 34 ms on the standard engine), and a verifier must not need a limit to stay
   bounded. The caller's `JSONLDLimits` bound it further.
@@ -216,7 +216,7 @@ the hex forms do not count the root proof.
 - Free: internal function names, the order of checks that refuse anyway, test file layout.
 - Reuse: the `@context` check is `processor.ValidateContext` behind `internal/contextgate.Check`,
   which the status list check calls too; a second gate in `vc` or `vp` is refused. The old engine is piprate/json-gold v0.7.0 behind
-  `processor.LegacyCanonicalize` and `processor.LegacyCanonicalizeDocument`; the standard engine
+  `ldproc.LegacyCanonicalize` and `ldproc.LegacyCanonicalizeDocument`; the standard engine
   stays the `pilacorp/json-gold` fork.
 - Back to review first:
   - anything that widens what the option accepts beyond INV-03;
@@ -271,7 +271,7 @@ Unit tests in this repository unless the row says manual.
 | Every credential that v1.1.3, v1.1.7 and each release v1.2.0–v1.15.1 issued, from nine shapes in JSON-LD and VC 1.1 JWT, verifies under the option, with `WithKnownContexts` for inline contexts. Without the option the non-conforming ones are refused. A shape a release refused to issue is not counted (v1.11.0–v1.12.1 sign no JSON-LD with secp256k1; v1.13.0–v1.15.1 refuse some shapes at signing). A tampered `@json` array verifies under the option (D3) | each tag built from `git archive`, issued against a local DID server, verified with this branch. The v1.3.1 tag does not compile | `c6088877`, 2026-12-12 (not on this branch; its code outside tests equals ancestor `0353da0f`; not rerun since) |
 | v1.1.0 proofs carry no `cryptosuite`. v1.15.1 and this branch both refuse them, with or without the option | same harness, plus v1.15.1 `ParseCredential(..., WithVerifyProof())` | 2026-12-12 |
 | Every bundled context, alone or with one other, under a v1 or v2 base, and the two `.jsonld` spellings, load with zero network requests on the standard and the old engines, but the two `.jsonld` spellings load offline only under the option (the old engines, or `vc`/`vp` with `WithLegacyDocuments`): the standard engines called directly make one request for them | probe with a transport that refuses and counts requests; an unknown URL as control made one request | the commit that adds this text, 2026-12-21 |
-| No bundled context uses `@import` or a remote scoped context | scan of `credential/common/processor/w3c.*.json` | the commit that adds this text, 2026-12-21 |
+| No bundled context uses `@import` or a remote scoped context | scan of `credential/internal/ldproc/w3c.*.json` | the commit that adds this text, 2026-12-21 |
 | authen-service `refuseUnloadableContexts` relies on `CanonicalizeDocument` returning nil for an empty form | read code, not run | 2026-12-12 |
 | Before #240: a hex presentation carrying a hex credential whose proof holds an unknown `@context` is accepted without the option when the URL is served, and refused on the fetch when it is not; each makes 1 request. With the option it is refused with `ErrUnknownContext` and makes none | probes with a serving transport and a refusing one, fresh loader cache each run | the commit that adds this text, 2026-12-21 |
 | Before #240: without the option, a hex credential with an unknown `@context` in a root proof member (`@included`) is accepted with no request, and a hex presentation carrying a credential with an unknown `@context` at its root or in its body is accepted when the URL is served and the carried credentials are not verified (1 request); with `WithVCValidation` it is refused. With the option each is refused with `ErrUnknownContext` and no request | probes with serving and refusing transports, fresh loader cache each run | the commit that adds this text, 2026-12-21 |

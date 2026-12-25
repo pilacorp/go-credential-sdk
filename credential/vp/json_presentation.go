@@ -21,6 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -154,6 +155,11 @@ func ParseJSONPresentation(rawJSON []byte, opts ...PresentationOpt) (*JSONPresen
 
 	e := &JSONPresentation{keptLoader: keptLoader{options.contextLoader}, presentationData: m}
 
+	if !options.isVerifyProof {
+		if err := proofset.RequireProofFor((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod); err != nil {
+			return nil, fmt.Errorf("failed to parse presentation: %w", err)
+		}
+	}
 	return e, e.executeOptions(opts...)
 }
 
@@ -298,8 +304,11 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 // ecdsa-rdfc-2019 can be checked this way — see
 // jsonmap.JSONMap.VerifyDetachedProof.
 //
-// The check covers proof.challenge and proof.domain too, since both are part of
-// the proof configuration the signature commits to.
+// The signature covers proof.challenge and proof.domain, so a proof with either
+// changed after signing is refused. Whether they are the ones a verifier expects
+// is not checked here: WithExpectedChallenge, WithExpectedDomain,
+// WithRequireAudience and WithProofVerificationMethod are for Verify, and this
+// call compares nothing with them.
 //
 // A failed check leaves the presentation exactly as it was.
 func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
@@ -347,7 +356,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 }
 
 func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+	if err := checkVerifyOptions(opts, optrules.JSONLD); err != nil {
 		return err
 	}
 	opts = append(verifyOptions(e.with(opts)), WithVerifyProof())
@@ -413,7 +422,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// is reported by VerifyProof below.
 	if options.isVerifyProof {
 		if err := checkCarriedCredentials(e.presentationData); err != nil {
-			if signs, perr := (*jsonmap.JSONMap)(&e.presentationData).SignsCanonicalForm(); perr == nil && signs {
+			if signs, perr := proofset.SignsCanonicalForm((*jsonmap.JSONMap)(&e.presentationData)); perr == nil && signs {
 				return fmt.Errorf("failed to verify presentation: %w", err)
 			}
 		}
@@ -430,6 +439,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// loads the contexts the presentation and its credentials name.
 	legacyOpts, jsonld := legacydoc.Options(options.acceptsLegacyDocuments(), legacyHex, options.pinJSONLD())
 	if options.isVerifyProof {
+		if err := requireVerifier(options); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
 		if err := contextgate.Check((*jsonmap.JSONMap)(&e.presentationData), options.knownContexts, carriedContexts(options), jsonld); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", gateContextHint(err, options.isValidateVC))
 		}
@@ -439,9 +451,6 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	// RDF, so it accepts any equivalent JSON shape. All later checks read the
 	// raw JSON by key name, so they need the compacted form.
 	if options.isVerifyProof {
-		if err := requireVerifier(options); err != nil {
-			return fmt.Errorf("failed to verify presentation: %w", err)
-		}
 		proofOpts := append([]jsonmap.ProofVerifyOpt{
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Presentation),
@@ -473,7 +482,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// the JWT of a JwtProof2020 proof by its exp and nbf, once the
 		// signature holds; the JWT's nonce and aud are read by
 		// checkChallengeAndDomain.
-		proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 		if err == nil {
 			err = diproof.CheckExpires(proofs, options.leeway)
 		}
@@ -489,7 +498,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		// The proof holds, so the document is held to its data model
 		// (verifiesConformance).
 		if options.verifiesConformance() {
-			covered := jsonldform.Covered{Terms: jsonmap.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
+			covered := jsonldform.Covered{Terms: proofset.RefusesUndefinedTerms(proofs...), CompactedForm: signsCanonical}
 			if err := requireConformingJSONLD(e.presentationData, vcdm.Options{}, covered, jsonld); err != nil {
 				return fmt.Errorf("failed to verify presentation: %w", err)
 			}
@@ -497,7 +506,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	}
 
 	return checkAfterProof(PresentationData(e.presentationData), options, "failed to verify presentation", func() error {
-		proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 		if err != nil {
 			return err
 		}
@@ -544,7 +553,7 @@ var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 // passed contextgate.Check, so the names mean what the verifier approved.
 func (e *JSONPresentation) verifyReceivedForm(jsonld processor.JSONLDOptions) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.presentationData)
-	if signsCanonical, err = m.SignsCanonicalForm(); err != nil || !signsCanonical {
+	if signsCanonical, err = proofset.SignsCanonicalForm(m); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
 	return true, e.verifyCompactedForm(jsonld)
@@ -579,7 +588,7 @@ func (e *JSONPresentation) verifyCompactedForm(jsonld processor.JSONLDOptions) e
 }
 
 // checkChallengeAndDomain enforces WithExpectedChallenge / WithExpectedDomain
-// on the proofs VerifyProof just validated (jsonmap.VerifiedProofs): every
+// on the proofs VerifyProof just validated (proofset.VerifiedProofs): every
 // checked proof (or only the WithProofVerificationMethod one) must carry the
 // expected values.
 //
@@ -595,7 +604,7 @@ func (e *JSONPresentation) verifyCompactedForm(jsonld processor.JSONLDOptions) e
 // such a proof these values are not bound to the signer and prove nothing
 // about who the presentation was made for.
 func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions) error {
-	proofs, err := (*jsonmap.JSONMap)(&e.presentationData).VerifiedProofs(options.proofVerificationMethod)
+	proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 	if err != nil {
 		return err
 	}
@@ -609,23 +618,25 @@ func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions)
 		if options.expectedChallenge != "" && p.Challenge != options.expectedChallenge {
 			return fmt.Errorf("proof (%q): challenge %q does not match expected %q: %w", errtext.Clip(p.VerificationMethod), errtext.Clip(p.Challenge), options.expectedChallenge, ErrChallengeMismatch)
 		}
-		if options.expectedDomain != "" && !domainContains(p.Domain, options.expectedDomain) {
-			return fmt.Errorf("proof (%q): domain %q does not match expected %q: %w", errtext.Clip(p.VerificationMethod), errtext.Clip(fmt.Sprint(p.Domain)), options.expectedDomain, ErrDomainMismatch)
+		if options.expectedDomain != "" && !domainIs(p.Domain, options.expectedDomain) {
+			return fmt.Errorf("proof (%q): domain %q does not name the expected %q alone: %w", errtext.Clip(p.VerificationMethod), errtext.Clip(fmt.Sprint(p.Domain)), options.expectedDomain, ErrDomainMismatch)
 		}
 	}
 	return nil
 }
 
-// domainContains reports whether the proof's domain covers expected. Data
-// Integrity § 2.1 allows domain to be a single string or a set, so a
-// presentation bound to several relying parties satisfies any one of them.
-func domainContains(domain dto.StringOrStrings, expected string) bool {
+// domainIs reports whether the proof's domain names expected and no other.
+// Data Integrity 1.0 §2.1 allows domain to be one string or an unordered set,
+// and §4.4 has the verifier refuse a proof whose domain does not hold the same
+// strings it expects, so a proof that names another relying party as well is
+// not one made for this verifier.
+func domainIs(domain dto.StringOrStrings, expected string) bool {
 	for _, d := range domain {
-		if d == expected {
-			return true
+		if d != expected {
+			return false
 		}
 	}
-	return false
+	return len(domain) > 0
 }
 
 // checkJwtProofClaims holds a JwtProof2020 proof's JWT to the presentation

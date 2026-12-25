@@ -24,6 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/relatedresource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
@@ -75,6 +76,8 @@ type Client struct {
 
 type Option func(*Client)
 
+// WithHTTPClient sets the HTTP client lists are fetched with. Set its Timeout:
+// a server that never answers holds a client without one. nil keeps the default.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
 		if client == nil {
@@ -611,7 +614,7 @@ func (c *Client) checkListContext(vcMap jsonmap.JSONMap, jsonld processor.JSONLD
 // of the credential the caller handed in, are not passed on (readStatusList,
 // listFault). The kinds in errors.go say which document failed.
 func (c *Client) checkListForm(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOptions) error {
-	canonical, err := vcMap.SignsCanonicalForm()
+	canonical, err := proofset.SignsCanonicalForm(&vcMap)
 	if err != nil || !canonical {
 		return err
 	}

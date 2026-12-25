@@ -3,6 +3,7 @@ package errtext
 import (
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +20,20 @@ type reworded struct {
 func (e *reworded) Error() string { return e.text }
 
 func (e *reworded) Unwrap() error { return e.cause }
+
+// OneLine returns err, the error of a library that may repeat its input, as it
+// is when its text is one printable line of at most maxText bytes, and worded as
+// Line writes it otherwise. The cause stays in the chain.
+func OneLine(err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if len(text) <= maxText && !strings.ContainsFunc(text, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		return err
+	}
+	return Reworded(Line(text), err)
+}
 
 // WithoutURL returns err, an error of a client whose URL this process was
 // configured with, worded without that URL, which can hold an API key or a

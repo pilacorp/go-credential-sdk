@@ -5,12 +5,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
@@ -103,6 +106,7 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		return err
 	}
 
+	status := vc.WithCheckRevocation()
 	legacy := vc.WithLegacyDocuments()
 	known := vc.WithKnownContexts([]interface{}{"https://www.w3.org/ns/credentials/v2"})
 	for _, tc := range []struct {
@@ -156,6 +160,18 @@ func TestCredentialOptionRefusedWhereItCannotApply(t *testing.T) {
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, aud)},
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, aud)},
 		{"WithExpectedAudience cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, aud)},
+		{"WithCheckRevocation cannot be used when building a JSON-LD credential", build(newJSON, status)},
+		{"WithCheckRevocation cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, status)},
+		{"WithCheckRevocation cannot be used when building a VC-JOSE-COSE credential", build(newJOSE, status)},
+		{"WithCheckRevocation cannot be used when building a COSE_Sign1 credential", build(newCOSE, status)},
+		{"WithCheckRevocation cannot be used when signing a JSON-LD credential", jsonLD().AddProofByProvider(signerSpy, status)},
+		{"WithCheckRevocation cannot be used when signing a VCDM 1.1 JWT credential", jwt11().AddProofByProvider(signerSpy, status)},
+		{"WithCheckRevocation cannot be used when signing a VC-JOSE-COSE credential", jose().AddProofByProvider(signerSpy, status)},
+		{"WithCheckRevocation cannot be used when signing a COSE_Sign1 credential", cose().AddProofByProvider(signerSpy, status)},
+		{"WithCheckRevocation cannot be used when attaching a signature made outside the SDK to a JSON-LD credential", jsonLD().AddCustomProof(attached, status)},
+		{"WithCheckRevocation cannot be used when attaching a signature made outside the SDK to a VCDM 1.1 JWT credential", jwt11().AddCustomProof(attached, status)},
+		{"WithCheckRevocation cannot be used when attaching a signature made outside the SDK to a VC-JOSE-COSE credential", jose().AddCustomProof(attached, status)},
+		{"WithCheckRevocation cannot be used when attaching a signature made outside the SDK to a COSE_Sign1 credential", cose().AddCustomProof(attached, status)},
 		{"WithLegacyDocuments cannot be used when building a JSON-LD credential", build(newJSON, legacy)},
 		{"WithLegacyDocuments cannot be used when building a VCDM 1.1 JWT credential", build(newJWT, legacy)},
 		{"WithLegacyDocuments cannot be used when building a VC-JOSE-COSE credential", build(newJOSE, legacy)},
@@ -369,6 +385,148 @@ func TestCredentialKeyBindingBadPolicyIsNotATokenRefusal(t *testing.T) {
 				err := run()
 				if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, vc.ErrKeyBinding) {
 					t.Errorf("%s: err = %v, want %q and not ErrKeyBinding", call, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// A credential secured as a token has one signature and names no proof purpose.
+// Verify refuses a verifier's pin and any purpose but the one it always checks,
+// instead of passing without them; on JSON-LD both go on being checked.
+func TestCredentialProofPinAndPurpose(t *testing.T) {
+	const issuerDID = "did:example:pin-purpose"
+	issuerPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	resolver := vc.WithResolver(kbIssuerResolver(t, issuerDID, issuerPriv))
+	key := vc.WithVerificationMethodKey("key-1")
+	type signable interface {
+		vc.Credential
+		AddProofByProvider(signer.SignerProvider, ...vc.CredentialOpt) error
+	}
+	pin := func(fragment string) vc.CredentialOpt {
+		return vc.WithProofVerificationMethod(issuerDID + "#" + fragment)
+	}
+	for name, build := range map[string]func() (signable, error){
+		"JSON-LD":    func() (signable, error) { return vc.NewJSONCredential(kbContents(issuerDID)) },
+		"VC 1.1 JWT": func() (signable, error) { return vc.NewJWTCredential(vc11(kbContents(issuerDID)), key, resolver) },
+		"vc+jwt":     func() (signable, error) { return vc.NewJOSECredential(kbContents(issuerDID), key, resolver) },
+		"vc+sd-jwt": func() (signable, error) {
+			return vc.NewJOSECredential(kbContents(issuerDID), key, resolver, vc.WithSDSelectivePaths([]string{"credentialSubject.name"}))
+		},
+		"vc+cose": func() (signable, error) { return vc.NewCOSECredential(kbContents(issuerDID), key, resolver) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sign := []vc.CredentialOpt{resolver}
+			if name == "JSON-LD" {
+				sign = append(sign, key)
+			}
+			if err := c.AddProofByProvider(kbIssuerProvider(t, issuerPriv), sign...); err != nil {
+				t.Fatal(err)
+			}
+			for _, purpose := range []string{"", "assertionMethod"} {
+				if err := c.Verify(resolver, vc.WithExpectedProofPurpose(purpose)); err != nil {
+					t.Errorf("purpose %q: %v", purpose, err)
+				}
+			}
+			token := name != "JSON-LD"
+			err = c.Verify(resolver, vc.WithExpectedProofPurpose("authentication"))
+			if !errors.Is(err, jsonmap.ErrProofPurposeMismatch) || errors.Is(err, vc.ErrOptionNotApplicable) != token {
+				t.Errorf("purpose authentication: %v, want ErrProofPurposeMismatch, and ErrOptionNotApplicable: %v", err, token)
+			}
+			if err := c.Verify(resolver, pin("key-9")); err == nil || errors.Is(err, vc.ErrOptionNotApplicable) != token {
+				t.Errorf("pin to another key: %v, want a refusal, ErrOptionNotApplicable: %v", err, token)
+			}
+			if err := c.Verify(resolver, pin("key-1")); (err != nil) != token || errors.Is(err, vc.ErrOptionNotApplicable) != token {
+				t.Errorf("pin to the signing key: %v, want ErrOptionNotApplicable: %v", err, token)
+			}
+		})
+	}
+}
+
+// Without a proof check a Parse function reads neither the pinned proof nor the
+// expected purpose, so it refuses them instead of returning as if they held.
+func TestParseCredential_ProofExpectationsNeedTheProofCheck(t *testing.T) {
+	const did = "did:example:parse-unchecked"
+	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	keys, prov := kbIssuerResolver(t, did, priv), kbIssuerProvider(t, priv)
+	key, resolver := vc.WithVerificationMethodKey("key-1"), vc.WithResolver(keys)
+	type signable interface {
+		vc.Credential
+		AddProofByProvider(signer.SignerProvider, ...vc.CredentialOpt) error
+	}
+	sign := func(c signable, err error, opts ...vc.CredentialOpt) vc.Credential {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddProofByProvider(prov, append(opts, resolver)...); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	signed := map[string]vc.Credential{}
+	ld, err := vc.NewJSONCredential(kbContents(did))
+	signed["JSON-LD"] = sign(ld, err, key)
+	jwt11, err := vc.NewJWTCredential(vc11(kbContents(did)), key, resolver)
+	signed["VC 1.1 JWT"] = sign(jwt11, err)
+	jose, err := vc.NewJOSECredential(kbContents(did), key, resolver)
+	signed["vc+jwt"] = sign(jose, err)
+	sd, err := vc.NewJOSECredential(kbContents(did), key, resolver, vc.WithSDSelectivePaths([]string{"credentialSubject.name"}))
+	signed["vc+sd-jwt"] = sign(sd, err)
+	cose, err := vc.NewCOSECredential(kbContents(did), key, resolver)
+	signed["vc+cose"] = sign(cose, err)
+	pin, purpose := vc.WithProofVerificationMethod(did+"#key-1"), vc.WithExpectedProofPurpose("assertionMethod")
+	for name, s := range signed {
+		t.Run(name, func(t *testing.T) {
+			out, err := s.Serialize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var raw []byte
+			switch out := out.(type) {
+			case string:
+				raw = []byte(out)
+			case []byte:
+				raw = out
+			default:
+				if raw, err = json.Marshal(out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parse := func(opts ...vc.CredentialOpt) error {
+				_, err := vc.ParseCredential(raw, append(opts, resolver)...)
+				return err
+			}
+			dates := vc.WithCheckExpiration()
+			for option, err := range map[string]error{
+				"pin": parse(pin), "purpose": parse(purpose), "purpose with the dates": parse(purpose, dates),
+			} {
+				if !errors.Is(err, vc.ErrOptionNotApplicable) {
+					t.Errorf("%s: %v, want ErrOptionNotApplicable", option, err)
+				}
+			}
+			accepted := map[string]error{
+				"nothing": parse(), "the signing key": parse(vc.WithVerificationMethodKey("key-1")),
+				"an empty pin and purpose":     parse(vc.WithProofVerificationMethod(""), vc.WithExpectedProofPurpose("")),
+				"purpose with the proof check": parse(purpose, vc.WithVerifyProof()),
+			}
+			// A token refuses the pin in any call, with a reason of its own.
+			if name == "JSON-LD" {
+				for option, err := range map[string]error{"WithProofVerificationMethod": parse(pin), "WithExpectedProofPurpose": parse(purpose)} {
+					if err == nil || !strings.HasPrefix(err.Error(), option+" ") || !strings.Contains(err.Error(), "pass WithVerifyProof") {
+						t.Errorf("%v, want a text naming %s and WithVerifyProof", err, option)
+					}
+				}
+				accepted["pin with the proof check"] = parse(pin, vc.WithVerifyProof())
+				accepted["pin with the dates"] = parse(pin, dates)
+			}
+			for option, err := range accepted {
+				if err != nil {
+					t.Errorf("%s: %v", option, err)
 				}
 			}
 		})

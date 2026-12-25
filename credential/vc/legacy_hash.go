@@ -7,6 +7,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 )
 
 // LegacyHash returns the Hash() SDK v1.15.1 and earlier gave c, for finding a
@@ -24,7 +25,7 @@ import (
 // decides, and it refuses some of the credentials whose Hash changed.
 //
 // The time taken grows with the square of the values one property holds, so a
-// credential of more than processor.LegacyMaxValues values is refused. Pass
+// credential of more than 10,000 values is refused. Pass
 // limits with a lower MaxValues, as for WithJSONLDLimits, when your
 // credentials are smaller.
 //
@@ -63,7 +64,7 @@ func LegacyHash(c Credential, limits ...processor.JSONLDLimits) (string, error) 
 		default:
 			return "", fmt.Errorf("legacy hash: pass at most one JSONLDLimits, got %d", len(limits))
 		}
-		digest, err := (*jsonmap.JSONMap)(&v.credentialData).LegacyDigest(jsonld)
+		digest, err := legacydoc.LegacyDigest((*jsonmap.JSONMap)(&v.credentialData), jsonld)
 		if err != nil {
 			return "", fmt.Errorf("failed to canonicalize credential: %w", err)
 		}

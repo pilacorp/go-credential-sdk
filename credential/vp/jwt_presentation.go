@@ -291,7 +291,7 @@ func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationO
 }
 
 func (j *JWTPresentation) Verify(opts ...PresentationOpt) error {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+	if err := checkVerifyOptions(opts, optrules.JWT11); err != nil {
 		return err
 	}
 	opts = append(verifyOptions(j.with(opts)), WithVerifyProof())

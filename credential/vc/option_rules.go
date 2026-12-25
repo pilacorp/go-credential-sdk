@@ -1,6 +1,7 @@
 package vc
 
 import (
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 )
 
@@ -125,6 +126,39 @@ var credentialRules = optrules.Table[*credentialOptions]{
 			Why:     "it names the verifier a received credential is checked for and writes no aud; pass it to Verify or a Parse function",
 		},
 		{
+			Options: []string{"WithCheckRevocation"},
+			Set:     (*credentialOptions).checksRevocation,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it reads the status of a credential whose signature is verified, and there is none before signing; pass it to Verify or a Parse function",
+		},
+		{
+			Options: []string{"WithProofVerificationMethod"},
+			Set:     (*credentialOptions).selectsProof,
+			Entries: []optrules.Entry{optrules.Verify},
+			Formats: []optrules.Format{optrules.JWT11, optrules.JOSE, optrules.COSE},
+			Why:     "it picks one proof of a proof set, and this credential has one signature; to accept one key only, pass WithResolver a resolver whose documents list that key alone",
+		},
+		{
+			Options: []string{"WithExpectedProofPurpose"},
+			Set:     (*credentialOptions).expectsAnotherPurpose,
+			Entries: []optrules.Entry{optrules.Verify},
+			Formats: []optrules.Format{optrules.JWT11, optrules.JOSE, optrules.COSE},
+			Why:     "the credential names no proof purpose, and its key is always one the issuer lists under assertionMethod; pass assertionMethod or leave the option out",
+			Err:     jsonmap.ErrProofPurposeMismatch,
+		},
+		{
+			Options: []string{"WithProofVerificationMethod"},
+			Set:     (*credentialOptions).selectsUnreadProof,
+			Entries: []optrules.Entry{optrules.Verify},
+			Why:     "it picks the proof to check, and a Parse function checks none without WithVerifyProof; pass WithVerifyProof as well, or pass it to Verify",
+		},
+		{
+			Options: []string{"WithExpectedProofPurpose"},
+			Set:     (*credentialOptions).expectsUncheckedPurpose,
+			Entries: []optrules.Entry{optrules.Verify},
+			Why:     "a Parse function compares the purpose of no proof without WithVerifyProof; pass WithVerifyProof as well, or pass it to Verify",
+		},
+		{
 			Options: []string{"WithLegacyDocuments"},
 			Set:     (*credentialOptions).acceptsLegacyDocuments,
 			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
@@ -161,6 +195,27 @@ func (o *credentialOptions) replacesProof() bool { return o.replaceProof }
 
 func (o *credentialOptions) hasExpectedAudience() bool { return o.expectedAudience != "" }
 
+func (o *credentialOptions) checksRevocation() bool { return o.isCheckRevocation }
+
+func (o *credentialOptions) selectsProof() bool { return o.proofVerificationMethod != "" }
+
+// expectsAnotherPurpose reports whether the caller expects a purpose other
+// than the one every credential secured as a token is verified under.
+func (o *credentialOptions) expectsAnotherPurpose() bool {
+	return o.diProofPurpose() != "assertionMethod"
+}
+
+// selectsUnreadProof reports whether the caller picks a proof in a call that
+// reads none: without the proof check, only WithCheckExpiration does, for the
+// exp and nbf of a JwtProof2020 proof.
+func (o *credentialOptions) selectsUnreadProof() bool {
+	return o.selectsProof() && !o.isVerifyProof && !o.isCheckExpiration
+}
+
+func (o *credentialOptions) expectsUncheckedPurpose() bool {
+	return o.expectedProofPurpose != "" && !o.isVerifyProof
+}
+
 func (o *credentialOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
 // checkOptions parses opts and refuses one that does not apply at this entry
@@ -172,4 +227,10 @@ func checkOptions(opts []CredentialOpt, at optrules.Entry, f optrules.Format) (*
 		return nil, err
 	}
 	return o, nil
+}
+
+// checkVerifyOptions is checkOptions for Verify, which always checks the proof.
+func checkVerifyOptions(opts []CredentialOpt, f optrules.Format) error {
+	_, err := checkOptions(append(opts[:len(opts):len(opts)], WithVerifyProof()), optrules.Verify, f)
+	return err
 }

@@ -2,6 +2,7 @@ package vp
 
 import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcknown"
 )
 
@@ -70,7 +71,7 @@ func (o *presentationOptions) acceptsLegacyDocuments() bool { return o.legacyDoc
 // not check for the presentation m: only when every proof is a legacy hex
 // one, so adding one does not strip a multibase proof of its checks.
 func liftsLegacyHex(o *presentationOptions, m PresentationData) bool {
-	return o.acceptsLegacyDocuments() && (*jsonmap.JSONMap)(&m).OnlyLegacyHexProofs()
+	return o.acceptsLegacyDocuments() && legacydoc.OnlyLegacyHexProofs((*jsonmap.JSONMap)(&m))
 }
 
 // carriedContexts returns the @context values the caller approved for the

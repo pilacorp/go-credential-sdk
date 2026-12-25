@@ -20,8 +20,9 @@ import (
 )
 
 // extractFieldFromMap returns the value at a dot-notation path in a
-// presentation's data map (e.g. "holder" or "verifiableCredential.0.id"), or
-// nil if any segment is missing or a non-map is traversed.
+// presentation's data map (e.g. "holder" or "termsOfAgreement.type"), or nil
+// if any segment is missing or a non-map is traversed; an array is one, so no
+// path reaches into verifiableCredential.
 func extractFieldFromMap(m PresentationData, path string) interface{} {
 	current := interface{}(map[string]interface{}(m))
 	for _, part := range strings.Split(path, ".") {
@@ -419,6 +420,18 @@ func carryByValue(creds []vc.Credential) ([]interface{}, error) {
 	list, err := carrySerialized(creds)
 	if err != nil {
 		return nil, err
+	}
+	for i, cred := range creds {
+		// The SDK's own tokens serialize unsigned; another type's string is
+		// the caller's to vouch for.
+		switch cred.(type) {
+		case *vc.JWTCredential, *vc.JOSECredential:
+			if token, isToken := list[i].(string); isToken {
+				if err := requireSignedToken(token); err != nil {
+					return nil, fmt.Errorf("credential at index %d: %w", i, err)
+				}
+			}
+		}
 	}
 	for i, serialized := range list {
 		if list[i], err = stringOrObjectEntry(serialized); err != nil {

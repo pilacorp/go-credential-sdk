@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 )
 
@@ -43,9 +44,9 @@ type digestCache struct {
 
 	// jsonld is what each canonicalization takes from the caller, pinned.
 	jsonld processor.JSONLDOptions
-	// lossyLegacyHex is WithLossyLegacyHex.
+	// lossyLegacyHex is that of proofVerifyConfig.
 	lossyLegacyHex bool
-	// legacyForm is WithLegacyCanonicalForm.
+	// legacyForm is that of proofVerifyConfig.
 	legacyForm bool
 	// oldForm makes this cache canonicalize the body and the proof
 	// configuration as SDK v1.11.0 to v1.15.1 did. Only the view legacyView
@@ -74,7 +75,7 @@ func (c *digestCache) computeDocumentDigest(m *JSONMap) ([]byte, error) {
 		return nil, err
 	}
 	if c.oldForm {
-		canonical, err := processor.LegacyCanonicalize(body, c.jsonld)
+		canonical, err := ldproc.LegacyCanonicalize(body, c.jsonld)
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +130,7 @@ func (c *digestCache) legacyHexDigest(m *JSONMap, lossy bool) ([]byte, error) {
 
 // checksLossyHex reports whether a legacy hex proof that does not verify over
 // the standard canonical form is checked again over the lossy one
-// (WithLossyLegacyHex).
+// (lossyLegacyHex).
 func (c *digestCache) checksLossyHex() bool { return c.lossyLegacyHex }
 
 // bodyWithoutProof returns the body-without-proof, caching the result.
@@ -163,7 +164,7 @@ func (c *digestCache) legacyView() *digestCache {
 	return c.legacy
 }
 
-// orLegacyForm runs verify on c and, when WithLegacyCanonicalForm is on and
+// orLegacyForm runs verify on c and, when legacyForm is on and
 // that did not verify, once more on legacyView. Only a success of the second
 // run changes the answer; otherwise the error names both causes, the standard
 // one first and wrapping both, so the caller sees why each check failed. When

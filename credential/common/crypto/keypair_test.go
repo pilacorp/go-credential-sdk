@@ -107,6 +107,9 @@ func TestVerifyECDSA_CoordinateOutOfRange(t *testing.T) {
 	if !VerifyECDSA(&priv.PublicKey, digest, sig[:64]) {
 		t.Fatal("the real key does not verify its own signature")
 	}
+	if !VerifyECDSA(&priv.PublicKey, digest, sig) {
+		t.Fatal("the 65-byte form, with its recovery byte, does not verify")
+	}
 	p := ethcrypto.S256().Params().P
 	k1params := *ethcrypto.S256().Params()
 	for name, pub := range map[string]*ecdsa.PublicKey{

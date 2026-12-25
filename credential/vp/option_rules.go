@@ -1,6 +1,7 @@
 package vp
 
 import (
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 )
 
@@ -122,6 +123,33 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Why:     "proofs are appended to the proof set, not replaced; build a new presentation without the proof to re-sign",
 		},
 		{
+			Options: []string{"WithProofVerificationMethod"},
+			Set:     (*presentationOptions).selectsProof,
+			Entries: []optrules.Entry{optrules.Verify},
+			Formats: []optrules.Format{optrules.JWT11, optrules.JOSE, optrules.COSE},
+			Why:     "it picks one proof of a proof set, and this presentation has one signature; to accept one key only, pass WithResolver a resolver whose documents list that key alone",
+		},
+		{
+			Options: []string{"WithExpectedProofPurpose"},
+			Set:     (*presentationOptions).expectsAnotherPurpose,
+			Entries: []optrules.Entry{optrules.Verify},
+			Formats: []optrules.Format{optrules.JWT11, optrules.JOSE, optrules.COSE},
+			Why:     "the presentation names no proof purpose, and its key is always one the holder lists under authentication; pass authentication or leave the option out",
+			Err:     jsonmap.ErrProofPurposeMismatch,
+		},
+		{
+			Options: []string{"WithProofVerificationMethod"},
+			Set:     (*presentationOptions).selectsUnreadProof,
+			Entries: []optrules.Entry{optrules.Verify},
+			Why:     "it picks the proof to check, and a Parse function checks none without WithVerifyProof; pass WithVerifyProof as well, or pass it to Verify",
+		},
+		{
+			Options: []string{"WithExpectedProofPurpose"},
+			Set:     (*presentationOptions).expectsUncheckedPurpose,
+			Entries: []optrules.Entry{optrules.Verify},
+			Why:     "a Parse function compares the purpose of no proof without WithVerifyProof; pass WithVerifyProof as well, or pass it to Verify",
+		},
+		{
 			Options: []string{"WithLegacyDocuments"},
 			Set:     (*presentationOptions).acceptsLegacyDocuments,
 			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
@@ -156,6 +184,25 @@ func (o *presentationOptions) hasKBBoundsOnly() bool { return o.kb.BoundsOnly() 
 
 func (o *presentationOptions) replacesProof() bool { return o.replaceProof }
 
+func (o *presentationOptions) selectsProof() bool { return o.proofVerificationMethod != "" }
+
+// expectsAnotherPurpose reports whether the caller expects a purpose other
+// than the one every presentation secured as a token is verified under.
+func (o *presentationOptions) expectsAnotherPurpose() bool {
+	return o.diProofPurpose() != "authentication"
+}
+
+// selectsUnreadProof reports whether the caller picks a proof in a call that
+// reads none: without the proof check, only WithCheckExpiration does, for the
+// exp and nbf of a JwtProof2020 proof.
+func (o *presentationOptions) selectsUnreadProof() bool {
+	return o.selectsProof() && !o.isVerifyProof && !o.isCheckExpiration
+}
+
+func (o *presentationOptions) expectsUncheckedPurpose() bool {
+	return o.expectedProofPurpose != "" && !o.isVerifyProof
+}
+
 func (o *presentationOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
 // checkOptions parses opts and refuses one that does not apply at this entry
@@ -167,4 +214,10 @@ func checkOptions(opts []PresentationOpt, at optrules.Entry, f optrules.Format) 
 		return nil, err
 	}
 	return o, nil
+}
+
+// checkVerifyOptions is checkOptions for Verify, which always checks the proof.
+func checkVerifyOptions(opts []PresentationOpt, f optrules.Format) error {
+	_, err := checkOptions(append(opts[:len(opts):len(opts)], WithVerifyProof()), optrules.Verify, f)
+	return err
 }
