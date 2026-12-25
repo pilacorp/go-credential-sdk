@@ -222,3 +222,22 @@ func TestValidate_ErrorsHoldNoValueAndStayShort(t *testing.T) {
 		}
 	}
 }
+
+// A schema comes from the caller's loader, often as a remote host sent it.
+func TestValidate_SchemaErrorsAreOneLine(t *testing.T) {
+	for name, schema := range map[string]string{
+		"a $ref with control bytes":        `{"$ref":"x\n\u001b[31mlevel=error"}`,
+		"a pattern with control bytes":     `{"pattern":"(\n\u001b[31mlevel=error"}`,
+		"a member name with control bytes": `{"C\n\u001b[31mlevel=error":{"a":1e999}}`,
+		"a number of 5,000 digits":         `{"a":1` + strings.Repeat("0", 5000) + `}`,
+	} {
+		err := validate(t, schema, `{"a":1}`)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if text := err.Error(); len(text) > 1024 || strings.ContainsAny(text, "\n\x1b") {
+			t.Errorf("%s: the error is %d bytes, %.200q; want one short line", name, len(text), text)
+		}
+	}
+}

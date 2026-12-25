@@ -169,18 +169,27 @@ func NewJOSECredential(vcc CredentialContents, opts ...CredentialOpt) (*JOSECred
 	// root digests. The key is kept: every signing path checks the signature
 	// it is handed against it, so a signature made by another key fails here
 	// rather than at whoever receives the credential.
+	var parsed *JOSECredential
 	tok, signingKey, err := credentialProfile.Seal(
 		joseenv.Unsigned{Payload: vcMap, SD: disclosable, Disclosures: disclosures},
 		options.verificationMethodKey,
-		func(placeholder string) error {
-			_, err := ParseJOSECredential(placeholder)
+		func(placeholder string) (err error) {
+			parsed, err = ParseJOSECredential(placeholder)
 			return err
 		},
 		func() error {
 			if disclosable {
-				return joseenv.RequireNoRootDigests("credential", vcMap, disclosures)
+				if err := joseenv.RequireNoRootDigests("credential", vcMap, disclosures); err != nil {
+					return err
+				}
 			}
-			return nil
+			if len(options.sdDisclosures) == 0 {
+				return nil
+			}
+			// The check above saw only the digests of what the caller
+			// concealed. This one sees the claims, as Verify does when the
+			// holder discloses them.
+			return requireConformingJOSE(parsed.payloadData, false, jsonld)
 		},
 		func() (jwt.SigningKey, error) {
 			return jwt.ResolveJOSESigningKey(context.Background(), vcc.Issuer,
@@ -324,7 +333,7 @@ func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 }
 
 func (j *JOSECredential) Verify(opts ...CredentialOpt) error {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+	if err := checkVerifyOptions(opts, optrules.JOSE); err != nil {
 		return err
 	}
 	return j.executeOptions(append(j.with(opts), WithVerifyProof())...)

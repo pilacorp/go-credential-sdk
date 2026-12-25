@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/json-gold/ld"
 )
 
@@ -133,18 +134,19 @@ var wellKnownContexts = map[string][]byte{
 // process, and marks json-gold's own limit on remote contexts as
 // ErrContextOverflow, so callers check one sentinel whichever limit stopped the
 // operation. A context that did not load is reported by its own error: what
-// json-gold wraps around it repeats the URL as the sender wrote it.
+// json-gold wraps around it repeats the URL as the sender wrote it. Its other
+// errors repeat a term definition or an IRI of the sender's context raw, so the
+// text is held to one line.
 func finishJSONLD(err *error, op string) {
+	var ctxErr *contextError
 	if r := recover(); r != nil {
 		*err = fmt.Errorf("%s: malformed JSON-LD input: %v", op, r)
-		return
-	}
-	var ctxErr *contextError
-	if errors.As(*err, &ctxErr) {
+	} else if errors.As(*err, &ctxErr) {
 		*err = fmt.Errorf("%s: %w", op, ctxErr)
-		return
+	} else {
+		*err = markScopedContextOverflow(markContextOverflow(*err))
 	}
-	*err = markScopedContextOverflow(markContextOverflow(*err))
+	*err = errtext.OneLine(*err)
 }
 
 // CanonicalizeDocument is documented at processor.CanonicalizeDocument, its public name.

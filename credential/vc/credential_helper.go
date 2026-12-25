@@ -344,7 +344,9 @@ func knownSchemaType(t interface{}) bool {
 // property MUST be ignored." VC Data Model 2.0 §4.11 does not say what a
 // verifier of a Data Integrity credential does with such a type, and the SDK
 // skips it the same way; checkRevocation does the same for credentialStatus.
-// If every entry has such a type, validation succeeds.
+// If every entry has such a type, validation succeeds. An entry without a type,
+// or with an empty one, is validated: v1.15.1 and earlier wrote an empty type
+// when Schema.Type was empty, which every builder now refuses.
 func validateCredential(m CredentialData, opts *credentialOptions) error {
 	copyMap := util.ShallowCopyObj(m)
 

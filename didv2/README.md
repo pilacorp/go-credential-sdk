@@ -414,7 +414,7 @@ Backend returns a JSON body with the following shape. Wallet uses these fields t
 {
   "issuerSignature": {
     "r": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-    "s": "0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+    "s": "0x2bcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
     "v": 27
   },
   "docHash": "0xa1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456",
@@ -1358,7 +1358,7 @@ What issuing a DID does differently from `didv2/v1.10.0`; the release notes list
 - `didcontract` `GetCapabilityEpoch` refuses a `signerAddr` that is no address. An empty one was an error already; a DID or other text gave the epoch of `0x0…0` or of another address. The address written as 32 bytes gave the right epoch and is refused now too.
 - `WithRPC`, `WithDIDChainID`, `WithDIDAddressSMC` and `WithDIDConfig` given to one call are used by it, so the nonce and the epoch come from the RPC of the call. Before, the call used the generator's own RPC, chain and registry. A `WithDIDConfig` without `DIDSMCAddr` or `ChainID`, a registry address that is not one, a chain id of 0 or less, and an empty RPC with `WithSyncNonce` or `WithSyncEpoch` are errors.
 - `Validate` refuses a `WithMethod` that forms no DID (`"nda"`, `""`), and an extra method whose controller is not a DID (empty, a bare address, a DID URL such as `did:nda:0x…#key-1`), whose id is not a valid DID URL (a character a URL cannot hold, a `%` without two hex digits, a second `#`), whose `publicKeyHex` has the size of a private key, or whose `publicKeyMultibase` is malformed. Negative zero in metadata is an error, and so is a `json.RawMessage` there that is not UTF-8.
-- `Validate` also refuses an empty `authentication` or `assertionMethod` list, and a `controller` that is empty or not a DID, on the document and on every method, revoked or not. An update of a published document that has one is refused until it is [repaired](#what-a-method-may-publish): scan the stored documents before you upgrade.
+- `Validate` also refuses an empty `authentication` or `assertionMethod` list, and a `controller` that is empty or not a DID, on the document and on every method, revoked or not. An update of a published document that has one is refused until it is [repaired](#what-a-method-may-publish): scan the stored documents before you upgrade. A Sub-DID has no update: `VerifySubDID` answers an anchored one whose document `Validate` now refuses with `StatusInvalid` and reason `id_mismatch`, so issue it again.
 - `RemoveVerificationMethodPurposes` refuses to take the last method out of a list. Grant the purpose to another method first.
 - `DIDDocument` leaves a nil `verificationMethod`, `authentication` or `assertionMethod` out of its JSON; it wrote `null`, which the readers of this SDK refuse. `Hash` gives the value it gave. Decode a refreshed document into a new `DIDDocument`: a list the JSON leaves out does not clear one the variable holds.
 - The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.

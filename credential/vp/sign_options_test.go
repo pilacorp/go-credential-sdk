@@ -97,6 +97,28 @@ func TestSign_VerifyOptionDoesNotBlockACorrectSignature(t *testing.T) {
 	}
 }
 
+// One option list kept for signing and verifying: WithCheckExpiration reads the
+// document before the proof WithProofVerificationMethod names is on it, which
+// must not refuse the call that puts it there.
+func TestSign_PinnedProofWithTheDatesDoesNotBlockSigning(t *testing.T) {
+	resolver := testResolver(t)
+	opts := []vp.PresentationOpt{vp.WithResolver(resolver), vp.WithCheckExpiration(), vp.WithProofVerificationMethod(testDID + "#not-there-yet")}
+	if _, err := vp.NewJSONPresentation(signOptionsContents(), opts...); err != nil {
+		t.Errorf("build: %v", err)
+	}
+	for _, path := range signPaths(resolver) {
+		t.Run(path.name, func(t *testing.T) {
+			verify, _, err := path.sign(t, signOptionsContents(), mustP256Signer(t), opts...)
+			if err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			if err := verify(); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
 // Content options (here WithCheckExpiration) run before signing: a
 // presentation that fails them is never handed to the signer and nothing is
 // attached.

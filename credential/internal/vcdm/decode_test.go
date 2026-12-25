@@ -1,6 +1,7 @@
 package vcdm
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -30,6 +31,25 @@ func TestDecodeDocument_RefusesWhatTwoReadersReadDifferently(t *testing.T) {
 	long := strings.Repeat("n", 10000)
 	if _, err := DecodeDocument([]byte(`{"` + long + `":1,"` + long + `":2}`)); err == nil || len(err.Error()) > 200 {
 		t.Errorf("a long name twice: the error has %d bytes, want it bounded", len(err.Error()))
+	}
+}
+
+// encoding/json names the member it stopped at and prints the number it could
+// not read, both as the sender wrote them.
+func TestDecodeDocument_ErrorIsOneBoundedLine(t *testing.T) {
+	for name, doc := range map[string]string{
+		"a member name with control bytes": `{"C\n\u001b[31mlevel=error":{"a":1e999}}`,
+		"a number of 5,000 digits":         `{"a":1` + strings.Repeat("0", 5000) + `}`,
+	} {
+		_, err := DecodeDocument([]byte(doc))
+		var cause *json.UnmarshalTypeError
+		if !errors.Is(err, jose.ErrMalformed) || !errors.As(err, &cause) {
+			t.Errorf("%s: err = %v, want jose.ErrMalformed over the json error", name, err)
+			continue
+		}
+		if text := err.Error(); len(text) > 400 || strings.ContainsAny(text, "\n\x1b") {
+			t.Errorf("%s: the error is %d bytes, %.120q; want one short line", name, len(text), text)
+		}
 	}
 }
 

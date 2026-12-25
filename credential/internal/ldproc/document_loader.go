@@ -34,10 +34,11 @@ const (
 	maxContextTermBytes = 1 << 10
 )
 
-// contextOverflowError is json-gold's own limit on the remote contexts one
-// @context value processes (JSON-LD 1.1 Processing Algorithms and API §4.1.2
-// step 5.2.3) reported as ErrContextOverflow. The cause comes first on the
-// chain, so errors.As finds json-gold's error, whose text names the context.
+// contextOverflowError reports a limit as ErrContextOverflow with a text of its
+// own: json-gold's on the remote contexts one @context value processes (JSON-LD
+// 1.1 Processing Algorithms and API §4.1.2 step 5.2.3), and scopedContexts'. The
+// cause comes first on the chain, so errors.As finds json-gold's error, whose
+// text names the context.
 type contextOverflowError struct{ cause error }
 
 func (e *contextOverflowError) Error() string   { return e.cause.Error() }
@@ -84,6 +85,7 @@ type contextBudget struct {
 	contexts *contextSource
 	// loads counts the contexts served that are not bundled, repeats included:
 	// a context that names itself ends here, not in json-gold's recursion.
+	// scopedContexts adds each entry it applies.
 	loads int
 	bytes int
 	terms contextTerms

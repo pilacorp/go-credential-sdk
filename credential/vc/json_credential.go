@@ -83,6 +83,11 @@ func ParseJSONCredential(rawJSON []byte, opts ...CredentialOpt) (*JSONCredential
 	}
 	e := &JSONCredential{keptLoader: keptLoader{options.contextLoader}, credentialData: m}
 
+	if !options.isVerifyProof {
+		if err := proofset.RequireProofFor((*jsonmap.JSONMap)(&e.credentialData), options.proofVerificationMethod); err != nil {
+			return nil, fmt.Errorf("failed to parse credential: %w", err)
+		}
+	}
 	return e, e.executeOptions(opts...)
 }
 
@@ -370,7 +375,7 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 }
 
 func (e *JSONCredential) Verify(opts ...CredentialOpt) error {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JSONLD); err != nil {
+	if err := checkVerifyOptions(opts, optrules.JSONLD); err != nil {
 		return err
 	}
 	return e.executeOptions(append(e.with(opts), WithVerifyProof())...)

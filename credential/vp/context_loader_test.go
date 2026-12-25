@@ -117,6 +117,97 @@ func loaderPresentations() map[string]loaderPresentation {
 	}
 }
 
+// A type-scoped context may name another context by a URL relative to the
+// document that defines the type (JSON-LD 1.1 API §4.1.2). A presentation signed
+// under one verifies in every format that reads its own JSON-LD.
+func TestContextLoader_RelativeScopedContextURL(t *testing.T) {
+	const dir = "https://contexts.invalid/scoped/"
+	keys, prov := joseVPFixture(t, loaderDID)
+	load := vp.WithContextLoader(func(_ context.Context, url string) ([]byte, error) {
+		switch url {
+		case dir + "main":
+			return []byte(`{"@context":{"@version":1.1,"Noted":{"@id":"https://example.org/terms#Noted","@context":"inner"},"note":"https://example.org/terms#note"}}`), nil
+		case dir + "inner":
+			return []byte(noteBody), nil
+		}
+		return nil, fmt.Errorf("asked for %s", url)
+	})
+	formats := loaderPresentations()
+	delete(formats, "VP-JWT 1.1") // reads no JSON-LD
+	formats["vp+sd-jwt"] = loaderPresentation{presentation: func(c vp.PresentationContents, opts ...vp.PresentationOpt) (vp.Presentation, error) {
+		return vp.NewJOSEPresentation(c, append(opts, vp.WithSDSelectivePaths([]string{"termsOfUse.note"}))...)
+	}}
+	for name, f := range formats {
+		t.Run(name, func(t *testing.T) {
+			pres, err := f.presentation(vp.PresentationContents{
+				Context: []interface{}{credentialsV2, dir + "main"},
+				Types:   []string{"VerifiablePresentation", "Noted"},
+				Holder:  loaderDID,
+				CustomFields: map[string]interface{}{
+					"termsOfUse": map[string]interface{}{"type": "Noted", "note": "hello"},
+				},
+			}, load, vp.WithResolver(keys))
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			if err := pres.(interface {
+				AddProofByProvider(signer.SignerProvider, ...vp.PresentationOpt) error
+			}).AddProofByProvider(prov, vp.WithResolver(keys)); err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			raw := presentationBytes(t, pres)
+			if name == "vp+sd-jwt" && !strings.Contains(string(raw), "~") {
+				t.Fatal("the token carries no disclosure")
+			}
+			parsed, err := vp.ParsePresentation(raw, load)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if err := parsed.Verify(vp.WithResolver(keys)); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
+// The presentation half of the limit on the contexts of a token: the holder gets
+// the refusal before signing.
+func TestJOSEPresentation_ScopedContextLimitHoldsForSignerAndVerifier(t *testing.T) {
+	keys, prov := joseVPFixture(t, loaderDID)
+	loader := func(n int) vp.PresentationOpt {
+		entries := strings.TrimSuffix(strings.Repeat("{},", n), ",")
+		return vp.WithContextLoader(func(context.Context, string) ([]byte, error) {
+			return []byte(`{"@context":{"@version":1.1,"Noted":{"@id":"https://example.org/terms#Noted","@context":[` + entries + `]}}}`), nil
+		})
+	}
+	contents := vp.PresentationContents{
+		Context: []interface{}{credentialsV2, noteURL},
+		Types:   []string{"VerifiablePresentation", "Noted"},
+		Holder:  loaderDID,
+	}
+	_, err := vp.NewJOSEPresentation(contents, loader(1023), vp.WithResolver(keys))
+	if !errors.Is(err, processor.ErrContextOverflow) || errors.Is(err, vp.ErrNonConformingDocument) {
+		t.Fatalf("build over the limit: err = %v, want ErrContextOverflow alone", err)
+	}
+	pres, err := vp.NewJOSEPresentation(contents, loader(1022), vp.WithResolver(keys))
+	if err != nil {
+		t.Fatalf("build at the limit: %v", err)
+	}
+	if err := pres.AddProofByProvider(prov, vp.WithResolver(keys)); err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	token := presentationBytes(t, pres)
+	for entries, want := range map[int]error{1022: nil, 1023: processor.ErrContextOverflow} {
+		parsed, err := vp.ParsePresentation(token, loader(entries))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if err := parsed.Verify(vp.WithResolver(keys)); !errors.Is(err, want) {
+			t.Errorf("verify with %d entries: err = %v, want %v", entries, err, want)
+		}
+	}
+}
+
 func noteCredential(i int) vc.CredentialContents {
 	return vc.CredentialContents{
 		Context:   []interface{}{credentialsV2, noteURL},

@@ -71,6 +71,10 @@ var ErrKeyRevoked = errors.New("verificationmethod: key revoked")
 // ctx is required so callers can propagate cancellation and deadlines to
 // the underlying I/O (HTTP, gRPC, etc.). Implementations that do no I/O
 // (e.g. an in-memory test resolver) may ignore it.
+//
+// The caller does not read the document's metadata, so an implementation
+// refuses a deactivated DID itself, with an error that wraps ErrDIDNotFound as
+// HTTPResolver does.
 type ResolverProvider interface {
 	ResolveDocument(ctx context.Context, did string) (*DIDDocument, error)
 }

@@ -15,6 +15,10 @@ import (
 // MaxValue is the most bytes of one value an error message carries.
 const MaxValue = 256
 
+// maxText is the most bytes OneLine leaves uncut: room for a few clipped values
+// and what the SDK says about them.
+const maxText = 4 * MaxValue
+
 // Clip returns s cut to at most its first 256 bytes, with "..." when it was
 // cut. The cut falls on a UTF-8 character boundary, so a valid string stays
 // valid in logs.

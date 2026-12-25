@@ -55,7 +55,7 @@ func createDisclosureData(document map[string]interface{}, baseProofValue string
 
 	// 6. Filter base signatures to non-mandatory quads that are selectively
 	//    disclosed.
-	var filtered [][]byte
+	filtered := [][]byte{} // not nil, which CBOR writes as null
 	index := 0
 	for _, sig := range bp.Signatures {
 		for {

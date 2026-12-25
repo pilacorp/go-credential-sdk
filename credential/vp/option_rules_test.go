@@ -354,3 +354,64 @@ func TestPresentationKeyBindingBadPolicyIsNotATokenRefusal(t *testing.T) {
 		})
 	}
 }
+
+// Without a proof check a Parse function reads neither the pinned proof nor the
+// expected purpose, so it refuses them instead of returning as if they held.
+func TestParsePresentation_ProofExpectationsNeedTheProofCheck(t *testing.T) {
+	const did = "did:example:vp-parse-unchecked"
+	keys, prov := vpHolderFixture(t, did)
+	resolver := vp.WithResolver(keys)
+	signed := signedInEveryForm(t, did, keys, prov)
+	pin, purpose := vp.WithProofVerificationMethod(did+"#key-1"), vp.WithExpectedProofPurpose("authentication")
+	for name, s := range signed {
+		t.Run(name, func(t *testing.T) {
+			out, err := s.Serialize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var raw []byte
+			switch out := out.(type) {
+			case string:
+				raw = []byte(out)
+			case []byte:
+				raw = out
+			default:
+				if raw, err = json.Marshal(out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parse := func(opts ...vp.PresentationOpt) error {
+				_, err := vp.ParsePresentation(raw, append(opts, resolver)...)
+				return err
+			}
+			dates := vp.WithCheckExpiration()
+			for option, err := range map[string]error{
+				"pin": parse(pin), "purpose": parse(purpose), "purpose with the dates": parse(purpose, dates),
+			} {
+				if !errors.Is(err, vp.ErrOptionNotApplicable) {
+					t.Errorf("%s: %v, want ErrOptionNotApplicable", option, err)
+				}
+			}
+			accepted := map[string]error{
+				"nothing": parse(), "the signing key": parse(vp.WithVerificationMethodKey("key-1")),
+				"an empty pin and purpose":     parse(vp.WithProofVerificationMethod(""), vp.WithExpectedProofPurpose("")),
+				"purpose with the proof check": parse(purpose, vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience)),
+			}
+			// A token refuses the pin in any call, with a reason of its own.
+			if name == "JSON-LD" {
+				for option, err := range map[string]error{"WithProofVerificationMethod": parse(pin), "WithExpectedProofPurpose": parse(purpose)} {
+					if err == nil || !strings.HasPrefix(err.Error(), option+" ") || !strings.Contains(err.Error(), "pass WithVerifyProof") {
+						t.Errorf("%v, want a text naming %s and WithVerifyProof", err, option)
+					}
+				}
+				accepted["pin with the proof check"] = parse(pin, vp.WithVerifyProof(), vp.WithExpectedDomain(testVerifierAudience))
+				accepted["pin with the dates"] = parse(pin, dates)
+			}
+			for option, err := range accepted {
+				if err != nil {
+					t.Errorf("%s: %v", option, err)
+				}
+			}
+		})
+	}
+}

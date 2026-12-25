@@ -54,3 +54,23 @@ func TestWithoutURL(t *testing.T) {
 		t.Errorf("a long text is %d bytes", len(got))
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	if OneLine(nil) != nil {
+		t.Error("nil became an error")
+	}
+	long := strings.Repeat("é", 512) // 1024 bytes
+	for name, tc := range map[string]struct{ text, want string }{
+		"short":             {"expand: tên không hợp lệ", "expand: tên không hợp lệ"},
+		"at the limit":      {long, long},
+		"over the limit":    {long + "x", strings.Repeat("é", 128) + "..."},
+		"a line break":      {"a\nlevel=error", `a\u000alevel=error`},
+		"a terminal escape": {"\x1b[31m", `\u001b[31m`},
+	} {
+		err := errors.New(tc.text)
+		got := OneLine(err)
+		if got.Error() != tc.want || !errors.Is(got, err) {
+			t.Errorf("%s: %.60q, want %.60q with its cause", name, got, tc.want)
+		}
+	}
+}

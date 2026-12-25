@@ -143,6 +143,54 @@ func loaderFormats() map[string]loaderFormat {
 	}
 }
 
+// scopedEntries is a loader of a context whose type Noted applies n scoped
+// context entries.
+func scopedEntries(n int) vc.CredentialOpt {
+	entries := strings.TrimSuffix(strings.Repeat("{},", n), ",")
+	return vc.WithContextLoader(func(context.Context, string) ([]byte, error) {
+		return []byte(`{"@context":{"@version":1.1,"Noted":{"@id":"https://example.org/terms#Noted","@context":[` + entries + `]},"note":"https://example.org/terms#note"}}`), nil
+	})
+}
+
+// Finding the claims of a token takes at most 1024 contexts, the loaded ones
+// included. An issuer gets the refusal before its signer runs, not from the
+// first verifier.
+func TestJOSECredential_ScopedContextLimitHoldsForSignerAndVerifier(t *testing.T) {
+	priv, keys := loaderKey(t)
+	prov, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := noteContents()
+	contents.Types = append(contents.Types, "Noted")
+	for _, format := range []string{"vc+jwt", "vc+sd-jwt"} {
+		t.Run(format, func(t *testing.T) {
+			f := loaderFormats()[format]
+			_, err := f.build(contents, scopedEntries(1023), vc.WithResolver(keys))
+			if !errors.Is(err, processor.ErrContextOverflow) || errors.Is(err, vc.ErrNonConformingDocument) {
+				t.Fatalf("build over the limit: err = %v, want ErrContextOverflow alone", err)
+			}
+			cred, err := f.build(contents, scopedEntries(1022), vc.WithResolver(keys))
+			if err != nil {
+				t.Fatalf("build at the limit: %v", err)
+			}
+			if err := f.sign(cred, prov, vc.WithResolver(keys)); err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			token := wireBytes(t, cred)
+			for entries, want := range map[int]error{1022: nil, 1023: processor.ErrContextOverflow} {
+				parsed, err := vc.ParseCredential(token, scopedEntries(entries))
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if err := parsed.Verify(vc.WithResolver(keys)); !errors.Is(err, want) {
+					t.Errorf("verify with %d entries: err = %v, want %v", entries, err, want)
+				}
+			}
+		})
+	}
+}
+
 func wireBytes(t *testing.T, c interface{ Serialize() (any, error) }) []byte {
 	t.Helper()
 	out, err := c.Serialize()
@@ -338,6 +386,55 @@ func TestContextLoader_RelativeContextURL(t *testing.T) {
 	l.take()
 	if got, err := vc.LegacyHash(cred); err != nil || got != underBase {
 		t.Errorf("LegacyHash = %s, %v; want %s", got, err, underBase)
+	}
+}
+
+// A type-scoped context may name another context by a URL relative to the
+// document that defines the type (JSON-LD 1.1 API §4.1.2). What the SDK signs
+// under one verifies in every format.
+func TestContextLoader_RelativeScopedContextURL(t *testing.T) {
+	const dir = "https://contexts.invalid/scoped/"
+	priv, resolver := loaderKey(t)
+	prov, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, scoped := range map[string]string{
+		"absolute": dir + "inner",
+		"relative": "inner",
+	} {
+		for format, f := range loaderFormats() {
+			t.Run(name+"/"+format, func(t *testing.T) {
+				opts := []vc.CredentialOpt{vc.WithResolver(resolver), vc.WithContextLoader(func(_ context.Context, url string) ([]byte, error) {
+					switch url {
+					case dir + "main":
+						return []byte(`{"@context":{"@version":1.1,"Noted":{"@id":"https://example.org/terms#Noted","@context":"` + scoped + `"},"note":"https://example.org/terms#note"}}`), nil
+					case dir + "inner":
+						return []byte(noteBody), nil
+					}
+					return nil, fmt.Errorf("asked for %s", url)
+				})}
+				contents := noteContents()
+				contents.Context = []interface{}{contextV2, dir + "main"}
+				contents.Types = append(contents.Types, "Noted")
+				build, sign := opts, opts
+				if format == "ecdsa-rdfc-2019" {
+					sign = append(sign[:2:2], vc.WithVerificationMethodKey("key-1"))
+				} else {
+					build = append(build[:2:2], vc.WithVerificationMethodKey("key-1"))
+				}
+				cred, err := f.build(contents, build...)
+				if err != nil {
+					t.Fatalf("build: %v", err)
+				}
+				if err := f.sign(cred, prov, sign...); err != nil {
+					t.Fatalf("sign: %v", err)
+				}
+				if err := cred.Verify(opts...); err != nil {
+					t.Fatalf("verify: %v", err)
+				}
+			})
+		}
 	}
 }
 

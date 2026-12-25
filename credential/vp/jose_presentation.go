@@ -304,18 +304,24 @@ func requireEnvelopedCredentials(m PresentationData, presentationType string) er
 // An unsigned token is refused here rather than enveloped under a label it has
 // not earned.
 func envelopeMediaType(token string) (string, error) {
-	base := token
-	if i := strings.IndexByte(base, '~'); i >= 0 {
-		base = base[:i]
-	}
-	if parts := strings.Split(base, "."); len(parts) != 3 || parts[2] == "" {
-		return "", fmt.Errorf("credential is not signed; sign it before putting it in a presentation")
+	if err := requireSignedToken(token); err != nil {
+		return "", err
 	}
 	if sdjwt.IsSDJWT(token) {
 		return vc.TypeVCSDJWT, nil
 	}
 
 	return vc.TypeVCJWT, nil
+}
+
+// requireSignedToken refuses a credential token, a JWS or an SD-JWT, whose
+// signature part is empty: every verifier refuses the presentation carrying it.
+func requireSignedToken(token string) error {
+	jws, _, _ := strings.Cut(token, "~")
+	if parts := strings.Split(jws, "."); len(parts) != 3 || parts[2] == "" {
+		return fmt.Errorf("credential is not signed; sign it before putting it in a presentation")
+	}
+	return nil
 }
 
 // Deprecated: prefer AddProofByProvider with a signer provider; this legacy signing helper may be removed in a future release.
@@ -344,6 +350,12 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return err
 	}
 
+	// The challenge and domain change nothing these checks read, so they run on
+	// the presentation as it is, before the signer does, as on the VC 1.1 JWT.
+	if err := j.executeOptions(signingOptions(j.with(opts))...); err != nil {
+		return err
+	}
+
 	// Sign checks the 64-byte r||s shape and verifies the signature against
 	// the key the header names, so a signer that does not hold that key fails
 	// here instead of at the verifier.
@@ -352,17 +364,9 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		return err
 	}
 
-	// Commit only once there is a signature to commit, and undo it if the
-	// options reject what was produced, so a failed call leaves the
-	// presentation exactly as it found it. Challenge and domain rewrite the
-	// payload, so three fields move together and a rollback is unavoidable here.
-	prevPayload, prevTok := j.payloadData, j.tok
+	// Commit only once there is a signature to commit, so a failed call leaves
+	// the presentation exactly as it found it.
 	j.payloadData, j.tok.SigningInput, j.tok.Signature = payload, signingInput, signature
-	if err := j.executeOptions(signingOptions(j.with(opts))...); err != nil {
-		j.payloadData, j.tok = prevPayload, prevTok
-		return err
-	}
-
 	return nil
 }
 
@@ -413,7 +417,7 @@ func (j *JOSEPresentation) GetSigningInput() ([]byte, error) {
 }
 
 func (j *JOSEPresentation) Verify(opts ...PresentationOpt) error {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JOSE); err != nil {
+	if err := checkVerifyOptions(opts, optrules.JOSE); err != nil {
 		return err
 	}
 	opts = append(verifyOptions(j.with(opts)), WithVerifyProof())

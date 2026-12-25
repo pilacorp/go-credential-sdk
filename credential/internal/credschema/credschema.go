@@ -94,7 +94,7 @@ func (v *Validator) Validate(schemaID string) error {
 		if load, ok := errors.AsType[*jsonschema.LoadURLError](err); ok {
 			return fmt.Errorf("failed to load schema %q: %w", errtext.Clip(load.URL), load.Err)
 		}
-		return fmt.Errorf("schema %q cannot be used: %s", errtext.Clip(schemaID), errtext.Clip(err.Error()))
+		return fmt.Errorf("schema %q cannot be used: %s", errtext.Clip(schemaID), errtext.Line(err.Error()))
 	}
 	if v.passed[schema] {
 		return nil
@@ -154,10 +154,10 @@ func (v *Validator) read(url string) (any, error) {
 }
 
 // decode reads numbers as float64, not as json.Number, which the evaluator
-// would expand: 1e99999999 is an error here.
+// would expand: 1e99999999 is an error here, whose text repeats the number.
 func decode(raw []byte) (doc any, err error) {
 	err = json.Unmarshal(raw, &doc)
-	return doc, err
+	return doc, errtext.OneLine(err)
 }
 
 func deeperThan(doc any, levels int) bool {

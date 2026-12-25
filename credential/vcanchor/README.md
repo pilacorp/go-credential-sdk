@@ -184,7 +184,9 @@ The receipt is the thing under test, so the other three arguments come from
 elsewhere:
 
 - `vcHash`: compute it from the credential being verified. A receipt of another
-  credential is then `false`.
+  credential is then `false`. For a credential anchored by v1.15.1 or earlier, when
+  `cred.Hash()` gives `false`, try `vc.LegacyHash(cred)`: some of those hashes changed. Two
+  credentials that differ only in what those releases left unsigned share it.
 - `anchoredRoot`: a root you have confirmed on chain. A forger builds a tree over their
   own leaves, and every receipt cut from it agrees with itself, so `receipt.Root`
   alone proves nothing. Ask `vccontract`'s `IsRootAnchored` with `receipt.TxHash`, the

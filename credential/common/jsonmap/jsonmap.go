@@ -644,7 +644,9 @@ func signatureField(proofType string) string {
 // proof options in §3.5.9 step 1 (ecdsa-sd-2023).
 // No property is filtered here — every option the signer put on the proof,
 // including ones this SDK does not model, is part of the hash; the document's
-// @context decides which terms are meaningful.
+// @context decides which terms are meaningful. dto.Proof does not carry an
+// empty string, so an option another implementation signed as "" is missing
+// here and its proof is refused.
 func (m *JSONMap) ecdsaProofConfig(proof *dto.Proof) (map[string]interface{}, error) {
 	if proof == nil {
 		return nil, fmt.Errorf("proof is nil")

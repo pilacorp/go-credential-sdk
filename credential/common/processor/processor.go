@@ -29,6 +29,16 @@ type ContextLoaderFunc = ldproc.ContextLoaderFunc
 // issues, and a limit below that would stop its own credentials verifying. A
 // consumer that verifies documents from untrusted callers sets both fields
 // from that credential, with headroom.
+//
+// MaxValues is the number of JSON values the document may hold: every object
+// member and every array element at any depth, inline @context bodies included.
+// It is checked on the JSON before json-gold runs.
+//
+// MaxScopedContextUses is how many times one json-gold operation may apply a
+// term's scoped context or a node's own @context. One verification runs a few
+// operations, and each may reach the limit. On the old canonical forms a set
+// limit also needs every scoped context the document's @context defines to load,
+// used or not.
 type JSONLDLimits = ldproc.JSONLDLimits
 
 // JSONLDOptions is what the JSON-LD entry points of this package take besides
@@ -36,6 +46,13 @@ type JSONLDLimits = ldproc.JSONLDLimits
 // SDK does not bundle. The zero value sets no limit and has no loader. A value
 // can be reused and shared between goroutines; only what Pinned returns serves
 // a single call.
+//
+// It holds JSONLDLimits, embedded, and ContextLoader, a ContextLoaderFunc:
+// without one, a document that names a context this SDK does not bundle is
+// refused with ErrNoContextLoader. Pinned returns the options for one call that
+// reads the same document more than once: the loader is asked at most once for
+// each URL. UsedContexts returns, by URL, a copy of every context the calls
+// given a pinned value loaded.
 type JSONLDOptions = ldproc.JSONLDOptions
 
 // ProcessorOpt represents an option for JSON-LD processing.

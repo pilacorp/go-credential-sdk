@@ -76,6 +76,8 @@ type Client struct {
 
 type Option func(*Client)
 
+// WithHTTPClient sets the HTTP client lists are fetched with. Set its Timeout:
+// a server that never answers holds a client without one. nil keeps the default.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
 		if client == nil {

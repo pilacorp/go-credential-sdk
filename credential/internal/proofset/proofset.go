@@ -3,9 +3,12 @@
 package proofset
 
 import (
+	"fmt"
+
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 )
 
 // VerifiedProofs returns the proofs VerifyProof(resolver, targetVM, ...)
@@ -25,6 +28,21 @@ func VerifiedProofs(m *jsonmap.JSONMap, targetVM string) ([]dto.Proof, error) {
 		return proofs[i : i+1], nil
 	}
 	return nil, nil
+}
+
+// RequireProofFor refuses a targetVM no proof of m names, as VerifyProof does,
+// for a document read without VerifyProof: a mistyped one would leave the
+// checks on VerifiedProofs with nothing to read. It is not for a document about
+// to be signed, whose proof is not there yet.
+func RequireProofFor(m *jsonmap.JSONMap, targetVM string) error {
+	if targetVM == "" {
+		return nil
+	}
+	proofs, err := VerifiedProofs(m, targetVM)
+	if err == nil && len(proofs) == 0 {
+		err = fmt.Errorf("no proof found for verification method %q", errtext.Clip(targetVM))
+	}
+	return err
 }
 
 // SignsCanonicalForm reports whether any proof on the document signs its

@@ -18,7 +18,7 @@ import (
 // documents. It does no I/O, so it is ideal for tests and offline use — for
 // example to verify credentials signed with key types the production DID
 // resolver does not yet publish (RSA, P-256). Safe for concurrent use: Add
-// may run alongside ResolveDocument, e.g. while vc.Verify fans out its checks.
+// may run alongside ResolveDocument.
 type StaticResolver struct {
 	mu   sync.RWMutex
 	docs map[string]*DIDDocument

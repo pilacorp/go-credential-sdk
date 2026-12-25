@@ -110,7 +110,7 @@ func Check(body map[string]interface{}, rules Rules, jsonld processor.JSONLDOpti
 	// Compaction drops null array elements, except inside a JSON literal; a
 	// reader still sees one where it shifts the signed values. (Compaction
 	// spreads an array literal's elements as values at every depth, so a
-	// literal it changes, such as [1], [[1], [2]], [] or [null], is refused:
+	// literal it changes, such as [null], [[1, 2], 3] or [[], 1], is refused:
 	// closed, not open.)
 	if path, found := nullElement(body, own, ""); found {
 		return notCompacted(path)

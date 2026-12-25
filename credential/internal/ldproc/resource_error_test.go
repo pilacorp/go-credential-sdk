@@ -113,6 +113,11 @@ func TestExpandJSONLD_TheRefusedValueIsClipped(t *testing.T) {
 	for name, doc := range map[string]map[string]interface{}{
 		"type": {"@context": "https://www.w3.org/ns/credentials/v2", "type": []interface{}{"VerifiableCredential", long}},
 		"id":   {"@context": "https://www.w3.org/ns/credentials/v2", "type": "VerifiableCredential", "id": long},
+		// json-gold writes these into its errors itself.
+		"an IRI of its context":            {"@context": map[string]interface{}{"t": "a\nlevel=error \x1b[31m"}},
+		"a term definition of its context": {"@context": map[string]interface{}{"t": []interface{}{long + "\n"}}},
+		"a key of a definition":            {"@context": map[string]interface{}{"t": map[string]interface{}{"@id": "https://example.org/t", "\n" + long: 1}}},
+		"a definition in a scoped context": {"@context": map[string]interface{}{"T": map[string]interface{}{"@id": "https://example.org/T", "@context": map[string]interface{}{"t": []interface{}{"\n" + long}}}}, "@type": "T"},
 	} {
 		_, err := ExpandJSONLD(doc, JSONLDOptions{})
 		if !NotWellFormed(err) {
@@ -120,6 +125,9 @@ func TestExpandJSONLD_TheRefusedValueIsClipped(t *testing.T) {
 		}
 		if n := len(err.Error()); n > 1024 {
 			t.Errorf("%s: error text is %d bytes, want at most 1024", name, n)
+		}
+		if strings.ContainsAny(err.Error(), "\n\x1b") {
+			t.Errorf("%s: a control character reaches the error: %.200q", name, err)
 		}
 	}
 }

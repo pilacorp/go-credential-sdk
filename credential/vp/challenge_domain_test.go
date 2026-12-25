@@ -422,10 +422,11 @@ func TestJWTVP_ChallengeDomain_SetAtSignTime(t *testing.T) {
 	}
 }
 
-// Data Integrity § 2.1 allows domain to be a set of strings, e.g. a
-// presentation a wallet may show to any of several relying parties. Such a
-// proof must verify, and satisfy WithExpectedDomain for every listed domain.
-func TestVP_ChallengeDomain_AcceptsDomainSet(t *testing.T) {
+// Data Integrity 1.0 §2.1 allows domain to be a set of strings, and §4.4
+// refuses a proof whose domain does not hold the same strings the verifier
+// expects: a proof that names another relying party too was not made for this
+// one alone.
+func TestVP_ChallengeDomain_SetMustEqualTheExpected(t *testing.T) {
 	const holder = "did:example:vp-domain-set"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -434,6 +435,39 @@ func TestVP_ChallengeDomain_AcceptsDomainSet(t *testing.T) {
 	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(holder,
 		mustP256VM(t, holder, "key-1", &priv.PublicKey)))
 
+	const want = "rp-a.example"
+	for _, tc := range []struct {
+		name    string
+		domain  dto.StringOrStrings
+		refused bool
+	}{
+		{"the expected domain", dto.StringOrStrings{want}, false},
+		{"the expected domain twice", dto.StringOrStrings{want, want}, false},
+		{"the expected domain first of two", dto.StringOrStrings{want, "rp-b.example"}, true},
+		{"the expected domain last of two", dto.StringOrStrings{"rp-b.example", want}, true},
+		{"another domain", dto.StringOrStrings{"rp-b.example"}, true},
+		{"no domain", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pres := signedForDomains(t, holder, priv, tc.domain)
+			if err := pres.Verify(vp.WithResolver(resolver)); err != nil {
+				t.Fatalf("without an expected domain: %v", err)
+			}
+			err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(want))
+			if !tc.refused && err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+			if tc.refused && !errors.Is(err, vp.ErrDomainMismatch) {
+				t.Fatalf("verify = %v, want ErrDomainMismatch", err)
+			}
+		})
+	}
+}
+
+// signedForDomains returns a presentation whose Data Integrity proof signs
+// domain. The proof is attached: WithDomain writes one domain only.
+func signedForDomains(t *testing.T, holder string, priv *ecdsa.PrivateKey, domain dto.StringOrStrings) vp.Presentation {
+	t.Helper()
 	var m jsonmap.JSONMap
 	if err := json.Unmarshal(vpDoc(holder), &m); err != nil {
 		t.Fatalf("unmarshal vp: %v", err)
@@ -445,7 +479,7 @@ func TestVP_ChallengeDomain_AcceptsDomainSet(t *testing.T) {
 		VerificationMethod: holder + "#key-1",
 		ProofPurpose:       "authentication",
 		Challenge:          "nonce-123",
-		Domain:             dto.StringOrStrings{"rp-a.example", "rp-b.example"},
+		Domain:             domain,
 	}
 
 	docHash, err := m.DocumentDigest()
@@ -477,15 +511,7 @@ func TestVP_ChallengeDomain_AcceptsDomainSet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse vp: %v", err)
 	}
-
-	for _, domain := range []string{"rp-a.example", "rp-b.example"} {
-		if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(domain)); err != nil {
-			t.Fatalf("verify with expected domain %q: %v", domain, err)
-		}
-	}
-	if err := pres.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain("evil.example")); err == nil {
-		t.Fatal("a domain outside the set must not verify")
-	}
+	return pres
 }
 
 // A challenge or domain read from the proof is quoted in the mismatch error,

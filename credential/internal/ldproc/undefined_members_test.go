@@ -1,9 +1,12 @@
 package ldproc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +75,121 @@ func TestUndefinedMembers_CountsTheContextsOfTheTypes(t *testing.T) {
 	}
 	if _, err := UndefinedMembers(doc, JSONLDOptions{JSONLDLimits: JSONLDLimits{MaxScopedContextUses: 2}}); !errors.Is(err, ErrTooManyScopedContextUses) || NotWellFormed(err) {
 		t.Errorf("over the limit: err = %v, want ErrTooManyScopedContextUses and no blame on the document", err)
+	}
+}
+
+// A type's context is read relative to the document that defines the type, in
+// every place a context URL may stand in it, and that document's own data is
+// left as the loader gave it: a second call reads the same.
+func TestUndefinedMembers_RelativeScopedContext(t *testing.T) {
+	const dir = "https://contexts.invalid/scoped/"
+	for name, scoped := range map[string]string{
+		"absolute":                               `"` + dir + `inner"`,
+		"relative":                               `"inner"`,
+		"from the root":                          `"/scoped/inner"`,
+		"in an array":                            `[{"other":"https://example.org/terms#other"},"inner"]`,
+		"imported":                               `{"@version":1.1,"@import":"inner"}`,
+		"imported, with a term that has its own": `{"@version":1.1,"@import":"nested"}`,
+		"in a term, beside the member's own": `{"note":"https://example.org/terms#note",
+			"badge":{"@id":"https://example.org/terms#badge","@context":"inner"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			options := JSONLDOptions{ContextLoader: func(_ context.Context, url string) ([]byte, error) {
+				switch url {
+				case dir + "main":
+					return []byte(`{"@context":{"@version":1.1,"Noted":{"@id":"https://example.org/terms#Noted","@context":` + scoped + `}}}`), nil
+				case dir + "inner":
+					return []byte(`{"@context":{"note":"https://example.org/terms#note"}}`), nil
+				case dir + "nested":
+					return []byte(`{"@context":{"note":"https://example.org/terms#note",
+						"badge":{"@id":"https://example.org/terms#badge","@context":"inner"}}}`), nil
+				}
+				return nil, fmt.Errorf("asked for %s", url)
+			}}
+			doc := map[string]interface{}{
+				"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", dir + "main"},
+				"type":     []interface{}{"VerifiableCredential", "Noted"},
+				"note":     "defined by the type's context",
+				"stray":    "defined by none",
+			}
+			for call := 1; call <= 2; call++ {
+				got, err := UndefinedMembers(doc, options)
+				if err != nil || !slices.Equal(got, []string{"stray"}) {
+					t.Fatalf("call %d: UndefinedMembers = %v, %v; want [stray]", call, got, err)
+				}
+			}
+		})
+	}
+}
+
+// A relative @vocab in a type's context resolves against the document's base,
+// not the context's URL. A member it does not make absolute is one expansion
+// drops, and both must say so.
+func TestUndefinedMembers_RelativeVocabInAScopedContext(t *testing.T) {
+	const main = "https://contexts.invalid/scoped/main"
+	for scoped, want := range map[string][]string{
+		`{"@vocab":"sub/"}`: {"note"},
+		`{"@vocab":""}`:     {"note"},
+		`[{"@base":"https://base.invalid/"},{"@vocab":"sub/"}]`: nil,
+		`[{"@vocab":"sub/"},{"@base":"https://base.invalid/"}]`: {"note"},
+	} {
+		options := JSONLDOptions{ContextLoader: func(_ context.Context, url string) ([]byte, error) {
+			if url != main {
+				return nil, fmt.Errorf("asked for %s", url)
+			}
+			return []byte(`{"@context":{"@version":1.1,"Noted":{"@id":"https://example.org/terms#Noted","@context":` + scoped + `}}}`), nil
+		}}
+		doc := map[string]interface{}{
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", main},
+			"type":     []interface{}{"VerifiableCredential", "Noted"},
+			"note":     "x",
+		}
+		if _, err := ExpandJSONLD(doc, options); (err == nil) != (want == nil) {
+			t.Errorf("%s: expansion = %v", scoped, err)
+		}
+		if got, err := UndefinedMembers(doc, options); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: UndefinedMembers = %v, %v; want %v", scoped, got, err, want)
+		}
+	}
+}
+
+// Each entry of a scoped context copies all the terms active so far, so the
+// entries are on the budget of the contexts an operation loads. Here two are
+// taken before "Noted": the context that is loaded, and the entry the 2.0
+// context gives VerifiableCredential.
+func TestUndefinedMembers_BoundsTheEntriesOfScopedContexts(t *testing.T) {
+	const loaded = "https://contexts.invalid/noted"
+	for _, tc := range []struct {
+		entries, uses int
+		refused       bool
+	}{
+		{1022, 1, false},
+		{1023, 1, true},
+		{511, 2, false},
+		{512, 2, true},
+	} {
+		entries := strings.TrimSuffix(strings.Repeat("{},", tc.entries), ",")
+		options := JSONLDOptions{ContextLoader: func(context.Context, string) ([]byte, error) {
+			return []byte(`{"@context":{"@version":1.1,"Noted":{"@id":"https://example.org/terms#Noted","@context":[` + entries + `]}}}`), nil
+		}}
+		types := []interface{}{"VerifiableCredential"}
+		for range tc.uses {
+			types = append(types, "Noted")
+		}
+		_, err := UndefinedMembers(map[string]interface{}{
+			"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", loaded},
+			"type":     types,
+		}, options)
+		if !tc.refused {
+			if err != nil {
+				t.Errorf("%d entries, %d uses: %v", tc.entries, tc.uses, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrContextOverflow) {
+			t.Errorf("%d entries, %d uses: err = %v, want ErrContextOverflow", tc.entries, tc.uses, err)
+		} else if strings.Contains(err.Error(), scopedContextURL) {
+			t.Errorf("%q names a context no document has", err)
+		}
 	}
 }

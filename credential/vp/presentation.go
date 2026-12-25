@@ -73,10 +73,12 @@ type PresentationContents struct {
 
 // ErrAudienceUnbound is returned by Verify when the presentation's binding to
 // its verifier must be checked and WithExpectedDomain does not say who the
-// verifier is: when WithRequireAudience is set, on any presentation, and
-// when a presentation secured as a JWT or CWT (vp+jwt, vp+sd-jwt, VC 1.1 JWT,
-// vp+cose, a JwtProof2020 proof) carries an aud, which must name the
-// verifier (RFC 7519 §4.1.3); that refusal also wraps jwt.ErrAudience.
+// verifier is: when WithRequireAudience is set, on any presentation, when
+// WithExpectedDomain is given an empty domain (that refusal also wraps
+// jose.ErrInvalidArgument), and when a presentation secured as a JWT or CWT
+// (vp+jwt, vp+sd-jwt, VC 1.1 JWT, vp+cose, a JwtProof2020 proof) carries an
+// aud, which must name the verifier (RFC 7519 §4.1.3); that refusal also wraps
+// jwt.ErrAudience.
 //
 // Checking only that some audience exists checks nothing worth having,
 // because a presentation minted for a different verifier carries one too.
@@ -155,7 +157,9 @@ type presentationOptions struct {
 	domain    string
 	// Verifying: every checked proof must carry exactly these values.
 	expectedChallenge string
+	expectsChallenge  bool // WithExpectedChallenge was passed, whatever its value
 	expectedDomain    string
+	expectsDomain     bool // WithExpectedDomain was passed, whatever its value
 	// requireAudience makes verifying any presentation without
 	// WithExpectedDomain an error rather than a pass with aud and domain unchecked.
 	requireAudience bool
@@ -180,8 +184,12 @@ type presentationOptions struct {
 // WithExpectedProofPurpose tells Verify to expect this proof purpose instead of
 // authentication. Data Integrity 1.0 §4.4 requires the comparison. A
 // JwtProof2020 proof has no proofPurpose: its JWT must carry the vp claim,
-// which only authentication accepts. An empty purpose leaves the default in
-// place.
+// which only authentication accepts. A presentation secured as a JWT or
+// COSE_Sign1 has none either, and its key is always one listed under
+// authentication: another purpose is refused there, wrapping
+// ErrOptionNotApplicable and jsonmap.ErrProofPurposeMismatch. An empty purpose
+// leaves the default in place. A Parse function needs WithVerifyProof beside it
+// and returns ErrOptionNotApplicable otherwise.
 func WithExpectedProofPurpose(purpose string) PresentationOpt {
 	return func(p *presentationOptions) {
 		if purpose == "" {
@@ -201,7 +209,16 @@ func (o *presentationOptions) diProofPurpose() string {
 
 // WithProofVerificationMethod restricts proof verification to the single proof
 // bound to the given verification method URL. By default all proofs in the set
-// must verify; with this option only the selected proof is checked.
+// must verify; with this option only the selected proof is checked. A
+// presentation secured as a JWT or COSE_Sign1 has one signature and no proof to
+// select, so Verify refuses the option there with ErrOptionNotApplicable; to
+// accept one key only, pass WithResolver a resolver whose documents list that
+// key alone. An empty vm selects no proof, as if the option were left out. It
+// does not turn the proof check on: a Parse function needs WithVerifyProof
+// beside it and returns ErrOptionNotApplicable otherwise. With
+// WithCheckExpiration in place of WithVerifyProof it is accepted, and says whose
+// exp and nbf count when the presentation carries JwtProof2020 proofs: that
+// checks dates only, no signature. AddCustomProof does not read it.
 func WithProofVerificationMethod(vm string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.proofVerificationMethod = vm
@@ -306,7 +323,8 @@ func WithVerificationMethodKey(key string) PresentationOpt {
 }
 
 // WithVerifyProof enables proof verification during presentation parsing.
-// Signing calls ignore it; to check a proof added with AddCustomProof, call
+// AddProof and AddProofByProvider ignore it. AddCustomProof on a JSON-LD
+// presentation checks the proof it is given; for one attached to a token, call
 // Verify afterwards.
 func WithVerifyProof() PresentationOpt {
 	return func(p *presentationOptions) {
@@ -435,15 +453,20 @@ func refuseOverwrite(current string, options *presentationOptions) error {
 // WithExpectedChallenge (verifying) requires every verified proof to carry this
 // challenge; a missing or different value fails verification. Implies
 // WithVerifyProof, since the challenge is only trustworthy on a verified proof.
+// An empty challenge is refused with jose.ErrInvalidArgument, before a context
+// is loaded or a DID resolved: it is a nonce the verifier lost, and leaving the
+// option out is how to check none.
 // Two older proofs sign neither challenge nor domain: the hex proofValue of SDK
 // v1.10.0 and earlier, with or without WithLegacyDocuments, and the
 // JsonWebSignature2020 proof of v1.8.0 to v1.15.1, which that option accepts.
 // Whoever holds such a presentation can write the value expected here, so it
 // proves nothing.
-// Signing calls ignore it, as every verify-only option; use WithChallenge there.
+// A signing call compares nothing with it, as with every verify-only option; use
+// WithChallenge there.
 func WithExpectedChallenge(challenge string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.expectedChallenge = challenge
+		p.expectsChallenge = true
 		p.isVerifyProof = true
 	}
 }
@@ -452,8 +475,14 @@ func WithExpectedChallenge(challenge string) PresentationOpt {
 // verified proof to carry it; a missing or different value fails verification
 // with ErrDomainMismatch: the aud of a presentation secured as a JWT or CWT
 // (vp+jwt, vp+sd-jwt, VC 1.1 JWT, vp+cose, a JwtProof2020 proof), the
-// proof.domain of a Data Integrity one (Data Integrity 1.0 §4.4). aud is
-// optional (RFC 7519 §4.1.3); naming the verifier is how it asks for the
+// proof.domain of a Data Integrity one (Data Integrity 1.0 §4.4). An aud may
+// list other audiences beside this one; a proof.domain must name this one alone,
+// as §4.4 compares the two as sets. An empty domain is refused with
+// jose.ErrInvalidArgument and ErrAudienceUnbound, before a context is loaded or a
+// DID resolved: it is an identity the verifier lost, and leaving the option out
+// is how to name none.
+//
+// aud is optional (RFC 7519 §4.1.3); naming the verifier is how it asks for the
 // binding RFC 8725 §3.9 describes. Without this option a presentation that
 // carries aud fails with ErrAudienceUnbound, since that aud must name a
 // verifier that has not said who it is. It is also passed to every embedded
@@ -461,11 +490,12 @@ func WithExpectedChallenge(challenge string) PresentationOpt {
 //
 // Implies WithVerifyProof, since the domain is only trustworthy on a verified
 // proof. Two older proofs do not sign it, as WithExpectedChallenge says.
-// Signing calls ignore it, as every verify-only option; use WithDomain
-// there.
+// A signing call compares nothing with it, as with every verify-only option; use
+// WithDomain there.
 func WithExpectedDomain(domain string) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.expectedDomain = domain
+		p.expectsDomain = true
 		p.isVerifyProof = true
 	}
 }
@@ -485,11 +515,20 @@ func WithRequireAudience() PresentationOpt {
 	}
 }
 
-// requireVerifier refuses WithRequireAudience without WithExpectedDomain: the
-// caller asked for a presentation bound to it without saying who it is. It
-// reads only the options, so every route calls it before resolving a DID or
-// checking a signature.
+// requireVerifier refuses the expectations that name nothing to compare with: an
+// empty WithExpectedChallenge, which would check no nonce, an empty
+// WithExpectedDomain, which would compare no proof.domain and accept a token
+// without aud, and WithRequireAudience without WithExpectedDomain, where the
+// caller asked for a presentation bound to it without saying who it is. It reads
+// only the options, so every route calls it before loading a context, resolving
+// a DID or checking a signature.
 func requireVerifier(options *presentationOptions) error {
+	if options.expectsChallenge && options.expectedChallenge == "" {
+		return fmt.Errorf("%w: WithExpectedChallenge needs a non-empty challenge: pass the one issued to the holder, or leave the option out to check none", jose.ErrInvalidArgument)
+	}
+	if options.expectsDomain && options.expectedDomain == "" {
+		return fmt.Errorf("%w: WithExpectedDomain was given an empty domain: %w", jose.ErrInvalidArgument, ErrAudienceUnbound)
+	}
 	if options.requireAudience && options.expectedDomain == "" {
 		return ErrAudienceUnbound
 	}
@@ -601,8 +640,8 @@ func WithKBJWTClockSkew(d time.Duration) PresentationOpt {
 func signingOptions(opts []PresentationOpt) []PresentationOpt {
 	return append(opts[:len(opts):len(opts)], func(p *presentationOptions) {
 		p.isVerifyProof = false
-		p.expectedChallenge = ""
-		p.expectedDomain = ""
+		p.expectedChallenge, p.expectsChallenge = "", false
+		p.expectedDomain, p.expectsDomain = "", false
 	})
 }
 

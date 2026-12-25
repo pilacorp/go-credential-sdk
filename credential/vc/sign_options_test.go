@@ -107,6 +107,29 @@ func TestSign_VerifyOptionDoesNotBlockACorrectSignature(t *testing.T) {
 	}
 }
 
+// One option list kept for signing and verifying: WithCheckExpiration reads the
+// document before the proof WithProofVerificationMethod names is on it, which
+// must not refuse the call that puts it there.
+func TestSign_PinnedProofWithTheDatesDoesNotBlockSigning(t *testing.T) {
+	const did = "did:example:sign-dates"
+	resolver, _, p256 := dualCurveDID(t, did)
+	opts := []vc.CredentialOpt{vc.WithResolver(resolver), vc.WithCheckExpiration(), vc.WithProofVerificationMethod(did + "#not-there-yet")}
+	if _, err := vc.NewJSONCredential(jwtMultikeyContents(did), opts...); err != nil {
+		t.Errorf("build: %v", err)
+	}
+	for _, path := range signPaths(resolver) {
+		t.Run(path.name, func(t *testing.T) {
+			verify, _, err := path.sign(t, jwtMultikeyContents(did), p256, opts...)
+			if err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			if err := verify(); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
 // Content options (here WithCheckExpiration) run before signing: a credential
 // that fails them is never handed to the signer and nothing is attached.
 func TestSign_ContentOptionsRunBeforeSigning(t *testing.T) {

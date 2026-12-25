@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -23,7 +24,7 @@ func DecodeDocument(data []byte) (map[string]interface{}, error) {
 	}
 	var doc map[string]interface{}
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("%w: %w", jose.ErrMalformed, err)
+		return nil, fmt.Errorf("%w: %w", jose.ErrMalformed, errtext.OneLine(err)) // it names members and numbers of data
 	}
 	if err := requireUniqueNames(data); err != nil {
 		return nil, err

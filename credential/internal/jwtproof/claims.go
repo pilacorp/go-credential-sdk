@@ -41,7 +41,7 @@ func CheckClaims(proofs []dto.Proof, leeway time.Duration, audience string) erro
 
 // Claims returns the decoded payload of the JWT of p, a JwtProof2020 proof.
 // It checks no signature: call it on a proof whose signature was checked
-// (jsonmap.VerifiedProofs).
+// (proofset.VerifiedProofs).
 func Claims(p dto.Proof) (map[string]interface{}, error) {
 	jwtStr, _ := p.Extra["jwt"].(string)
 	return jwtutil.DecodePayload(jwtStr)

@@ -21,8 +21,11 @@ const (
 
 // KeyAttribute is the key/N attribute that publishes one verification method of
 // the document. It refuses a document that DIDDocument.Validate refuses, a
-// document or a method did-registrar would refuse, and a method whose id is not
-// #key-N, which only the "vm" bundle can carry.
+// method of another DID, two methods with one id, a revocation time the record
+// cannot state, and a method whose id is not #key-N, which only the "vm" bundle
+// can carry. did-registrar also compares the update with the published document
+// and with the other methods: a key revoked under one id and valid under another
+// passes here and is refused there.
 //
 // The record gives a revoked time in UTC. A caller that edits a document itself
 // puts the revoked time of each method written here in UTC before Hash, so both
@@ -55,8 +58,9 @@ func KeyAttribute(doc *did.DIDDocument, kid string) (string, []byte, error) {
 }
 
 // BundleAttribute is the "vm" attribute that publishes every verification
-// method of the document. It refuses a document that DIDDocument.Validate
-// refuses, and a document or a method did-registrar would refuse.
+// method of the document. It refuses what KeyAttribute refuses, except for the
+// #key-N form of an id, and like it leaves the comparison with the published
+// document to did-registrar.
 //
 // The attribute replaces the whole list of methods, and did-registrar accepts one
 // made from an older document: a method added in between is lost. Read the

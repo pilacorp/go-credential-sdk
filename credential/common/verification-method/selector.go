@@ -107,7 +107,8 @@ func vmMatchesKind(vm *VerificationMethodEntry, kind KeyKind) bool {
 // when nothing else is active.
 // Active means the method may sign now: no revoked time, a future one included,
 // no hard reason (keyCompromise) and not expired. It may still hold a key the
-// SDK cannot sign with, such as RSA. When no listed method is active, the error
+// SDK cannot sign with, such as RSA, or name a controller other than the
+// document's DID, and then no proof made with it verifies. When no listed method is active, the error
 // reads "no active verification method" and wraps the latest listed one's
 // refusal, so it wraps ErrKeyRevoked when that key was revoked or carries a hard
 // reason.

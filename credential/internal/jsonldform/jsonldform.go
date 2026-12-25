@@ -41,12 +41,22 @@ func Check(doc map[string]interface{}, rules compactform.Rules, jsonld processor
 }
 
 // CheckPayload is Check for a payload being signed and CheckToken for one
-// received.
+// received. CheckToken looks for claims first, within limits Check does not
+// have, so a payload being signed goes through that step too: one over them
+// would be signed and then refused by CheckToken.
 func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool, jsonld processor.JSONLDOptions) error {
-	if sign {
-		return Check(doc, rules, jsonld)
+	if !sign {
+		return CheckToken(doc, rules, jsonld)
 	}
-	return CheckToken(doc, rules, jsonld)
+	if err := Check(doc, rules, jsonld); err != nil {
+		return err
+	}
+	// CheckToken leaves a document that is not well-formed to Check, which
+	// passed this one.
+	if _, err := ldproc.UndefinedMembers(doc, jsonld); err != nil && !ldproc.NotWellFormed(err) {
+		return err
+	}
+	return nil
 }
 
 // CheckToken is Check for the payload of a received JWT, less the claims of
@@ -81,7 +91,7 @@ func CheckToken(payload map[string]interface{}, rules compactform.Rules, jsonld 
 // Covered says what making or checking the proofs of a JSON document, and the
 // checks its route runs with them, have already established.
 type Covered struct {
-	// Terms: no term is undefined (jsonmap.RefusesUndefinedTerms).
+	// Terms: no term is undefined (proofset.RefusesUndefinedTerms).
 	Terms bool
 	// CompactedForm: compactform.Check ran on the document. A document it did
 	// not run on has only proofs that sign its JSON (JwtProof2020).

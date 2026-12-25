@@ -78,7 +78,7 @@ type KeyInfo struct {
 	Revoked, Expires time.Time
 	// RevocationReason is the revocationReason the document gives, such as
 	// "superseded" or "keyCompromise" (RFC 5280 §5.3.1), "" when it gives
-	// none or not as a string. W3C CID defines no such property.
+	// none. W3C CID defines no such property.
 	RevocationReason string
 	// At is the time Keys judges the method by.
 	At time.Time

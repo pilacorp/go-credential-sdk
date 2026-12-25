@@ -269,8 +269,12 @@ func refuseOverwrite(current string, options *credentialOptions) error {
 // assertionMethod. Data Integrity 1.0 §4.4 requires the comparison: a proof
 // that names another purpose is refused even when the key is granted that
 // other purpose. A JwtProof2020 proof has no proofPurpose: its JWT must carry
-// the vc claim, which only assertionMethod accepts. An empty purpose leaves
-// the default in place.
+// the vc claim, which only assertionMethod accepts. A credential secured as a
+// JWT or COSE_Sign1 has none either, and its key is always one listed under
+// assertionMethod: another purpose is refused there, wrapping
+// ErrOptionNotApplicable and jsonmap.ErrProofPurposeMismatch. An empty purpose
+// leaves the default in place. A Parse function needs WithVerifyProof beside it
+// and returns ErrOptionNotApplicable otherwise.
 func WithExpectedProofPurpose(purpose string) CredentialOpt {
 	return func(c *credentialOptions) {
 		if purpose == "" {
@@ -310,7 +314,15 @@ func WithExpectedAudience(audience string) CredentialOpt {
 // WithProofVerificationMethod restricts proof verification to the single proof
 // bound to the given verification method URL (e.g. "did:example:issuer#key-2").
 // By default all proofs in the set must verify; with this option only the
-// selected proof is checked.
+// selected proof is checked. A credential secured as a JWT or COSE_Sign1 has
+// one signature and no proof to select, so Verify refuses the option there with
+// ErrOptionNotApplicable; to accept one key only, pass WithResolver a resolver
+// whose documents list that key alone. An empty vm selects no proof, as if the
+// option were left out. It does not turn the proof check on: a Parse function
+// needs WithVerifyProof beside it and returns ErrOptionNotApplicable otherwise.
+// With WithCheckExpiration in place of WithVerifyProof it is accepted, and says
+// whose exp and nbf count when the credential carries JwtProof2020 proofs: that
+// checks dates only, no signature. AddCustomProof does not read it.
 func WithProofVerificationMethod(vm string) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.proofVerificationMethod = vm
@@ -392,7 +404,8 @@ func WithSchemaValidation() CredentialOpt {
 }
 
 // WithVerifyProof enables proof verification during credential parsing.
-// Signing calls ignore it; to check a proof added with AddCustomProof, call
+// AddProof and AddProofByProvider ignore it. AddCustomProof on a JSON-LD
+// credential checks the proof it is given; for one attached to a token, call
 // Verify afterwards.
 func WithVerifyProof() CredentialOpt {
 	return func(c *credentialOptions) {
@@ -450,6 +463,10 @@ func WithLeeway(d time.Duration) CredentialOpt {
 //
 // A set bit wraps credentialstatus.ErrStatusSet. The other errors of that
 // package mean the status could not be read.
+//
+// Pass it to Verify or a Parse function. A constructor, a signing call or
+// AddCustomProof refuses it with ErrOptionNotApplicable: a status is read only
+// for a credential whose signature is verified.
 func WithCheckRevocation() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckRevocation = true
@@ -530,7 +547,8 @@ func WithStatusListIssuers(credentialIssuer string, listIssuers ...string) Crede
 // proxying transport does both. It replaces the package default client,
 // which refuses non-public addresses; start from
 // credentialstatus.NewPublicOnlyHTTPClient and wrap its Transport to keep that
-// rule. nil keeps the default.
+// rule. Set its Timeout: Verify takes no context, so a server that never
+// answers holds a client without one. nil keeps the default.
 func WithStatusListHTTPClient(client *http.Client) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.statusListHTTPClient = client
@@ -556,6 +574,10 @@ func WithStatusListHTTPClient(client *http.Client) CredentialOpt {
 // digests already in the contents are kept: build the digests and the
 // disclosures with one hash, and pass WithSDHashAlgorithm with the value given
 // to BuildDisclosuresInput.HashAlgorithm, or the build is refused.
+//
+// The builder holds the credential to its data model twice, with these claims
+// concealed and with them disclosed, since Verify may meet either. It refuses
+// one that does not conform both ways (ErrNonConformingDocument).
 //
 // For the ordinary case, name the claims with WithSDSelectivePaths and let the
 // builder do both halves. To re-assemble a stored credential, parse the token:
@@ -763,8 +785,8 @@ func WithJSONLDLimits(limits processor.JSONLDLimits) CredentialOpt {
 // signingOptions returns opts for a signing call, minus proof verification:
 // there is no signature to verify before signing, and the signing paths check
 // the fresh signature against the verification method's key. The other
-// options (schema, expiration, revocation) check the content, so they run
-// before the signer is called. The three-index slice makes append allocate,
+// checks (schema, expiration) read the content, so they run before the signer
+// is called. The three-index slice makes append allocate,
 // so the caller's slice is never written to.
 func signingOptions(opts []CredentialOpt) []CredentialOpt {
 	return append(opts[:len(opts):len(opts)], func(c *credentialOptions) { c.isVerifyProof = false })

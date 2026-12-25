@@ -212,21 +212,17 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 		}
 	}
 
+	// The challenge and domain change nothing these checks read, so they run on
+	// the presentation as it is, before the signer does, as on vp+jwt.
+	if err := p.executeOptions(signingOptions(p.with(opts))...); err != nil {
+		return err
+	}
+
 	env, err := presentationCOSE.Seal(payload, p.signingKey, signerProvider)
 	if err != nil {
 		return err
 	}
-
-	// Commit only once there is a signature to commit, and undo it if the
-	// caller's checks reject what was signed, so a failed call leaves the
-	// presentation as it found it, as on vp+jwt.
-	prev := *p
 	p.env = env
-	if err := p.executeOptions(signingOptions(p.with(opts))...); err != nil {
-		*p = prev
-		return err
-	}
-
 	return nil
 }
 
@@ -253,7 +249,7 @@ func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 	if p == nil {
 		return fmt.Errorf("presentation is nil")
 	}
-	if _, err := checkOptions(opts, optrules.Verify, optrules.COSE); err != nil {
+	if err := checkVerifyOptions(opts, optrules.COSE); err != nil {
 		return err
 	}
 	if !p.env.Signed() {

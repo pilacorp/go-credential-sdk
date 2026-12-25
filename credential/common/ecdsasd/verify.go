@@ -132,6 +132,9 @@ func verifyDerivedProof(canon func() ([]string, error), proofConfig map[string]i
 	// Split into mandatory / non-mandatory by the relative mandatory indexes.
 	mandatorySet := make(map[int]bool, len(dp.MandatoryIndexes))
 	for _, i := range dp.MandatoryIndexes {
+		if i >= len(relabeled) {
+			return fmt.Errorf("ecdsasd: mandatory index %d is out of range: the revealed document has %d statements", i, len(relabeled))
+		}
 		mandatorySet[i] = true
 	}
 	var mandatory, nonMandatory []string

@@ -323,7 +323,7 @@ func (j *JWTCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) 
 }
 
 func (j *JWTCredential) Verify(opts ...CredentialOpt) error {
-	if _, err := checkOptions(opts, optrules.Verify, optrules.JWT11); err != nil {
+	if err := checkVerifyOptions(opts, optrules.JWT11); err != nil {
 		return err
 	}
 	return j.executeOptions(append(j.with(opts), WithVerifyProof())...)

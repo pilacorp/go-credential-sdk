@@ -22,7 +22,7 @@
 - REQ-06 `credentialSchema.id` that is not an absolute URL is an error, and nothing is read.
 - REQ-07 At `Verify` each document read is held to the digest `relatedResource` states for its URL (VC Data Model 2.0 §5.3): `ErrRelatedResourceMismatch`.
 - REQ-08 The error of a mismatch names up to 10 members by JSON Pointer, each with the keyword (for `propertyNames` the name alone), and never a value of the credential. An error of the loader is wrapped.
-- REQ-09 An entry of a type other than `JsonSchema` and `JsonSchemaValidator2018` is skipped, as before: VC-JOSE-COSE §5.4 requires it for JOSE and COSE, and the other formats follow.
+- REQ-09 An entry of a type other than `JsonSchema` and `JsonSchemaValidator2018` is skipped; v1.15.1 validated every entry. VC-JOSE-COSE §5.4 requires it for JOSE and COSE, and the other formats follow.
 - REQ-10 A document that does not conform is `ErrSchemaMismatch`. Any other error means that no judgement was reached. So Failure and Indeterminate of VC JSON Schema §4.2 can be told apart. A schema that refers to itself without end is the latter, except where the evaluator counts the reference as a failed branch and goes on: under `not` or `if`, and in `anyOf`, `oneOf` or `contains` when what else matches is enough.
 
 ## Acceptance

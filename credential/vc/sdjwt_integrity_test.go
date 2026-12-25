@@ -1469,3 +1469,61 @@ func TestVC11_CombinedFormIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A claim the caller concealed is in a disclosure and not in the contents, so
+// the builder has to read it there: Verify holds the credential with the claim
+// disclosed to the data model.
+func TestSDJWT_PrebuiltDisclosuresHoldTheDataModel(t *testing.T) {
+	const did = "did:example:sd-prebuilt-model"
+	resolver, _, p256 := dualCurveDID(t, did)
+	key, res := vc.WithVerificationMethodKey("key-2"), vc.WithResolver(resolver)
+	for name, tc := range map[string]struct {
+		claim   interface{}
+		refused bool
+	}{
+		"a value the context defines": {"x", false},
+		"a term no context defines":   {map[string]interface{}{"notDefined": 1}, true},
+		"a malformed @context":        {map[string]interface{}{"@context": 5}, true},
+		"a relative id":               {map[string]interface{}{"id": "relative"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			built, err := sdjwt.BuildDisclosures(sdjwt.BuildDisclosuresInput{
+				VC:             map[string]interface{}{"credentialSubject": map[string]interface{}{"hidden": tc.claim, "shown": "1"}},
+				SelectivePaths: []string{"credentialSubject.hidden"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject, ok := built.ProcessedVC["credentialSubject"].(map[string]interface{})
+			if !ok {
+				t.Fatalf("processed subject is %T", built.ProcessedVC["credentialSubject"])
+			}
+			cred, err := vc.NewJOSECredential(vc.CredentialContents{
+				Context: []interface{}{"https://www.w3.org/ns/credentials/v2", map[string]interface{}{
+					"hidden": "https://example.org/hidden", "shown": "https://example.org/shown",
+				}},
+				Issuer:  did,
+				Types:   []string{"VerifiableCredential"},
+				Subject: []vc.Subject{{ID: "did:example:subject", CustomFields: subject}},
+			}, vc.WithSDDisclosures(built.Disclosures), key, res)
+			if tc.refused {
+				if !errors.Is(err, vc.ErrNonConformingDocument) {
+					t.Fatalf("err = %v, want ErrNonConformingDocument at build", err)
+				}
+				if strings.Contains(err.Error(), "invalid SD-JWT disclosures") {
+					t.Errorf("err = %v, want no blame on the disclosures, which match", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cred.AddProofByProvider(p256, res); err != nil {
+				t.Fatal(err)
+			}
+			if err := cred.Verify(res); err != nil {
+				t.Errorf("verify: %v", err)
+			}
+		})
+	}
+}
