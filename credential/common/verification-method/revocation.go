@@ -65,7 +65,7 @@ func (vm *VerificationMethodEntry) usableToVerifyAt(now time.Time, accept didres
 	}
 	ask := accept
 	if ask == nil {
-		ask = acceptInForce
+		ask = didresolver.DefaultAcceptKey
 	}
 	switch {
 	case stated && ask(k):
@@ -76,14 +76,6 @@ func (vm *VerificationMethodEntry) usableToVerifyAt(now time.Time, accept didres
 		return vm.RequireNotExpiredAt(now)
 	}
 	return fmt.Errorf("verification method %q is in force and refused by the verifier's own rule (WithAcceptKey)", errtext.Clip(vm.ID))
-}
-
-// acceptInForce is didresolver.DefaultAcceptKey asked without the reason: a
-// digitalcredential release before AcceptRevokedKeys made that function
-// keep a key revoked for some, and this module may be built with one.
-func acceptInForce(k didresolver.KeyInfo) bool {
-	k.RevocationReason = ""
-	return didresolver.DefaultAcceptKey(k)
 }
 
 // revokedError names vm, its revoked time and its reason, if any. Under the

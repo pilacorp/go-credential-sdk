@@ -52,7 +52,8 @@ func TestDefaultAcceptKey(t *testing.T) {
 // expires; any other revoked key stays refused.
 //
 // credential/common/verification-method's TestUsableToVerifyAt holds the same
-// rows for the root module: change both together.
+// rows for the root module: change them when the root's go.mod moves to a
+// version of this module that has another rule.
 func TestAcceptRevokedKeys(t *testing.T) {
 	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	past, future := at.Add(-time.Hour), at.Add(time.Hour)
