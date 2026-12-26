@@ -334,8 +334,8 @@ func TestVC_LegacyDocumentsLeavesAMultibaseCredentialStrict(t *testing.T) {
 }
 
 // Under WithLegacyDocuments a type whose JSON names a presentation is still
-// refused. Another spelling of it is not (spec D11):
-// TestVerify_LegacyDocumentsAcceptsARetypedHexPresentation.
+// refused. Another spelling of it is not, since a hex proof does not sign how a
+// name is spelled: TestVerify_LegacyDocumentsAcceptsARetypedHexPresentation.
 func TestVC_LegacyDocumentsRefusesAPresentationType(t *testing.T) {
 	var doc map[string]interface{}
 	if err := json.Unmarshal([]byte(legacyHexUntypedVC), &doc); err != nil {
@@ -1064,7 +1064,7 @@ func resolvedDocs(t *testing.T, r vmpkg.ResolverProvider, did string) []*vmpkg.D
 	return []*vmpkg.DIDDocument{d}
 }
 
-// AC-14c. A credential a presentation carries meets the contexts the caller
+// A credential a presentation carries meets the contexts the caller
 // approved for credentials, vc.WithKnownContexts through vp.WithVCValidation,
 // under vp.WithLegacyDocuments as without it: in its root, its body and its
 // proof's members, as a list or as one object.
@@ -1101,7 +1101,7 @@ func TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList(t *te
 		if err := p.Verify(vp.WithResolver(resolver), vp.WithVCValidation(approved), vp.WithLegacyDocuments()); err != nil {
 			t.Errorf("%s with the option: %v, want accepted", name, err)
 		}
-		// AC-14d. When the carried credentials are not verified, no credential
+		// When the carried credentials are not verified, no credential
 		// option is in force: the list approves nothing.
 		err = p.Verify(vp.WithResolver(resolver), vp.WithVCValidation(approved), vp.WithSkipVCValidation(), vp.WithLegacyDocuments())
 		if !errors.Is(err, vc.ErrUnknownContext) {
@@ -1111,10 +1111,10 @@ func TestVP_LegacyDocumentsApprovesACarriedContextThroughTheCredentialList(t *te
 }
 
 // A presentation proof an older SDK made over its old canonical form, not hex,
-// is checked over that form only once every @context in the presentation
-// passed the gate (REQ-06). A carried credential's context approved for
-// credentials passes it, so such a presentation verifies; approved nowhere,
-// the presentation is refused before its proof is checked.
+// is checked over that form only once every @context in the presentation is
+// bundled or approved. A carried credential's context approved for credentials
+// is, so such a presentation verifies; approved nowhere, the presentation is
+// refused before its proof is checked.
 func TestVP_LegacyDocumentsChecksAnOldFormProofCarryingAnApprovedContext(t *testing.T) {
 	const issuer, holder = "did:example:old-form-issuer", "did:example:old-form-holder"
 	raw, issuerKeys := signedHexVC(t, issuer, map[string]interface{}{
