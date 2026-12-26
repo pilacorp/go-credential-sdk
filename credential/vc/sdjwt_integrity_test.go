@@ -888,9 +888,8 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 	})
 
 	// A disclosed top-level claim whose name folds to a secured one is read as
-	// it by encoding/json, so it is refused like the claim itself; so is vc
-	// (vc-jose-cose §1.1.2.1). Claim names are case-sensitive (RFC 7519 §4),
-	// so VP is another claim and is accepted.
+	// it by encoding/json, so it is refused like the claim itself; so are vc and
+	// vp (vc-jose-cose §1.1.2.1) and what folds to them.
 	discloseOne := func(name string) string {
 		d := rawDisclosure(t, "c2FsdDc3c2FsdDc3c2FsdDc3", name, "did:example:victim")
 		return signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
@@ -902,18 +901,14 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 			"ISSUER": "only by case",
 			"vc":     "carries a 'vc' claim",
 			"vp":     "carries a 'vp' claim",
+			"VC":     "only by case",
+			"VP":     "only by case",
 		} {
 			if _, err := vc.ParseCredential([]byte(discloseOne(name)), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: err = %v, want %q", name, err, want)
 			}
 		}
 	})
-	t.Run("a disclosed VP is another claim and is accepted", func(t *testing.T) {
-		if _, err := vc.ParseCredential([]byte(discloseOne("VP")), vc.WithResolver(resolver)); err != nil {
-			t.Fatalf("err = %v, want nil", err)
-		}
-	})
-
 	// And the thing the rule exists to allow still works.
 	t.Run("the subject itself stays disclosable", func(t *testing.T) {
 		bloodType := rawDisclosure(t, "c2FsZEJCc2FsZEJCc2FsZEJC", "bloodType", "O-")

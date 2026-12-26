@@ -137,3 +137,96 @@ func TestVerify_JSONCredentialIsSignedByItsIssuer(t *testing.T) {
 		}
 	}
 }
+
+// A partner signs for an issuer that lists the partner's public key in its own
+// document as its own (Controlled Identifiers 1.0 §2.1.2, §3.3). A reference
+// there to the method in the partner's document leaves the partner the signer.
+func TestVerify_APartnerSignsForAnIssuer(t *testing.T) {
+	const issuer, partner = "did:example:partner-issuer", "did:example:partner"
+	keys := map[string]*ecdsa.PrivateKey{}
+	methods := map[string]vmpkg.VerificationMethodEntry{}
+	for _, did := range []string{issuer, partner} {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if methods[did], err = vmpkg.NewP256VM(did, "key-1", &key.PublicKey); err != nil {
+			t.Fatal(err)
+		}
+		keys[did] = key
+	}
+	listed, err := vmpkg.NewP256VM(issuer, "partner", &keys[partner].PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	referencing := vmpkg.NewDIDDocument(issuer, methods[issuer])
+	referencing.AssertionMethod = append(referencing.AssertionMethod, partner+"#key-1")
+	prov, err := signer.NewP256Provider(keys[partner])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		document *vmpkg.DIDDocument
+		method   string
+		want     error
+	}{
+		{"the key listed as the issuer's", vmpkg.NewDIDDocument(issuer, methods[issuer], listed), issuer + "#partner", nil},
+		{"the partner's method referenced", referencing, partner + "#key-1", vc.ErrSignerNotIssuer},
+	} {
+		doc := jsonmap.JSONMap{"@context": []interface{}{contextV2}, "type": []interface{}{"VerifiableCredential"}, "issuer": issuer,
+			"credentialSubject": map[string]interface{}{"id": "did:example:subject"}}
+		if err := doc.AddECDSAProof(prov, tc.method, "assertionMethod"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolver := vmpkg.NewStaticResolver(tc.document, vmpkg.NewDIDDocument(partner, methods[partner]))
+		if _, err := vc.ParseCredential(raw, vc.WithResolver(resolver), vc.WithVerifyProof()); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+// A caller of WithIssuerMatchNotRequired reads the signers from the proofs, so
+// Verify accepts no proof beside a good one that it did not check, except where
+// WithProofVerificationMethod selects the good one.
+func TestVerify_WithIssuerMatchNotRequiredEveryProofNamesASigner(t *testing.T) {
+	const signs, victim = "did:example:every-signer", "did:example:every-victim"
+	var docs []*vmpkg.DIDDocument
+	var prov signer.SignerProvider
+	for _, did := range []string{victim, signs} { // prov ends as the key of signs
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vm, err := vmpkg.NewP256VM(did, "key-1", &key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs = append(docs, vmpkg.NewDIDDocument(did, vm))
+		if prov, err = signer.NewP256Provider(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc := jsonmap.JSONMap{"@context": []interface{}{contextV2}, "type": []interface{}{"VerifiableCredential"}, "issuer": "https://uni.example/issuers/14",
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject"}}
+	for _, named := range []string{signs, victim} {
+		if err := doc.AddECDSAProof(prov, named+"#key-1", "assertionMethod"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := []vc.CredentialOpt{vc.WithResolver(vmpkg.NewStaticResolver(docs...)), vc.WithVerifyProof(), vc.WithIssuerMatchNotRequired()}
+	if _, err := vc.ParseCredential(raw, opts...); err == nil || !strings.Contains(err.Error(), "invalid proof") {
+		t.Errorf("a proof forged for the victim beside a good one: err = %v, want it refused", err)
+	}
+	if _, err := vc.ParseCredential(raw, append(opts, vc.WithProofVerificationMethod(signs+"#key-1"))...); err != nil {
+		t.Errorf("the good one selected: %v", err)
+	}
+}

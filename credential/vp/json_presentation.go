@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -511,13 +510,10 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 				return fmt.Errorf("failed to verify presentation: %w", err)
 			}
 		}
-		// Where holder is held to the signer, a reader that ignores case would
-		// take "Holder" for it. A JwtProof2020 proof is always by the holder.
-		byHolder := func(p dto.Proof) bool { return p.Type == jsonmap.JwtProof2020 }
-		if options.requireHolderMatch || slices.ContainsFunc(proofs, byHolder) {
-			if err := vcdm.RefusePartyVariant("the presentation", e.presentationData, "holder"); err != nil {
-				return fmt.Errorf("failed to verify presentation: %w", err)
-			}
+		// Whoever compares the holder, Verify or the caller, a reader that
+		// ignores case would take "Holder" for it.
+		if err := vcdm.RefusePartyVariant("the presentation", e.presentationData, "holder"); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 		if options.requireHolderMatch {
 			if err := proofset.RequireSigner(e.presentationData, proofs, "holder", ErrSignerNotHolder, ""); err != nil {
