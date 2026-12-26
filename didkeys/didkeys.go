@@ -41,10 +41,9 @@ type Config struct {
 	// Provider resolves DID documents. Required.
 	Provider verificationmethod.ResolverProvider
 	// AcceptKey decides which keys of the document verify tokens; nil accepts no
-	// key at or after its revoked or expires time. Leave it nil for that:
-	// didresolver.DefaultAcceptKey of digitalcredential before v0.2.2 keeps a
-	// key revoked for a reason other than keyCompromise. To accept some
-	// reasons, set it to what didresolver.AcceptRevokedKeys returns.
+	// key at or after its revoked or expires time
+	// (didresolver.DefaultAcceptKey). To accept some reasons, set it to what
+	// didresolver.AcceptRevokedKeys returns.
 	AcceptKey didresolver.AcceptKeyFunc
 	// KeyFilter, when non-nil, drops the keys for which it returns false.
 	KeyFilter KeyFilter
@@ -68,26 +67,14 @@ func NewResolverWithConfig(cfg Config) (issuerkey.Resolver, error) {
 	if cfg.Provider == nil {
 		return nil, errors.New("didkeys: provider is nil")
 	}
-	accept := cfg.AcceptKey
-	if accept == nil {
-		accept = acceptNoRevokedKey
-	}
 	keys, err := didresolver.New(didresolver.Config{
 		Resolver:  providerResolver{cfg.Provider},
-		AcceptKey: accept,
+		AcceptKey: cfg.AcceptKey,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &resolver{keys: keys, keyFilter: cfg.KeyFilter}, nil
-}
-
-// acceptNoRevokedKey is didresolver.DefaultAcceptKey asked without the reason.
-// A digitalcredential release before AcceptRevokedKeys made that function
-// keep a key revoked for some reasons, and this module may be built with one.
-func acceptNoRevokedKey(k didresolver.KeyInfo) bool {
-	k.RevocationReason = ""
-	return didresolver.DefaultAcceptKey(k)
 }
 
 // Keys returns the keys of didresolver.Resolver.Keys, narrowed by

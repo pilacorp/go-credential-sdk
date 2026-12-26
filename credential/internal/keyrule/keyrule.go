@@ -7,7 +7,6 @@ package keyrule
 import (
 	"fmt"
 	"slices"
-	"time"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
@@ -33,14 +32,14 @@ func (r *Rule) UseAcceptKey(accept didresolver.AcceptKeyFunc) {
 // AddReasons is WithAcceptRevokedKeys. A call it refuses is refused by
 // Err, whatever options follow.
 func (r *Rule) AddReasons(reasons ...string) {
-	if err := checkReasons(reasons); err != nil {
-		if r.err == nil {
-			r.err = err
-		}
-		return
+	err := checkReasons(reasons)
+	if err == nil {
+		r.reasons = append(slices.Clip(r.reasons), reasons...)
+		r.accept, err = didresolver.AcceptRevokedKeys(r.reasons...)
 	}
-	r.reasons = append(slices.Clip(r.reasons), reasons...)
-	r.accept = acceptReasons(r.reasons)
+	if r.err == nil {
+		r.err = err
+	}
 }
 
 // IsSet reports whether an option gave a rule, one Err refuses included.
@@ -63,18 +62,4 @@ func checkReasons(reasons []string) error {
 		}
 	}
 	return nil
-}
-
-// acceptReasons is didresolver.AcceptRevokedKeys, which the
-// digitalcredential release this module is built with may not have. It asks
-// DefaultAcceptKey without the reason, since a release before that function
-// kept a key revoked for some.
-func acceptReasons(reasons []string) didresolver.AcceptKeyFunc {
-	return func(k didresolver.KeyInfo) bool {
-		if slices.Contains(reasons, k.RevocationReason) {
-			k.Revoked = time.Time{}
-		}
-		k.RevocationReason = ""
-		return didresolver.DefaultAcceptKey(k)
-	}
 }

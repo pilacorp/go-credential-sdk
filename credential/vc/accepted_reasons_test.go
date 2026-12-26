@@ -104,6 +104,8 @@ func TestVerify_RevokedKeyAndAcceptedReasons(t *testing.T) {
 		{"no reason, own rule", &past, nil, "", []vc.CredentialOpt{unexplained}, true, false},
 		{"no reason, own rule, expired", &past, &past, "", []vc.CredentialOpt{unexplained}, false, true},
 		{"keyCompromise, own rule for no reason", &past, nil, vmpkg.ReasonKeyCompromise, []vc.CredentialOpt{unexplained}, false, false},
+		{"superseded, own rule for no reason", &past, nil, vmpkg.ReasonSuperseded, []vc.CredentialOpt{unexplained}, false, false},
+		{"superseded, the default as own rule", &past, nil, vmpkg.ReasonSuperseded, []vc.CredentialOpt{vc.WithAcceptKey(didresolver.DefaultAcceptKey)}, false, false},
 		{"own rule that accepts every key", &past, &past, vmpkg.ReasonKeyCompromise, []vc.CredentialOpt{answers(true)}, true, false},
 		{"own rule, then nil", &past, nil, "", []vc.CredentialOpt{unexplained, vc.WithAcceptKey(nil)}, true, false},
 		{"own rule after the reasons", &past, nil, vmpkg.ReasonSuperseded, []vc.CredentialOpt{superseded, answers(false)}, false, false},

@@ -110,7 +110,7 @@ func TestKeys_ReadsTheDocumentThroughDidresolver(t *testing.T) {
 }
 
 // By default a revoked key is left out whatever its reason, as vc and vp refuse
-// it, with any digitalcredential this module is built with.
+// it.
 func TestKeys_DefaultAcceptsNoRevokedKey(t *testing.T) {
 	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
 	for _, reason := range []string{"", "superseded", "cessationOfOperation", "keyCompromise"} {
