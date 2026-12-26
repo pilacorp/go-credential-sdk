@@ -30,6 +30,7 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithSDDecoyDigests":          getOptions(WithSDDecoyDigests([]Decoy{{Path: "credentialSubject", Count: 1}})),
 		"WithKBJWT":                   getOptions(WithKBJWT("verifier", "nonce")),
 		"WithKBJWTNotRequired":        getOptions(WithKBJWTNotRequired(), WithKBJWT("v", "n")),
+		"WithIssuerMatchNotRequired":  getOptions(WithIssuerMatchNotRequired()),
 		"WithKBJWTMaxAge":             getOptions(WithKBJWTMaxAge(time.Minute)),
 		"WithKBJWTClockSkew":          getOptions(WithKBJWTClockSkew(time.Second)),
 		"WithConfirmationKey":         getOptions(WithConfirmationKey(&holder.PublicKey)),
@@ -65,12 +66,24 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 	optrulestest.Covered(t, credentialRules, "CredentialOpt", samples, unrestricted)
 }
 
-// WithKBJWTNotRequired alone is refused where nothing is verified.
-func TestCredentialRules_WithKBJWTNotRequired(t *testing.T) {
-	for entry, refused := range map[optrules.Entry]bool{optrules.Build: true, optrules.Sign: true, optrules.Attach: true, optrules.Verify: false} {
-		_, err := checkOptions([]CredentialOpt{WithKBJWTNotRequired()}, entry, optrules.JOSE)
-		if errors.Is(err, ErrOptionNotApplicable) != refused {
-			t.Errorf("entry %v: err = %v, want refused = %v", entry, err, refused)
+// An option that states what a verifier accepts is refused, alone, where nothing
+// is verified: a signer that passed it would think it changed the signature.
+func TestCredentialRules_RefusedWhereNothingIsVerified(t *testing.T) {
+	everyFormat := []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.JOSE, optrules.COSE}
+	for name, tc := range map[string]struct {
+		opt     CredentialOpt
+		formats []optrules.Format
+	}{
+		"WithKBJWTNotRequired":       {WithKBJWTNotRequired(), []optrules.Format{optrules.JOSE}},
+		"WithIssuerMatchNotRequired": {WithIssuerMatchNotRequired(), everyFormat},
+	} {
+		for _, format := range tc.formats {
+			for entry, refused := range map[optrules.Entry]bool{optrules.Build: true, optrules.Sign: true, optrules.Attach: true, optrules.Verify: false} {
+				_, err := checkOptions([]CredentialOpt{tc.opt}, entry, format)
+				if errors.Is(err, ErrOptionNotApplicable) != refused {
+					t.Errorf("%s, %v, %v: err = %v, want refused = %v", name, format, entry, err, refused)
+				}
+			}
 		}
 	}
 }
@@ -154,6 +167,7 @@ func TestCredentialOptionReach(t *testing.T) {
 		"WithExpectedProofPurpose":    ownProof,
 		"WithKBJWT":                   ownProof,
 		"WithKBJWTNotRequired":        ownProof,
+		"WithIssuerMatchNotRequired":  "stays: every proof of a list must be by the list's issuer",
 		"WithKBJWTMaxAge":             ownProof,
 		"WithKBJWTClockSkew":          ownProof,
 

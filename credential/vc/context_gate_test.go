@@ -124,7 +124,7 @@ func TestVerify_AnApprovedContextInTheRootProofPasses(t *testing.T) {
 		for name, own := range map[string]interface{}{"the document's": ctx, "a bundled one": ctx[0]} {
 			doc := editJSON(t, raw, func(doc map[string]interface{}) { doc["proof"].(map[string]interface{})["@context"] = own })
 			for mode, extra := range map[string][]CredentialOpt{"default": nil, "legacy": {WithLegacyDocuments()}} {
-				if err := verifyJSON(t, doc, append(append(opts[:1:1], WithKnownContexts(ctx)), extra...)); err != nil {
+				if err := verifyJSON(t, doc, append(append(opts[:1:1], WithKnownContexts(ctx), WithIssuerMatchNotRequired()), extra...)); err != nil {
 					t.Errorf("%s, %s, %s: err = %v, want verified", form, name, mode, err)
 				}
 			}

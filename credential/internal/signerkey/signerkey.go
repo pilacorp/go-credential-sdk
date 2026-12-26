@@ -407,10 +407,19 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	// when it exists, so a nested issuer cannot disagree with iss unnoticed.
 	// Picked before reading, so presence and value come from the same map.
 	doc := claims
-	if inner, ok := claims["vc"].(map[string]interface{}); ok {
+	inner, nested := claims["vc"].(map[string]interface{})
+	if !nested {
+		inner, nested = claims["vp"].(map[string]interface{})
+	}
+	if nested {
 		doc = inner
-	} else if inner, ok := claims["vp"].(map[string]interface{}); ok {
-		doc = inner
+		// "VC" beside vc is a second document to a reader that ignores case. A
+		// vc-jose-cose payload has neither claim, so a "VC" in it is only data.
+		for _, name := range []string{"vc", "vp"} {
+			if err := vcdm.RefuseCaseVariant(format, claims, name); err != nil {
+				return "", err
+			}
+		}
 	}
 
 	// A fourth door, opened by the gap between how this function reads the
@@ -419,7 +428,7 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	// absent here and still lands in a Holder string `json:"holder"` downstream.
 	// An attacker could sign with its own key, put its own DID in iss, and name
 	// the victim under a key this function never looks at.
-	if err := vcdm.RefuseCaseVariant(format, doc, field); err != nil {
+	if err := vcdm.RefusePartyVariant(format, doc, field); err != nil {
 		return "", err
 	}
 
@@ -438,8 +447,12 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 		}
 	}
 
-	// The same two questions for iss: absent leaves the signer to the field,
-	// present must name a signer to compare (jwtutil.Iss).
+	// The same questions for iss: absent leaves the signer to the field, present
+	// must name a signer to compare (jwtutil.Iss), and "Iss" is no other claim to
+	// a reader that ignores case.
+	if err := vcdm.RefuseCaseVariant(format, registered, "iss"); err != nil {
+		return "", err
+	}
 	iss, err := jwtutil.Iss(registered)
 	if err != nil {
 		return "", fmt.Errorf("%s %w", format, err)

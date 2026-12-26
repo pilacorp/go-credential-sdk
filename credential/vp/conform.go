@@ -84,6 +84,9 @@ func requireConformingJSONLD(m PresentationData, o vcdm.Options, covered jsonldf
 // limit applies. Every route that calls it checks the compacted form itself,
 // after its options.
 func requireConformingToSign(m PresentationData, jsonld processor.JSONLDOptions) error {
+	if err := vcdm.RefuseSignerVariants(m, "holder"); err != nil {
+		return err
+	}
 	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, jsonld)
 }
 

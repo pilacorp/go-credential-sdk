@@ -245,6 +245,27 @@ func TestCheckBitStatus_Legacy_StartsWithH_NeverW3C(t *testing.T) {
 	assert.True(t, isSet)
 }
 
+// The encodedList W3C prints in Bitstring Status List v1.0 (REC 15 May 2025,
+// Examples 3 and 5) is 131,072 bits, none set, so the credential of Example 4,
+// at index 94567, is not revoked.
+func TestVerifyAndCheckStatus_W3CPrintedList(t *testing.T) {
+	const printed = "uH4sIAAAAAAAAA-3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAIC3AYbSVKsAQAAA"
+	priv, resolver := testKeyPair(t)
+	server := serveStatusList(t, signStatusListCredential(t, priv, testIssuerDID, "revocation", printed))
+	client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver))
+
+	list, err := client.VerifyStatusList(server.URL, "revocation", testIssuerDID)
+	require.NoError(t, err)
+	for position := range 131072 {
+		if set, err := list.IsSet(position); err != nil || set {
+			t.Fatalf("position %d: set %v, error %v, want a clear bit", position, set, err)
+		}
+	}
+	_, err = list.IsSet(131072)
+	require.ErrorIs(t, err, ErrRange)
+	require.NoError(t, client.VerifyAndCheckStatus(server.URL, 94567, "revocation", testIssuerDID))
+}
+
 func TestCheckBitStatus_PurposeMismatch(t *testing.T) {
 	encoded := buildLegacyEncodedList(t, 128, []int{0})
 	subject := StatusListCredentialSubject{
@@ -415,21 +436,30 @@ func TestVerifyAndCheckStatus_UnsignedCredential_Refused(t *testing.T) {
 	assert.Contains(t, err.Error(), "proof")
 }
 
+// The issuer stays the signer, so only the signature can tell that the list
+// was changed: a bit cleared after signing. WithLegacyStatusList changes how
+// the bits are read, not whether the signature counts.
 func TestVerifyAndCheckStatus_TamperedCredential_Refused(t *testing.T) {
-	priv, resolver := testKeyPair(t)
-	encoded := buildLegacyEncodedList(t, 128, []int{0})
+	for name, tc := range map[string]struct {
+		revoked, clear string // encodedList with bit 0 set, and with none
+		opts           []Option
+	}{
+		"bitstring": {revoked: buildW3CEncodedList(t, []int{0}), clear: buildW3CEncodedList(t, nil)},
+		"legacy": {buildLegacyEncodedList(t, 128, []int{0}), buildLegacyEncodedList(t, 128, nil),
+			[]Option{WithLegacyStatusList()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			priv, resolver := testKeyPair(t)
+			vc := signStatusListCredential(t, priv, testIssuerDID, "revocation", tc.revoked)
+			client := NewClient(append(tc.opts, WithHTTPClient(testHTTPClient()), WithResolver(resolver))...)
+			require.ErrorIs(t, client.VerifyAndCheckStatus(serveStatusList(t, vc).URL, 0, "revocation", testIssuerDID), ErrStatusSet)
 
-	vc := signStatusListCredential(t, priv, testIssuerDID, "revocation", encoded)
-	// Tamper: change the issuer after signing.
-	vc["issuer"] = "did:example:tampered"
-
-	server := serveStatusList(t, vc)
-
-	client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
-	err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", "did:example:tampered")
-	assert.Error(t, err)
-	// The proof should fail because the document was tampered.
-	assert.Contains(t, err.Error(), "proof")
+			vc["credentialSubject"].(map[string]interface{})["encodedList"] = tc.clear
+			err := client.VerifyAndCheckStatus(serveStatusList(t, vc).URL, 0, "revocation", testIssuerDID)
+			require.ErrorIs(t, err, ErrStatusVerification)
+			assert.Contains(t, err.Error(), "status list credential proof is invalid")
+		})
+	}
 }
 
 func TestVerifyAndCheckStatus_IssuerMismatch_Refused(t *testing.T) {
@@ -615,29 +645,35 @@ func TestVerifyAndCheckStatus_JwtProofAudience(t *testing.T) {
 
 // A JwtProof2020 proof names its signer in its signed JWT, and did-jwt-vc
 // writes it with no verificationMethod: such a list from the credential's
-// issuer is read. A JWT whose iss names another DID than the list's issuer is
-// still refused before that DID is resolved.
+// issuer is read. A JWT that names another DID as its signer, or whose iss is
+// not its own vc.issuer, is refused before any DID is resolved.
 func TestVerifyAndCheckStatus_JwtProofSignerFromJWT(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		extra map[string]interface{}
-		ok    bool
+		want  string // in the error; "" when the list is read
 	}{
-		{"issuer signs", nil, true},
-		{"another DID signs", map[string]interface{}{"iss": "did:example:other"}, false},
+		{"issuer signs", nil, ""},
+		{"JWT names another DID", map[string]interface{}{"iss": "did:example:other", "vc": map[string]interface{}{"issuer": "did:example:other"}},
+			`signed by "did:example:other", but issuer is "did:example:issuer"`},
+		{"iss is not vc.issuer", map[string]interface{}{"iss": "did:example:other"},
+			`iss "did:example:other" does not match issuer "did:example:issuer"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, resolver := jwtProofStatusList(t, time.Now().Add(time.Hour), tc.extra)
 			delete(body["proof"].(map[string]interface{}), "verificationMethod")
 			server := serveStatusList(t, body)
-			client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+			counter := &countingResolver{inner: resolver}
+			client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(counter), WithLegacyStatusList())
 			err := client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
-			if tc.ok {
+			if tc.want == "" {
 				require.NoError(t, err)
+				assert.NotZero(t, counter.n.Load(), "DID resolutions of a list that is read")
 				return
 			}
 			require.ErrorIs(t, err, ErrStatusVerification)
-			assert.Contains(t, err.Error(), "did:example:other")
+			assert.Contains(t, err.Error(), tc.want)
+			assert.Zero(t, counter.n.Load(), "DID resolutions before the refusal")
 		})
 	}
 }
@@ -1043,9 +1079,11 @@ func TestVerifyAndCheckStatus_ProofSignerDIDMismatch_Refused(t *testing.T) {
 
 	server := serveStatusList(t, map[string]interface{}(vc))
 
-	client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(combinedResolver))
+	counter := &countingResolver{inner: combinedResolver}
+	client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(counter))
 	err = client.VerifyAndCheckStatus(server.URL, 0, "revocation", testIssuerDID)
 	assert.Error(t, err)
+	assert.Zero(t, counter.n.Load(), "DID resolutions before the refusal")
 	// The proof verifies cryptographically, but the signer DID doesn't match
 	// the status list credential's issuer.
 	assert.Contains(t, err.Error(), "signed by")

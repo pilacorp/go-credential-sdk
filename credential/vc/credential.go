@@ -201,6 +201,9 @@ type credentialOptions struct {
 	// a credential secured as a JWT or CWT and of a JwtProof2020 status list.
 	// Set by WithExpectedAudience.
 	expectedAudience string
+	// issuerMatchWaived lets the proofs of a JSON credential all be by DIDs
+	// other than its issuer.
+	issuerMatchWaived bool
 	// maxProofs caps the proofs a JSON-LD credential may carry; 0 means no cap.
 	maxProofs int
 	// jsonldLimits bounds the JSON-LD work Verify lets a document cause.
@@ -370,6 +373,10 @@ func WithBaseURL(baseURL string) CredentialOpt {
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
 // on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
 // VM may not be your signer's, and signing fails.
+//
+// On a JSON credential a full DID URL may name a key of another DID, to add that
+// party's proof. Verify refuses the credential with ErrSignerNotIssuer unless the
+// issuer signs it too or the verifier passes WithIssuerMatchNotRequired.
 //
 // For JSON credentials pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on CredentialOpt).
@@ -778,6 +785,36 @@ func WithKBJWT(audience, nonce string) CredentialOpt {
 func WithKBJWTNotRequired() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.kb.NotRequired = true
+	}
+}
+
+// ErrSignerNotIssuer is wrapped by the error Verify returns when a JSON
+// credential has no proof made by its issuer; see WithIssuerMatchNotRequired.
+var ErrSignerNotIssuer = errors.New("the credential is not signed by its issuer")
+
+// WithIssuerMatchNotRequired (verifying) accepts a JSON credential whose proofs
+// are all by DIDs other than its issuer. Without it Verify compares the DID of
+// each proof's verificationMethod with issuer and refuses with
+// ErrSignerNotIssuer unless one is the same, letter for letter; the proofs of
+// other DIDs beside it must verify as well (VC Data Integrity 1.0 §2.6,
+// §2.1.1). With WithProofVerificationMethod the selected proof is the one
+// compared.
+//
+// With this option anyone with a DID can sign a credential that names any
+// issuer, so read the DID from proof.verificationMethod after Verify and
+// decide whether it may sign for that issuer. It is for a verifier that knows
+// such a signer, as when one organization signs for another, and for a
+// credential whose issuer is not a DID, such as an https URL (VC Data Model 2.0
+// §4.7): no signer matches one.
+//
+// It changes nothing on a JWT, vc+sd-jwt or COSE credential or a JwtProof2020
+// proof: their key is looked up in the issuer's own DID document. Verify and
+// the Parse functions accept it on every format; a constructor or a signing
+// call refuses it with ErrOptionNotApplicable. For the credentials in a
+// presentation, pass it in vp.WithVCValidation.
+func WithIssuerMatchNotRequired() CredentialOpt {
+	return func(c *credentialOptions) {
+		c.issuerMatchWaived = true
 	}
 }
 

@@ -1,13 +1,24 @@
 package credentialstatus
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
+	"maps"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // The proof signs the RDF of the list and the client reads the list by name.
@@ -94,4 +105,147 @@ func TestVerifyAndCheckStatus_RefusesAListWhoseNamesAreNotWhatIsSigned(t *testin
 		assert.ErrorIs(t, err, processor.ErrNotCompactedForm)
 		assert.NotErrorIs(t, err, processor.ErrUnknownContext)
 	})
+}
+
+// The list's signer is read by exact names, and a consumer of the same JSON may
+// read another case of them. The rule holds whatever key signs the list, and for
+// a list issuer the verifier accepts beside the credential's.
+func TestVerifyAndCheckStatus_ReadsTheListsSignerByExactNames(t *testing.T) {
+	const other = "did:example:other"
+	type member = map[string]interface{}
+	rename := func(m member, from, to string) {
+		m[to] = m[from]
+		delete(m, from)
+	}
+	proofOf := func(list member) member { return list["proof"].(member) }
+
+	p256, rsaPS256 := map[string]signer.SignerProvider{}, map[string]signer.SignerProvider{}
+	var docs []*verificationmethod.DIDDocument
+	for _, did := range []string{testIssuerDID, other} {
+		ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		p256[did], err = signer.NewP256Provider(ecKey)
+		require.NoError(t, err)
+		rsaPS256[did], err = signer.NewRSAProvider(rsaKey)
+		require.NoError(t, err)
+		vm, err := verificationmethod.NewP256VM(did, "p256", &ecKey.PublicKey)
+		require.NoError(t, err)
+		docs = append(docs, verificationmethod.NewDIDDocument(did, vm, verificationmethod.NewRSAVM(did, "rsa", &rsaKey.PublicKey)))
+	}
+	signP256 := func(doc jsonmap.JSONMap, by string) error {
+		return doc.AddECDSAProof(p256[by], by+"#p256", "assertionMethod")
+	}
+	signRSA := func(doc jsonmap.JSONMap, by string) error {
+		return doc.AddJWSProof(rsaPS256[by], by+"#rsa", "assertionMethod")
+	}
+
+	for listName, list := range map[string]struct {
+		sign             func(doc jsonmap.JSONMap, by string) error
+		credentialIssuer string
+		badSignature     string // how the suite refuses a signature by another key
+	}{
+		"P-256":                          {signP256, testIssuerDID, "proof is invalid"},
+		"RSA, issuer accepted by option": {signRSA, other, "PS256 signature verification failed"},
+	} {
+		for name, tc := range map[string]struct {
+			by      string       // who signs, the list's issuer when empty
+			signed  func(member) // before the list is signed
+			added   func(member) // after
+			variant string
+			refused string // text of the refusal when no variant is the reason
+			kind    error  // of that refusal, ErrStatusVerification when nil
+		}{
+			"exact names":              {},
+			"exact names, issuer's id": {signed: func(l member) { l["issuer"] = member{"id": testIssuerDID} }},
+			"signed by another DID":    {by: other, refused: `signed by "` + other + `"`},
+			"another DID's proof under the issuer's name": {by: other, added: func(l member) {
+				id := proofOf(l)["verificationMethod"].(string)
+				proofOf(l)["verificationMethod"] = testIssuerDID + strings.TrimPrefix(id, other)
+			}, refused: list.badSignature},
+			"another DID's proof beside the issuer's": {signed: func(l member) {
+				require.NoError(t, list.sign(l, testIssuerDID))
+			}, by: other, refused: `proof 1 signed by "` + other + `"`},
+			"no issuer":           {signed: func(l member) { delete(l, "issuer") }, refused: "has no issuer", kind: ErrMalformedValue},
+			"no id in the issuer": {signed: func(l member) { l["issuer"] = member{"name": "x"} }, refused: "has no issuer", kind: ErrMalformedValue},
+			"no proof":            {added: func(l member) { delete(l, "proof") }, refused: "has no proof"},
+
+			"Issuer beside issuer":  {signed: func(l member) { l["Issuer"] = other }, variant: "Issuer"},
+			"Issuer alone":          {signed: func(l member) { rename(l, "issuer", "Issuer") }, variant: "Issuer"},
+			"ID beside issuer's id": {signed: func(l member) { l["issuer"] = member{"id": testIssuerDID, "ID": other} }, variant: "ID"},
+			"ID alone":              {signed: func(l member) { l["issuer"] = member{"ID": testIssuerDID} }, variant: "ID"},
+			"Proof beside proof":    {added: func(l member) { l["Proof"] = l["proof"] }, variant: "Proof"},
+			"Proof alone":           {added: func(l member) { rename(l, "proof", "Proof") }, variant: "Proof"},
+			"VerificationMethod beside verificationMethod": {added: func(l member) {
+				proofOf(l)["VerificationMethod"] = other + "#p256"
+			}, variant: "VerificationMethod"},
+			"VerificationMethod alone": {added: func(l member) {
+				rename(proofOf(l), "verificationMethod", "VerificationMethod")
+			}, variant: "VerificationMethod"},
+			"VerificationMethod alone, in the second proof": {added: func(l member) {
+				second := maps.Clone(proofOf(l))
+				rename(second, "verificationMethod", "VerificationMethod")
+				l["proof"] = []interface{}{l["proof"], second}
+			}, variant: "VerificationMethod"},
+		} {
+			t.Run(listName+"/"+name, func(t *testing.T) {
+				priv, _ := testKeyPair(t)
+				doc := jsonmap.JSONMap(signStatusListCredential(t, priv, testIssuerDID, "revocation", buildW3CEncodedList(t, nil)))
+				delete(doc, "proof")
+				doc["@context"] = []interface{}{
+					"https://www.w3.org/ns/credentials/v2",
+					"https://w3id.org/security/suites/jws-2020/v1",
+					"https://www.w3.org/ns/credentials/undefined-terms/v2",
+				}
+				if tc.signed != nil {
+					tc.signed(doc)
+				}
+				by := testIssuerDID
+				if tc.by != "" {
+					by = tc.by
+				}
+				require.NoError(t, list.sign(doc, by))
+				raw, err := json.Marshal(doc)
+				require.NoError(t, err)
+				var served member
+				require.NoError(t, json.Unmarshal(raw, &served))
+				if tc.added != nil {
+					tc.added(served)
+				}
+
+				client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(verificationmethod.NewStaticResolver(docs...)),
+					WithAcceptedListIssuers(other, testIssuerDID, other))
+				err = client.VerifyAndCheckStatus(serveStatusList(t, served).URL, 5, "revocation", list.credentialIssuer)
+				switch {
+				case tc.variant != "":
+					requireVariantRefused(t, err, tc.variant)
+				case tc.refused != "":
+					require.ErrorContains(t, err, tc.refused)
+					kind := tc.kind
+					if kind == nil {
+						kind = ErrStatusVerification
+					}
+					require.ErrorIs(t, err, kind)
+				default:
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+
+	t.Run("JwtProof2020/Jwt alone", func(t *testing.T) {
+		list, resolver := jwtProofStatusList(t, time.Now().Add(time.Hour), nil)
+		rename(proofOf(list), "jwt", "Jwt")
+		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
+		err := client.VerifyAndCheckStatus(serveStatusList(t, list).URL, 5, "revocation", testIssuerDID)
+		requireVariantRefused(t, err, "Jwt")
+	})
+}
+
+func requireVariantRefused(t *testing.T, err error, variant string) {
+	t.Helper()
+	require.ErrorIs(t, err, jose.ErrMalformed)
+	require.ErrorIs(t, err, ErrStatusVerification)
+	require.ErrorContains(t, err, `"`+variant+`"`)
 }

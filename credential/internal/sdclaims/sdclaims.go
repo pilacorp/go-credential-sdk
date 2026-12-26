@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // VCJOSECOSEClaims are the properties vc-jose-cose (W3C REC 2026-10-13)
@@ -25,7 +27,7 @@ var SecurityCriticalClaims = []string{"iss", "aud", "exp", "nbf", "cnf"}
 // a disclosure carried it, so its value is under the holder's control and not
 // the signer's. A disclosed name that differs from one of claims only by case
 // is refused too, since encoding/json matches struct fields case-insensitively
-// and a consumer would read it as that claim.
+// and a consumer would read it as that claim; that error wraps jose.ErrMalformed.
 func RequireSigned(signed, reconstructed map[string]interface{}, claims []string) error {
 	added := make([]string, 0, len(reconstructed))
 	for k := range reconstructed {
@@ -42,7 +44,7 @@ func RequireSigned(signed, reconstructed map[string]interface{}, claims []string
 					"%q was selectively disclosed; a verifier decides on it, so it must be part of the signed payload",
 					claim)
 			case strings.EqualFold(k, claim):
-				return fmt.Errorf("disclosed claim %.64q differs from %q only by case; a consumer may read it as %s", k, claim, claim)
+				return fmt.Errorf("disclosed claim %.64q differs from %q only by case; a consumer may read it as %s: %w", k, claim, claim, jose.ErrMalformed)
 			}
 		}
 	}

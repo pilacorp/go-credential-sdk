@@ -275,7 +275,8 @@ func TestVP_SigningOverAnUntypedCredentialNeedsLegacyDocuments(t *testing.T) {
 // how a name is spelled, so a hex presentation with its type and holder written
 // as full IRIs, a subject and another DID's issuer added, verifies as a
 // credential with the holder's key. Refusing it would also refuse old
-// credentials that embed a presentation.
+// credentials that embed a presentation. The issuer check stops it when the
+// issuer added is not the holder's own DID, unless the caller waives that too.
 func TestVerify_LegacyDocumentsAcceptsARetypedHexPresentation(t *testing.T) {
 	const holder = "did:example:retyped-holder"
 	raw, resolver := signedHex(t, holder, "authentication", map[string]interface{}{
@@ -319,13 +320,17 @@ func TestVerify_LegacyDocumentsAcceptsARetypedHexPresentation(t *testing.T) {
 	if err := carried(vp.WithVCValidation(resolve)); !errors.Is(err, vc.ErrNonConformingDocument) {
 		t.Errorf("carried, no option: err = %v, want ErrNonConformingDocument", err)
 	}
-	if err := alone(vc.WithLegacyDocuments()); err != nil {
+	if err := alone(vc.WithLegacyDocuments()); !errors.Is(err, vc.ErrSignerNotIssuer) {
+		t.Errorf("alone, vc.WithLegacyDocuments: err = %v, want ErrSignerNotIssuer", err)
+	}
+	waived := vc.WithIssuerMatchNotRequired()
+	if err := alone(vc.WithLegacyDocuments(), waived); err != nil {
 		t.Errorf("alone, vc.WithLegacyDocuments: %v", err)
 	}
-	if err := carried(vp.WithLegacyDocuments(), vp.WithVCValidation(resolve)); err != nil {
+	if err := carried(vp.WithLegacyDocuments(), vp.WithVCValidation(resolve, waived)); err != nil {
 		t.Errorf("carried, vp.WithLegacyDocuments: %v", err)
 	}
-	if err := carried(vp.WithVCValidation(resolve, vc.WithLegacyDocuments())); err != nil {
+	if err := carried(vp.WithVCValidation(resolve, waived, vc.WithLegacyDocuments())); err != nil {
 		t.Errorf("carried, vc.WithLegacyDocuments through WithVCValidation: %v", err)
 	}
 }

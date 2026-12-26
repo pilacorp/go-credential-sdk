@@ -121,6 +121,12 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Why:     "WithKBJWT was passed too, and requires what it waives; pass one of them",
 		},
 		{
+			Options: []string{"WithRequireHolderMatch"},
+			Set:     func(o *presentationOptions) bool { return o.requireHolderMatch },
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it states what a verifier requires; pass it to Verify or a Parse function",
+		},
+		{
 			Options: []string{"WithKBJWTMaxAge", "WithKBJWTClockSkew"},
 			Set:     (*presentationOptions).hasKBBoundsOnly,
 			Entries: []optrules.Entry{optrules.Verify},

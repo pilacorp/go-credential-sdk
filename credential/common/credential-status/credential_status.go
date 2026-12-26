@@ -513,6 +513,9 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	// The list's issuer must be one this verifier trusts for the credential:
 	// its issuer, or one WithAcceptedListIssuers names. §2.2 lets the two
 	// differ and leaves the trust to the verifier.
+	if err := vcdm.RefusePartyVariant("status list credential", vcMap, "issuer"); err != nil {
+		return sl, withKind(ErrStatusVerification, err)
+	}
 	if sl.issuerDID == "" {
 		return sl, withKind(ErrMalformedValue, fmt.Errorf("status list credential has no issuer"))
 	}
@@ -530,6 +533,10 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 		return sl, withKind(ErrStatusVerification, fmt.Errorf("failed to parse status list credential proofs: %w", err))
 	}
 	for i, p := range proofs {
+		// Extra has every member dto.Proof does not know by its exact name.
+		if err := diproof.RefuseSignerVariants(p.Type, p.Extra); err != nil {
+			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d: %w", i, err))
+		}
 		proofDID, err := listProofSigner(p)
 		if err != nil {
 			return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof %d: %w", i, err))

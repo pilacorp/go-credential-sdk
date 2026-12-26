@@ -82,8 +82,9 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 		return nil, "", err
 	}
 
-	// CID 1.0 §3.3, as every verify route checks it: a key signed with here
-	// must belong to the DID it signs for, or the proof fails at the verifier.
+	// CID 1.0 §3.3, as every verify route checks it: the key must belong to the
+	// DID whose document lists it, or the proof fails at the verifier. That DID is
+	// not compared with did, since a proof set may hold the proof of another party.
 	if err := RequireController(doc, vm); err != nil {
 		return nil, "", err
 	}

@@ -165,6 +165,9 @@ type presentationOptions struct {
 	// requireAudience makes verifying any presentation without
 	// WithExpectedDomain an error rather than a pass with aud and domain unchecked.
 	requireAudience bool
+	// requireHolderMatch refuses a JSON presentation none of whose proofs is by
+	// its holder.
+	requireHolderMatch bool
 	// Signing: allow a signing call to replace a signature already present.
 	replaceProof bool
 	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
@@ -325,6 +328,10 @@ func WithBaseURL(baseURL string) PresentationOpt {
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
 // on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
 // VM may not be your signer's, and signing fails.
+//
+// On a JSON presentation a full DID URL may name a key of another DID, to add that
+// party's proof. Under WithRequireHolderMatch, Verify refuses the presentation with
+// ErrSignerNotHolder unless the holder signs it too.
 //
 // For JSON presentations pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on
@@ -539,6 +546,32 @@ func WithExpectedDomain(domain string) PresentationOpt {
 func WithRequireAudience() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.requireAudience = true
+		p.isVerifyProof = true
+	}
+}
+
+// ErrSignerNotHolder is wrapped by the error Verify returns under
+// WithRequireHolderMatch when a JSON presentation has no proof made by its
+// holder, or names no holder.
+var ErrSignerNotHolder = errors.New("the presentation is not signed by its holder")
+
+// WithRequireHolderMatch (verifying) requires a JSON presentation to carry a
+// proof made by its holder: the DID of one proof's verificationMethod must be
+// holder, letter for letter, and the proofs of other DIDs beside it must
+// verify as well (VC Data Integrity 1.0 §2.6, §2.1.1). With
+// WithProofVerificationMethod the selected proof is the one compared. A
+// presentation that names no holder is refused too, though VCDM 2.0 §4.13
+// makes holder optional. Without this option Verify does not compare the two,
+// and holder is only what the presenter wrote.
+//
+// It does not compare holder with the subject of any credential. On a JWT,
+// vp+sd-jwt or COSE presentation and on a JwtProof2020 proof it changes
+// nothing: their key is looked up in the DID document of the holder, or of iss
+// when the token names no holder. A constructor or a signing call refuses it
+// with ErrOptionNotApplicable.
+func WithRequireHolderMatch() PresentationOpt {
+	return func(p *presentationOptions) {
+		p.requireHolderMatch = true
 		p.isVerifyProof = true
 	}
 }

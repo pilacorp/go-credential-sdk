@@ -165,6 +165,9 @@ func requireV2Context(v interface{}) error {
 // limit applies. Every route that calls it checks the compacted form itself,
 // after its options.
 func requireConformingToSign(m CredentialData, jsonld processor.JSONLDOptions) error {
+	if err := vcdm.RefuseSignerVariants(m, "issuer"); err != nil {
+		return err
+	}
 	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, jsonld)
 }
 
@@ -594,6 +597,18 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 				return fmt.Errorf("credential verification failed: %w", err)
 			}
 		}
+		// Whoever compares the issuer, Verify or the caller, a reader that
+		// ignores case would take "Issuer" for it.
+		if err := vcdm.RefusePartyVariant("the credential", e.credentialData, "issuer"); err != nil {
+			return fmt.Errorf("credential verification failed: %w", err)
+		}
+		// Last, so the option changes only what happens to a credential every
+		// check above accepts.
+		if !options.issuerMatchWaived {
+			if err := proofset.RequireSigner(e.credentialData, proofs, "issuer", ErrSignerNotIssuer, acceptOtherSigner); err != nil {
+				return fmt.Errorf("credential verification failed: %w", err)
+			}
+		}
 	}
 
 	// Step 3: the remaining checks read the credential by name, which step 2
@@ -653,6 +668,10 @@ func (e *JSONCredential) verifyReceivedForm(jsonld processor.JSONLDOptions) (sig
 	}
 	return true, e.verifyCompactedForm(jsonld)
 }
+
+// acceptOtherSigner ends the refusal of a credential another DID than its
+// issuer signed.
+const acceptOtherSigner = "; to accept another signer pass vc.WithIssuerMatchNotRequired, through vp.WithVCValidation for a credential in a presentation"
 
 // contextHint tells the caller of a refused @context which option approves
 // it; any other error, and a refusal approving cannot help with

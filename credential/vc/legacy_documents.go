@@ -34,27 +34,33 @@ import (
 // VerifiableCredential (a missing or empty type is still refused), a proof
 // that does not verify over the standard canonical form checked again over
 // the lossy one, and no ErrNotCompactedForm.
-// The members that form drops are then unsigned: anyone holding the
-// credential can add or change them. That form keeps only what the @context
-// defines: under the bare VC 2.0 or 1.1 context it drops
-// every credentialSubject member the context does not define, and when the
-// type lacks VerifiableCredential it drops issuer, the dates and
-// credentialSubject too, so only the id and type are signed. LegacyHash does not
-// change with them either. It also loses what the form of the next paragraph
-// loses, and an IRI of another scheme with // that does not parse as a URL,
-// such as ipfs://x/a%zz. It writes 30 and "30" alike outside an @json term, so
-// whether such a value was a number is unsigned; that holds on a hex proof
-// without this option too. Read such values only from a source the issuer
+// The members that form drops are then unsigned: anyone holding the credential
+// can add or change them. That form keeps only what the @context defines: under
+// the bare VC 2.0 or 1.1 context it drops every credentialSubject member the
+// context does not define, and when the type lacks VerifiableCredential it
+// drops issuer, the dates and credentialSubject too, so only the id and type
+// are signed. That form does not cover how a name is spelled either, so anyone
+// holding any such credential can bring it there: write its type, issuer, dates
+// and credentialSubject as full IRIs and add others under the plain names. So
+// under this option the proof vouches for no subject, date, status (one hidden
+// so leaves WithCheckRevocation nothing to check) or member of issuer beside
+// its id, and only for this much of the id: it is a DID whose document lists
+// the signing key, since verificationMethod is unsigned as well. LegacyHash can
+// stay the same through all this. It also loses what the form of the next
+// paragraph loses, and an IRI of another scheme with // that does not parse as
+// a URL, such as ipfs://x/a%zz. It writes 30 and "30" alike outside an @json
+// term, so whether such a value was a number is unsigned; that holds on a hex
+// proof without this option too. Read such values only from a source the issuer
 // vouches for, and have the issuer re-issue such credentials. A type whose JSON
-// names VerifiablePresentation is refused, but that form does not cover how a
-// name is spelled: anyone holding a presentation with a hex proof can write its
-// type as the full IRI, and holder and verifiableCredential in the equivalent
-// expanded form (full IRI keys, the holder as an object with an id, the
-// credentials inside @graph), add a credentialSubject and an issuer naming any
-// DID, and set proofPurpose to assertionMethod. Verify then passes
-// with the holder's key, since it does not compare issuer with the signer.
-// Compare the DID of the proof's verificationMethod with issuer, and require
-// the type you expect.
+// names VerifiablePresentation is refused, but by the same respelling anyone
+// holding a presentation with a hex proof can write its type as the full IRI,
+// and holder and verifiableCredential in the equivalent expanded form (full IRI
+// keys, the holder as an object with an id, the credentials inside @graph), add
+// a credentialSubject and an issuer naming the holder's own DID, and set
+// proofPurpose to assertionMethod. Verify then passes with the holder's key, as
+// a credential issued by the holder, or by any DID whose document lists that
+// key; with WithIssuerMatchNotRequired, by any DID at all. Require the type you
+// expect, and an issuer you trust.
 //
 // On a credential whose @context is bundled or approved, an
 // EcdsaSecp256k1Signature2019 or multibase ecdsa-rdfc-2019 proof that does not
