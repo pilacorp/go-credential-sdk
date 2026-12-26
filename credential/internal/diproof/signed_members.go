@@ -7,8 +7,10 @@ import (
 	"github.com/pilacorp/json-gold/ld"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 const securityVocab = "https://w3id.org/security#"
@@ -172,4 +174,19 @@ func sameSet(a, b []string) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+// RefuseSignerVariants refuses a proof with a member that differs only by case
+// from the one its signer is read from: verificationMethod, and the jwt of a
+// JwtProof2020 proof. A caller may read them after Verify, and anyone can add a
+// member to a legacy hex proof or beside the jwt of a JwtProof2020. proof holds
+// the members under the names received.
+func RefuseSignerVariants(proofType string, proof map[string]interface{}) error {
+	if err := vcdm.RefuseCaseVariant("proof", proof, "verificationMethod"); err != nil {
+		return err
+	}
+	if proofType != jwtproof.ProofType {
+		return nil
+	}
+	return vcdm.RefuseCaseVariant("proof", proof, "jwt")
 }

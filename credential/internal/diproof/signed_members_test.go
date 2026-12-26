@@ -9,6 +9,7 @@ import (
 	"github.com/pilacorp/json-gold/ld"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // The contexts a document the SDK signs or verifies can name, with a proof type
@@ -154,5 +155,17 @@ func TestCanonicalConfig_RefusesAMemberThatIsNotWhatIsSigned(t *testing.T) {
 				t.Fatalf("err = %v, want ErrNotCompactedForm naming proof.%s", err, tc.member)
 			}
 		})
+	}
+}
+
+// jwt names the signer on a JwtProof2020 proof alone; on another suite Jwt is a
+// member nobody reads.
+func TestRefuseSignerVariants_JwtOnlyOnJwtProof2020(t *testing.T) {
+	proof := map[string]interface{}{"verificationMethod": "did:example:a#key-1", "Jwt": "x"}
+	if err := RefuseSignerVariants("DataIntegrityProof", proof); err != nil {
+		t.Errorf("DataIntegrityProof with a Jwt: %v", err)
+	}
+	if err := RefuseSignerVariants("JwtProof2020", proof); !errors.Is(err, jose.ErrMalformed) {
+		t.Errorf("JwtProof2020 with a Jwt: err = %v, want jose.ErrMalformed", err)
 	}
 }

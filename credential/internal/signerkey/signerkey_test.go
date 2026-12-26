@@ -237,6 +237,50 @@ func TestSignerOf(t *testing.T) {
 			wantErr: `carries "Issuer", which differs from issuer only by case`,
 		},
 		{
+			name:    "Iss beside iss",
+			purpose: vcPurpose,
+			payload: map[string]interface{}{
+				"iss": "did:example:attacker", "Iss": "did:example:victim", "issuer": "did:example:attacker"},
+			wantErr: `carries "Iss", which differs from iss only by case`,
+		},
+		{
+			name:    "Iss with no iss",
+			purpose: vpPurpose,
+			payload: map[string]interface{}{"Iss": "did:example:victim", "holder": "did:example:attacker"},
+			wantErr: `carries "Iss", which differs from iss only by case`,
+		},
+		{
+			name:    "VC beside vc",
+			purpose: vcPurpose,
+			payload: map[string]interface{}{
+				"iss": "did:example:attacker",
+				"vc":  map[string]interface{}{}, "VC": map[string]interface{}{"issuer": "did:example:victim"}},
+			wantErr: `carries "VC", which differs from vc only by case`,
+		},
+		{
+			name:    "VP beside vp",
+			purpose: vpPurpose,
+			payload: map[string]interface{}{
+				"iss": "did:example:attacker",
+				"vp":  map[string]interface{}{}, "VP": map[string]interface{}{"holder": "did:example:victim"}},
+			wantErr: `carries "VP", which differs from vp only by case`,
+		},
+		{
+			name:    "VP beside vc, with no vp",
+			purpose: vcPurpose,
+			payload: map[string]interface{}{
+				"iss": "did:example:attacker",
+				"vc":  map[string]interface{}{}, "VP": map[string]interface{}{"holder": "did:example:victim"}},
+			wantErr: `carries "VP", which differs from vp only by case`,
+		},
+		{
+			// Only data in a vc-jose-cose payload, whose document is the payload.
+			name:       "VC in a vc+jwt payload",
+			purpose:    vcPurpose,
+			payload:    map[string]interface{}{"issuer": "did:example:attacker", "VC": map[string]interface{}{}},
+			wantSigner: "did:example:attacker",
+		},
+		{
 			// U+017F LATIN SMALL LETTER LONG S. encoding/json folds it to s, so
 			// a struct field reads this key as issuer; a byte comparison would
 			// not catch it, and strings.EqualFold does.

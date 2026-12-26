@@ -27,6 +27,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Signed by the SDK before ecdsa-rdfc-2019 moved to multibase proofValues
@@ -77,6 +78,13 @@ func TestVC_LegacyHexProofStillVerifies(t *testing.T) {
 	}
 	if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
 		t.Fatalf("verify legacy hex credential: %v", err)
+	}
+
+	// Anyone can add a member to this proof. A reader that ignores case would
+	// take this one for who signed.
+	second := strings.Replace(legacyHexVC, `"proofValue":`, `"verificationmethod": "did:example:other#key-1", "proofValue":`, 1)
+	if _, err := vc.ParseCredential([]byte(second), vc.WithResolver(resolver), vc.WithVerifyProof()); !errors.Is(err, jose.ErrMalformed) {
+		t.Fatalf("a second verificationmethod: err = %v, want ErrMalformed", err)
 	}
 }
 

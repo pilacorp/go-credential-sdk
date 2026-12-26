@@ -546,6 +546,35 @@ replace a source given before it, and alone it fails as before, now with
 fails that way too when the presentation is given no source; v1.15.0 ignored the empty URL
 and read the issuers' DIDs where the presentation's are read. Leave the option out for that.
 
+**Breaking change.** `Verify` refuses a JSON credential with `vc.ErrSignerNotIssuer` when none
+of its proofs is by its `issuer`: the DID of `proof.verificationMethod`, before the `#`, must
+equal `issuer` or `issuer.id` letter for letter. v1.8.0 to v1.15.1 did not compare the two, so
+a credential naming one organization verified with anyone else's key. This holds for a
+credential inside a presentation too. Tokens and `JwtProof2020` proofs are always held to the
+issuer. If you accept JSON credentials that one DID signs for another, either have them issued
+again with the signer's DID as `issuer`, or pass `vc.WithIssuerMatchNotRequired()` (inside
+`vp.WithVCValidation` for a presentation) and compare the DID of `proof.verificationMethod`
+with the signers you accept for that issuer. Signing does not refuse such a credential, since
+another party may add its proof beside the issuer's: if you sign with a key of a DID other than
+`issuer`, every verifier on this release needs that option. An `issuer` that is not a DID, such as an `https`
+URL, never matches, since only a DID can sign here: pass the option for those too. A credential
+changes in neither its bytes nor its `Hash()`. A JSON presentation is compared with its
+`holder` only when it has a `JwtProof2020` proof or you pass `vp.WithRequireHolderMatch()`,
+which is new.
+
+**Breaking change.** `Verify` refuses a document with a member whose name differs only in
+letter case from one that says who signed it, such as `Issuer`, `Iss`, `Proof` or
+`VerificationMethod`, whether or not the exact name is there too. `VC` and `VP` are refused
+only beside a `vc` or `vp` object, and `Holder` on a JSON presentation only where its signer
+is compared with `holder`. `Issuer` in a credential token and `Holder` in a presentation
+token were refused before too; the error now wraps `jose.ErrMalformed`.
+Signing a JSON document through `vc` or `vp`, or attaching a
+proof there, refuses a variant of `issuer`, `holder` or `proof` as well; the `jsonmap`
+functions that sign do not look for one. An issuer that uses such a name
+for a claim of its own has to rename it and issue again: no option accepts such a document,
+neither `vc.WithIssuerMatchNotRequired()` nor `WithLegacyDocuments()`.
+[Read every member by exact key](#read-every-member-by-exact-key) lists the members.
+
 **Breaking change.** A DID document whose `id` is not the DID asked for is refused with
 `verificationmethod.ErrInvalidDocument`, and a method without a `controller`, or with one
 that is not that DID, does not verify, whichever resolver returns the document. The SDK's own HTTP resolver also refuses, with
@@ -957,9 +986,10 @@ Another claim at the root of a JWT or SD-JWT payload that no context defines, su
 `client_id`, `status` or one named by a URI (RFC 7519 §4.2), is ignored at `Verify`: "All
 claims that are not understood MUST be ignored" (§5.4). So a misspelt member at the root of a
 received token is ignored too, `ValidUntil` for `validUntil` included: read the payload by
-exact name, which Go's `encoding/json` does not do for a struct field. `Issuer`, `Holder` and
-`VerifiableCredential` are still refused, by an error that wraps `jose.ErrMalformed` alone:
-a verifier that took one for the real member would trust the wrong party. A member named by a
+exact name, which Go's `encoding/json` does not do for a struct field. `Iss`, `Issuer` on a
+credential, and `Holder` and `VerifiableCredential` on a presentation are still refused, by an error that wraps `jose.ErrMalformed`:
+a verifier that took one for the real member would trust the wrong party. In a VC 1.1 JWT that
+holds for `Iss`; the other three beside a `vc` or `vp` object are private claims. A member named by a
 full IRI of the VC vocabulary is no claim: it is judged as the member it stands for, under
 another name, and refused. On a presentation that holds for the members the SDK reads there,
 the validity dates included, and another such IRI passes. An undefined term deeper in the document, in `credentialSubject` for
@@ -1085,7 +1115,8 @@ The SDK reads no other member, and does not compare `id` or one it does not know
 and earlier do not make this comparison, so a verifier that passes an expected challenge or
 domain for a JSON-LD presentation should upgrade. The refusal wraps `vp.ErrNotCompactedForm`
 (`vc.ErrNotCompactedForm` on a credential). A member name is now read exactly, so one that
-differs only by case is another member. A document whose own
+differs only by case is another member; for `previousProof` and `verificationMethod` it is
+refused. A document whose own
 `@context` gives a proof member another meaning, or a proof with a member under `@nest` or
 under its full IRI, is refused. So are a proof that contains another proof of its type, a proof
 whose type no context defines by name (`@vocab` alone), and a `cryptosuite` on
@@ -1170,7 +1201,8 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   `jsonmap.ErrProofPurposeMismatch`;
 - an `iss` that is not the document's `issuer` or `holder`, a token that names neither, and
   a member whose name differs only by case from `verifiableCredential`, from an envelope's
-  `id`, or from the `issuer` or `holder` the signer is read from wrap `jose.ErrMalformed`;
+  `id`, or from one listed under
+  [Read every member by exact key](#read-every-member-by-exact-key) wrap `jose.ErrMalformed`;
   on a `JwtProof2020` proof a JWT that differs from the body wraps
   `crypto.ErrJwtProofBinding`;
 - a document whose `type` names both a credential and a presentation, or neither, where
@@ -1221,9 +1253,12 @@ bytes. Inside a Go type that `jose.EncodeJSON` does not look into, such as a str
 
 "The option" is `vc.WithLegacyDocuments()` on a credential, and `vp.WithLegacyDocuments()` on a
 presentation and the credentials it carries. The table is for a document whose every `@context`
-is bundled or answered by your loader, and whose dates, status and audience pass: the option
-changes none of those checks. A row is for a document that keeps the MUSTs of its data model,
-unless it names the one broken.
+is bundled or answered by your loader, which its issuer signed, and whose dates, status and
+audience pass. The option turns none of those checks off, but on a document whose proofs are
+all hex ones the [values they read may be unsigned](#legacy-documents-unsigned). A row is for
+a document that keeps the MUSTs of its data model, unless it names the one broken, and that
+has none of the variants [Read every member by exact key](#read-every-member-by-exact-key)
+lists: one that has is refused with the option too.
 
 | Document | By default | With the option |
 |---|---|---|
@@ -1447,14 +1482,29 @@ holder signs one for this verifier alone.
 For JWT and CWT presentations, the table above is the rule; `vp.WithRequireAudience`
 turns leaving out `vp.WithExpectedDomain` into an error on every format.
 
-A verified body can hold members that differ from a member the data model defines only in
-letter case. did-jwt-vc 5.0.2 builds the decoded credential or presentation from a copy of
-the whole JWT payload and moves, adds or removes only members whose exact names it maps,
-so a private claim such as `Issuer` stays beside `issuer`. VC Data Model 1.1 names the
-issuer in `issuer` and the holder in `holder`. Verification refuses such a variant of
-`issuer` (credential) or `holder` (presentation) inside the `vc` or `vp` claim, where the
-signer is read; at the top level of a VC 1.1 JWT payload it is left in place. On the JOSE
-and COSE routes the payload is the document itself, so such a variant is refused there.
+### Read every member by exact key
+
+A verified body can hold members that differ only in letter case from one the data model
+defines. `Verify` refuses such a variant of the members it reads the signer from:
+
+- `issuer` of a credential, and the `id` in it;
+- `holder` of a presentation, and the `id` in it: on a token and on a `JwtProof2020` proof
+  always, on any other JSON presentation under `vp.WithRequireHolderMatch()`;
+- `iss` in the payload of a JWT or SD-JWT, and where that payload has a `vc` or `vp` object,
+  as in a VC 1.1 JWT or the JWT of a `JwtProof2020` proof, also `vc` and `vp`. In a token
+  without one, such as `vc+jwt`, `VC` is an unknown claim and is ignored;
+- `proof` of a JSON document, and in each proof `Verify` checks `verificationMethod`, or on a
+  `JwtProof2020` proof also `jwt`.
+
+A status list credential read for a revocation check is held to the same names, by an error
+that also wraps `credentialstatus.ErrStatusVerification`.
+
+A few more are refused where a check reads them, but do not count on that for any other
+member. In a VC 1.1 JWT, a top-level `issuer` or `Issuer` beside `vc`, or `holder` or `Holder`
+beside `vp`, is a private claim, not the issuer or holder, and is left in place. did-jwt-vc
+5.0.2 builds its decoded credential or presentation from a copy of the whole payload, so take
+the issuer from `vc.issuer` and the holder from `vp.holder`, or from `iss` when that is absent.
+
 Read every member you use by exact key:
 `encoding/json` matches object keys to struct fields ignoring case and keeps the last
 match. On the bytes as received, and on what `GetContents` returns for COSE, that is the
@@ -1957,11 +2007,16 @@ credential, err := vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithSc
 **Who signed.** On a VC 1.1 JWT, `vc+jwt`, `vc+sd-jwt`, `vc+cose` and a `JwtProof2020` proof,
 the key is looked up in the DID document of `issuer` (`holder` on a presentation), so the
 signer is that party. Every other proof on a JSON document is checked with the key its own
-`verificationMethod` names, and `Verify` does not compare that DID with `issuer` or `holder`:
-a proof by anyone else's key verifies too. VCDM 2.0 leaves this check to the verifier. Compare
-the DID of `proof.verificationMethod` with `issuer` or `holder` before you rely on either.
+`verificationMethod` names. `Verify` then requires one of the proofs on a credential to be by
+its `issuer`, and refuses with `vc.ErrSignerNotIssuer` when none is; proofs of other DIDs may
+stand beside it, and each must verify. With `vc.WithProofVerificationMethod` the selected
+proof is the one compared. `vc.WithIssuerMatchNotRequired()` turns the comparison off: anyone
+with a DID can then sign a credential that names any issuer, so compare the DID of
+`proof.verificationMethod` with the signers you accept for that issuer. A JSON presentation
+without a `JwtProof2020` proof is not compared with its `holder` unless you pass
+[`vp.WithRequireHolderMatch()`](#vpwithrequireholdermatch).
 
-On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it: the DID in `proof.verificationMethod` is resolved and the signature checked against that key, so a proof signed over the wrong digest or by the wrong key fails where it is added rather than at whoever receives the credential. A proof at or past its `expires` is refused there too.
+On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it: the DID in `proof.verificationMethod` is resolved and the signature checked against that key, so a proof signed over the wrong digest or by the wrong key fails where it is added rather than at whoever receives the credential. A proof at or past its `expires` is refused there too. The DID is not compared with `issuer`, since a proof of another party may be added.
 
 ```go
 // External signing: sign, then attach with the proof checked
@@ -2009,34 +2064,43 @@ For a JSON-LD credential whose every proof is a `DataIntegrityProof` with crypto
 
 Parsing alone, and computing `Hash()` or `LegacyHash`, needs no option.
 
-The signature does not cover what that form drops, so anyone holding the credential can add or
-change it and `Verify` still passes: with the option, read only what your own issuer contract
-tells you its signature covers. Beside the values
-[no old proof signs](#documents-an-earlier-release-signed), that form keeps only what the
+<a name="legacy-documents-unsigned"></a>The signature does not cover what that form drops, so
+anyone holding the credential can add or change it and `Verify` still passes: with the option,
+read only what your own issuer contract tells you its signature covers. Beside the values [no
+old proof signs](#documents-an-earlier-release-signed), that form keeps only what the
 `@context` defines for the credential. Under the bare `https://www.w3.org/ns/credentials/v2` or
 `https://www.w3.org/2018/credentials/v1` context it drops every `credentialSubject` member the
 context does not define, such as `fullName`. When the `type` also lacks `VerifiableCredential`,
 it drops `issuer`, the dates and `credentialSubject` as well, since those contexts define them
 only under that type: the signature then covers the credential's `id` and type and nothing else
-(only the type when it has no `id`). Anyone holding such a credential can rewrite its subject,
-issuer and dates and `Verify` still passes, and `vc.LegacyHash` gives the same value, so a
-record found by it does not vouch for them either. Read those values only from a source the
-issuer vouches for, and have the issuer re-issue such credentials. The signature does not cover
-how a name is spelled either: anyone holding a presentation with a hex proof can write its `type`
-as the full IRI `https://www.w3.org/2018/credentials#VerifiablePresentation`, write `holder` and
-`verifiableCredential` in the equivalent expanded form (full IRI keys, the holder as an object with
-an `id`, the credentials inside `@graph`), add a `credentialSubject` and an `issuer` naming any DID, and set `proofPurpose` to `assertionMethod`.
-`Verify` then passes with the holder's key, since it does not compare `issuer` with the signer.
-Compare the DID of `proof.verificationMethod` with `issuer`, and require the `type` you expect. A
-credential with any other proof, beside the hex ones or alone, gets none of these three changes. Under
-`vp.WithLegacyDocuments` a presentation whose own proofs are all hex gets the last two. A hex
-proof does not sign `challenge` or `domain`, with or without the option: anyone holding such a
-presentation can present it again under a new challenge. Every `@context` is held to the bundled ones, those
-your loader answers and those `WithKnownContexts` approves before the proof is checked, as without the option. The
-`credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and load
-offline. A signature over a form that holds no statement is refused under the option as
-without it. `processor.JSONLDLimits` bounds that canonical form; its engine
-is slower, as the paragraph below says.
+(only the type when it has no `id`). The signature does not cover how a name is spelled either,
+so anyone holding any credential whose proofs are all hex can bring it there: write its `type`,
+`issuer`, dates and `credentialSubject` as full IRIs, and add others under the plain names. So
+with the option, a hex proof vouches for no subject, no date and no status: a holder can hide
+`credentialStatus` the same way, and `WithCheckRevocation` then finds nothing to check. Of the
+issuer it says only that `issuer` is a DID whose document lists the signing key, since
+`verificationMethod` is unsigned as well: another DID that lists the same key, and members such
+as `issuer.name`, pass. With `vc.WithIssuerMatchNotRequired()` any issuer passes.
+`vc.LegacyHash` can give the same value for the changed credential, so a record found by it
+does not vouch for them either. Read those values only from a source the issuer vouches for,
+and have the issuer re-issue such credentials. In the same way anyone holding a presentation
+with a hex proof can write its `type` as the full IRI
+`https://www.w3.org/2018/credentials#VerifiablePresentation`, write `holder` and
+`verifiableCredential` in the equivalent expanded form (full IRI keys, the holder as an object
+with an `id`, the credentials inside `@graph`), add a `credentialSubject` and an `issuer`
+naming the holder's own DID, and set `proofPurpose` to `assertionMethod`. `Verify` then passes
+with the holder's key, as a credential issued by the holder or by any DID whose document lists
+that key; with `vc.WithIssuerMatchNotRequired()`, by any DID at all. Require the `type` you
+expect, and an `issuer` you trust. A credential with any other proof, beside the hex ones or
+alone, gets none of these three changes. Under `vp.WithLegacyDocuments` a presentation whose
+own proofs are all hex gets the last two. A hex proof does not sign `challenge` or `domain`,
+with or without the option: anyone holding such a presentation can present it again under a new
+challenge. Every `@context` is held to the bundled ones, those your loader answers and those
+`WithKnownContexts` approves before the proof is checked, as without the option. The
+`credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and
+load offline. A signature over a form that holds no statement is refused under the option as
+without it. `processor.JSONLDLimits` bounds that canonical form; its engine is slower, as the
+paragraph below says.
 
 A legacy hex proof signs the body only, with or without `WithLegacyDocuments`. Whoever holds the
 credential can change or add members of the proof such as `created` and `nonce`, list the proof
@@ -2300,6 +2364,8 @@ No standard defines a default: this is the SDK's policy, VC-JWT 1.1 included. It
 - A key that one method reports lost (`keyCompromise`, or revoked with no reason) is passed over in its other forms too, when the SDK can read that method's key, but its other form still signs when nothing else can. Revoke every form of a key you lose or replace: a `JsonWebKey` left active keeps signing JOSE and COSE.
 - The SDK compares curve and point. It cannot see that a P-256 key was made from the same secret as a secp256k1 key, as on a generated DID: when that secret is lost, revoke that method too.
 - Only the number right after `#key-` orders a method: `#key-2026-01` counts as 2026, and an id without such a number as 0. Pin a method whose id is not `#key-N`.
+
+On a JSON document a full DID URL may name a key of another DID, to add that party's proof. A credential that its `issuer` did not sign as well is refused by `Verify` unless the verifier passes `vc.WithIssuerMatchNotRequired()`.
 
 For JSON credentials pass it when signing (`AddProofByProvider`); `NewJSONCredential` / `ParseJSONCredential` ignore it. For JWT credentials pass it to `NewJWTCredential`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 
@@ -3229,13 +3295,26 @@ presentation, err := vp.ParsePresentation(data, vp.WithVCValidation(), vp.WithVe
 ```
 
 On a JSON presentation with a proof other than `JwtProof2020`, this does not show that
-`holder` signed: see **Who signed** under [`vc.WithVerifyProof()`](#vcwithverifyproof).
+`holder` signed: pass [`vp.WithRequireHolderMatch()`](#vpwithrequireholdermatch) for that.
 
 On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it — same rule as `vc.WithVerifyProof()`. Here the check covers `proof.challenge` and `proof.domain` as well, since both are part of the proof configuration the signature commits to: a proof whose challenge or domain was edited after signing is refused where it is attached, and so is one at or past its `expires`. This is not replay protection: an old proof with its original nonce still verifies, and the verifier rejects it with `vp.WithExpectedChallenge` / `vp.WithExpectedDomain`. `AddCustomProof` compares nothing with those two options, so compare the proof's challenge and domain with the ones you asked to be signed yourself.
 
 ```go
 err := presentation.AddCustomProof(proof, vp.WithVerifyProof(), vp.WithResolver(resolver))
 // refused -> the presentation is unchanged, no proof attached
+```
+
+#### **vp.WithRequireHolderMatch()**
+
+Requires a JSON presentation to carry a proof by its `holder`, and refuses with
+`vp.ErrSignerNotHolder` when none is or when it names no `holder`, which VCDM 2.0 §4.13 allows
+it to leave out. Proofs of other DIDs may stand beside it, and each must verify. It enables
+proof verification. It does not compare `holder` with the subject of a credential. On the
+token formats and a `JwtProof2020` proof it changes nothing: they are always held to `holder`,
+or to `iss` when the token names no `holder`.
+
+```go
+err = presentation.Verify(vp.WithRequireHolderMatch(), vp.WithExpectedChallenge(nonce))
 ```
 
 #### **vp.WithBaseURL(url)**
@@ -3883,6 +3962,7 @@ vc.WithCheckExpiration()                    // Check validFrom and validUntil
 vc.WithSkipExpirationCheck()                // In vp.WithVCValidation: undo vp.WithCheckExpiration for the credentials
 vc.WithKBJWT(audience, nonce)               // Require a KB-JWT: the presenter holds the key in cnf
 vc.WithKBJWTNotRequired()                   // Accept a credential with cnf from anyone who has a copy
+vc.WithIssuerMatchNotRequired()             // Accept a JSON credential signed by a DID other than its issuer
 vc.WithMaxStatusLists(n)                    // With WithCheckRevocation: refuse more than n status lists
 vc.WithStatusListIssuers(iss, dids...)      // With WithCheckRevocation: also trust lists by dids for iss's credentials
 vc.WithStatusListHTTPClient(client)         // With WithCheckRevocation: fetch lists with client (cache, proxy)
@@ -3900,6 +3980,7 @@ vp.WithJSONLDLimits(limits)                 // Bound the JSON-LD work of the pre
 vp.WithCheckExpiration()                    // Check the validity period of the presentation and of each credential in it
 vp.WithKBJWT(audience, nonce)               // Require a KB-JWT on the presentation
 vp.WithKBJWTNotRequired()                   // Accept a presentation with cnf from anyone who has a copy
+vp.WithRequireHolderMatch()                 // Require a JSON presentation to be signed by its holder
 ```
 
 ---

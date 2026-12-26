@@ -105,6 +105,12 @@ var credentialRules = optrules.Table[*credentialOptions]{
 			Why:     "WithKBJWT was passed too, and requires what it waives; pass one of them",
 		},
 		{
+			Options: []string{"WithIssuerMatchNotRequired"},
+			Set:     func(o *credentialOptions) bool { return o.issuerMatchWaived },
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it states what a verifier accepts; pass it to Verify or a Parse function",
+		},
+		{
 			Options: []string{"WithKBJWTMaxAge", "WithKBJWTClockSkew"},
 			Set:     (*credentialOptions).hasKBBoundsOnly,
 			Entries: []optrules.Entry{optrules.Verify},

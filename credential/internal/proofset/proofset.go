@@ -4,11 +4,14 @@ package proofset
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 )
 
 // VerifiedProofs returns the proofs VerifyProof(resolver, targetVM, ...)
@@ -43,6 +46,49 @@ func RequireProofFor(m *jsonmap.JSONMap, targetVM string) error {
 		err = fmt.Errorf("no proof found for verification method %q", errtext.Clip(targetVM))
 	}
 	return err
+}
+
+// RequireSigner refuses a document none of whose proofs was made by the party
+// it names in field, issuer or holder: the DID of a proof's verificationMethod
+// is compared with it, letter for letter. It is the check VC Data Integrity 1.0
+// §2.6 describes. One such proof is enough, since each covers the whole document
+// and a proof set may hold those of other entities (§2.1.1).
+//
+// proofs are those VerifiedProofs gives, once VerifyProof has accepted them and
+// the document's members are held to what was signed. A JwtProof2020 proof is
+// the party's by then: VerifyProof looks its key up in the party's DID document.
+//
+// The caller refuses a member that differs from field, or its id, only by case
+// (vcdm.RefusePartyVariant). The error wraps refusal when the party signed
+// nothing or is not named, and jose.ErrMalformed alone when field cannot be read.
+// option ends the refusal of another DID, and only that one: it names what
+// accepts such a signer, or is empty.
+func RequireSigner(doc map[string]interface{}, proofs []dto.Proof, field string, refusal error, option string) error {
+	signers := make([]string, len(proofs))
+	for i := range proofs {
+		if proofs[i].Type == jsonmap.JwtProof2020 {
+			return nil
+		}
+		var err error
+		if signers[i], err = verificationmethod.DIDFromVerificationMethodURL(proofs[i].VerificationMethod); err != nil {
+			return err
+		}
+	}
+	value, present := doc[field]
+	if !present {
+		return fmt.Errorf("%w: it names no %s, and its signer is %q", refusal, field, errtext.Clip(signers[0]))
+	}
+	party, err := jwtutil.Party(field, value)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(signers, party) {
+		return nil
+	}
+	if len(signers) > 1 {
+		return fmt.Errorf("%w: none of the %d proofs is by the %s %q; the first is by %q%s", refusal, len(signers), field, errtext.Clip(party), errtext.Clip(signers[0]), option)
+	}
+	return fmt.Errorf("%w: the proof is by %q, not by the %s %q%s", refusal, errtext.Clip(signers[0]), field, errtext.Clip(party), option)
 }
 
 // SignsCanonicalForm reports whether any proof on the document signs its

@@ -27,6 +27,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/legacyctx"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -421,6 +422,14 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // resolver is required; callers must construct it (e.g. via
 // verificationmethod.NewHTTPResolver(baseURL)) before invoking VerifyProof.
 //
+// It does not compare the DID of a proof's verificationMethod with the
+// document's issuer or holder, except for a JwtProof2020 proof: vc Verify
+// compares the issuer, and vp Verify the holder under WithRequireHolderMatch.
+//
+// A member that differs only by letter case from proof, or in a checked proof
+// from verificationMethod or the jwt of a JwtProof2020 proof, is refused with
+// jose.ErrMalformed.
+//
 // A Data Integrity proof's expires and a JwtProof2020 JWT's exp, nbf and aud
 // are not checked here, since they depend on the verifier's leeway and
 // identity and on the document kind: vc Verify, vp Verify and the status list
@@ -444,6 +453,9 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 	proofs, err := m.Proofs()
 	if err != nil {
 		return false, fmt.Errorf("failed to parse proof: %w", err)
+	}
+	if err := vcdm.RefuseCaseVariant("the document", *m, "proof"); err != nil {
+		return false, err
 	}
 	if len(proofs) == 0 {
 		return false, fmt.Errorf("credential has no proof")
@@ -1126,6 +1138,9 @@ func checkRawProof(proofType string, raw interface{}) error {
 		return err
 	}
 	m, _ := raw.(map[string]interface{})
+	if err := diproof.RefuseSignerVariants(proofType, m); err != nil {
+		return err
+	}
 	return diproof.CheckDates(proofType, m)
 }
 

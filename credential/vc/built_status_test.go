@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -79,6 +81,66 @@ func TestBuiltCredential_StatusCheck(t *testing.T) {
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
+	}
+}
+
+// Verify reads a list with an RSA proof, from an issuer the verifier accepts
+// beside the credential's, for that credential's issuer only.
+func TestVerify_RSAStatusListOfAnAcceptedIssuer(t *testing.T) {
+	keys := verificationmethod.NewStaticResolver()
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys.Add(verificationmethod.NewDIDDocument(entriesIssuer, verificationmethod.NewRSAVM(entriesIssuer, "key-1", &rsaKey.PublicKey)))
+	prov, err := signer.NewRSAProvider(rsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := WithStatusListIssuers(builderDID, entriesIssuer)
+	for name, tc := range map[string]struct {
+		index  string
+		issuer string // a second name for the list's issuer
+		opts   []CredentialOpt
+		want   error
+	}{
+		"bit clear":           {index: "3", opts: []CredentialOpt{accepted}},
+		"bit set":             {index: "9", opts: []CredentialOpt{accepted}, want: credentialstatus.ErrStatusSet},
+		"issuer not accepted": {index: "3", want: credentialstatus.ErrStatusVerification},
+		"issuer accepted for another credential issuer": {index: "3",
+			opts: []CredentialOpt{WithStatusListIssuers("did:example:another", entriesIssuer)}, want: credentialstatus.ErrStatusVerification},
+		"Issuer beside issuer": {index: "3", issuer: "Issuer", opts: []CredentialOpt{accepted}, want: jose.ErrMalformed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p256URL, _, _ := serveSignedStatusList(t, 9)
+			resp, err := http.Get(p256URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var list jsonmap.JSONMap
+			if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+				t.Fatal(err)
+			}
+			delete(list, "proof")
+			list["@context"] = []interface{}{"https://www.w3.org/ns/credentials/v2", "https://w3id.org/security/suites/jws-2020/v1",
+				"https://www.w3.org/ns/credentials/undefined-terms/v2"}
+			if tc.issuer != "" {
+				list[tc.issuer] = builderDID
+			}
+			if err := list.AddJWSProof(prov, entriesIssuer+"#key-1", "assertionMethod"); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(list)
+			}))
+			defer server.Close()
+
+			c := builtCredential(t, keys, CredentialContents{CredentialStatus: statusAt(server.URL, tc.index)})
+			if err := c.Verify(append(tc.opts, WithResolver(keys), WithCheckRevocation())...); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 

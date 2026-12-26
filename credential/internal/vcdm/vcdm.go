@@ -45,6 +45,30 @@ func RefuseCaseVariant(what string, doc map[string]interface{}, name string) err
 	return nil
 }
 
+// RefusePartyVariant is RefuseCaseVariant for the member that names an issuer or
+// a holder, and for the id inside it when it is an object: {"id": B, "ID": A}
+// names B here and A to a consumer whose struct is filled last by "ID".
+func RefusePartyVariant(what string, doc map[string]interface{}, field string) error {
+	if err := RefuseCaseVariant(what, doc, field); err != nil {
+		return err
+	}
+	if party, ok := doc[field].(map[string]interface{}); ok {
+		return RefuseCaseVariant(what+"'s "+field, party, "id")
+	}
+	return nil
+}
+
+// RefuseSignerVariants refuses a JSON document about to be signed with a variant
+// of proof or of field, the member naming its signer. Verify refuses a variant of
+// proof and of issuer always, but one of holder only on a JwtProof2020 proof or
+// under vp.WithRequireHolderMatch: the SDK does not sign what those would refuse.
+func RefuseSignerVariants(doc map[string]interface{}, field string) error {
+	if err := RefuseCaseVariant("the document", doc, "proof"); err != nil {
+		return err
+	}
+	return RefusePartyVariant("the document", doc, field)
+}
+
 // HasType reports whether a type property names want. The data model defines the
 // property as an array, but a single type is commonly written as a bare string,
 // so both shapes are read.

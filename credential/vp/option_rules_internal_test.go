@@ -19,6 +19,7 @@ func TestEveryPresentationOptionIsDecided(t *testing.T) {
 		"WithSDSelectivePaths":        getOptions(WithSDSelectivePaths([]string{"termsOfAgreement"})),
 		"WithSDHashAlgorithm":         getOptions(WithSDHashAlgorithm("sha-256")),
 		"WithKBJWT":                   getOptions(WithKBJWT("verifier", "nonce")),
+		"WithRequireHolderMatch":      getOptions(WithRequireHolderMatch()),
 		"WithKBJWTNotRequired":        getOptions(WithKBJWTNotRequired(), WithKBJWT("v", "n")),
 		"WithKBJWTMaxAge":             getOptions(WithKBJWTMaxAge(time.Minute)),
 		"WithKBJWTClockSkew":          getOptions(WithKBJWTClockSkew(time.Second)),
@@ -86,6 +87,7 @@ func TestPresentationOptionReach(t *testing.T) {
 		"WithExpectedChallenge":       ownProof,
 		"WithKBJWT":                   ownProof,
 		"WithKBJWTNotRequired":        ownProof,
+		"WithRequireHolderMatch":      ownProof,
 		"WithKBJWTMaxAge":             ownProof,
 		"WithKBJWTClockSkew":          ownProof,
 
@@ -97,12 +99,24 @@ func TestPresentationOptionReach(t *testing.T) {
 	})
 }
 
-// WithKBJWTNotRequired alone is refused where nothing is verified.
-func TestPresentationRules_WithKBJWTNotRequired(t *testing.T) {
-	for entry, refused := range map[optrules.Entry]bool{optrules.Build: true, optrules.Sign: true, optrules.Attach: true, optrules.Verify: false} {
-		_, err := checkOptions([]PresentationOpt{WithKBJWTNotRequired()}, entry, optrules.JOSE)
-		if errors.Is(err, ErrOptionNotApplicable) != refused {
-			t.Errorf("entry %v: err = %v, want refused = %v", entry, err, refused)
+// An option that states what a verifier asks for is refused, alone, where nothing
+// is verified: a signer that passed it would think it changed the signature.
+func TestPresentationRules_RefusedWhereNothingIsVerified(t *testing.T) {
+	everyFormat := []optrules.Format{optrules.JSONLD, optrules.JWT11, optrules.JOSE, optrules.COSE}
+	for name, tc := range map[string]struct {
+		opt     PresentationOpt
+		formats []optrules.Format
+	}{
+		"WithKBJWTNotRequired":   {WithKBJWTNotRequired(), []optrules.Format{optrules.JOSE}},
+		"WithRequireHolderMatch": {WithRequireHolderMatch(), everyFormat},
+	} {
+		for _, format := range tc.formats {
+			for entry, refused := range map[optrules.Entry]bool{optrules.Build: true, optrules.Sign: true, optrules.Attach: true, optrules.Verify: false} {
+				_, err := checkOptions([]PresentationOpt{tc.opt}, entry, format)
+				if errors.Is(err, ErrOptionNotApplicable) != refused {
+					t.Errorf("%s, %v, %v: err = %v, want refused = %v", name, format, entry, err, refused)
+				}
+			}
 		}
 	}
 }
