@@ -271,7 +271,7 @@ func TestVP_SigningOverAnUntypedCredentialNeedsLegacyDocuments(t *testing.T) {
 	}
 }
 
-// Spec case D11, accepted on purpose: the form a hex proof signs does not hold
+// Accepted on purpose: the form a hex proof signs does not hold
 // how a name is spelled, so a hex presentation with its type and holder written
 // as full IRIs, a subject and another DID's issuer added, verifies as a
 // credential with the holder's key. Refusing it would also refuse old

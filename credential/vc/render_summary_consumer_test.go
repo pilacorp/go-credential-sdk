@@ -171,7 +171,7 @@ func TestRenderSummaryAllowsEmptyRequiredMembers(t *testing.T) {
 }
 
 func TestRenderMethodPhase0FixtureConformsToTR(t *testing.T) {
-	raw, err := os.ReadFile("../../docs/superpowers/fixtures/vc-render-method-phase0.json")
+	raw, err := os.ReadFile("testdata/vc-render-method-phase0.json")
 	if err != nil {
 		t.Fatal(err)
 	}
