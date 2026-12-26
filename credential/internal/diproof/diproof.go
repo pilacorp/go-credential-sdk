@@ -15,6 +15,32 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
+// Normalize returns p as its JSON object reads: a member the caller put in Extra
+// under the name of a typed field moves to that field. dto.Proof.ToMap writes
+// both out alike, so a check that read only the typed fields would let through
+// in Extra what it refuses in them. Every entry that takes a caller's Data
+// Integrity proof calls it first.
+//
+// No member is lost: one a typed field cannot hold, such as a "" or a null, which
+// another signer may have signed, stays in Extra. Only the form of a list of one
+// domain or previousProof changes, to the string, which signs the same.
+func Normalize(p dto.Proof) dto.Proof {
+	members := p.ToMap()
+	out := dto.ProofFromMap(members)
+	out.Signature = p.Signature
+	written := out.ToMap()
+	for name, value := range members {
+		if _, ok := written[name]; ok {
+			continue
+		}
+		if out.Extra == nil {
+			out.Extra = map[string]interface{}{}
+		}
+		out.Extra[name] = value
+	}
+	return out
+}
+
 // CheckDates refuses a proof whose created or expires is there and is not an
 // XML Schema dateTimeStamp, as §2.1 requires of both, null and "" included.
 // raw is the proof as received: the decoder of dto.Proof drops null and "".
@@ -42,14 +68,11 @@ func CheckDates(proofType string, raw map[string]interface{}) error {
 // its expires, at the current time less leeway: §2.1, expires "specifies when
 // the proof expires". It bounds the proof, not the document, so it is for a
 // document whose proofs verified. A created in the future is not refused, as
-// a JWT's iat is not. A proof the caller built may hold expires in Extra, which
-// dto.Proof.ToMap writes out as proof.expires, so it is read there too.
+// a JWT's iat is not. It reads the typed field: a proof the caller built goes
+// through Normalize first.
 func CheckExpires(proofs []dto.Proof, leeway time.Duration) error {
 	for i := range proofs {
 		stated := proofs[i].Expires
-		if stated == "" {
-			stated, _ = proofs[i].Extra["expires"].(string)
-		}
 		if proofs[i].Type == jwtproof.ProofType || stated == "" {
 			continue
 		}

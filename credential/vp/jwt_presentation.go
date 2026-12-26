@@ -219,6 +219,9 @@ func (j *JWTPresentation) AddProof(priv string, opts ...PresentationOpt) error {
 }
 
 func (j *JWTPresentation) AddProofByProvider(provider signer.SignerProvider, opts ...PresentationOpt) error {
+	if j == nil {
+		return errNilPresentation
+	}
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -254,6 +257,9 @@ func (j *JWTPresentation) AddProofByProvider(provider signer.SignerProvider, opt
 }
 
 func (j *JWTPresentation) GetSigningInput() ([]byte, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	return []byte(j.signingInput), nil
 }
 
@@ -263,6 +269,9 @@ func (j *JWTPresentation) GetSigningInput() ([]byte, error) {
 // A high-S signature is attached as its low-S twin (s replaced by n-s): both
 // verify, and the SDK writes one form.
 func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
+	if j == nil {
+		return errNilPresentation
+	}
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
@@ -291,6 +300,9 @@ func (j *JWTPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationO
 }
 
 func (j *JWTPresentation) Verify(opts ...PresentationOpt) error {
+	if j == nil {
+		return errNilPresentation
+	}
 	if err := checkVerifyOptions(opts, optrules.JWT11); err != nil {
 		return err
 	}
@@ -300,6 +312,9 @@ func (j *JWTPresentation) Verify(opts ...PresentationOpt) error {
 }
 
 func (j *JWTPresentation) Serialize() (interface{}, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	if j.signature != "" {
 		// Signed JWT
 		return j.signingInput + "." + j.signature, nil
@@ -310,6 +325,9 @@ func (j *JWTPresentation) Serialize() (interface{}, error) {
 }
 
 func (j *JWTPresentation) GetContents() ([]byte, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	return (*jsonmap.JSONMap)(&j.payloadData).ToJSON()
 }
 

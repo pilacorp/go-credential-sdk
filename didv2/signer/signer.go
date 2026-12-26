@@ -10,6 +10,7 @@ package signer
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -65,6 +66,9 @@ func NewDefaultProvider(privHex string) (SignerProvider, error) {
 //
 // Returns an error if signing fails or if the signature format is invalid.
 func (s *DefaultProvider) Sign(hashPayload []byte) ([]byte, error) {
+	if s == nil || s.priv == nil {
+		return nil, errors.New("default signer private key is nil")
+	}
 	signature, err := crypto.Sign(hashPayload, s.priv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign payload: %w", err)
@@ -80,7 +84,11 @@ func (s *DefaultProvider) Sign(hashPayload []byte) ([]byte, error) {
 // GetAddress returns the Ethereum address derived from the signer's public key.
 //
 // The address is computed using standard Ethereum address derivation and returned
-// as a lowercase hex string (with "0x" prefix).
+// as a lowercase hex string (with "0x" prefix). A nil or zero provider has no
+// address and answers "", which every call that takes a signer refuses.
 func (s *DefaultProvider) GetAddress() string {
+	if s == nil || s.priv == nil {
+		return ""
+	}
 	return strings.ToLower(crypto.PubkeyToAddress(s.priv.PublicKey).Hex())
 }

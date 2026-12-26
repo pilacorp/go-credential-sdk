@@ -260,6 +260,9 @@ func (j *JOSECredential) AddProof(priv string, opts ...CredentialOpt) error {
 }
 
 func (j *JOSECredential) AddProofByProvider(signerProvider signer.SignerProvider, opts ...CredentialOpt) error {
+	if j == nil {
+		return errNilCredential
+	}
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -292,6 +295,9 @@ func (j *JOSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 // where the key cannot leave an HSM or a wallet. Not deprecated — this is the
 // only path for a key the process never holds.
 func (j *JOSECredential) GetSigningInput() ([]byte, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	return []byte(j.tok.SigningInput), nil
 }
 
@@ -302,6 +308,9 @@ func (j *JOSECredential) GetSigningInput() ([]byte, error) {
 // A high-S signature is attached as its low-S twin (s replaced by n-s): both
 // verify, and the SDK writes one form.
 func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
+	if j == nil {
+		return errNilCredential
+	}
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
@@ -333,6 +342,9 @@ func (j *JOSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 }
 
 func (j *JOSECredential) Verify(opts ...CredentialOpt) error {
+	if j == nil {
+		return errNilCredential
+	}
 	if err := checkVerifyOptions(opts, optrules.JOSE); err != nil {
 		return err
 	}
@@ -343,12 +355,18 @@ func (j *JOSECredential) Verify(opts ...CredentialOpt) error {
 // and for an SD-JWT the disclosures this holder is willing to reveal, each after
 // a "~", then the KB-JWT if any (RFC 9901 §4).
 func (j *JOSECredential) Serialize() (any, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	return j.tok.String(), nil
 }
 
 // DecodedDisclosures reports which fields this token still discloses, decoded
 // from the salted arrays that travel after the signature.
 func (j *JOSECredential) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	return sdjwt.DecodeDisclosures(j.tok.Disclosures)
 }
 
@@ -366,6 +384,9 @@ func (j *JOSECredential) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error)
 // The issuer-signed JWT is untouched, so the signature still verifies; what
 // changes is how much of the payload can be reconstructed from it.
 func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	// The concrete nil of a failed parse must not reach the caller as a
 	// non-nil Credential (#99 item 8).
 	presented, err := j.present(selectedDisclosures)
@@ -400,6 +421,9 @@ func (j *JOSECredential) PresentWithKBJWT(
 	kbSigner jws.Signer,
 	audience, nonce string,
 ) (*JOSECredential, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	if kbSigner == nil {
 		return nil, fmt.Errorf("KB-JWT signer cannot be nil")
 	}
@@ -434,10 +458,16 @@ func (j *JOSECredential) PresentWithKBJWT(
 // then the final "~". Adding a KB-JWT leaves it unchanged; presenting fewer
 // disclosures, or the same ones in another order, changes it.
 func (j *JOSECredential) Hash() (string, error) {
+	if j == nil {
+		return "", errNilCredential
+	}
 	return j.tok.Hash(credentialProfile.Kind)
 }
 
 func (j *JOSECredential) GetContents() ([]byte, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	return (*jsonmap.JSONMap)(&j.payloadData).ToJSON()
 }
 

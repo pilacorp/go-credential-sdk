@@ -117,6 +117,9 @@ type Result struct {
 // Without a deadline of ctx its reads of the chain end together after at most 30 seconds.
 // A proof fetched before a revoke still verifies; one from a since-removed writer reads writer_revoked.
 func (v *Verifier) VerifySubDID(ctx context.Context, req VerifyRequest) (Result, error) {
+	if v == nil {
+		return Result{}, errors.New("subdid: verifier is nil")
+	}
 	if req.Proof == nil {
 		return Result{}, errors.New("subdid: proof is nil")
 	}

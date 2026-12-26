@@ -75,7 +75,8 @@ type DIDConfig struct {
 	EnableSecp256k1JsonWebKeyVM bool
 }
 
-// DIDOption is a functional option type for configuring DIDGenerator.
+// DIDOption is a functional option type for configuring DIDGenerator. A nil
+// option is an error.
 type DIDOption func(*DIDConfig)
 
 // WithRPC sets the RPC endpoint URL for blockchain connectivity.

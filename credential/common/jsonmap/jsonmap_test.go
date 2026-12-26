@@ -1945,6 +1945,15 @@ func TestAddCustomProof_AttachesLowS(t *testing.T) {
 			},
 		},
 		{
+			name: "ecdsa-rdfc-2019, members in Extra",
+			proof: dto.Proof{Extra: map[string]interface{}{"type": DataIntegrityProof, "cryptosuite": ECDSARDFC2019,
+				"proofValue": verificationmethod.EncodeMultibaseKey(highS(p256N))}},
+			sig: func(p map[string]interface{}) []byte {
+				raw, _ := verificationmethod.DecodeMultibase(p["proofValue"].(string), ecdsaRDFCMaxSignature)
+				return raw
+			},
+		},
+		{
 			name:  "JsonWebSignature2020 ES256",
 			proof: dto.Proof{Type: JsonWebSignature2020, JWS: jwsWith("ES256", highS(p256N))},
 			sig:   jwsSig,

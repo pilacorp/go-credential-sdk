@@ -142,6 +142,8 @@ var ErrCredentialNotCarried = errors.New("credential cannot go in a JSON present
 // WithExpected* when signing); refusing them now could break running callers.
 // JSON-LD AddProofByProvider applies kid, challenge and domain.
 //
+// A nil option is refused with jose.ErrInvalidArgument by every call.
+//
 // TODO(opts): split into per-operation option sets.
 type PresentationOpt func(*presentationOptions)
 
@@ -286,6 +288,11 @@ func WithAcceptRevokedKeys(reasons ...string) PresentationOpt {
 // ErrTooManyCredentials is returned when a presentation holds more credentials
 // than WithMaxCredentials allows. Use errors.Is to test.
 var ErrTooManyCredentials = errors.New("too many credentials in the presentation")
+
+// errNilPresentation is what every method that returns an error answers on a
+// nil presentation, such as one kept after the error of New or Parse was
+// ignored.
+var errNilPresentation = fmt.Errorf("%w: presentation is nil", jose.ErrInvalidArgument)
 
 // WithMaxCredentials refuses a presentation that holds more than n
 // credentials with ErrTooManyCredentials, before its own proof is checked,

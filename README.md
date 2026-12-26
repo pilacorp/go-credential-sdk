@@ -406,6 +406,12 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   parsing, `map[string]interface{}` and `[]interface{}`, not `vc.CredentialData`. A path into
   them, such as `credentialSubject.name`, now returns the value, and `WithCheckRevocation`
   works before the credential is parsed again.
+- `jsonmap.AddECDSASDBaseProof` writes what `WithChallenge` and `WithDomain` set into the base
+  proof; v1.15.1 dropped both. They are signed, and every derived proof shows them. Leave the
+  options out if you do not want that. `vc` passes neither.
+- `AddCustomProof` on a JSON credential or presentation reads a member given in `dto.Proof.Extra`
+  as it reads the typed field, so a hex `proofValue` is refused there too. It refuses a proof
+  without a `type`, which v1.15.1 attached; one that set only `Signature` became `{}`.
 - **Breaking change.** An empty path (`""`) among the paths of an `ecdsa-sd-2023` credential is
   refused by `AddProofByProvider` and by `Derive`, wrapping `jose.ErrInvalidArgument`. v1.15.1
   dropped it, so an issuer who passed only that got a credential with nothing mandatory. Remove

@@ -74,6 +74,9 @@ func (p *P256Provider) Public() *ecdsa.PublicKey {
 }
 
 func (p *P256Provider) Sign(hashPayload []byte) ([]byte, error) {
+	if p == nil || p.sign == nil {
+		return nil, fmt.Errorf("p256 signer is nil or was not made by a constructor of this package")
+	}
 	if len(hashPayload) != 32 {
 		return nil, fmt.Errorf("hash payload must be 32 bytes, got %d", len(hashPayload))
 	}

@@ -260,6 +260,9 @@ func (j *JWTCredential) AddProof(priv string, opts ...CredentialOpt) error {
 }
 
 func (j *JWTCredential) AddProofByProvider(signerProvider signer.SignerProvider, opts ...CredentialOpt) error {
+	if j == nil {
+		return errNilCredential
+	}
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -287,6 +290,9 @@ func (j *JWTCredential) AddProofByProvider(signerProvider signer.SignerProvider,
 }
 
 func (j *JWTCredential) GetSigningInput() ([]byte, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	return []byte(j.signingInput), nil
 }
 
@@ -296,6 +302,9 @@ func (j *JWTCredential) GetSigningInput() ([]byte, error) {
 // A high-S signature is attached as its low-S twin (s replaced by n-s): both
 // verify, and the SDK writes one form.
 func (j *JWTCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
+	if j == nil {
+		return errNilCredential
+	}
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
@@ -323,6 +332,9 @@ func (j *JWTCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) 
 }
 
 func (j *JWTCredential) Verify(opts ...CredentialOpt) error {
+	if j == nil {
+		return errNilCredential
+	}
 	if err := checkVerifyOptions(opts, optrules.JWT11); err != nil {
 		return err
 	}
@@ -330,6 +342,9 @@ func (j *JWTCredential) Verify(opts ...CredentialOpt) error {
 }
 
 func (j *JWTCredential) Serialize() (any, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	if j.signature == "" {
 		return j.signingInput, nil
 	}
@@ -341,6 +356,9 @@ func (j *JWTCredential) Serialize() (any, error) {
 // needed: the serialized JWT is a fixed string, so the hash is deterministic.
 // The credential must be signed before hashing.
 func (j *JWTCredential) Hash() (string, error) {
+	if j == nil {
+		return "", errNilCredential
+	}
 	if j.signature == "" {
 		return "", fmt.Errorf("credential must be signed before hashing")
 	}
@@ -361,6 +379,9 @@ func (j *JWTCredential) Hash() (string, error) {
 }
 
 func (j *JWTCredential) GetContents() ([]byte, error) {
+	if j == nil {
+		return nil, errNilCredential
+	}
 	return (*jsonmap.JSONMap)(&j.payloadData).ToJSON()
 }
 

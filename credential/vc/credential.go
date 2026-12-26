@@ -47,6 +47,10 @@ var ErrSDJWTRequiresJOSE = errors.New(
 // WithMaxStatusLists allows.
 var ErrTooManyStatusLists = errors.New("too many status lists")
 
+// errNilCredential is what every method that returns an error answers on a nil
+// credential, such as one kept after the error of New or Parse was ignored.
+var errNilCredential = fmt.Errorf("%w: credential is nil", jose.ErrInvalidArgument)
+
 // Config holds package configuration.
 var config = struct {
 	BaseURL string
@@ -163,6 +167,8 @@ type SchemaLoaderFunc func(schemaID string) ([]byte, error)
 // JSON-LD. Other options are still ignored where they do not apply (e.g.
 // WithVerificationMethodKey on NewJSONCredential, which only signing reads);
 // refusing them now could break running callers.
+//
+// A nil option is refused with jose.ErrInvalidArgument by every call.
 //
 // TODO(opts): split into per-operation option sets.
 type CredentialOpt func(*credentialOptions)

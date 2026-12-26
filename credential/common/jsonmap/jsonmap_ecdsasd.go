@@ -66,14 +66,15 @@ func (m *JSONMap) ensureDataIntegrityContext() {
 // selective-disclosure proofs. mandatoryPointers lists claims (as JSON Pointers,
 // RFC 6901) the issuer forces to always be disclosed; all other claims become
 // selectively disclosable. The pointer "" is the whole document (RFC 6901 §5):
-// every claim is mandatory.
+// every claim is mandatory. The base signature covers what WithChallenge and
+// WithDomain set, and every proof derived from it carries them.
 func (m *JSONMap) AddECDSASDBaseProof(
 	signerProvider signer.SignerProvider,
 	verificationMethod, proofPurpose string,
 	mandatoryPointers []string,
 	opts ...ProofOpt,
 ) (err error) {
-	if m == nil {
+	if m == nil || *m == nil {
 		return fmt.Errorf("jsonmap: JSONMap is nil")
 	}
 	if signerProvider == nil {
@@ -118,6 +119,8 @@ func (m *JSONMap) AddECDSASDBaseProof(
 		Created:            time.Now().UTC().Format(time.RFC3339),
 		VerificationMethod: verificationMethod,
 		ProofPurpose:       proofPurpose,
+		Challenge:          options.challenge,
+		Domain:             domainValue(options.domain),
 	}
 
 	docNoProof, err := m.bodyWithoutProof()

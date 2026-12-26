@@ -73,9 +73,18 @@ func NewRSAFunc(signFn func([]byte) ([]byte, error), alg string) (*RSAProvider, 
 	return &RSAProvider{sign: signFn, alg: a}, nil
 }
 
-func (p *RSAProvider) Algorithm() string { return p.alg }
+// Algorithm reports PS256, or "" for a nil provider, which Sign refuses.
+func (p *RSAProvider) Algorithm() string {
+	if p == nil {
+		return ""
+	}
+	return p.alg
+}
 
 func (p *RSAProvider) Sign(digest []byte) ([]byte, error) {
+	if p == nil || p.sign == nil {
+		return nil, fmt.Errorf("rsa signer is nil or was not made by a constructor of this package")
+	}
 	return p.sign(digest)
 }
 

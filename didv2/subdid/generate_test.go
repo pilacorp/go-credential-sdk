@@ -52,6 +52,10 @@ func TestGenerateSubDID_Refuses(t *testing.T) {
 		provider(t, rootR1PrivateKeyHex), provider(t, rootR1PrivateKeyHex)); err == nil {
 		t.Error("a Sub-DID signer without the Sub-DID key was accepted")
 	}
+	if _, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDTypePeople, nil,
+		(*signer.DefaultProvider)(nil), provider(t, row1PrivateKeyHex)); err == nil {
+		t.Error("a root signer that a failed constructor returned was accepted")
+	}
 	if _, err := GenerateSubDID(rootR1, "", row1PublicKeyHex, did.DIDTypePeople, nil,
 		provider(t, rootR1PrivateKeyHex), provider(t, row1PrivateKeyHex)); err == nil {
 		t.Error("an empty subID was accepted")

@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Presentations an older SDK signed with its own proof, all with test keys.
@@ -330,22 +330,15 @@ func TestVP_LegacyDocumentsGateRefusalWithNothingToApproveGetsNoHint(t *testing.
 	}
 }
 
-// vp.WithVCValidation(nil) under WithLegacyDocuments is refused or ignored
-// like any nil option, not a panic.
-func TestVP_LegacyDocumentsNilVCOptionDoesNotPanic(t *testing.T) {
-	raw := legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder})
-	pres, err := vp.ParsePresentation(raw)
+// vp.WithVCValidation(nil) under WithLegacyDocuments is refused, though the
+// presentation carries no credential that would take the option.
+func TestVP_LegacyDocumentsNilVCOptionIsRefused(t *testing.T) {
+	pres, err := vp.ParsePresentation(legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("panic: %v", r)
-		}
-	}()
-	got := pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation(nil))
-	want := pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation())
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("with a nil option: err = %v, want as without it: %v", got, want)
+	err = pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation(nil))
+	if !errors.Is(err, jose.ErrInvalidArgument) {
+		t.Fatalf("err = %v, want jose.ErrInvalidArgument", err)
 	}
 }

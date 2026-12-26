@@ -229,6 +229,9 @@ func (e *JSONCredential) AddProof(priv string, opts ...CredentialOpt) error {
 // the resolved DID document. Provide one with WithResolver (a default HTTP
 // resolver is used otherwise).
 func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts ...CredentialOpt) error {
+	if e == nil {
+		return errNilCredential
+	}
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -303,12 +306,18 @@ func (e *JSONCredential) resolveSigningVMEntry(opts ...CredentialOpt) (*verifica
 // the external signer has signed. A credential NewJSONCredential built conforms
 // already, less its compacted form; one that was parsed may not.
 func (e *JSONCredential) GetSigningInput() ([]byte, error) {
+	if e == nil {
+		return nil, errNilCredential
+	}
 	return (*jsonmap.JSONMap)(&e.credentialData).DocumentDigest(e.jsonld())
 }
 
 // CreateProofSigning returns the 32-byte digest the external signer signs:
 // SHA-256 of the section 3.2.4 hashData built from docHash and the proof options.
 func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([]byte, error) {
+	if e == nil {
+		return nil, errNilCredential
+	}
 	hashData, err := (*jsonmap.JSONMap)(&e.credentialData).ProofHashData(docHash, proof, e.jsonld())
 	if err != nil {
 		return nil, err
@@ -320,10 +329,12 @@ func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([
 // AddCustomProof attaches a proof signed outside the SDK, the last step of
 // GetSigningInput → CreateProofSigning → sign → AddCustomProof.
 //
-// The proof is attached as given, apart from two things: this release issues
-// base58btc ("z") ecdsa-rdfc-2019 values only, and the legacy hex form is
-// refused; and a high-S ECDSA signature is attached as its low-S twin (s
-// replaced by n-s), since both verify and the SDK writes one form.
+// The proof is attached as given, members of proof.Extra included, apart from
+// three things: this release issues base58btc ("z") ecdsa-rdfc-2019 values only,
+// and the legacy hex form is refused; a high-S ECDSA signature is attached as its
+// low-S twin (s replaced by n-s), since both verify and the SDK writes one form;
+// and a list of one domain or previousProof is written as the string, which signs
+// the same. A proof without a type is refused.
 //
 // Pass WithVerifyProof to have the proof checked before it is attached: the DID
 // in proof.verificationMethod is resolved and the signature checked against
@@ -337,6 +348,9 @@ func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([
 //
 // A failed check leaves the credential exactly as it was.
 func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
+	if e == nil {
+		return errNilCredential
+	}
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
@@ -346,8 +360,9 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	}
 	jsonld := options.pinToSign()
 
-	if proof.Type == jsonmap.DataIntegrityProof && proof.Cryptosuite == jsonmap.ECDSARDFC2019 &&
-		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
+	given := diproof.Normalize(*proof)
+	if given.Type == jsonmap.DataIntegrityProof && given.Cryptosuite == jsonmap.ECDSARDFC2019 &&
+		!strings.HasPrefix(given.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
 	}
 	if err := requireConformingToSign(e.credentialData, jsonld); err != nil {
@@ -362,7 +377,7 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose()), jsonmap.WithJSONLDOptions(jsonld)); err != nil {
 			return err
 		}
-		if err := diproof.CheckExpires([]dto.Proof{*proof}, options.leeway); err != nil {
+		if err := diproof.CheckExpires([]dto.Proof{given}, options.leeway); err != nil {
 			return err
 		}
 	}
@@ -378,6 +393,9 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 }
 
 func (e *JSONCredential) Verify(opts ...CredentialOpt) error {
+	if e == nil {
+		return errNilCredential
+	}
 	if err := checkVerifyOptions(opts, optrules.JSONLD); err != nil {
 		return err
 	}
@@ -385,6 +403,9 @@ func (e *JSONCredential) Verify(opts ...CredentialOpt) error {
 }
 
 func (e *JSONCredential) Serialize() (any, error) {
+	if e == nil {
+		return nil, errNilCredential
+	}
 	// Check if credential has proof
 	if e.credentialData["proof"] == nil {
 		return nil, fmt.Errorf("credential must have proof before serialization")
@@ -429,6 +450,9 @@ func (e *JSONCredential) Serialize() (any, error) {
 // for no credential take a Hash that matches no stored one for a different
 // credential.
 func (e *JSONCredential) Hash() (string, error) {
+	if e == nil {
+		return "", errNilCredential
+	}
 	if e.credentialData["proof"] == nil {
 		return "", fmt.Errorf("credential must have proof before hashing")
 	}
@@ -457,6 +481,9 @@ func (e *JSONCredential) Hash() (string, error) {
 }
 
 func (e *JSONCredential) GetContents() ([]byte, error) {
+	if e == nil {
+		return nil, errNilCredential
+	}
 	return (*jsonmap.JSONMap)(&e.credentialData).ToJSON()
 }
 

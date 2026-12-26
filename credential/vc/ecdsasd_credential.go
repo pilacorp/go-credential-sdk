@@ -18,6 +18,15 @@ type ECDSASDCredential struct {
 	base *JSONCredential
 }
 
+// json is the wrapped credential, nil when e is nil or a zero value: the
+// methods of a nil *JSONCredential return an error.
+func (e *ECDSASDCredential) json() *JSONCredential {
+	if e == nil {
+		return nil
+	}
+	return e.base
+}
+
 var _ Credential = (*ECDSASDCredential)(nil)
 
 // NewECDSASDCredential builds an unsigned ecdsa-sd-2023 credential.
@@ -60,6 +69,9 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // hold a P-256 key. Verification still accepts the
 // secp256k1 base proofs earlier versions could issue.
 func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvider, mandatoryPaths []string, opts ...CredentialOpt) error {
+	if e.json() == nil {
+		return errNilCredential
+	}
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -119,6 +131,9 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 // any paths. The receiver is unchanged. The result is a plain *JSONCredential:
 // a derived SD credential cannot be derived again.
 func (e *ECDSASDCredential) Derive(selectivePaths []string) (*JSONCredential, error) {
+	if e.json() == nil {
+		return nil, errNilCredential
+	}
 	selectivePointers, err := dotPathsToPointers(selectivePaths)
 	if err != nil {
 		return nil, fmt.Errorf("selective paths: %w", err)
@@ -158,14 +173,14 @@ func checkDerived(base, derived CredentialData) error {
 
 // --- consumer surface: forwarded to the wrapped JSONCredential ---
 
-func (e *ECDSASDCredential) Verify(opts ...CredentialOpt) error { return e.base.Verify(opts...) }
+func (e *ECDSASDCredential) Verify(opts ...CredentialOpt) error { return e.json().Verify(opts...) }
 
-func (e *ECDSASDCredential) Serialize() (any, error) { return e.base.Serialize() }
+func (e *ECDSASDCredential) Serialize() (any, error) { return e.json().Serialize() }
 
-func (e *ECDSASDCredential) GetContents() ([]byte, error) { return e.base.GetContents() }
+func (e *ECDSASDCredential) GetContents() ([]byte, error) { return e.json().GetContents() }
 
 func (e *ECDSASDCredential) GetType() string { return e.base.GetType() }
 
-func (e *ECDSASDCredential) Hash() (string, error) { return e.base.Hash() }
+func (e *ECDSASDCredential) Hash() (string, error) { return e.json().Hash() }
 
 func (e *ECDSASDCredential) ExtractField(path string) any { return e.base.ExtractField(path) }

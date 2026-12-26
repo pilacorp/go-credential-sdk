@@ -25,7 +25,7 @@ type SubDIDResult struct {
 	Signature string
 }
 
-// SubDIDOption configures GenerateSubDID.
+// SubDIDOption configures GenerateSubDID. A nil option is an error.
 type SubDIDOption func(*subDIDConfig)
 
 type subDIDConfig struct {
@@ -61,6 +61,9 @@ func GenerateSubDID(
 
 	var cfg subDIDConfig
 	for _, opt := range options {
+		if opt == nil {
+			return nil, errors.New("subdid: a nil SubDIDOption was passed: pass an option, or leave it out")
+		}
 		opt(&cfg)
 	}
 

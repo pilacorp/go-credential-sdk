@@ -24,6 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/relatedresource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
@@ -75,6 +76,8 @@ type Client struct {
 	contextLoader       processor.ContextLoaderFunc
 	jsonldLimits        processor.JSONLDLimits
 	bodyCheck           func(url string, body []byte) error
+	// err is a nil option NewClient was given; every method returns it.
+	err error
 }
 
 type Option func(*Client)
@@ -216,9 +219,14 @@ func WithAcceptedListIssuers(credentialIssuer string, listIssuers ...string) Opt
 // a caching or proxying client wraps its Transport and keeps the address rule.
 func NewPublicOnlyHTTPClient() *http.Client { return newDefaultHTTPClient() }
 
+// NewClient returns a client that reads status lists. A nil option makes every
+// call on it fail with jose.ErrInvalidArgument.
 func NewClient(options ...Option) *Client {
 	client := &Client{
 		client: defaultHTTPClient.Load(),
+	}
+	if client.err = optrules.RefuseNil(options); client.err != nil {
+		return client
 	}
 
 	for _, option := range options {
@@ -226,6 +234,17 @@ func NewClient(options ...Option) *Client {
 	}
 
 	return client
+}
+
+// usable refuses a client that no call can be made on.
+func (c *Client) usable() error {
+	if c == nil || c.client == nil {
+		return errNilClient
+	}
+	if c.err != nil {
+		return fmt.Errorf("status list client: %w", c.err)
+	}
+	return nil
 }
 
 // FetchAndCheckRevocation fetches the status list credential from the given
@@ -247,6 +266,9 @@ func FetchAndCheckRevocation(statusListCredentialURL string, position int) (bool
 // FetchStatusListCredential fetches and parses the status list credential
 // located at the given statusListCredential URL.
 func (c *Client) FetchStatusListCredential(statusListCredentialURL string) (*StatusListCredentialResponse, error) {
+	if err := c.usable(); err != nil {
+		return nil, err
+	}
 	if statusListCredentialURL == "" {
 		return nil, withKind(ErrMalformedValue, fmt.Errorf("statusListCredential URL is empty"))
 	}
@@ -358,7 +380,7 @@ type StatusList struct {
 // entry whose purpose is one of them (example: Appendix A.4).
 func (l *StatusList) ForPurpose(purpose string) (*StatusList, error) {
 	if l == nil {
-		return nil, fmt.Errorf("status list is nil")
+		return nil, errNilStatusList
 	}
 	if err := checkSupportedPurpose(purpose); err != nil {
 		return nil, err
@@ -431,6 +453,9 @@ func checkSupportedPurpose(purpose string) error {
 // its proof, holds its relatedResource to VC Data Model 2.0 §5.3 and the
 // contexts it uses to the digests stated there, and decodes its bitstring.
 func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerDID string) (*StatusList, error) {
+	if err := c.usable(); err != nil {
+		return nil, err
+	}
 	if c.resolver == nil {
 		return nil, fmt.Errorf("resolver is required for VerifyAndCheckStatus: use WithResolver when creating the client")
 	}
@@ -836,6 +861,9 @@ func (l *StatusList) Check(position int) error {
 
 // IsSet reports whether the bit at position is set.
 func (l *StatusList) IsSet(position int) (bool, error) {
+	if l == nil {
+		return false, errNilStatusList
+	}
 	maxPosition := len(l.bits)*8 - 1
 	if position < 0 || position > maxPosition {
 		return false, withKind(ErrRange, fmt.Errorf("position %d is out of range for bitstring of %d bits (max position: %d)", position, len(l.bits)*8, maxPosition))
