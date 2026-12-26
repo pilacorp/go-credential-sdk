@@ -180,6 +180,12 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Why:     "it approves contexts for Verify, and a build or a sign validates none (VC Data Integrity 1.0 §4.6 is the verifier's step); pass it to Verify or a Parse function, or vc.WithKnownContexts through WithVCValidation for the credentials a signing call checks",
 		},
 		{
+			Options: []string{"WithAcceptUnsignedChallenge"},
+			Set:     func(o *presentationOptions) bool { return o.acceptsUnsignedChallenge },
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it states what a verifier accepts; pass it to Verify or a Parse function",
+		},
+		{
 			Options: []string{"WithAcceptKey", "WithAcceptRevokedKeys"},
 			Set:     (*presentationOptions).setsKeyRule,
 			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},

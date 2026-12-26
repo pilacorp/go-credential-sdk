@@ -459,8 +459,14 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			jsonmap.WithAcceptKey(options.keyRule.AcceptKey()),
 			jsonmap.WithJSONLDOptions(jsonld),
 		}, legacyOpts...)
+		if options.needsSignedChallenge() {
+			proofOpts = append(proofOpts, jsonmap.WithCheckSignedChallenge())
+		}
 		isValid, err := (*jsonmap.JSONMap)(&e.presentationData).VerifyProof(
 			options.resolver, options.proofVerificationMethod, proofOpts...)
+		if errors.Is(err, ErrChallengeUnsigned) {
+			err = fmt.Errorf("%w, so anyone who holds the presentation can replay it; have the holder make a new presentation and sign it with a current SDK, or pass vp.WithAcceptUnsignedChallenge to accept that", err)
+		}
 		if err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
@@ -607,17 +613,15 @@ func (e *JSONPresentation) verifyCompactedForm(jsonld processor.JSONLDOptions) e
 // checked proof (or only the WithProofVerificationMethod one) must carry the
 // expected values.
 //
-// It runs after signature verification. ecdsa-rdfc-2019,
+// It runs after signature verification. ecdsa-rdfc-2019, ecdsa-sd-2023,
 // EcdsaSecp256k1Signature2019 and JsonWebSignature2020 proofs sign their
 // challenge and domain. A JwtProof2020 proof signs neither proof member: its
 // JWT carries them as nonce and aud (VCDM 1.1 §6.3.1 maps aud; did-jwt-vc
 // reads nonce as the challenge), and those are read in their place. That JWT
 // is held to the aud rule of every JWT presentation (checkAudience), so a
-// present aud fails without WithExpectedDomain. A legacy
-// hex signature covers the document alone, and so does a JsonWebSignature2020
-// proof that WithLegacyDocuments checks as v1.8.0 to v1.15.1 made it, so on
-// such a proof these values are not bound to the signer and prove nothing
-// about who the presentation was made for.
+// present aud fails without WithExpectedDomain. VerifyProof has refused a proof
+// that signs neither (jsonmap.WithCheckSignedChallenge), unless the caller passed
+// WithAcceptUnsignedChallenge.
 func (e *JSONPresentation) checkChallengeAndDomain(options *presentationOptions) error {
 	proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 	if err != nil {

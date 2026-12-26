@@ -1375,7 +1375,7 @@ func TestCanonicalize_ReadsGoNumbersAsJSON(t *testing.T) {
 	}
 }
 
-// challenge and domain are proof options, so Data Integrity § 3.2.5 puts them
+// challenge and domain are proof options, so VC DI ECDSA 1.0 §3.2.5 puts them
 // in the signed proof configuration: they must be emitted, parsed back, and
 // any change to them must break the signature.
 func TestJSONMap_AddECDSAProof_SignsChallengeAndDomain(t *testing.T) {

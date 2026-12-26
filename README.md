@@ -1190,7 +1190,7 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   `ISSUER_KEY_NOT_FOUND`;
 - a presentation whose challenge or domain is not the expected one wraps
   `vp.ErrChallengeMismatch` or `vp.ErrDomainMismatch`, on the JWT, `vp+cose` and JSON-LD
-  paths;
+  paths, and one whose proof does not sign them wraps `vp.ErrChallengeUnsigned`;
 - in a `JwtProof2020` header, an `alg` other than `ES256K` wraps `jose.ErrUnsupportedAlg`,
   a refused `typ` or `cty`, or a `typ` that is not a string, wraps
   `jws.ErrUnsupportedHeader`, and an `alg`, `cty` or `kid` that is not a string wraps
@@ -1265,7 +1265,10 @@ document whose proofs are all hex ones the
 [values they read may be unsigned](#legacy-documents-unsigned). A row is for a document that
 keeps the MUSTs of its data model, unless it names the one broken, and that has none of the
 variants [Read every member by exact key](#read-every-member-by-exact-key) lists: one that
-has is refused with the option too.
+has is refused with the option too. So is a presentation with a hex or an old
+`JsonWebSignature2020` proof when the verifier passes `vp.WithExpectedChallenge` or
+`vp.WithExpectedDomain` without
+[`vp.WithAcceptUnsignedChallenge`](#vpwithacceptunsignedchallenge).
 
 | Document | By default | With the option |
 |---|---|---|
@@ -2099,10 +2102,18 @@ naming the holder's own DID, and set `proofPurpose` to `assertionMethod`. `Verif
 with the holder's key, as a credential issued by the holder or by any DID whose document lists
 that key; with `vc.WithIssuerMatchNotRequired()`, by any DID at all. Require the `type` you
 expect, and an `issuer` you trust. A credential with any other proof, beside the hex ones or
-alone, gets none of these three changes. Under `vp.WithLegacyDocuments` a presentation whose
-own proofs are all hex gets the last two. A hex proof does not sign `challenge` or `domain`,
-with or without the option: anyone holding such a presentation can present it again under a new
-challenge. Every `@context` is held to the bundled ones, those your loader answers and those
+alone, gets none of these three changes, but whoever holds it can remove a proof that stands
+beside a hex one first. Under `vp.WithLegacyDocuments` a presentation whose
+own proofs are all hex gets the last two. There, anyone holding a
+credential or a presentation with a hex proof can also send it as a new presentation whose
+`holder` is its signer, or any DID whose document lists the signer's key: the form drops the type
+and `holder` of a presentation whose `id` is relative, and what is left is the signed document.
+`vp.WithRequireHolderMatch()` passes then, so under `vp.WithLegacyDocuments` a hex proof does not
+show that the holder made a presentation. A hex proof does not sign `challenge` or `domain`,
+so with or without the option it is refused when `vp.WithExpectedChallenge` or
+`vp.WithExpectedDomain` is passed
+([`vp.WithAcceptUnsignedChallenge`](#vpwithacceptunsignedchallenge)). Every `@context`
+is held to the bundled ones, those your loader answers and those
 `WithKnownContexts` approves before the proof is checked, as without the option. The
 `credentials/v2.jsonld` and `credentials/examples/v2.jsonld` spellings count as bundled and
 load offline. A signature over a form that holds no statement is refused under the option as
@@ -2137,7 +2148,8 @@ canonical form (the form of the legacy hex path above, which loses the same valu
 proof options, with any of ES256, RS256/384/512 and PS256/384/512 and a PSS salt of any length. Its proof options
 (`created`, `proofPurpose`, `challenge`, `domain`) are then not signed either. Under
 `vp.WithLegacyDocuments` a presentation's own proof gets the same second check, so an old
-`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either. An
+`JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either and is
+refused as a hex one is when the verifier expects them. An
 `ecdsa-sd-2023` proof gets no second check. The old forms (the hex path above and the second
 check) also do not keep a carried credential in its own graph, so anyone holding a presentation
 signed over one can move a member between the presentation and a credential it carries, or between
@@ -2481,8 +2493,10 @@ err = pres.AddProofByProvider(holderSigner,
 The verifying halves. `WithExpectedChallenge` refuses a presentation whose nonce is not
 the one this verifier issued — that is what makes it fresh. An empty challenge is refused: it
 is a nonce the verifier lost, and v1.15.1 checked none then. `WithExpectedDomain` names
-this verifier and refuses a presentation not addressed to it — that is what makes it
-unreplayable. On a presentation secured as a JWT or CWT it compares `aud`, and refuses
+this verifier and refuses a presentation not addressed to it — that is what stops one made for
+another verifier from being replayed here. A second use of one made for this verifier is stopped
+by a challenge you accept once: the SDK does not remember the ones it has seen. On a presentation
+secured as a JWT or CWT `WithExpectedDomain` compares `aud`, and refuses
 one with no `aud` (Data Integrity 1.0 §4.4 does the same for `proof.domain`). `aud` may list
 others beside this verifier; `proof.domain` must name it alone. Without
 the option, a presentation with no `aud` is accepted and one that carries `aud` fails
@@ -2497,12 +2511,36 @@ err = pres.Verify(
     vp.WithExpectedDomain("https://verifier.example"))
 ```
 
-> On a JSON-LD presentation `ecdsa-rdfc-2019`, `EcdsaSecp256k1Signature2019` and
+> On a JSON-LD presentation `ecdsa-rdfc-2019`, `ecdsa-sd-2023`, `EcdsaSecp256k1Signature2019` and
 > `JsonWebSignature2020` proofs sign their challenge and domain. Two older proofs sign the
-> document alone: a hex one, accepted with or without `vp.WithLegacyDocuments`, and a
-> `JsonWebSignature2020` one of v1.8.0 to v1.15.1, accepted with it. There the values are not bound
-> to the signer: a holder of the presentation can write the ones you expect, and all three options
-> pass.
+> document alone: a hex one, of v1.10.0 and earlier, and a `JsonWebSignature2020` one of v1.8.0 to
+> v1.15.1, which needs `vp.WithLegacyDocuments`. Whoever holds the presentation can write the values
+> you expect there, so either option refuses such a proof with `vp.ErrChallengeUnsigned`, before
+> comparing. In a proof set, one such proof among those checked is enough.
+>
+> On a JSON-LD proof other than `JwtProof2020` the two options show that the owner of
+> `proof.verificationMethod` answered, not that this is `holder`: whoever holds the
+> presentation can sign it again under a DID of their own. Pass
+> [`vp.WithRequireHolderMatch`](#vpwithrequireholdermatch) too to require a proof by `holder`.
+>
+> If your key rule accepts a revoked key, whoever holds that key can answer a fresh challenge too.
+> To accept old issuer keys only, pass the rule through `vp.WithVCValidation`.
+
+#### **vp.WithAcceptUnsignedChallenge()**
+
+Accepts, beside `vp.WithExpectedChallenge` or `vp.WithExpectedDomain`, a proof that does not sign
+the challenge and the domain. **Anyone who holds the presentation can then replay it**, to this
+verifier and to others: the two values are still compared, but they can be written by whoever
+sends it. Pass it only when something else prevents replay or says who presents.
+`vp.WithRequireHolderMatch` does neither: a replayed presentation still carries its holder's old
+proof. Beside `vp.WithLegacyDocuments` not even an old presentation is needed: whoever holds a
+credential its issuer signed with a hex proof can send it as a presentation by that issuer. Without
+the waiver the holder makes a new presentation and signs it with a current release.
+
+It concerns the JSON-LD proofs of the presentation. A verifier may pass it with every format, and it
+changes nothing on a token, whose `nonce` and `aud` are signed. An old `JsonWebSignature2020` proof
+still needs `vp.WithLegacyDocuments`. A constructor or a signing call refuses it with
+`vp.ErrOptionNotApplicable`.
 
 #### **vp.WithRequireAudience()**
 
@@ -3385,7 +3423,10 @@ Requires a JSON presentation to carry a proof by its `holder`, and refuses with
 it to leave out. Proofs of other DIDs may stand beside it, and each must verify. It enables
 proof verification. It does not compare `holder` with the subject of a credential. On the
 token formats and a `JwtProof2020` proof it changes nothing: they are always held to `holder`,
-or to `iss` when the token names no `holder`.
+or to `iss` when the token names no `holder`. Under `vp.WithLegacyDocuments` a hex proof by
+`holder` does not show that `holder` made the presentation (see
+[there](#legacy-documents-unsigned)): pass `vp.WithExpectedChallenge` too, as below, without
+`vp.WithAcceptUnsignedChallenge`.
 
 ```go
 err = presentation.Verify(vp.WithRequireHolderMatch(), vp.WithExpectedChallenge(nonce))
@@ -4056,6 +4097,7 @@ vp.WithJSONLDLimits(limits)                 // Bound the JSON-LD work of the pre
 vp.WithCheckExpiration()                    // Check the validity period of the presentation and of each credential in it
 vp.WithAcceptKey(accept)                    // Decide which revoked or expired keys still verify, the holder's and the issuers'
 vp.WithAcceptRevokedKeys(reasons...)        // Accept a key revoked for one of reasons, the holder's and the issuers'
+vp.WithAcceptUnsignedChallenge()            // Accept a proof that does not sign the challenge and domain expected of it
 vp.WithKBJWT(audience, nonce)               // Require a KB-JWT on the presentation
 vp.WithKBJWTNotRequired()                   // Accept a presentation with cnf from anyone who has a copy
 vp.WithRequireHolderMatch()                 // Require a JSON presentation to be signed by its holder

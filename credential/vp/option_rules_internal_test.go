@@ -31,6 +31,7 @@ func TestEveryPresentationOptionIsDecided(t *testing.T) {
 		"WithAcceptKey":               getOptions(WithAcceptKey(didresolver.DefaultAcceptKey)),
 		"WithAcceptRevokedKeys":       getOptions(WithAcceptRevokedKeys("superseded")),
 		"WithKnownContexts":           getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
+		"WithAcceptUnsignedChallenge": getOptions(WithAcceptUnsignedChallenge()),
 	}
 	const (
 		verifying = "a verifier's check or limit; accepted by building and signing before the option table, which ignore it or run the check on the content"
@@ -90,6 +91,7 @@ func TestPresentationOptionReach(t *testing.T) {
 		"WithProofVerificationMethod": ownProof,
 		"WithExpectedProofPurpose":    ownProof,
 		"WithExpectedChallenge":       ownProof,
+		"WithAcceptUnsignedChallenge": ownProof,
 		"WithKBJWT":                   ownProof,
 		"WithKBJWTNotRequired":        ownProof,
 		"WithRequireHolderMatch":      ownProof,
