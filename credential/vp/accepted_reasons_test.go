@@ -81,6 +81,8 @@ func TestVerify_RevokedKeysAndAcceptedReasons(t *testing.T) {
 	holdersKey := vp.WithAcceptKey(func(k didresolver.KeyInfo) bool { return strings.HasPrefix(k.ID, holder+"#") })
 	everyKey := vp.WithAcceptKey(func(didresolver.KeyInfo) bool { return true })
 	issuersByRule := vp.WithVCValidation(vc.WithAcceptKey(func(k didresolver.KeyInfo) bool { return strings.HasPrefix(k.ID, issuer+"#") }))
+	theDefault := vp.WithAcceptKey(didresolver.DefaultAcceptKey)
+	issuersByDefault := vp.WithVCValidation(vc.WithAcceptKey(didresolver.DefaultAcceptKey))
 	presentations := map[string]vp.Presentation{"JSON": jsonPres, "vp+jwt": josePres, "vp+cose": cosePres, "VP 1.1 JWT": jwtPres}
 	for _, tc := range []struct {
 		name           string
@@ -101,6 +103,9 @@ func TestVerify_RevokedKeysAndAcceptedReasons(t *testing.T) {
 		{"no reason, rule for the holder's key", "", "", []vp.PresentationOpt{holdersKey}, "issuer"},
 		{"no reason, rules for the holder and for the issuers", "", "", []vp.PresentationOpt{holdersKey, issuersByRule}, ""},
 		{"no reason, rule for the issuers alone", "", "", []vp.PresentationOpt{issuersByRule}, "holder"},
+		{"holder, the default as the rule", superseded, inForce, []vp.PresentationOpt{theDefault}, "holder"},
+		{"issuer, the default as the rule", inForce, superseded, []vp.PresentationOpt{theDefault}, "issuer"},
+		{"both, every key but the default for the issuers", superseded, superseded, []vp.PresentationOpt{everyKey, issuersByDefault}, "issuer"},
 		{"issuer with no reason, the vc reasons replace the rule", inForce, "", []vp.PresentationOpt{everyKey, issuers}, "issuer"},
 	} {
 		resolver := vmpkg.NewStaticResolver(documentOf(holderDocs, holder, tc.holder), documentOf(issuerDocs, issuer, tc.issuer))

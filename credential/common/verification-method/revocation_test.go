@@ -2,7 +2,6 @@ package verificationmethod
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,19 +15,17 @@ import (
 // otherwise over both, but for the zero instant, which it could not see. A
 // revocation is reported first, with the expiry of a key that also ran out.
 //
-// didresolver's TestAcceptRevokedKeys holds the rows of the reasons for
-// digitalcredential, a module of its own: change both together.
+// The rule is didresolver's, at the version of digitalcredential that go.mod
+// requires; its TestAcceptRevokedKeys holds the rows of the reasons too. A change
+// of the rule reaches this table when go.mod moves to it: change these rows then.
 func TestUsableToVerifyAt(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
 	var zero time.Time
 	const revoked, expired, both, ok = "revoked", "expired", "revoked and expired", ""
-	reasons := func(k didresolver.KeyInfo) bool {
-		if slices.Contains([]string{ReasonSuperseded, "cessationOfOperation"}, k.RevocationReason) {
-			k.Revoked = time.Time{}
-		}
-		k.RevocationReason = ""
-		return didresolver.DefaultAcceptKey(k)
+	reasons, err := didresolver.AcceptRevokedKeys(ReasonSuperseded, "cessationOfOperation")
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name             string
@@ -114,7 +111,7 @@ func TestUsableToVerifyAt(t *testing.T) {
 
 	// In force, and refused by the verifier: neither revoked nor expired.
 	vm := &VerificationMethodEntry{ID: "did:example:a#key-1", Revoked: &future, Expires: &future}
-	err := vm.usableToVerifyAt(now, func(didresolver.KeyInfo) bool { return false })
+	err = vm.usableToVerifyAt(now, func(didresolver.KeyInfo) bool { return false })
 	if err == nil || errors.Is(err, ErrKeyRevoked) || !strings.Contains(err.Error(), "WithAcceptKey") {
 		t.Errorf("err = %v, want the verifier's own rule named", err)
 	}
