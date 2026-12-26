@@ -59,9 +59,7 @@ func RefusePartyVariant(what string, doc map[string]interface{}, field string) e
 }
 
 // RefuseSignerVariants refuses a JSON document about to be signed with a variant
-// of proof or of field, the member naming its signer. Verify refuses a variant of
-// proof and of issuer always, but one of holder only on a JwtProof2020 proof or
-// under vp.WithRequireHolderMatch: the SDK does not sign what those would refuse.
+// of proof or of field, the member naming its signer: Verify would refuse it.
 func RefuseSignerVariants(doc map[string]interface{}, field string) error {
 	if err := RefuseCaseVariant("the document", doc, "proof"); err != nil {
 		return err

@@ -275,11 +275,18 @@ func TestSignerOf(t *testing.T) {
 			wantErr: `carries "VP", which differs from vp only by case`,
 		},
 		{
-			// Only data in a vc-jose-cose payload, whose document is the payload.
-			name:       "VC in a vc+jwt payload",
-			purpose:    vcPurpose,
-			payload:    map[string]interface{}{"issuer": "did:example:attacker", "VC": map[string]interface{}{}},
-			wantSigner: "did:example:attacker",
+			name:    "VC in a vc+jwt payload",
+			purpose: vcPurpose,
+			payload: map[string]interface{}{"issuer": "did:example:attacker", "VC": map[string]interface{}{}},
+			wantErr: `carries "VC", which differs from vc only by case`,
+		},
+		{
+			name:    "Issuer beside vc",
+			purpose: vcPurpose,
+			payload: map[string]interface{}{
+				"iss": "did:example:attacker", "Issuer": "did:example:victim",
+				"vc": map[string]interface{}{"issuer": "did:example:attacker"}},
+			wantErr: `carries "Issuer", which differs from issuer only by case`,
 		},
 		{
 			// U+017F LATIN SMALL LETTER LONG S. encoding/json folds it to s, so

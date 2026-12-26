@@ -22,6 +22,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdclaims"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // Profile is what differs between the credential and the presentation path.
@@ -197,13 +198,18 @@ func (p Profile) Reconstruct(signed map[string]interface{}, disclosures, keep []
 
 // RefuseVCVPClaims applies vc-jose-cose §1.1.2.1, "The JWT Claim Names vc and
 // vp MUST NOT be present in any JWT Claims Set", to the claims a reader gets,
-// signed or disclosed. Claim names are case-sensitive (RFC 7519 §10.1.1), so
-// "VC" is another claim and passes. The COSE routes apply it to the payload of
-// a vc+cose or vp+cose message too, as an SDK rule: §1.1.2.1 covers JWT only.
+// signed or disclosed. "VC" and "VP" are refused too, as an SDK rule: claim names
+// are case-sensitive (RFC 7519 §10.1.1), but a reader that ignores case would
+// take one for a second document, with an issuer or holder nobody compared with
+// the signer. The COSE routes apply it to the payload of a vc+cose or vp+cose
+// message too, also as an SDK rule: §1.1.2.1 covers JWT only.
 func RefuseVCVPClaims(claims map[string]interface{}) error {
 	for _, name := range []string{"vc", "vp"} {
 		if _, ok := claims[name]; ok {
 			return fmt.Errorf("invalid vc-jose-cose: the payload carries a '%s' claim, which a vc-jose-cose token must not use: %w", name, jose.ErrMalformed)
+		}
+		if err := vcdm.RefuseCaseVariant("the payload", claims, name); err != nil {
+			return fmt.Errorf("invalid vc-jose-cose: %w", err)
 		}
 	}
 	return nil
