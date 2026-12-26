@@ -237,6 +237,11 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 // document built in Go may list one id both ways ("#k1" and did#k1); the entry
 // written in full is the one read for did#k1.
 type DIDDocument struct {
+	// Context holds the strings of @context. A single string is written back as
+	// a list of one, and whatever is not a string is left out; an @context that
+	// is neither a string nor a list is written as null. So a document decoded
+	// here and written again can differ from the one published: hash or publish
+	// the document received, not this one written again.
 	Context             []string                  `json:"@context"`
 	ID                  string                    `json:"id"`
 	VerificationMethod  []VerificationMethodEntry `json:"verificationMethod"`
@@ -331,6 +336,7 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	dropCaseVariants(obj)
+	obj["@context"] = contextStrings(obj["@context"])
 	if data, err = marshalUnescaped(obj); err != nil {
 		return err
 	}
@@ -382,6 +388,24 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// contextStrings returns what DIDDocument.Context holds of an @context: the
+// string, or the strings of the list, without anything else.
+func contextStrings(v any) []string {
+	switch v := v.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		strs := make([]string, 0, len(v)) // [] is written back as [], not as null
+		for _, e := range v {
+			if s, ok := e.(string); ok {
+				strs = append(strs, s)
+			}
+		}
+		return strs
+	}
+	return nil
+}
+
 // decodeError words an encoding/json error of a DIDDocument without what the
 // document holds: encoding/json quotes a number too long for a float64 in full,
 // and from Go 1.27 the member names above it. Only the member of DIDDocument is
@@ -406,11 +430,11 @@ func decodeError(err error) error {
 // didresolver) sees the embedded methods as written. A nil list
 // (verificationMethod, a relationship) is left out, where encoding/json would
 // write null, which UnmarshalJSON refuses; an empty one is written [] as
-// before. Earlier versions wrote nil as null, which a reader decodes as it
-// does a missing member, so a hash taken over the decoded JSON stays what it
-// was. A document that conforms to CID 1.0 reads back what it wrote; one built
-// in code that does not (two materials in one method, say) is refused when
-// read back, as on the DC path.
+// before. Earlier versions wrote nil as null. didv2's DIDDocument.Hash counts a
+// list left out as null, so leaving it out does not change that hash; a hash
+// taken over the JSON itself does change. A document that conforms to CID 1.0
+// reads back what it wrote; one built in code that does not (two materials in
+// one method, say) is refused when read back, as on the DC path.
 func (d DIDDocument) MarshalJSON() ([]byte, error) {
 	type plain DIDDocument
 	out := struct {

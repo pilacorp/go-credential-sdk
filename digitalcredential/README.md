@@ -413,7 +413,8 @@ if err != nil {
   clean embedded copy verifies even where `verificationMethod` marks that id revoked: CID §3.4 leaves two
   methods of one id undefined, and this is the reading chosen. An empty `authentication` or
   `assertionMethod` reads as no method, looser than CID §2.3.1 and §2.3.2, which ask for one or more.
-  `didresolver.CheckDocument` exports this rule.
+  `didresolver.CheckDocument` exports this rule. `@context` is not checked, neither its form nor which context comes
+  first: DID Core 1.0 §6.3.1 binds the producer only.
 - `AcceptKey` decides which keys verify. It is called once for each method left after those checks, with a `KeyInfo`
   (`ID`, `Revoked`, `Expires`, `RevocationReason`, `At`). nil uses `DefaultAcceptKey`: a key verifies until its `revoked`
   or `expires` time and nothing from then on, whatever `revocationReason` the document gives (CID §2.2). That member is

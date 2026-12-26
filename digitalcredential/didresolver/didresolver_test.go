@@ -242,6 +242,51 @@ func TestKeysReadsAResolutionResult(t *testing.T) {
 	checkKey(t, keys[0].Public, elliptic.P256(), multikeyCIDX, multikeyCIDY)
 }
 
+// A document is read whatever its @context holds: DID Core 1.0 §6.3.1 binds the
+// producer, and no normative text has a reader refuse the document for it.
+func TestDocumentContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, context string // context is the member's JSON, "" for no member
+	}{
+		{"no member", ``},
+		{"null", `null`},
+		{"string", `"https://www.w3.org/ns/did/v1"`},
+		{"object", `{"@vocab":"https://example.com/#"}`},
+		{"empty array", `[]`},
+		{"DID v1 first", `["https://www.w3.org/ns/did/v1","https://www.w3.org/ns/cid/v1"]`},
+		{"security/v1 first", `["https://w3id.org/security/v1","https://www.w3.org/ns/did/v1"]`},
+		{"no DID context", `["https://www.w3.org/ns/cid/v1"]`},
+		{"object and null in an array", `["https://www.w3.org/ns/did/v1",{"@vocab":"https://example.com/#"},null]`},
+		{"number", `7`},
+		{"boolean", `true`},
+		{"number in an array", `["https://www.w3.org/ns/did/v1",7]`},
+		{"array in an array", `[["https://www.w3.org/ns/did/v1"]]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := document([]any{multikeyVM()}, []any{vmID})
+			if tc.context != "" {
+				doc["@context"] = json.RawMessage(tc.context)
+			}
+			keys, err := keysOf(t, doc, now)
+			if err != nil || len(keys) != 1 {
+				t.Fatalf("keys = %+v, err = %v; want one key", keys, err)
+			}
+			// CheckDocument is what the root module's readers call.
+			body, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := jose.DecodeJSONObject(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckDocument(decoded, testDID); err != nil {
+				t.Errorf("CheckDocument: %v", err)
+			}
+		})
+	}
+}
+
 func TestKeysRefusesAnUnusableResolution(t *testing.T) {
 	good := document([]any{multikeyVM()}, []any{vmID})
 	withID := func(id any) map[string]any {

@@ -2416,7 +2416,8 @@ given to `vc.Init`, or the SDK's own. The resolver behind both is
   `authentication` or `assertionMethod` read as no method, looser than CID
   §2.3.1 and §2.3.2; no two different methods of one id within one list) is
   `ErrInvalidDocument`, and no VC of that DID verifies. So is a document whose
-  `id` is not the DID asked.
+  `id` is not the DID asked. `@context` is not checked (DID Core 1.0 §6.3.1
+  binds the producer only); `DIDDocument.Context` holds the strings in it.
 - A method embedded in `authentication` or `assertionMethod` is read as written
   for that relationship (`DIDDocument.MethodFor`), whatever `verificationMethod`
   holds for its id: CID 1.0 §3.4 leaves two methods of one id undefined, and

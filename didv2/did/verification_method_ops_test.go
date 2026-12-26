@@ -438,6 +438,61 @@ func TestAddVerificationMethod_PublishesCIDContext(t *testing.T) {
 	}
 }
 
+// Documents were published with security/v1 before did/v1, and their hash, which
+// covers the order, is on chain. They stay valid, and no operation reorders them.
+func TestPublishedContextOrderIsKept(t *testing.T) {
+	const security, didV1 = "https://w3id.org/security/v1", "https://www.w3.org/ns/did/v1"
+	add := func(doc *DIDDocument) (string, error) {
+		vm, err := NewP256MultikeyVM(doc.Id, "", freshP256Pub(t))
+		if err != nil {
+			return "", err
+		}
+		return doc.AddVerificationMethod(vm, []VerificationPurpose{PurposeAuthentication})
+	}
+	for name, op := range map[string]func(doc *DIDDocument) error{
+		"none": func(*DIDDocument) error { return nil },
+		"add":  func(doc *DIDDocument) error { _, err := add(doc); return err },
+		"revoke": func(doc *DIDDocument) error {
+			return doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{})
+		},
+		"rotate": func(doc *DIDDocument) error {
+			vm, err := NewP256MultikeyVM(doc.Id, "", freshP256Pub(t))
+			if err == nil {
+				_, err = doc.RotateVerificationMethod("#key-1", vm, "superseded", time.Time{})
+			}
+			return err
+		},
+		"purposes": func(doc *DIDDocument) error {
+			kid, err := add(doc)
+			if err == nil {
+				err = doc.AddVerificationMethodPurposes(kid, []VerificationPurpose{PurposeAssertionMethod})
+			}
+			if err == nil {
+				err = doc.RemoveVerificationMethodPurposes(kid, []VerificationPurpose{PurposeAssertionMethod})
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+			doc.Context = []string{security, didV1}
+			if err := op(doc); err != nil {
+				t.Fatal(err)
+			}
+			if err := doc.Validate(); err != nil {
+				t.Errorf("Validate: %v", err)
+			}
+			want := []string{security, didV1}
+			if name != "none" {
+				want = append(want, cidContext)
+			}
+			if !slices.Equal(doc.Context, want) {
+				t.Errorf("@context = %q, want %q", doc.Context, want)
+			}
+		})
+	}
+}
+
 // TestRevokeVerificationMethod_PublishesCIDContext guards the same for the
 // revoked / revocationReason terms, which cidContext also defines.
 func TestRevokeVerificationMethod_PublishesCIDContext(t *testing.T) {
