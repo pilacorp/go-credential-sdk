@@ -96,16 +96,18 @@ type VerificationMethod struct {
 	PublicKeyMultibase string `json:"publicKeyMultibase,omitempty"`
 	// Revoked, when present, marks the moment this verification method was
 	// retired (CID 1.0 §2.2). The verifiers of go-credential-sdk judge the key
-	// at the time of verifying: with no reason or keyCompromise it verifies
-	// nothing from this time on, whatever time the proof states. Empty for
+	// at the time of verifying: it verifies nothing from this time on,
+	// whatever time the proof states, unless the verifier accepts
+	// RevocationReason. Empty for
 	// active keys. Every method that holds the same key has the same value:
 	// RevokeVerificationMethod and RotateVerificationMethod set all of them.
 	Revoked *time.Time `json:"revoked,omitempty"`
 	// RevocationReason carries the reason code (RFC 5280 §5.3.1) for the
-	// revocation. The verifiers of go-credential-sdk refuse a key revoked as
-	// exactly keyCompromise, or with no reason. Another reason keeps the key
-	// verifying until it expires, which departs from CID 1.0 §2.2 and is
-	// the SDK's choice; it never signs again either way.
+	// revocation. The verifiers of go-credential-sdk refuse a revoked key
+	// whatever the reason (CID 1.0 §2.2); one may name a reason it accepts, but
+	// not keyCompromise or none (vc.WithAcceptRevokedKeys), or bring a
+	// rule of its own (vc.WithAcceptKey). Neither lets the key sign.
+	// The property is an NDA extension: CID and DID Core define none.
 	// RevokeVerificationMethod can raise a soft reason to it later.
 	RevocationReason string `json:"revocationReason,omitempty"`
 }

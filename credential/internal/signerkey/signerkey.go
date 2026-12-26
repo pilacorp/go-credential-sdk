@@ -21,6 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -78,6 +79,9 @@ type Signed struct {
 	// Budget counts those tries across the signatures of one verification;
 	// nil gives this signature a budget of its own.
 	Budget *KeyBudget
+	// AcceptKey is the verifier's rule for the key's revoked and expires, nil for
+	// the default (VerificationMethodEntry.RequireUsableToVerify).
+	AcceptKey didresolver.AcceptKeyFunc
 }
 
 // Check verifies the format's signature with the public key of the
@@ -127,9 +131,14 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if err := verificationmethod.RequireDocumentOf(doc, signer); err != nil {
 		return err
 	}
+	// Strict-purpose check (always on): credentials use proofPurpose =
+	// assertionMethod, presentations use authentication.
+	allowed := func(vm *verificationmethod.VerificationMethodEntry) error {
+		return RequireAllowedKey(doc, vm, s.Purpose.String(), s.AcceptKey)
+	}
 	var vm *verificationmethod.VerificationMethodEntry
 	if kid == "" {
-		vm, err = unnamedKey(doc, signer, s, check, didmemo.Of(resolver))
+		vm, err = unnamedKey(doc, signer, s, check, allowed, didmemo.Of(resolver))
 	} else {
 		vm, err = keyFor(doc, s, kid, check)
 	}
@@ -143,9 +152,7 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if _, _, err := jwtutil.NumericClaim(s.Registered, "iat"); err != nil {
 		return err
 	}
-	// Strict-purpose check (always on): credentials use proofPurpose =
-	// assertionMethod, presentations use authentication.
-	return RequireAllowedKey(doc, vm, s.Purpose.String())
+	return allowed(vm)
 }
 
 // keyFor checks the signature with the key the document lists under kid for
@@ -201,13 +208,16 @@ func NewKeyBudget() *KeyBudget { return &KeyBudget{left: maxUnnamedKeys} }
 // did-jwt-vc decodes into a JwtProof2020 proof, omits it and verifies by trying
 // each key the signer's document lists for the purpose. Each candidate goes through keyFor, so a key the purpose does not
 // list, another DID's key or a key of another curve is never one; the first
-// whose signature check passes is the signer's key. memo, the verification's
+// whose signature check passes is the signer's key. The document may list that
+// key under several ids and one of them revoked, so when allowed refuses the id
+// found, one that lists the same key and that allowed accepts stands for it
+// (sameKeyAllowed); with none, Verify refuses the id found. memo, the verification's
 // didmemo.Table (nil when there is none), gives the key that verified the last
 // such signature of signer: it is tried first, so N credentials of one issuer
 // in a presentation cost one check each after the first, as with kid. The
-// Table answers signer with one document, so the key it gives is the first in
-// that document's order whose check would pass for the same public key.
-func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, check Check, memo *didmemo.Table) (*verificationmethod.VerificationMethodEntry, error) {
+// Table answers signer with one document, so the id it gives is the one this
+// search would end at for the same public key.
+func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, check Check, allowed func(*verificationmethod.VerificationMethodEntry) error, memo *didmemo.Table) (*verificationmethod.VerificationMethodEntry, error) {
 	ids := doc.AssertionMethod
 	if s.Purpose == Authentication {
 		ids = doc.Authentication
@@ -245,11 +255,19 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 		}
 		budget.left--
 		vm, err := keyFor(doc, s, id, check)
-		if err == nil {
-			memo.RememberKey(signer, s.Purpose.String(), id)
-			return vm, nil
+		if err != nil {
+			causes = append(causes, err)
+			continue
 		}
-		causes = append(causes, err)
+		if allowed(vm) != nil {
+			other, otherID := sameKeyAllowed(doc, s, ids, vm, allowed)
+			if other == nil {
+				return vm, nil
+			}
+			vm, id = other, otherID
+		}
+		memo.RememberKey(signer, s.Purpose.String(), id)
+		return vm, nil
 	}
 	// With one candidate its own failure is the reason; with several, which
 	// one the issuer meant is not known, so none is named in the text, and
@@ -261,6 +279,28 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 		text:   fmt.Sprintf("%s names no kid and no %s key of %q verifies its signature", s.Format, s.Purpose, errtext.Clip(signer)),
 		causes: causes,
 	}
+}
+
+// sameKeyAllowed returns the first of ids that lists the public key of vm and
+// that allowed accepts, nil when there is none. It compares keys and checks no
+// signature, so it takes nothing from the KeyBudget.
+func sameKeyAllowed(doc *verificationmethod.DIDDocument, s Signed, ids []string, vm *verificationmethod.VerificationMethodEntry, allowed func(*verificationmethod.VerificationMethodEntry) error) (*verificationmethod.VerificationMethodEntry, string) {
+	want, err := verificationmethod.ECPubFromVM(vm)
+	if err != nil {
+		return nil, ""
+	}
+	sameKey := func(publicKey *ecdsa.PublicKey, _ string) error {
+		if !want.Equal(publicKey) {
+			return errors.New("another key")
+		}
+		return nil
+	}
+	for _, id := range ids {
+		if other, err := keyFor(doc, s, id, sameKey); err == nil && allowed(other) == nil {
+			return other, id
+		}
+	}
+	return nil, ""
 }
 
 // noKeyVerifiesError refuses a signature that names no kid when every listed
@@ -486,11 +526,11 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 }
 
 // RequireAllowedKey runs the key checks every route makes after the signature
-// verifies: the key usable at the current time (RequireUsableToVerify), and
-// listed by doc for purpose. The key is not judged by a time the signer writes,
-// such as proof.created or iat.
-func RequireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string) error {
-	if err := vm.RequireUsableToVerify(); err != nil {
+// verifies: the key usable at the current time (RequireUsableToVerify, which
+// says what accept does), and listed by doc for purpose, whatever accept says.
+// The key is not judged by a time the signer writes, such as proof.created or iat.
+func RequireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string, accept didresolver.AcceptKeyFunc) error {
+	if err := vm.RequireUsableToVerify(accept); err != nil {
 		return err
 	}
 	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose)

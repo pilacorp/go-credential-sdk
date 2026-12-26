@@ -340,7 +340,7 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 			return fmt.Errorf("presentation is not signed")
 		}
 
-		verifier := jwt.NewJWTVerifier(options.resolver)
+		verifier := jwt.NewJWTVerifier(options.resolver, jwt.WithAcceptKey(options.keyRule.AcceptKey()))
 		if err := verifier.VerifyJWT(j.signingInput + "." + j.signature); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}

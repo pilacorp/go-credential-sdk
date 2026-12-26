@@ -514,7 +514,7 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		// VerifyJWT to report "invalid JWT format" about a presentation whose
 		// only problem is that nobody signed it.
 
-		verifier := jwt.NewJWTVerifier(options.resolver)
+		verifier := jwt.NewJWTVerifier(options.resolver, jwt.WithAcceptKey(options.keyRule.AcceptKey()))
 		if err := verifier.VerifyJWT(j.tok.JWS()); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}

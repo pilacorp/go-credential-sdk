@@ -14,6 +14,7 @@ import (
 	pilacrpto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
 const e2ePrivHex = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
@@ -315,15 +316,15 @@ func TestVerifyProof_JwtIssDiffersFromBodyIssuer(t *testing.T) {
 
 // --- Finding 2: a revoked key is judged at the time of verifying ---
 
-// A key revoked for a reason other than compromise is judged at the time of
-// verifying (CID 1.0 §5.5.1) and still verifies.
-func TestVerifyProof_SoftRevokedKey_Accepted(t *testing.T) {
+// A key revoked before now verifies nothing (CID 1.0 §2.2), also a JWT whose iat
+// is before the revocation (§5.5.1), unless the verifier accepts the reason.
+func TestVerifyProof_RevokedKey_AcceptedByReason(t *testing.T) {
 	const did = "did:example:issuer"
 	priv, _ := ethcrypto.HexToECDSA(e2ePrivHex)
 	doc := verificationmethod.NewDIDDocument(did, verificationmethod.NewSecp256k1VM(
 		did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey))))
 
-	// Revoke the key (soft) on 2024-06-01.
+	// The key was revoked on 2024-06-01.
 	revoked, _ := time.Parse(time.RFC3339, "2024-06-01T00:00:00Z")
 	doc.VerificationMethod[0].Revoked = &revoked
 	doc.VerificationMethod[0].RevocationReason = verificationmethod.ReasonSuperseded
@@ -356,12 +357,11 @@ func TestVerifyProof_SoftRevokedKey_Accepted(t *testing.T) {
 		// No created field.
 	}
 
-	ok, err := m.VerifyProof(resolver, "")
-	if err != nil {
-		t.Fatalf("VerifyProof error: %v", err)
+	if ok, err := m.VerifyProof(resolver, ""); ok || !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+		t.Fatalf("ok = %v, err = %v, want ErrKeyRevoked", ok, err)
 	}
-	if !ok {
-		t.Fatal("a proof by a soft-revoked key was refused")
+	if ok, err := m.VerifyProof(resolver, "", jsonmap.WithAcceptKey(func(k didresolver.KeyInfo) bool { return k.RevocationReason == verificationmethod.ReasonSuperseded })); !ok || err != nil {
+		t.Fatalf("superseded accepted: ok = %v, err = %v", ok, err)
 	}
 }
 

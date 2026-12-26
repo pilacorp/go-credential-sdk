@@ -24,6 +24,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,13 +59,14 @@ type Config struct {
 	// that refuses addresses that are not globally reachable, so a resolver
 	// inside the deployment's own network needs a client of the deployment.
 	HTTPClient *http.Client
-	// AcceptKey decides which keys of the document verify tokens, in place of
-	// DefaultAcceptKey; nil uses DefaultAcceptKey. It is called once for each
-	// method of assertionMethod that belongs to this document and holds a
-	// key this SDK reads. A document with a method whose revoked or expires
-	// is not a dateTimeStamp has no key, so no call is made; a method whose
-	// time is the zero time is dropped without a call. It is trusted code,
-	// called from several goroutines at once.
+	// AcceptKey decides which keys of the document verify tokens, over both the
+	// revoked and the expires of each, in place of DefaultAcceptKey; nil uses
+	// DefaultAcceptKey. AcceptRevokedKeys returns one that keeps keys retired for
+	// a named reason. It is called once for each method of assertionMethod that
+	// belongs to this document and holds a key this SDK reads. A document with a
+	// method whose revoked or expires is not a dateTimeStamp has no key, so no
+	// call is made; a method whose time is the zero time is dropped without a
+	// call. It is trusted code, called from several goroutines at once.
 	AcceptKey AcceptKeyFunc
 }
 
@@ -90,31 +92,51 @@ type AcceptKeyFunc func(KeyInfo) bool
 // reasonKeyCompromise is the revocationReason of a key that leaked or may have.
 const reasonKeyCompromise = "keyCompromise"
 
-// DefaultAcceptKey is the rule of W3C CID with one exception. A key verifies
-// until its revoked or expires time, and not at or after it (CID §2.2), but a
-// key revoked for a stated reason other than keyCompromise verifies until it
-// expires: its issuer retired it and did not lose it, and refusing it would
-// end every credential it signed.
+// DefaultAcceptKey is the rule of W3C CID §2.2: a key verifies until its
+// revoked or expires time, and nothing at or after it, whatever
+// revocationReason the document gives. A key is judged by k.At alone. Keys does
+// not see when a token was signed and compares no iat, which an issuer may
+// conceal and the key's holder may write; without a reliable time of signing,
+// CID §5.5.1 leaves only the present moment. So a token signed before its key
+// was revoked fails too.
 //
-// The exception goes beyond CID, which expects no proof to verify at or after
-// the revoked time. Keys does not see when a token was signed and compares no
-// iat, which an issuer may conceal and the key's holder may write, so such a
-// key also verifies tokens signed after it was revoked. A key revoked as
-// keyCompromise, or with no reason, fails for every token, those signed before
-// it was revoked included: without a reliable time of signing, CID §5.5.1
-// leaves only the present moment to judge by. The reason is compared as
-// written, so another spelling of keyCompromise counts as another reason.
-//
-// An AcceptKeyFunc of the caller's may decide otherwise. To apply CID with no
-// exception, clear RevocationReason and call DefaultAcceptKey.
+// A caller that still trusts keys retired for a stated reason, such as the
+// "superseded" a didv2 rotation writes, sets Config.AcceptKey to what
+// AcceptRevokedKeys returns.
 func DefaultAcceptKey(k KeyInfo) bool {
 	if !k.Expires.IsZero() && !k.At.Before(k.Expires) {
 		return false
 	}
-	if k.Revoked.IsZero() || k.At.Before(k.Revoked) {
-		return true
+	return k.Revoked.IsZero() || k.At.Before(k.Revoked)
+}
+
+// AcceptRevokedKeys returns DefaultAcceptKey with an exception, for
+// Config.AcceptKey: a key revoked for one of reasons verifies until its
+// expires, and for good when it has none. CID §2.2 expects no proof to verify
+// from the revoked time on; §5.5, guidance and not normative, leaves accepting
+// one to the verifier. Such a key also verifies what is signed after it was
+// revoked: name only reasons that say the issuer retired the key and still
+// holds it.
+//
+// Reasons are compared as written. A list that is empty, or that holds
+// keyCompromise or the empty string, is refused with jose.ErrInvalidArgument:
+// a key that leaked, or whose reason is not known, is never accepted.
+func AcceptRevokedKeys(reasons ...string) (AcceptKeyFunc, error) {
+	if len(reasons) == 0 {
+		return nil, fmt.Errorf("%w: didresolver.AcceptRevokedKeys needs at least one reason; to accept no revoked key use DefaultAcceptKey", jose.ErrInvalidArgument)
 	}
-	return k.RevocationReason != "" && k.RevocationReason != reasonKeyCompromise
+	for _, r := range reasons {
+		if r == "" || r == reasonKeyCompromise {
+			return nil, fmt.Errorf("%w: didresolver.AcceptRevokedKeys does not accept the reason %q: such a key may be in other hands", jose.ErrInvalidArgument, r)
+		}
+	}
+	accepted := slices.Clone(reasons)
+	return func(k KeyInfo) bool {
+		if slices.Contains(accepted, k.RevocationReason) {
+			k.Revoked = time.Time{}
+		}
+		return DefaultAcceptKey(k)
+	}, nil
 }
 
 // Resolver returns the signing keys the DID document of an issuer lists.
@@ -154,13 +176,13 @@ func New(cfg Config) (*Resolver, error) {
 // are those of issuerkey.Resolver:
 //   - the keys, possibly none. A verification method is skipped when it does
 //     not belong to this document, is not accepted by Config.AcceptKey
-//     (DefaultAcceptKey: expired, or revoked as keyCompromise or with no
-//     reason), or holds no single key this SDK reads. The key is read from
-//     its material property, whatever the method's type: publicKeyMultibase
-//     holding a P-256 Multikey, publicKeyJwk holding a P-256 or secp256k1
-//     public JWK whose use, alg and key_ops, if present, allow verifying with
-//     it (jwk.ToVerificationKey), or publicKeyHex, read only when the type is
-//     EcdsaSecp256k1VerificationKey2019, since hex names no curve;
+//     (DefaultAcceptKey: expired or revoked), or holds no single key this SDK
+//     reads. The key is read from its material property, whatever the method's
+//     type: publicKeyMultibase holding a P-256 Multikey, publicKeyJwk holding
+//     a P-256 or secp256k1 public JWK whose use, alg and key_ops, if present,
+//     allow verifying with it (jwk.ToVerificationKey), or publicKeyHex, read
+//     only when the type is EcdsaSecp256k1VerificationKey2019, since hex names
+//     no curve;
 //   - an error wrapping issuerkey.ErrIssuerNotSupported: before any request,
 //     iss is not a conformant DID (DID Core 1.0 §3.1); or the DID resolver
 //     refuses the DID or its method: status 400 or 501, or an error type in

@@ -174,7 +174,7 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 
 	vcs := contents.VerifiableCredentials
 
-	vcOpts := make([]vc.CredentialOpt, 0, 11+len(options.vcOpts))
+	vcOpts := make([]vc.CredentialOpt, 0, 12+len(options.vcOpts))
 	if options.didSource.IsNamed() {
 		vcOpts = append(vcOpts, vc.WithResolver(options.resolver))
 	}
@@ -186,6 +186,8 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	if options.acceptsLegacyDocuments() {
 		vcOpts = append(vcOpts, vc.WithLegacyDocuments())
 	}
+	// nil, the default, changes nothing.
+	vcOpts = append(vcOpts, vc.WithAcceptKey(options.keyRule.AcceptKey()))
 	// The verifier of the presentation is the verifier of what it carries: the
 	// one a verifier names, or, for a holder checking what it carries while it
 	// builds, the one it signs the presentation for.

@@ -15,6 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -332,9 +333,9 @@ func TestSignerOf(t *testing.T) {
 }
 
 // Verify refuses a token whose iat is not a NumericDate (RFC 7519 §2,
-// §4.1.6), and does not judge the key by iat: a superseded key verifies past
-// its revoked time whatever iat says, a key revoked with no reason is refused
-// at or after its revoked time even when iat is earlier (W3C CID 1.0 §5.5.1).
+// §4.1.6), and does not judge the key by iat (W3C CID 1.0 §5.5.1): a revoked key
+// is refused at or after its revoked time even when iat is earlier, and one
+// revoked for a reason the verifier accepts verifies whatever iat says.
 func TestVerify_IatIsCheckedButDoesNotJudgeTheKey(t *testing.T) {
 	const did = "did:example:iat"
 	signer, err := ethcrypto.GenerateKey()
@@ -352,8 +353,9 @@ func TestVerify_IatIsCheckedButDoesNotJudgeTheKey(t *testing.T) {
 		wantErr func(error) bool
 	}{
 		{"a string iat is malformed", verificationmethod.ReasonSuperseded, "yesterday", func(err error) bool { return err != nil && strings.Contains(err.Error(), "iat") }},
-		{"superseded, iat after revoked: accepted", verificationmethod.ReasonSuperseded, after, func(err error) bool { return err == nil }},
-		{"superseded, no iat: accepted", verificationmethod.ReasonSuperseded, nil, func(err error) bool { return err == nil }},
+		{"an accepted reason, iat after revoked: accepted", "cessationOfOperation", after, func(err error) bool { return err == nil }},
+		{"an accepted reason, no iat: accepted", "cessationOfOperation", nil, func(err error) bool { return err == nil }},
+		{"superseded, iat before revoked: refused", verificationmethod.ReasonSuperseded, before, func(err error) bool { return errors.Is(err, verificationmethod.ErrKeyRevoked) }},
 		{"no reason, iat before revoked: refused", "", before, func(err error) bool { return errors.Is(err, verificationmethod.ErrKeyRevoked) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -364,7 +366,7 @@ func TestVerify_IatIsCheckedButDoesNotJudgeTheKey(t *testing.T) {
 			if tc.iat != nil {
 				claims["iat"] = tc.iat
 			}
-			signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod, Kid: did + "#key-1"}
+			signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod, Kid: did + "#key-1", AcceptKey: func(k didresolver.KeyInfo) bool { return k.RevocationReason == "cessationOfOperation" }}
 			err := Verify(context.Background(), verificationmethod.NewStaticResolver(doc), signed, check)
 			if !tc.wantErr(err) {
 				t.Fatalf("err = %v", err)

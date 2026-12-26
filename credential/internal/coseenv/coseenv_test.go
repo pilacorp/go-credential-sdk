@@ -181,7 +181,7 @@ func TestVerify_KidInEitherBucket(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Open: %v", tc.name, err)
 		}
-		err = m.Verify(resolver)
+		err = m.Verify(resolver, nil)
 		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 			t.Errorf("%s: Verify err = %v, want %q", tc.name, err, tc.wantErr)
 		}

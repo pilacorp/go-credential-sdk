@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
@@ -168,4 +169,65 @@ func TestUnnamedKey_TooManyKeysRefusedBeforeAnyCheck(t *testing.T) {
 	if !errors.Is(err, ErrTooManyKeyTries) || checks != 0 {
 		t.Fatalf("17 keys: err = %v after %d checks, want ErrTooManyKeyTries before any", err, checks)
 	}
+}
+
+// A document may list one public key under several ids and mark one revoked. The
+// signature names none of them, so the order of the list does not decide: an id
+// in force verifies it, and with none in force the revocation is the answer.
+// Another key in force beside the revoked one changes nothing. Finding the other
+// id costs no signature check, so the budget goes no faster than for one id.
+func TestUnnamedKey_RevokedIDBesideOneInForce(t *testing.T) {
+	const did = "did:example:two-ids"
+	signer, other := newKey(t), newKey(t)
+	past := time.Now().Add(-time.Hour)
+	entry := func(id string, k *ecdsa.PrivateKey, revoked bool) verificationmethod.VerificationMethodEntry {
+		vm := verificationmethod.NewSecp256k1VM(did, id, hex.EncodeToString(ethcrypto.CompressPubkey(&k.PublicKey)))
+		if revoked {
+			vm.Revoked, vm.RevocationReason = &past, "superseded"
+		}
+		return vm
+	}
+	claims := map[string]interface{}{"iss": did, "vc": map[string]interface{}{"issuer": did}}
+	signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod}
+	checks := 0
+	check := func(pub *ecdsa.PublicKey, _ string) error {
+		checks++
+		if !pub.Equal(&signer.PublicKey) {
+			return errors.New("signature does not verify")
+		}
+		return nil
+	}
+	revoked, inForce, stranger := entry("old", signer, true), entry("new", signer, false), entry("other", other, false)
+	for name, c := range map[string]struct {
+		vms      []verificationmethod.VerificationMethodEntry
+		verifies bool
+	}{
+		"revoked first":             {[]verificationmethod.VerificationMethodEntry{revoked, inForce}, true},
+		"revoked last":              {[]verificationmethod.VerificationMethodEntry{inForce, revoked}, true},
+		"revoked alone":             {[]verificationmethod.VerificationMethodEntry{revoked}, false},
+		"revoked, another in force": {[]verificationmethod.VerificationMethodEntry{revoked, stranger}, false},
+	} {
+		// Two signatures over one Table: the second starts from what the first
+		// remembered.
+		resolver := (&didmemo.Table{}).Wrap(verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(did, c.vms...)))
+		for i := 0; i < 2; i++ {
+			checks = 0
+			err := Verify(context.Background(), resolver, signed, check)
+			if checks != 1 {
+				t.Errorf("%s, signature %d: %d signature checks, want 1", name, i, checks)
+			}
+			if c.verifies && err != nil || !c.verifies && !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+				t.Errorf("%s, signature %d: err = %v, want it to verify: %v", name, i, err, c.verifies)
+			}
+		}
+	}
+}
+
+func newKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }

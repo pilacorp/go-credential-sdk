@@ -696,8 +696,8 @@ If a published document already shows a private key, revoke the method that show
 it and every method that holds its public key: they are different keys to this
 package. `#key-1` and `#key-2` of a DID made by `GenerateDID` share one private
 key. Call `doc.RevokeVerificationMethod` for each with the reason `keyCompromise`,
-then publish the document once. With another reason, such as the `superseded` that
-a rotation writes by default, verifiers keep accepting the key.
+then publish the document once. Another reason, such as the `superseded` that a
+rotation writes by default, lets a verifier that accepts that reason keep the key.
 
 A public key that is only written in a wrong form, such as an uncompressed
 Multikey, did not leak: publish the key in an accepted form, or remove that method
@@ -760,13 +760,32 @@ same `revoked` time and reason:
   carry every method whose value changed, with the time and reason read from the
   document after the call: they can differ from the arguments when a form was
   already revoked.
-- The verifiers of this SDK refuse a key revoked as exactly `keyCompromise`, or
-  with no reason, from its `revoked` time on. With another reason, or another
-  spelling, they keep accepting the key until it expires. That departs from
-  CID 1.0 §2.2, which says a method MUST NOT be used from its `revoked` time on,
-  and is this SDK's choice.
-- When the forms of a key have different revocations, revoking it gives all of
-  them the earliest time with the hardest reason. The time you pass, or the
+- The verifiers of this SDK refuse a revoked key from its `revoked` time on,
+  whatever the reason (CID 1.0 §2.2), for everything it signed, before that time
+  too. **From the time a rotation gives, now by default, what the old key signed
+  verifies only for verifiers that accept its reason**, `superseded` by default:
+  they pass `vc.WithAcceptRevokedKeys("superseded")`,
+  `vp.WithAcceptRevokedKeys("superseded")` or, for `digitalcredential`,
+  `didresolver.AcceptRevokedKeys("superseded")`. For everyone else, issue
+  those credentials, and the status lists the old key signed, again: a new
+  document signed with the new key, since a proof added to the old JSON-LD one
+  leaves the old proof there and every proof must verify. A `revokedAt` ahead of
+  now leaves time for that. This SDK no longer picks the old key to sign with; a
+  token built before the change can still be signed, so build it again. Those
+  calls refuse `keyCompromise` and a revocation with no reason; only a rule the
+  verifier writes itself (`vc.WithAcceptKey`) can accept one. A rotation
+  writes no `expires`, so a verifier that accepts the reason accepts the old key
+  for good.
+- v1.10.0 revoked only the method named. When it left one form revoked and
+  another in force, call `RevokeVerificationMethod` with the id of either: every
+  form then has one time and one reason, which the next bullet gives and which
+  you read from the document. `RotateVerificationMethod` refuses that key with
+  `ErrAlreadyRevoked`.
+- When a form of the key is already revoked, every form gets the earliest time and
+  the hardest reason among those in the document: `keyCompromise`, then no reason,
+  then any other. The time and reason you pass do not count, unless you pass
+  `keyCompromise`: that is then the reason, and a time still ahead becomes the one
+  you pass if that is earlier. The time you pass, or the
   current time, is written in UTC with the fraction of a second dropped, and so
   is the `revoked` time of a method you pass to `AddVerificationMethod`,
   `RotateVerificationMethod` or `NewVerificationMethods`, which
@@ -1358,7 +1377,7 @@ What calls that worked in `didv2/v1.10.0` do differently; the release notes list
 - `WithRPC`, `WithDIDChainID`, `WithDIDAddressSMC` and `WithDIDConfig` given to one call are used by it, so the nonce and the epoch come from the RPC of the call. Before, the call used the generator's own RPC, chain and registry. A `WithDIDConfig` without `DIDSMCAddr` or `ChainID`, a registry address that is not one, a chain id of 0 or less, and an empty RPC with `WithSyncNonce` or `WithSyncEpoch` are errors.
 - `Validate` refuses a `WithMethod` that forms no DID (`"nda"`, `""`), and an extra method whose controller is not a DID (empty, a bare address, a DID URL such as `did:nda:0x…#key-1`), whose id is not a valid DID URL (a character a URL cannot hold, a `%` without two hex digits, a second `#`), whose `publicKeyHex` has the size of a private key, or whose `publicKeyMultibase` is malformed. Negative zero in metadata is an error, and so is a `json.RawMessage` there that is not UTF-8.
 - `Validate` also refuses an empty `authentication` or `assertionMethod` list, and a `controller` that is empty or not a DID, on the document and on every method, revoked or not. An update of a published document that has one is refused until it is [repaired](#what-a-method-may-publish): scan the stored documents before you upgrade. A Sub-DID has no update: `VerifySubDID` answers an anchored one whose document `Validate` now refuses with `StatusInvalid` and reason `id_mismatch`, so issue it again.
-- `RevokeVerificationMethod` and `RotateVerificationMethod` act on [every form of the key](#revoke-or-rotate-a-key); v1.10.0 changed the one method named. When one form is revoked, `RotateVerificationMethod` and `AddVerificationMethodPurposes` refuse the others.
+- `RevokeVerificationMethod` and `RotateVerificationMethod` act on [every form of the key](#revoke-or-rotate-a-key); v1.10.0 changed the one method named. The verifiers of this SDK now refuse a revoked key from its `revoked` time on, whatever the reason, unless they name that reason as one they accept, so a rotation [ends what the old key signed](#revoke-or-rotate-a-key) for every verifier that does not. When one form is revoked, `RotateVerificationMethod` and `AddVerificationMethodPurposes` refuse the others.
 - `AddVerificationMethod` refuses an id that a purpose list already names, unless you ask for that purpose.
 - `GenerateSetDocumentHashTransaction` and `GenerateSetDocumentHashByIssuerTransaction` are deprecated: the registrar refuses their transactions for a document update.
 - `RemoveVerificationMethodPurposes` refuses to take the last method out of a list. Grant the purpose to another method first.

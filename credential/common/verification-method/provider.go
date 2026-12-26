@@ -61,9 +61,9 @@ var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 // by the same rule, when no listed key may sign (SelectLatestActiveVMForPurpose,
 // SelectLatestActiveVMForKey, and SelectVMForPurpose with no kid, so there it
 // can name a key a verifier would still accept); on verifying, when the key
-// was revoked at or before the time of verifying with no reason or as
-// keyCompromise (a key revoked for another reason verifies until it expires;
-// the time a proof states it was signed is not read).
+// was revoked at or before the time of verifying and the verifier did not accept
+// it with WithAcceptKey or WithAcceptRevokedKeys (the time a proof states
+// it was signed is not read).
 // Use errors.Is to test.
 var ErrKeyRevoked = errors.New("verificationmethod: key revoked")
 

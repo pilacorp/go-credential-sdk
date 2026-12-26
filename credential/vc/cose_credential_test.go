@@ -1791,10 +1791,9 @@ func TestCOSECredential_HeaderNbfInFuture_Refused(t *testing.T) {
 }
 
 // A revoked key is judged at the time of verifying (CID 1.0 §5.5.1), not by
-// iat: a key revoked for a reason other than compromise still verifies whatever
-// iat the CWT Claims header carries, and a key revoked with no reason is
-// refused even when iat, signed or in the unsigned bucket, says the message
-// came first.
+// iat: it is refused even when iat, signed or in the unsigned bucket, says the
+// message came first, and a reason the verifier accepts holds whatever iat the
+// CWT Claims header carries.
 func TestCOSECredential_RevokedKeyJudgedAtNow(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1813,8 +1812,9 @@ func TestCOSECredential_RevokedKeyJudgedAtNow(t *testing.T) {
 		raw     []byte
 		revoked bool
 	}{
-		{"superseded, header iat after revocation", vmpkg.ReasonSuperseded, coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}, nil), false},
-		{"superseded, no iat", vmpkg.ReasonSuperseded, coseWithClaims(t, did, key, nil, nil), false},
+		{"cessationOfOperation, accepted, header iat after revocation", "cessationOfOperation", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(time.Now().Unix())}, nil), false},
+		{"cessationOfOperation, accepted, no iat", "cessationOfOperation", coseWithClaims(t, did, key, nil, nil), false},
+		{"superseded, header iat before revocation", vmpkg.ReasonSuperseded, coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(earlier)}, nil), true},
 		{"no reason, header iat before revocation", "", coseWithClaims(t, did, key, &cose.CWTClaims{Iat: cose.IntDate(earlier)}, nil), true},
 		{"no reason, iat before revocation in the unprotected bucket", "", withUnprotected(t, coseWithClaims(t, did, key, nil, nil), unprot), true},
 	} {
@@ -1831,7 +1831,7 @@ func TestCOSECredential_RevokedKeyJudgedAtNow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			err = parsed.Verify(vc.WithResolver(resolver))
+			err = parsed.Verify(vc.WithResolver(resolver), vc.WithAcceptRevokedKeys("cessationOfOperation"))
 			if tc.revoked {
 				if !errors.Is(err, vmpkg.ErrKeyRevoked) {
 					t.Fatalf("Verify error = %v, want verificationmethod.ErrKeyRevoked", err)

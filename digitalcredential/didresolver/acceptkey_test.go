@@ -2,10 +2,12 @@ package didresolver
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // keysWith runs Keys on the JSON of v at the fixed time, with accept as AcceptKey.
@@ -14,9 +16,8 @@ func keysWith(t *testing.T, v any, accept AcceptKeyFunc) ([]issuerkey.PublicKey,
 	return keysAt(t, v, now, accept)
 }
 
-// The rule of CID §2.2, a key verifies before its revoked and expires times and
-// not at or after them, except that a key revoked for a stated reason other
-// than keyCompromise outlives its revoked time.
+// The rule of CID §2.2: a key verifies before its revoked and expires times and
+// not at or after them, whatever reason the revocation states.
 func TestDefaultAcceptKey(t *testing.T) {
 	at := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 	before, after := at.Add(-time.Second), at.Add(time.Second)
@@ -32,17 +33,103 @@ func TestDefaultAcceptKey(t *testing.T) {
 		"expires at":             {KeyInfo{At: at, Expires: at}, false},
 		"expires before":         {KeyInfo{At: at, Expires: before}, false},
 		"revoked later, expired": {KeyInfo{At: at, Revoked: after, Expires: before}, false},
-		"superseded, revoked":    {KeyInfo{At: at, Revoked: before, RevocationReason: "superseded"}, true},
-		"superseded, revoked at": {KeyInfo{At: at, Revoked: at, RevocationReason: "superseded"}, true},
+		"superseded, revoked":    {KeyInfo{At: at, Revoked: before, RevocationReason: "superseded"}, false},
+		"superseded, later":      {KeyInfo{At: at, Revoked: after, RevocationReason: "superseded"}, true},
+		"superseded, revoked at": {KeyInfo{At: at, Revoked: at, RevocationReason: "superseded"}, false},
 		"superseded, expired":    {KeyInfo{At: at, Revoked: before, Expires: before, RevocationReason: "superseded"}, false},
 		"compromised, revoked":   {KeyInfo{At: at, Revoked: before, RevocationReason: "keyCompromise"}, false},
 		"no reason, revoked":     {KeyInfo{At: at, Revoked: before}, false},
-		"other reason, revoked":  {KeyInfo{At: at, Revoked: before, RevocationReason: "cessationOfOperation"}, true},
+		"other reason, revoked":  {KeyInfo{At: at, Revoked: before, RevocationReason: "cessationOfOperation"}, false},
 		"other reason, expired":  {KeyInfo{At: at, Revoked: before, Expires: before, RevocationReason: "cessationOfOperation"}, false},
 	} {
 		if got := DefaultAcceptKey(tc.k); got != tc.want {
 			t.Errorf("%s: DefaultAcceptKey = %v; want %v", name, got, tc.want)
 		}
+	}
+}
+
+// A verifier names the reasons it accepts a revoked key for, until the key
+// expires; any other revoked key stays refused.
+//
+// credential/common/verification-method's TestUsableToVerifyAt holds the same
+// rows for the root module: change both together.
+func TestAcceptRevokedKeys(t *testing.T) {
+	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	past, future := at.Add(-time.Hour), at.Add(time.Hour)
+	var none time.Time
+	accept, err := AcceptRevokedKeys("superseded", "cessationOfOperation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name             string
+		revoked, expires time.Time
+		reason           string
+		byDefault        bool
+		accepted         bool
+	}{
+		{"no revoked time", none, none, "", true, true},
+		{"superseded, no revoked time", none, none, "superseded", true, true},
+		{"keyCompromise, no revoked time", none, none, "keyCompromise", true, true},
+
+		{"no reason, revoked later", future, none, "", true, true},
+		{"superseded, revoked later", future, none, "superseded", true, true},
+		{"keyCompromise, revoked later", future, none, "keyCompromise", true, true},
+
+		{"no reason, revoked now", at, none, "", false, false},
+		{"superseded, revoked now", at, none, "superseded", false, true},
+		{"keyCompromise, revoked now", at, none, "keyCompromise", false, false},
+
+		{"no reason, revoked earlier", past, none, "", false, false},
+		{"superseded, revoked earlier", past, none, "superseded", false, true},
+		{"cessationOfOperation, revoked earlier", past, none, "cessationOfOperation", false, true},
+		{"a reason not accepted, revoked earlier", past, none, "affiliationChanged", false, false},
+		{"an accepted reason spelled otherwise", past, none, "Superseded", false, false},
+		{"keyCompromise, revoked earlier", past, none, "keyCompromise", false, false},
+
+		{"superseded, revoked earlier, expires later", past, future, "superseded", false, true},
+		{"superseded, revoked earlier, expires now", past, at, "superseded", false, false},
+		{"superseded, revoked earlier, expired", past, past, "superseded", false, false},
+		{"superseded, revoked later, expired", future, past, "superseded", false, false},
+		{"no reason, revoked earlier, expired", past, past, "", false, false},
+
+		{"expires now", none, at, "", false, false},
+		{"expires later", none, future, "", true, true},
+	} {
+		k := KeyInfo{Revoked: tc.revoked, Expires: tc.expires, RevocationReason: tc.reason, At: at}
+		if got := DefaultAcceptKey(k); got != tc.byDefault {
+			t.Errorf("%s: DefaultAcceptKey = %v; want %v", tc.name, got, tc.byDefault)
+		}
+		if got := accept(k); got != tc.accepted {
+			t.Errorf("%s: AcceptRevokedKeys = %v; want %v", tc.name, got, tc.accepted)
+		}
+	}
+}
+
+// A list that could let in a key that may be in other hands gives no function.
+func TestAcceptRevokedKeysRefusesAReasonNoVerifierMayAccept(t *testing.T) {
+	for _, bad := range [][]string{nil, {""}, {"keyCompromise"}, {"superseded", ""}, {"superseded", "keyCompromise"}} {
+		if accept, err := AcceptRevokedKeys(bad...); accept != nil || !errors.Is(err, jose.ErrInvalidArgument) {
+			t.Errorf("%q: function returned %v, err = %v; want none and ErrInvalidArgument", bad, accept != nil, err)
+		}
+	}
+}
+
+// The function keeps the reasons it was given: changing the caller's slice
+// later changes nothing.
+func TestAcceptRevokedKeysKeepsItsOwnCopy(t *testing.T) {
+	reasons := []string{"superseded"}
+	accept, err := AcceptRevokedKeys(reasons...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons[0] = "keyCompromise"
+	k := KeyInfo{Revoked: now.Add(-time.Hour), At: now, RevocationReason: "keyCompromise"}
+	if accept(k) {
+		t.Error("a compromised key was accepted")
+	}
+	if k.RevocationReason = "superseded"; !accept(k) {
+		t.Error("a superseded key was refused")
 	}
 }
 
@@ -104,9 +191,10 @@ func TestKeysUsesDefaultAcceptKeyWithoutAcceptKey(t *testing.T) {
 		want int
 	}{
 		"in force":             {multikeyVM(), 1},
-		"revoked superseded":   {multikeyVM("revoked", past, "revocationReason", "superseded"), 1},
+		"revoked superseded":   {multikeyVM("revoked", past, "revocationReason", "superseded"), 0},
 		"superseded, expired":  {multikeyVM("revoked", past, "expires", past, "revocationReason", "superseded"), 0},
-		"revoked other reason": {multikeyVM("revoked", past, "revocationReason", "cessationOfOperation"), 1},
+		"revoked other reason": {multikeyVM("revoked", past, "revocationReason", "cessationOfOperation"), 0},
+		"revoked later":        {multikeyVM("revoked", now.Add(time.Hour).Format(time.RFC3339), "revocationReason", "superseded"), 1},
 		"revoked compromised":  {multikeyVM("revoked", past, "revocationReason", "keyCompromise"), 0},
 		"revoked, no reason":   {multikeyVM("revoked", past), 0},
 		"expired":              {multikeyVM("expires", past), 0},
@@ -139,23 +227,36 @@ func TestAcceptKeyIsNotCalledForAKeyKeysCannotUse(t *testing.T) {
 	}
 }
 
-// Each method is judged on its own: a rotation keeps the old key beside the
-// new, a compromise does not.
-func TestDefaultAcceptKeyJudgesEachMethod(t *testing.T) {
+// Each method is judged on its own: after a rotation the new key verifies, and
+// the old one beside it when the verifier accepts superseded; a compromised one
+// never does.
+func TestAcceptKeyJudgesEachMethod(t *testing.T) {
 	past := now.Add(-time.Hour).Format(time.RFC3339)
 	old := multikeyVM("id", "#old", "revoked", past, "revocationReason", "superseded")
 	stolen := multikeyVM("id", "#stolen", "revoked", past, "revocationReason", "keyCompromise")
 	fresh := multikeyVM("id", "#new")
-	keys, err := keysWith(t, document([]any{old, stolen, fresh}, []any{"#old", "#stolen", "#new"}), nil)
+	superseded, err := AcceptRevokedKeys("superseded")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, k := range keys {
-		got = append(got, k.KID)
-	}
-	if len(got) != 2 || got[0] != testDID+"#old" || got[1] != testDID+"#new" {
-		t.Errorf("KIDs = %v", got)
+	for name, tc := range map[string]struct {
+		accept AcceptKeyFunc
+		want   []string
+	}{
+		"default":             {nil, []string{testDID + "#new"}},
+		"superseded accepted": {superseded, []string{testDID + "#old", testDID + "#new"}},
+	} {
+		keys, err := keysWith(t, document([]any{old, stolen, fresh}, []any{"#old", "#stolen", "#new"}), tc.accept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, k := range keys {
+			got = append(got, k.KID)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: KIDs = %v; want %v", name, got, tc.want)
+		}
 	}
 }
 

@@ -179,6 +179,12 @@ var presentationRules = optrules.Table[*presentationOptions]{
 			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
 			Why:     "it approves contexts for Verify, and a build or a sign validates none (VC Data Integrity 1.0 §4.6 is the verifier's step); pass it to Verify or a Parse function, or vc.WithKnownContexts through WithVCValidation for the credentials a signing call checks",
 		},
+		{
+			Options: []string{"WithAcceptKey", "WithAcceptRevokedKeys"},
+			Set:     (*presentationOptions).setsKeyRule,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it says which revoked or expired keys Verify accepts and does not decide which key may sign; pass it to Verify or a Parse function, or the vc option of the same name through WithVCValidation for the credentials a signing call checks",
+		},
 	},
 }
 
@@ -227,12 +233,17 @@ func (o *presentationOptions) expectsUncheckedPurpose() bool {
 
 func (o *presentationOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
+func (o *presentationOptions) setsKeyRule() bool { return o.keyRule.IsSet() }
+
 // checkOptions parses opts and refuses one that does not apply at this entry
 // and format. Every public entry calls it first, before any DID is resolved
 // or anything is signed.
 func checkOptions(opts []PresentationOpt, at optrules.Entry, f optrules.Format) (*presentationOptions, error) {
 	o := getOptions(opts...)
 	if err := presentationRules.Check(o, at, f); err != nil {
+		return nil, err
+	}
+	if err := o.keyRule.Err(); err != nil {
 		return nil, err
 	}
 	return o, nil

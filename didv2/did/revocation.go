@@ -15,8 +15,8 @@ type revocation struct {
 // has o: the earliest time with the hardest reason. Between two reasons of equal
 // hardness it is the reason of the earlier one, and at equal times the one that
 // sorts first. No form is weakened: its time never moves later (CID 1.0 §2.2: it
-// must not be used from that time on), and a reason the verifiers refuse the key
-// for never becomes one they accept.
+// must not be used from that time on), and a reason verifiers cannot name in
+// WithAcceptRevokedKeys never becomes one that they can.
 func (r revocation) join(o revocation) revocation {
 	if o.at.Before(r.at) || o.at.Equal(r.at) && o.reason < r.reason {
 		r, o = o, r
@@ -29,9 +29,9 @@ func (r revocation) join(o revocation) revocation {
 }
 
 // hardness orders reasons by how the verifiers of go-credential-sdk read them.
-// The rule is didresolver.DefaultAcceptKey's, in module digitalcredential:
-// keyCompromise and no reason end every use of the key at its revoked time, and
-// any other reason lets it verify until it expires.
+// The rule is that of didresolver.AcceptRevokedKeys, in module
+// digitalcredential: a revoked key verifies nothing, and a verifier may name any
+// reason but keyCompromise and none as an exception.
 func hardness(reason string) int {
 	switch reason {
 	case reasonKeyCompromise:

@@ -186,6 +186,15 @@ func (doc *DIDDocument) checkNewKey(vm VerificationMethod) error {
 // newVM with every purpose a method holding the old key has, and revokes every
 // one of those methods.
 //
+// From revokedAt on, what the old key signed verifies only for verifiers that
+// accept the reason, superseded by default (vc.WithAcceptRevokedKeys,
+// didresolver.AcceptRevokedKeys), and for them for good, since the call
+// writes no expires. Every other verifier refuses it: issue those credentials and
+// status lists again, as new documents signed with the new key, since a proof
+// added to an old JSON-LD one leaves the old proof there. A revokedAt ahead of
+// now leaves time for that. The SDK no longer picks the old key to sign with; a
+// token built before the change can still be signed, so build it again.
+//
 // newVM goes through AddVerificationMethod, which validates its key material,
 // type and id. The purposes asked for are those of the old key, so a new id that
 // another purpose list already names is refused; delete that entry from the list
@@ -249,16 +258,18 @@ func (doc *DIDDocument) RotateVerificationMethod(oldKid string, newVM Verificati
 // A private key that a document published stays public. Revoke the method that
 // shows it and also every method that holds its public key, all with the reason
 // keyCompromise: they are different keys to this package, so one call does not
-// cover them, and with another reason verifiers keep accepting the key. Validate
+// cover them, and another reason is one a verifier may choose to accept. Validate
 // accepts the method once it is revoked.
 //
-// The methods stay in the relationship arrays on purpose: the verifiers of
-// go-credential-sdk refuse a key revoked as exactly "keyCompromise", or with no
-// reason, from its revoked time on, and keep accepting one revoked for another
-// reason until it expires. That departs from CID 1.0 §2.2, which says a method
-// MUST NOT be used from its revoked time on, and is the SDK's choice. Verifiers
-// only find a key the relationship lists, so removing the reference would make
-// every proof by that key fail at once.
+// The verifiers of go-credential-sdk refuse a revoked key from its revoked time
+// on, whatever the reason (CID 1.0 §2.2), for everything it signed, before that
+// time too. Only a verifier that names the reason as one it accepts
+// (vc.WithAcceptRevokedKeys, didresolver.AcceptRevokedKeys) keeps
+// the key, until it expires; keyCompromise and no reason cannot be named, and
+// take a rule of the verifier's own (vc.WithAcceptKey). The
+// methods stay in the relationship arrays for those verifiers, and so that a
+// revocation still ahead takes effect at its own time: a verifier only finds a
+// key the relationship lists.
 //
 // A zero revokedAt is the current time. The time is written in UTC with the
 // fraction of a second dropped; a time taken from the document keeps its zone and

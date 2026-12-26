@@ -478,7 +478,7 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 	if options.isVerifyProof {
 		// The JWS alone: the disclosures and KB-JWT are outside the
 		// signature, and fed to a JWS verifier they fail as base64 (#78).
-		verifier := jwt.NewJWTVerifier(options.resolver)
+		verifier := jwt.NewJWTVerifier(options.resolver, jwt.WithAcceptKey(options.keyRule.AcceptKey()))
 		if err := verifier.VerifyJWT(j.tok.JWS()); err != nil {
 			return fmt.Errorf("credential verification failed: verify proof: %w", err)
 		}

@@ -29,6 +29,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -65,6 +66,7 @@ type Client struct {
 	resolver         verificationmethod.ResolverProvider
 	acceptLegacyList bool
 	maxProofs        int
+	acceptKey        didresolver.AcceptKeyFunc
 	audience         string
 	// acceptedListIssuers maps a credential issuer to the list issuers trusted
 	// for its credentials besides itself.
@@ -152,6 +154,13 @@ func WithBodyCheck(check func(url string, body []byte) error) Option {
 // the default.
 func WithMaxProofs(n int) Option {
 	return func(c *Client) { c.maxProofs = n }
+}
+
+// WithAcceptKey sets the rule for the revoked and the expires of the key that
+// signed a status list, as vc.WithAcceptKey does for a credential; vc Verify
+// passes its own rule here. nil is the default: neither.
+func WithAcceptKey(accept didresolver.AcceptKeyFunc) Option {
+	return func(c *Client) { c.acceptKey = accept }
 }
 
 // WithJSONLDLimits bounds the JSON-LD work a fetched status list can cause, as
@@ -587,7 +596,7 @@ func listFault(err error) error {
 func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOptions) error {
 	// The purpose vc.Verify expects of a credential's proof; Data Integrity
 	// 1.0 §4.4 refuses a proof that names another purpose.
-	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(c.maxProofs), jsonmap.WithJSONLDOptions(jsonld))
+	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(c.maxProofs), jsonmap.WithAcceptKey(c.acceptKey), jsonmap.WithJSONLDOptions(jsonld))
 	if err != nil {
 		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", listFault(err)))
 	}

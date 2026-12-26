@@ -409,7 +409,7 @@ func (j *JWTCredential) executeOptions(opts ...CredentialOpt) error {
 		}
 		issuerJWT := j.signingInput + "." + j.signature
 
-		verifier := jwt.NewJWTVerifier(options.resolver)
+		verifier := jwt.NewJWTVerifier(options.resolver, jwt.WithAcceptKey(options.keyRule.AcceptKey()))
 		if err := verifier.VerifyJWT(issuerJWT); err != nil {
 			return fmt.Errorf("credential verification failed: verify proof: %w", err)
 		}

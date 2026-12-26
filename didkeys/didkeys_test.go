@@ -109,6 +109,23 @@ func TestKeys_ReadsTheDocumentThroughDidresolver(t *testing.T) {
 	}
 }
 
+// By default a revoked key is left out whatever its reason, as vc and vp refuse
+// it, with any digitalcredential this module is built with.
+func TestKeys_DefaultAcceptsNoRevokedKey(t *testing.T) {
+	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for _, reason := range []string{"", "superseded", "cessationOfOperation", "keyCompromise"} {
+		for revoked, want := range map[*time.Time]int{&past: 0, &future: 1} {
+			vm := p256VM(testDID, "key-1")
+			vm.Revoked, vm.RevocationReason = revoked, reason
+			doc := newDoc(testDID, []verificationmethod.VerificationMethodEntry{vm}, []string{vm.ID})
+			keys, err := keysOf(t, &staticResolver{docs: map[string]*verificationmethod.DIDDocument{testDID: doc}})
+			if err != nil || len(keys) != want {
+				t.Errorf("%q, revoked %v: %d keys, err = %v; want %d", reason, revoked, len(keys), err, want)
+			}
+		}
+	}
+}
+
 // Config.AcceptKey replaces didresolver.DefaultAcceptKey.
 func TestKeys_AcceptKeyReplacesTheDefault(t *testing.T) {
 	vm := p256VM(testDID, "key-1")

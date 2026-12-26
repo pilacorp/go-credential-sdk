@@ -7,6 +7,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules/optrulestest"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
 // Every exported option either has rows in presentationRules or is listed
@@ -27,6 +28,8 @@ func TestEveryPresentationOptionIsDecided(t *testing.T) {
 		"WithProofVerificationMethod": getOptions(WithProofVerificationMethod("did:example:holder#key-1")),
 		"WithExpectedProofPurpose":    getOptions(WithExpectedProofPurpose("assertionMethod")),
 		"WithLegacyDocuments":         getOptions(WithLegacyDocuments()),
+		"WithAcceptKey":               getOptions(WithAcceptKey(didresolver.DefaultAcceptKey)),
+		"WithAcceptRevokedKeys":       getOptions(WithAcceptRevokedKeys("superseded")),
 		"WithKnownContexts":           getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
 	}
 	const (
@@ -63,16 +66,18 @@ func TestPresentationOptionReach(t *testing.T) {
 		ownProof = "picks or judges the presentation's own proof or key binding"
 	)
 	optrulestest.Reach(t, "PresentationOpt", map[string]string{
-		"WithResolver":        handedOn,
-		"WithBaseURL":         handedOn,
-		"WithContextLoader":   handedOn,
-		"WithLeeway":          handedOn,
-		"WithCheckExpiration": handedOn,
-		"WithJSONLDLimits":    handedOn,
-		"WithMaxProofs":       handedOn,
-		"WithLegacyDocuments": handedOn,
-		"WithExpectedDomain":  "holds for each embedded credential as its vc.WithExpectedAudience",
-		"WithDomain":          "holds for each embedded credential a signing call checks, as its vc.WithExpectedAudience",
+		"WithResolver":          handedOn,
+		"WithBaseURL":           handedOn,
+		"WithContextLoader":     handedOn,
+		"WithLeeway":            handedOn,
+		"WithCheckExpiration":   handedOn,
+		"WithJSONLDLimits":      handedOn,
+		"WithMaxProofs":         handedOn,
+		"WithLegacyDocuments":   handedOn,
+		"WithAcceptKey":         handedOn,
+		"WithAcceptRevokedKeys": handedOn,
+		"WithExpectedDomain":    "holds for each embedded credential as its vc.WithExpectedAudience",
+		"WithDomain":            "holds for each embedded credential a signing call checks, as its vc.WithExpectedAudience",
 
 		"WithVCValidation":     choosing,
 		"WithSkipVCValidation": choosing,
