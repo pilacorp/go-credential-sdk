@@ -231,7 +231,9 @@ func (l Limits) schemes() string {
 // URL with a host and no userinfo), and at most l.MaxRedirects
 // redirects are followed, all checked before the next request is sent; with
 // l.Follow a redirect target must also be one it reports true for. The
-// whole fetch ends within l.Timeout. The status must be 2xx, and the media
+// whole fetch ends within l.Timeout, or the Timeout of c when that is shorter;
+// a body that ends after it is an error too, since it may have been cut off.
+// The status must be 2xx, and the media
 // type of Content-Type must be one of mediaTypes (ASCII case ignored,
 // parameters allowed); the list, joined by ", ", is also sent as Accept (RFC
 // 9110 §12.5.1). An empty list matches no response. A body over l.MaxBytes is
@@ -283,7 +285,13 @@ func Get(ctx context.Context, c *http.Client, rawURL string, mediaTypes []string
 		return nil, nil, fmt.Errorf("safehttp: URL is not %s with a host and no userinfo", l.schemes())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, l.Timeout)
+	timeout := l.Timeout
+	if c.Timeout > 0 {
+		// The client keeps its own deadline to itself, and the body is judged
+		// by ctx below.
+		timeout = min(timeout, c.Timeout)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -331,12 +339,26 @@ func Get(ctx context.Context, c *http.Client, rawURL string, mediaTypes []string
 			return nil, nil, &checkError{text: "safehttp: content type is not " + strings.Join(mediaTypes, " or "), err: ErrContentTypeNotAccepted}
 		}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, l.MaxBytes+1))
+	body, err := readBody(ctx, resp.Body, l.MaxBytes)
 	if err != nil {
-		return nil, nil, fetchError("reading body", err)
-	}
-	if int64(len(body)) > l.MaxBytes {
-		return nil, nil, &checkError{text: fmt.Sprintf("safehttp: body over %d bytes", l.MaxBytes), err: ErrBodyTooLarge}
+		return nil, nil, err
 	}
 	return body, resp.Header, nil
+}
+
+// readBody reads a body of at most limit bytes. One that ends once ctx is over is
+// an error, since it may be only the part that arrived: a server that ends a
+// chunked answer because its client left can end it in the regular way, and
+// net/http then reports no error.
+func readBody(ctx context.Context, body io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	switch {
+	case err != nil:
+		return nil, fetchError("reading body", err)
+	case int64(len(data)) > limit:
+		return nil, &checkError{text: fmt.Sprintf("safehttp: body over %d bytes", limit), err: ErrBodyTooLarge}
+	case ctx.Err() != nil:
+		return nil, fetchError("reading body", context.Cause(ctx))
+	}
+	return data, nil
 }

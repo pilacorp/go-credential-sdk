@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -161,6 +161,7 @@ func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDoc
 	if err != nil {
 		return nil, fmt.Errorf("failed to build HTTP request: %w", errtext.WithoutURL(err))
 	}
+	deadline := safehttp.Deadline(r.client)
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make HTTP request to DID resolver: %w", errtext.WithoutURL(err))
@@ -176,7 +177,7 @@ func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDoc
 
 	// The document comes from outside: read at most maxDocumentBytes, as
 	// digitalcredential's didresolver does.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDocumentBytes+1))
+	body, err := safehttp.ReadBody(ctx, deadline, resp.Body, maxDocumentBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body from DID resolver: %w", errtext.WithoutURL(err))
 	}

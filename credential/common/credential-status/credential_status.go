@@ -3,6 +3,7 @@ package credentialstatus
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -303,6 +304,7 @@ func (c *Client) FetchStatusListCredential(statusListCredentialURL string) (*Sta
 // fetchStatusListBody fetches the status list credential body from the given
 // URL. The HTTP response body is capped at maxResponseBodySize.
 func (c *Client) fetchStatusListBody(url string) ([]byte, error) {
+	deadline := safehttp.Deadline(c.client)
 	resp, err := c.client.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call status list credential endpoint: %w", clippedError{err})
@@ -311,7 +313,7 @@ func (c *Client) fetchStatusListBody(url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status list credential API returned non-200 status: %s", errtext.Line(resp.Status))
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize+1))
+	body, err := safehttp.ReadBody(context.Background(), deadline, resp.Body, maxResponseBodySize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read status list credential response body: %w", clippedError{err})
 	}

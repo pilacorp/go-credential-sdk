@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -304,5 +305,75 @@ func TestGetTimesOutStalledBody(t *testing.T) {
 	l.Timeout = 200 * time.Millisecond
 	if _, _, err := Get(context.Background(), s.Client(), s.URL, []string{"application/json"}, l); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+// cutBody answers with the start of a body, and ends it in the regular way once
+// the request is over: what net/http hands on when a server that sees its client
+// leave ends a chunked answer.
+type cutBody struct{}
+
+func (cutBody) RoundTrip(req *http.Request) (*http.Response, error) {
+	rest := readerFunc(func([]byte) (int, error) {
+		<-req.Context().Done()
+		return 0, io.EOF
+	})
+	return &http.Response{
+		StatusCode: http.StatusOK, Request: req, ContentLength: -1,
+		Header: http.Header{"Content-Type": {"application/json"}},
+		Body:   io.NopCloser(io.MultiReader(strings.NewReader("{}"), rest)),
+	}, nil
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// The part of a body that arrived before the deadline is never handed on as the
+// body, whoever set the deadline.
+func TestGetRefusesABodyCutOffByTheDeadline(t *testing.T) {
+	const short = 20 * time.Millisecond
+	long, brief := limits, limits
+	long.Timeout, brief.Timeout = time.Hour, short
+	soon, cancel := context.WithTimeout(context.Background(), short)
+	defer cancel()
+	for name, tt := range map[string]struct {
+		ctx    context.Context
+		client *http.Client
+		limits Limits
+	}{
+		"limits":  {context.Background(), &http.Client{Transport: cutBody{}}, brief},
+		"client":  {context.Background(), &http.Client{Transport: cutBody{}, Timeout: short}, long},
+		"context": {soon, &http.Client{Transport: cutBody{}}, long},
+	} {
+		body, _, err := Get(tt.ctx, tt.client, "https://a.example", []string{"application/json"}, tt.limits)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: %q, %v, want context.DeadlineExceeded", name, body, err)
+		}
+	}
+
+	// A body of exactly the limit that ends in time is whole.
+	whole := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+	})
+	exact := long
+	exact.MaxBytes = 2
+	if body, _, err := Get(context.Background(), &http.Client{Transport: whole}, "https://a.example", []string{"application/json"}, exact); err != nil || string(body) != "{}" {
+		t.Errorf("a body of the limit: %q, %v", body, err)
+	}
+
+	// A body over the limit is too large, whether it was cut off or not.
+	late := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := cutBody{}.RoundTrip(req)
+		resp.Body = io.NopCloser(io.MultiReader(resp.Body, strings.NewReader("more")))
+		return resp, err
+	})
+	brief.MaxBytes = 2
+	if _, _, err := Get(context.Background(), &http.Client{Transport: late}, "https://a.example", []string{"application/json"}, brief); !errors.Is(err, ErrBodyTooLarge) {
+		t.Errorf("over the limit after the deadline: %v, want ErrBodyTooLarge", err)
 	}
 }
