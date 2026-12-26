@@ -92,12 +92,12 @@ func TestVerify_WithRequireHolderMatch(t *testing.T) {
 		if raw, err = json.Marshal(doc); err != nil {
 			t.Fatal(err)
 		}
-		_, err = vp.ParsePresentation(raw, vp.WithResolver(resolver), vp.WithRequireHolderMatch())
-		if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), `"`+variant+`"`) {
-			t.Errorf("a second %s: err = %v, want it refused", variant, err)
-		}
-		if _, err = vp.ParsePresentation(raw, vp.WithResolver(resolver), vp.WithVerifyProof()); err != nil {
-			t.Errorf("a second %s, the holder not asked for: %v", variant, err)
+		// The caller may compare it when the option does not.
+		for asked, opt := range map[string]vp.PresentationOpt{"asked for": vp.WithRequireHolderMatch(), "not asked for": vp.WithVerifyProof()} {
+			_, err = vp.ParsePresentation(raw, vp.WithResolver(resolver), opt)
+			if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), `"`+variant+`"`) {
+				t.Errorf("a second %s, the holder %s: err = %v, want it refused", variant, asked, err)
+			}
 		}
 	}
 }
@@ -121,7 +121,7 @@ func TestVerify_JwtProof2020RefusesASecondNameForItsSigner(t *testing.T) {
 		docs = append(docs, d)
 	}
 	resolver := verificationmethod.NewStaticResolver(docs...)
-	for _, tc := range []struct{ in, variant string }{{"", ""}, {"body", "Holder"}, {"proof", "Jwt"}} {
+	for _, tc := range []struct{ in, variant string }{{"", ""}, {"body", "Holder"}, {"body", "Iss"}, {"body", "VP"}, {"proof", "Jwt"}} {
 		vpClaim := map[string]interface{}{"@context": append(v1, "https://w3id.org/security/data-integrity/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"), "type": []interface{}{"VerifiablePresentation"}, "verifiableCredential": []interface{}{carried}}
 		claims := map[string]interface{}{"iss": k.did, "vp": vpClaim}
 		if tc.in == "body" {

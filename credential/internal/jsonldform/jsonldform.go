@@ -70,8 +70,9 @@ func CheckPayload(doc map[string]interface{}, rules compactform.Rules, sign bool
 // claim: it stays in the document and is judged there, as in a COSE payload.
 //
 // A claim that differs from a member of the data model only by case is ignored
-// like any other: names are compared exactly (RFC 7519 §4), and the signer alone
-// wrote it.
+// here like any other: names are compared exactly (RFC 7519 §7.3). A variant of
+// a name that says who signed is refused by signerkey.SignerOf and
+// joseenv.RefuseVCVPClaims.
 //
 // A document being signed goes to Check: whoever writes it owes every term a
 // definition, and a misspelt member would reach every verifier as an ignored

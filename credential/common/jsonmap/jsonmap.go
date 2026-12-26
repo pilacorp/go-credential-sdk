@@ -851,7 +851,7 @@ func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, p
 		return false, err
 	}
 
-	signed := signerkey.Signed{Format: JwtProof2020, Claims: tok.Claims, Registered: tok.Claims, Purpose: purpose, Kid: kid, Budget: keys, AcceptKey: cfg.acceptKey}
+	signed := signerkey.Signed{Format: JwtProof2020, Claims: tok.Claims, Registered: tok.Claims, Header: tok.Header, Purpose: purpose, Kid: kid, Budget: keys, AcceptKey: cfg.acceptKey}
 	// tok.Verify refuses a key that is not on secp256k1 (jose/jws.Verify
 	// matches the key's curve to ES256K), so the method's alg is not compared.
 	err = signerkey.Verify(context.Background(), resolver, signed, func(pub *ecdsa.PublicKey, _ string) error {

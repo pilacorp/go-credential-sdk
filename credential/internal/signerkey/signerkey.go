@@ -65,12 +65,14 @@ type Signed struct {
 	// route, the protected CWT Claims header (RFC 9597) on the COSE route,
 	// whose payload is the document alone.
 	Registered map[string]interface{}
-	// Header is the JOSE header of a vc+jwt or vc+sd-jwt, whose iss
-	// VC-JOSE-COSE §4.1.2 requires to match the issuer; nil for every other
-	// format: §4.1.2 states the match for the issuer only, and the SDK does
-	// not read a header iss there.
-	Header  map[string]interface{}
-	Purpose Purpose
+	// Header is the JOSE header the signature covers; nil on the COSE route,
+	// whose header parameters the SDK reads by number.
+	Header map[string]interface{}
+	// MatchHeaderIss holds the iss in Header to the signer: set for a vc+jwt or
+	// vc+sd-jwt, since VC-JOSE-COSE §4.1.2 states the match for the issuer only.
+	// Elsewhere the SDK does not read a header iss.
+	MatchHeaderIss bool
+	Purpose        Purpose
 	// Kid is the header's key ID; it may be relative to iss. Empty means the
 	// signature names no key, and each key the signer lists for the purpose
 	// is tried (unnamedKey). The VC-JWT and COSE routes refuse an empty kid
@@ -91,7 +93,8 @@ type Check func(publicKey *ecdsa.PublicKey, alg string) error
 
 // Verify runs the vc-jose-cose key rules. The signer is the claims' issuer
 // (AssertionMethod) or holder (Authentication), checked against iss in the
-// claims and in Header (§4.1.2); the kid may be relative to iss in the claims. The signer's DID document must be the one
+// claims and, with MatchHeaderIss, in Header (§4.1.2); the kid may be relative
+// to iss in the claims. The signer's DID document must be the one
 // asked for, and the key is looked up under the purpose. check runs the
 // format's own signature check; the revocation and purpose checks run only
 // after it succeeds. A Signed whose Purpose is neither AssertionMethod nor
@@ -111,12 +114,20 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return err
 	}
 
-	headerIss, err := jwtutil.Iss(s.Header)
-	if err != nil {
-		return fmt.Errorf("%s header %w", s.Format, err)
+	// A reader of the header takes the signer from iss or kid, in any case.
+	for _, name := range []string{"iss", "kid"} {
+		if err := vcdm.RefuseCaseVariant("the "+s.Format+" header", s.Header, name); err != nil {
+			return err
+		}
 	}
-	if headerIss != "" && headerIss != signer {
-		return fmt.Errorf("%s header iss %q does not match signer %q: %w", s.Format, errtext.Clip(headerIss), errtext.Clip(signer), jose.ErrMalformed)
+	if s.MatchHeaderIss {
+		headerIss, err := jwtutil.Iss(s.Header)
+		if err != nil {
+			return fmt.Errorf("%s header %w", s.Format, err)
+		}
+		if headerIss != "" && headerIss != signer {
+			return fmt.Errorf("%s header iss %q does not match signer %q: %w", s.Format, errtext.Clip(headerIss), errtext.Clip(signer), jose.ErrMalformed)
+		}
 	}
 
 	kid, err := ResolveKid(s.Kid, s.Registered)
@@ -453,23 +464,25 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	}
 	if nested {
 		doc = inner
-		// "VC" beside vc is a second document to a reader that ignores case. A
-		// vc-jose-cose payload has neither claim, so a "VC" in it is only data.
-		for _, name := range []string{"vc", "vp"} {
-			if err := vcdm.RefuseCaseVariant(format, claims, name); err != nil {
-				return "", err
-			}
-		}
 	}
 
 	// A fourth door, opened by the gap between how this function reads the
-	// property and how a consumer does. doc[field] matches one exact key, while
+	// signer and how a consumer does. A lookup matches one exact key, while
 	// encoding/json matches a struct field case-insensitively, so "Holder" is
 	// absent here and still lands in a Holder string `json:"holder"` downstream.
 	// An attacker could sign with its own key, put its own DID in iss, and name
-	// the victim under a key this function never looks at.
-	if err := vcdm.RefusePartyVariant(format, doc, field); err != nil {
-		return "", err
+	// the victim under a key this function never looks at. A consumer does not
+	// know which place a format reads a name from, so a variant is refused also
+	// where the exact name says nothing: "Issuer" beside vc, "Iss" under COSE.
+	for _, name := range []string{"vc", "vp", "iss"} {
+		if err := vcdm.RefuseCaseVariant(format, claims, name); err != nil {
+			return "", err
+		}
+	}
+	for _, members := range []map[string]interface{}{claims, doc} {
+		if err := vcdm.RefusePartyVariant(format, members, field); err != nil {
+			return "", err
+		}
 	}
 
 	// Two different questions, and conflating them opened a third door to the
@@ -488,11 +501,7 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	}
 
 	// The same questions for iss: absent leaves the signer to the field, present
-	// must name a signer to compare (jwtutil.Iss), and "Iss" is no other claim to
-	// a reader that ignores case.
-	if err := vcdm.RefuseCaseVariant(format, registered, "iss"); err != nil {
-		return "", err
-	}
+	// must name a signer to compare (jwtutil.Iss).
 	iss, err := jwtutil.Iss(registered)
 	if err != nil {
 		return "", fmt.Errorf("%s %w", format, err)

@@ -877,11 +877,28 @@ var ErrSignerNotIssuer = errors.New("the credential is not signed by its issuer"
 // compared.
 //
 // With this option anyone with a DID can sign a credential that names any
-// issuer, so read the DID from proof.verificationMethod after Verify and
-// decide whether it may sign for that issuer. It is for a verifier that knows
-// such a signer, as when one organization signs for another, and for a
-// credential whose issuer is not a DID, such as an https URL (VC Data Model 2.0
-// §4.7): no signer matches one.
+// issuer, so after Verify decide whether the signer may sign for that issuer.
+// On a JSON credential the signer is the DID before the "#" in
+// proof.verificationMethod, read by that exact name from GetContents. proof is one
+// object or an array. Verify checked every proof in it, so each has a signer,
+// unless WithProofVerificationMethod selected one: then only that one was
+// checked, and any other may be forged. A JwtProof2020 proof is always by the
+// issuer, and its verificationMethod may be absent or name no DID ("#key-1"). In
+// a token or COSE credential a proof member is data nobody checked, and the
+// signer is the issuer; a VC 1.1 JWT may name it only in the iss of its payload,
+// which GetContents does not return.
+//
+// The option is for a verifier that knows such a signer, as when one
+// organization signs for another, and for a credential whose issuer is not a
+// DID, such as an https URL (VC Data Model 2.0 §4.7): no signer matches one.
+//
+// An issuer can also let a partner sign without any verifier passing this
+// option: it lists the partner's public key in its own DID document, as a
+// method under its own DID with itself as controller, and that method under
+// assertionMethod (Controlled Identifiers 1.0 §2.1.2, §3.3), and the partner
+// signs with the URL of that method. Verify does not follow a reference from the
+// issuer's document to a method of the partner's DID; the proof is then by the
+// partner's DID.
 //
 // It changes nothing on a JWT, vc+sd-jwt or COSE credential or a JwtProof2020
 // proof: their key is looked up in the issuer's own DID document. Verify and
