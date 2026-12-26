@@ -46,12 +46,11 @@ var ErrDIDNotSupported = errors.New("verificationmethod: the DID resolver does n
 // ErrInvalidDocument is returned by a ResolverProvider when the response was
 // received but its body is not a DID document this SDK reads: JSON
 // didresolver.ReadResolution refuses, or a document didresolver.CheckDocument
-// refuses (CID 1.0 §2.2, §2.3; a method with no material is not refused),
-// or one that does not decode as a DIDDocument (a single-string
-// @context). RequireDocumentOf returns it too, for no document, for the document
-// of another DID and for a deactivated that is not a boolean; the selectors
-// that refuse a deactivated DID return it for the last of these. Callers can
-// distinguish this from a transport failure.
+// refuses (CID 1.0 §2.2, §2.3; a method with no material is not refused), or one
+// that does not decode as a DIDDocument. RequireDocumentOf returns it too, for
+// no document, for the document of another DID and for a deactivated that is not
+// a boolean; the selectors that refuse a deactivated DID return it for the last
+// of these. Callers can distinguish this from a transport failure.
 var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 
 // ErrKeyRevoked is returned when a verification method is revoked: on signing,
@@ -131,10 +130,10 @@ func NewHTTPResolver(baseURL string, opts ...Option) *HTTPResolver {
 // 501 and the error types DID Resolution v1.0 (CRD 28 November 2026) §9.1
 // gives them are ErrDIDNotSupported. A body didresolver.ReadResolution or
 // didresolver.CheckDocument refuses, or one that does not decode as a
-// DIDDocument (a single-string @context), is ErrInvalidDocument. A method
-// embedded in a relationship is read as written for it
-// (DIDDocument.MethodFor). An empty base URL is jose.ErrInvalidArgument. An empty did, a failed request, any other status
-// or error type, and a body over 1 MiB are other errors.
+// DIDDocument, is ErrInvalidDocument. A method embedded in a relationship is
+// read as written for it (DIDDocument.MethodFor). An empty base URL is
+// jose.ErrInvalidArgument. An empty did, a failed request, any other status or
+// error type, and a body over 1 MiB are other errors.
 func (r *HTTPResolver) ResolveDocument(ctx context.Context, did string) (*DIDDocument, error) {
 	if did == "" {
 		return nil, fmt.Errorf("did is empty")

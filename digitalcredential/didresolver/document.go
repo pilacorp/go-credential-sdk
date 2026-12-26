@@ -255,6 +255,9 @@ func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptK
 // still reads. Keys refuses a document
 // CheckDocument refuses; the root module's verification-method package calls
 // it too, so both readers hold a document to one rule.
+// @context is not checked, neither its form nor which context comes first: DID
+// Core 1.0 §6.3.1 binds the producer, and nothing in §6.3.2 has a reader refuse
+// the document for it.
 func CheckDocument(doc map[string]any, did string) error {
 	_, err := index(doc, did)
 	return err

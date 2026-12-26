@@ -49,8 +49,9 @@ const (
 // The document is canonicalized and hashed to create an immutable DocHash
 // that binds the document content to signatures and on-chain records.
 type DIDDocument struct {
-	// Context contains the JSON-LD context URIs for the DID Document.
-	Context []string `json:"@context"`
+	// Context is @context: context URLs, and definitions as JSON text (see
+	// ContextList).
+	Context ContextList `json:"@context"`
 	// Id is the full DID identifier (e.g., "did:nda:0x1234...").
 	Id string `json:"id"`
 	// Controller is the DID identifier of the Issuer who controls this DID.
@@ -253,7 +254,7 @@ func (doc *DIDDocument) Validate() error {
 // The published docHash of every document was computed over this form, so its
 // tags never change.
 type hashedDocument struct {
-	Context            []string             `json:"@context"`
+	Context            ContextList          `json:"@context"`
 	Id                 string               `json:"id"`
 	Controller         string               `json:"controller"`
 	VerificationMethod []VerificationMethod `json:"verificationMethod"`
@@ -271,7 +272,8 @@ type hashedDocument struct {
 //   - Verify document integrity
 //
 // A list that the JSON of the document leaves out counts as null: to check a
-// document that was read as JSON, unmarshal it and call Hash.
+// document that was read as JSON, unmarshal it and call Hash. An @context that is
+// one string counts as a list of that string.
 //
 // Returns the hash as a lowercase hex string (with "0x" prefix).
 func (doc *DIDDocument) Hash() (string, error) {

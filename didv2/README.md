@@ -666,6 +666,7 @@ import "github.com/pilacorp/go-credential-sdk/didv2/did"
 
 var doc did.DIDDocument
 // json.Unmarshal(existingDocJSON, &doc)
+// An object in @context is kept: its entry in doc.Context is its canonical JSON text.
 
 // Example: mutate verification methods / purposes using SDK helpers
 if _, err := doc.AddVerificationMethod(did.VerificationMethod{
@@ -851,10 +852,10 @@ Sign and submit `update` as in [One transaction per chain](#one-transaction-per-
 
 For an implementation without this package. `Hash` is Keccak-256 over the JCS form (RFC 8785) of these members only:
 
-- of the document: `@context`, `verificationMethod`, `authentication`, `assertionMethod` and `didDocumentMetadata`, each `null` when left out, and `id` and `controller`, each `""` when left out or `null`;
+- of the document: `@context`, `verificationMethod`, `authentication`, `assertionMethod` and `didDocumentMetadata`, each `null` when left out, and `id` and `controller`, each `""` when left out or `null`. An `@context` that is one string is hashed as a list of that string, and a `null` in the list as `""`;
 - of a method: `id`, `type` and `controller`, each `""` when left out or `null`, and `publicKeyHex`, `publicKeyJwk`, `publicKeyMultibase`, `revoked` and `revocationReason`, each left out when empty or `null`.
 
-`revoked` is written with at most nine digits in the fraction of a second, the rest cut off, without trailing zeros there, and with `Z` for a zero offset. Any other member of the document or of a method is not covered; everything inside `publicKeyJwk` and `didDocumentMetadata` is.
+`revoked` is written with at most nine digits in the fraction of a second, the rest cut off, without trailing zeros there, and with `Z` for a zero offset. Any other member of the document or of a method is not covered; everything inside `publicKeyJwk`, `didDocumentMetadata` and an object in `@context` is.
 
 ## Configuration Options
 
@@ -1382,6 +1383,8 @@ What calls that worked in `didv2/v1.10.0` do differently; the release notes list
 - `GenerateSetDocumentHashTransaction` and `GenerateSetDocumentHashByIssuerTransaction` are deprecated: the registrar refuses their transactions for a document update.
 - `RemoveVerificationMethodPurposes` refuses to take the last method out of a list. Grant the purpose to another method first.
 - `DIDDocument` leaves a nil `verificationMethod`, `authentication` or `assertionMethod` out of its JSON; it wrote `null`, which the readers of this SDK refuse. `Hash` gives the value it gave. Decode a refreshed document into a new `DIDDocument`: a list the JSON leaves out does not clear one the variable holds.
+- `DIDDocument.Context` is a `did.ContextList`, not a `[]string`. A `[]string` can still be assigned to it and it to a `[]string`; a struct of your own that you convert to or from `DIDDocument` needs a `did.ContextList` field to compile, and a type assertion or `reflect.DeepEqual` against `[]string` fails. An `@context` that is one string, or a list that holds objects, was an error and is read now. The entry of an object is its canonical JSON text: copied into a `[]string` it is written as a string, which makes another document. A service that stores or serves `@context` as strings, or whose readers accept only strings there, has to refuse an entry that starts with `{` before it stores or anchors the document. A string that starts with `{` is refused.
+- `AddVerificationMethod` with a Multikey or JsonWebKey, `RevokeVerificationMethod` and `RotateVerificationMethod` on a document without `@context` write `https://www.w3.org/ns/did/v1` and `https://w3id.org/security/v1` before `https://www.w3.org/ns/cid/v1`; they wrote the last one alone. The document hash changes with it. A service that compares the `@context` of an update with the stored one has to accept the three.
 - The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.
 - A signature with a high s, or a DID signer's v of 27 or 28, is normalised, so the bytes differ for such a signer. `GenerateDIDCreateTransaction`, `GenerateSetDocumentHashTransaction` and `didcontract` `CreateDIDTx` refuse an issuer signature whose v is not 27 or 28 or whose s is high.
 - A connect or a read of the chain without a deadline ends after at most 30 seconds, also in `didcontract` `HasRole` and `subdid` `VerifySubDID`; before, a node that accepts and stays silent held the caller for good. `NewDIDGenerator` on such a ws or wss node now returns after that time with no error, and every read at its own RPC, contract and chain fails from then on, as after any failed dial: make a new one. A ws reconnect without a deadline ends after 30 seconds too, not 10.

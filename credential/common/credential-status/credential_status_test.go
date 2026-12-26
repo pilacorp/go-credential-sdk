@@ -812,6 +812,49 @@ func TestFetchStatusList_ErrorsStayShortAndOnOneLine(t *testing.T) {
 	}
 }
 
+// FetchStatusListCredential takes the forms of @context JSON-LD 1.1 §9.2 allows,
+// and refuses any other.
+func TestFetchStatusListCredential_Context(t *testing.T) {
+	const v2 = "https://www.w3.org/ns/credentials/v2"
+	for _, tc := range []struct {
+		name, context string // the member with its comma
+		want          []string
+		refused       bool
+	}{
+		{"no member", ``, nil, false},
+		{"null", `"@context":null,`, nil, false},
+		{"a string", `"@context":"https://www.w3.org/ns/credentials/v2",`, []string{v2}, false},
+		{"an object", `"@context":{"a":"urn:a"},`, nil, false},
+		{"an empty list", `"@context":[],`, []string{}, false},
+		{"a list of strings", `"@context":["https://www.w3.org/ns/credentials/v2","urn:next"],`, []string{v2, "urn:next"}, false},
+		{"a list holding an object", `"@context":["https://www.w3.org/ns/credentials/v2",{"a":"urn:a"}],`, []string{v2}, false},
+		{"a list holding null", `"@context":["https://www.w3.org/ns/credentials/v2",null],`, []string{v2}, false},
+		{"a number", `"@context":7,`, nil, true},
+		{"a boolean", `"@context":true,`, nil, true},
+		{"a list holding a number", `"@context":["https://www.w3.org/ns/credentials/v2",7],`, nil, true},
+		{"a list in a list", `"@context":[["https://www.w3.org/ns/credentials/v2"]],`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"data":{` + tc.context + `"id":"https://status.example.test/1","issuer":"did:example:issuer",` +
+				`"credentialSubject":{"encodedList":"uH4sI","statusPurpose":"revocation"}}}`
+			client := NewClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}))
+			got, err := client.FetchStatusListCredential("https://status.example.test/1")
+			if tc.refused {
+				require.ErrorIs(t, err, ErrStatusRetrieval)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Data.Context)
+			assert.Equal(t, "https://status.example.test/1", got.Data.ID)
+			assert.Equal(t, "did:example:issuer", got.Data.Issuer)
+			assert.Equal(t, "uH4sI", got.Data.CredentialSubject.EncodedList)
+			assert.Equal(t, "revocation", got.Data.CredentialSubject.StatusPurpose)
+		})
+	}
+}
+
 func TestWithHTTPClient_OverridesClient(t *testing.T) {
 	custom := &http.Client{Timeout: 5 * time.Second}
 

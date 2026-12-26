@@ -15,10 +15,8 @@
 // The provider decodes the document as a verificationmethod.DIDDocument
 // first, so didkeys reads what that type holds. A method embedded in
 // assertionMethod or authentication is held and written back as an object,
-// so didresolver reads it as written. A @context given as a single string or
-// holding a map is not read, though DID Core allows it; through HTTPResolver
-// it gives ErrNoUsableKey. didresolver reads it. Give didresolver.Config.URL
-// or a didresolver.DIDResolver directly to read such a document.
+// so didresolver reads it as written. Of @context only the strings are
+// written back; no reader takes meaning from the rest.
 package didkeys
 
 import (
