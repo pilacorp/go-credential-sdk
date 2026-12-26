@@ -285,7 +285,7 @@ func TestKeysRefusesAnUnusableResolution(t *testing.T) {
 // A result without a document names that, not a mismatch of ids.
 func TestKeysSaysAResultHoldsNoDocument(t *testing.T) {
 	_, err := keysOf(t, map[string]any{"didDocument": nil}, now)
-	if err == nil || !strings.Contains(err.Error(), "no DID document") {
+	if !errors.Is(err, issuerkey.ErrNoUsableKey) || !strings.Contains(err.Error(), "didDocument is not a JSON object") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -309,19 +309,13 @@ func TestKeysReturnsOnlyAssertionMethods(t *testing.T) {
 		"embedded elsewhere":    {document(nil, []any{multikeyVM("id", other+"#k")}), nil},
 		"no fragment":           {document(nil, []any{multikeyVM("id", testDID+"#")}), nil},
 		"another controller":    {document([]any{multikeyVM("controller", other)}, []any{vmID}), nil},
-		"no controller":         {document([]any{multikeyVM("controller", nil)}, []any{vmID}), nil},
 		"revoked":               {document([]any{multikeyVM("revoked", past)}, []any{vmID}), nil},
 		"revoked now":           {document([]any{multikeyVM("revoked", now.Format(time.RFC3339))}, []any{vmID}), nil},
 		"revoked later":         {document([]any{multikeyVM("revoked", future)}, []any{vmID}), []string{vmID}},
 		"expired":               {document([]any{multikeyVM("expires", past)}, []any{vmID}), nil},
 		"expires now":           {document([]any{multikeyVM("expires", now.Format(time.RFC3339))}, []any{vmID}), nil},
 		"expires later":         {document([]any{multikeyVM("expires", future)}, []any{vmID}), []string{vmID}},
-		"revoked not a time":    {document([]any{multikeyVM("revoked", "soon")}, []any{vmID}), nil},
-		"revoked empty":         {document([]any{multikeyVM("revoked", "")}, []any{vmID}), nil},
-		"expires not a string":  {document([]any{multikeyVM("expires", 1)}, []any{vmID}), nil},
 		"no material":           {document([]any{multikeyVM("publicKeyMultibase", "")}, []any{vmID}), nil},
-		"two materials":         {document([]any{multikeyVM("publicKeyHex", hexReal, "type", hexType)}, []any{vmID}), nil},
-		"multikey and JWK":      {document([]any{multikeyVM("publicKeyJwk", map[string]any{"kty": "EC"})}, []any{vmID}), nil},
 		"bad key beside a good": {document([]any{multikeyVM("id", "#bad", "publicKeyMultibase", "x"), multikeyVM()}, []any{"#bad", "#k"}), []string{vmID}},
 	} {
 		keys, err := keysOf(t, tc.doc, now)
@@ -367,8 +361,9 @@ func TestKeysReadsKeyMaterial(t *testing.T) {
 		"hex on another type": {vm("type", "Multikey", "publicKeyHex", compressedG), nil, "", ""},
 		"JWK with d": {vm("type", "JsonWebKey", "publicKeyJwk", map[string]any{
 			"kty": "EC", "crv": "P-256", "x": p256["x"], "y": p256["y"], "d": "AAAA"}), nil, "", ""},
-		"JWK P-384":      {vm("type", "JsonWebKey", "publicKeyJwk", jwkOf("P-384", "AA", "AA")), nil, "", ""},
-		"JWK not a map":  {vm("type", "JsonWebKey", "publicKeyJwk", "x"), nil, "", ""},
+		"JWK P-384": {vm("type", "JsonWebKey", "publicKeyJwk", jwkOf("P-384", "AA", "AA")), nil, "", ""},
+		// CID 1.0 §2.2.3: no member of the private class, not only d.
+		"JWK with p":     {vm("type", "JsonWebKey", "publicKeyJwk", map[string]any{"kty": "EC", "crv": "P-256", "x": p256["x"], "y": p256["y"], "p": "AA"}), nil, "", ""},
 		"Ed25519 header": {vm("publicKeyMultibase", "z6MkmM42vxfqZQsv4ehtTjFFxQ4sQKS2w6WR7emozFAn5cxu"), nil, "", ""},
 		"not base58btc":  {vm("publicKeyMultibase", "u"+multikeyCID[1:]), nil, "", ""},
 		"bad character":  {vm("publicKeyMultibase", "z0"+multikeyCID[2:]), nil, "", ""},
@@ -385,9 +380,8 @@ func TestKeysReadsKeyMaterial(t *testing.T) {
 		// 2^280 + the key of multikeyCID: its low 35 bytes are a valid Multikey.
 		"one bit over": {vm("publicKeyMultibase", "zfL7X2vkRH5HMzrbrKNYrkddfVa1phBcWNSXPt9R39ZJbGHAS"), nil, "", ""},
 		// Read with "0" as digit -1, this is a point on the curve.
-		"bad last character":    {vm("publicKeyMultibase", "zDnaeQRy3dcKsKa1zmKtVKsTy3m2HYoQnFnfKuxD6HfSTQgd0"), nil, "", ""},
-		"hex odd length":        {vm("type", hexType, "publicKeyHex", compressedG+"a"), nil, "", ""},
-		"JWK beside a Multikey": {vm("type", "JsonWebKey", "publicKeyJwk", p256, "publicKeyMultibase", multikeyCID), nil, "", ""},
+		"bad last character": {vm("publicKeyMultibase", "zDnaeQRy3dcKsKa1zmKtVKsTy3m2HYoQnFnfKuxD6HfSTQgd0"), nil, "", ""},
+		"hex odd length":     {vm("type", hexType, "publicKeyHex", compressedG+"a"), nil, "", ""},
 	} {
 		keys, err := keysOf(t, document([]any{tc.vm}, []any{vmID}), now)
 		if err != nil {
@@ -641,24 +635,151 @@ func TestKeysRefusesAnIDDefinedTwice(t *testing.T) {
 	}
 }
 
-// assertionMethod alone says which keys assert: an embedded method is used as
-// written, whatever verificationMethod holds, and an equal copy is no conflict.
+// An embedded method is used as written (CID 1.0 §3.4 leaves two methods of
+// one id undefined), so what
+// verificationMethod holds for its id does not count (lead decision, #172);
+// two methods of one id in one list are refused
+// (TestKeysRefusesTwoMethodsOfOneIdInOneList).
 func TestKeysReadsEmbeddedMethodAsWritten(t *testing.T) {
 	past := now.Add(-time.Hour).Format(time.RFC3339)
 	for name, tt := range map[string]struct {
 		doc  map[string]any
 		want int
 	}{
-		"same copy in both sets":              {document([]any{multikeyVM()}, []any{multikeyVM()}), 1},
-		"same copy embedded twice":            {document(nil, []any{multikeyVM(), multikeyVM()}), 1},
-		"same copy twice, one reference":      {document([]any{multikeyVM(), multikeyVM()}, []any{vmID}), 1},
-		"reference and same copy":             {document([]any{multikeyVM()}, []any{vmID, multikeyVM()}), 1},
-		"clean embedded, revoked in the list": {document([]any{multikeyVM("revoked", past)}, []any{multikeyVM()}), 1},
-		"revoked embedded, clean in the list": {document([]any{multikeyVM()}, []any{multikeyVM("revoked", past)}), 0},
+		"same copy in both sets":         {document([]any{multikeyVM()}, []any{multikeyVM()}), 1},
+		"same copy embedded twice":       {document(nil, []any{multikeyVM(), multikeyVM()}), 1},
+		"same copy twice, one reference": {document([]any{multikeyVM(), multikeyVM()}, []any{vmID}), 1},
+		"reference and same copy":        {document([]any{multikeyVM()}, []any{vmID, multikeyVM()}), 1},
+		"clean embedded, revoked listed": {document([]any{multikeyVM("revoked", past)}, []any{multikeyVM()}), 1},
+		"revoked embedded, clean listed": {document([]any{multikeyVM()}, []any{multikeyVM("revoked", past)}), 0},
+		"revoked embedded only":          {document(nil, []any{multikeyVM("revoked", past)}), 0},
 	} {
 		keys, err := keysOf(t, tt.doc, now)
 		if err != nil || len(keys) != tt.want {
 			t.Errorf("%s: keys = %+v, err = %v; want %d keys", name, keys, err, tt.want)
+		}
+	}
+}
+
+// DID Resolution §4.3: deactivated is a JSON boolean. Another value says neither
+// that the DID is active nor that it is not, so it gives no key. A resolver puts
+// the metadata beside the document or in it, and both are read.
+func TestReadResolutionDeactivated(t *testing.T) {
+	inResult := func(meta string) string {
+		return `{"didDocument":{"id":"did:example:123"},"didDocumentMetadata":` + meta + `}`
+	}
+	inDocument := func(meta string) string { return `{"id":"did:example:123","didDocumentMetadata":` + meta + `}` }
+	embedded := func(meta string) string { return `{"didDocument":` + inDocument(meta) + `}` }
+	both := func(top, inner string) string {
+		return `{"didDocument":` + inDocument(inner) + `,"didDocumentMetadata":` + top + `}`
+	}
+	forms := map[string]func(string) string{"result": inResult, "document alone": inDocument, "document in a result": embedded}
+
+	for name, meta := range map[string]string{
+		"a string":      `{"deactivated":"s3cret"}`,
+		"a number":      `{"deactivated":1}`,
+		"null":          `{"deactivated":null}`,
+		"an object":     `{"deactivated":{"s3cret":true}}`,
+		"metadata text": `"s3cret"`,
+	} {
+		for form, body := range forms {
+			r, err := ReadResolution([]byte(body(meta)))
+			if err == nil || !strings.Contains(err.Error(), "didDocumentMetadata") || strings.Contains(err.Error(), "s3cret") || r.Document != nil || r.Answer != 0 || r.ErrorType != "" {
+				t.Errorf("%s, %s: %+v, %v; want an error that names didDocumentMetadata", form, name, r, err)
+			}
+			if _, err := keysOf(t, []byte(body(meta)), now); !errors.Is(err, issuerkey.ErrNoUsableKey) {
+				t.Errorf("%s, %s: Keys: %v; want ErrNoUsableKey", form, name, err)
+			}
+		}
+	}
+
+	for body, want := range map[string]Answer{
+		inResult(`{"deactivated":true}`):                       AnswerDeactivated,
+		inDocument(`{"deactivated":true}`):                     AnswerDeactivated,
+		embedded(`{"deactivated":true}`):                       AnswerDeactivated,
+		both(`{}`, `{"deactivated":true}`):                     AnswerDeactivated,
+		both(`{"deactivated":false}`, `{"deactivated":true}`):  AnswerDeactivated,
+		both(`"text"`, `{"deactivated":true}`):                 AnswerDeactivated,
+		both(`{"deactivated":true}`, `{"deactivated":"no"}`):   AnswerDeactivated,
+		both(`{"deactivated":false}`, `{"deactivated":false}`): AnswerDocument,
+		both(`{}`, `{"type":"people"}`):                        AnswerDocument,
+		inResult(`null`):                                       AnswerDocument,
+		embedded(`null`):                                       AnswerDocument,
+		`{"didDocument":{"id":"did:example:123"}}`:             AnswerDocument,
+	} {
+		if r, err := ReadResolution([]byte(body)); err != nil || r.Answer != want {
+			t.Errorf("%s: %+v, %v; want answer %v", body, r, err, want)
+		}
+	}
+}
+
+// The error of a result answers before a fault in its document metadata does: an
+// outage never reads as a missing key, and a DID or method the resolver refuses
+// is one issuerkey.Multi may ask another resolver for. Only deactivated true
+// comes first, as 410 does in DID Resolution §9.1.
+func TestReadResolutionErrorBeforeMetadataFaults(t *testing.T) {
+	for typ, want := range map[string]struct {
+		answer Answer
+		keys   error // nil: neither ErrNoUsableKey nor ErrIssuerNotSupported
+	}{
+		"NOT_FOUND":            {AnswerNotFound, issuerkey.ErrNoUsableKey},
+		"INTERNAL_ERROR":       {AnswerNone, nil},
+		"METHOD_NOT_SUPPORTED": {AnswerRefused, issuerkey.ErrIssuerNotSupported},
+	} {
+		refusal := `"didResolutionMetadata":{"error":{"type":"https://www.w3.org/ns/did#` + typ + `"}}`
+		for _, body := range []string{
+			`{` + refusal + `,"didDocument":null,"didDocumentMetadata":{"deactivated":"true"}}`,
+			`{` + refusal + `,"didDocument":null,"didDocumentMetadata":{"deactivated":1}}`,
+			`{` + refusal + `,"didDocument":null,"didDocumentMetadata":{"deactivated":null}}`,
+			`{` + refusal + `,"didDocument":null,"didDocumentMetadata":"none"}`,
+			`{` + refusal + `,"didDocument":{"didDocumentMetadata":"none"}}`,
+		} {
+			if r, err := ReadResolution([]byte(body)); err != nil || r.Answer != want.answer || r.ErrorType != typ {
+				t.Errorf("%s: %+v, %v; want answer %v", body, r, err, want.answer)
+			}
+			_, err := keysOf(t, []byte(body), now)
+			if err == nil || errors.Is(err, issuerkey.ErrNoUsableKey) != (want.keys == issuerkey.ErrNoUsableKey) || errors.Is(err, issuerkey.ErrIssuerNotSupported) != (want.keys == issuerkey.ErrIssuerNotSupported) {
+				t.Errorf("%s: Keys: %v; want %v", body, err, want.keys)
+			}
+		}
+		for _, body := range []string{
+			`{` + refusal + `,"didDocumentMetadata":{"deactivated":true}}`,
+			`{` + refusal + `,"didDocument":{"didDocumentMetadata":{"deactivated":true}}}`,
+		} {
+			if r, err := ReadResolution([]byte(body)); err != nil || r.Answer != AnswerDeactivated {
+				t.Errorf("%s: %+v, %v; want AnswerDeactivated", body, r, err)
+			}
+		}
+	}
+	if r, err := ReadResolution([]byte(`{"didResolutionMetadata":"none","didDocumentMetadata":{"deactivated":true}}`)); err == nil {
+		t.Errorf("didResolutionMetadata not an object: %+v; want an error", r)
+	}
+}
+
+// RFC 7517 §4.2-4.4: a JWK that says it does not verify signatures gives no key,
+// on both curves, as in a JWK Set of issuermeta.
+func TestKeysReadsWhatAJWKIsFor(t *testing.T) {
+	for alg, coordinates := range map[string][3]string{
+		// RFC 7515 §A.3, and the generator of secp256k1 (SEC 2 §2.4.1).
+		"ES256":  {"P-256", "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"},
+		"ES256K": {"secp256k1", "eb5mfvncu6xVoGKVzocLBwKb_NstzijZWfKBWxb4F5g", "SDradyajxGVdpPv8DhEIqP0XtEimhVQZnEfQj_sQ1Lg"},
+	} {
+		other := map[string]string{"ES256": "ES256K", "ES256K": "ES256"}[alg]
+		for _, tc := range []struct {
+			name  string
+			value any
+			want  int
+		}{
+			{"use", "sig", 1}, {"alg", alg, 1}, {"key_ops", []any{"sign", "verify"}, 1}, {"x-other", 7, 1},
+			{"use", "enc", 0}, {"use", nil, 0}, {"alg", other, 0}, {"alg", "ECDH-ES", 0}, {"alg", nil, 0},
+			{"key_ops", []any{"deriveKey"}, 0}, {"key_ops", []any{}, 0}, {"key_ops", "verify", 0}, {"key_ops", nil, 0},
+		} {
+			key := map[string]any{"kty": "EC", "crv": coordinates[0], "x": coordinates[1], "y": coordinates[2], tc.name: tc.value}
+			vm := multikeyVM("type", "JsonWebKey", "publicKeyMultibase", "", "publicKeyJwk", key)
+			keys, err := keysOf(t, document([]any{vm}, []any{vmID}), now)
+			if err != nil || len(keys) != tc.want {
+				t.Errorf("%s, %s %v: %d keys, %v; want %d", coordinates[0], tc.name, tc.value, len(keys), err, tc.want)
+			}
 		}
 	}
 }

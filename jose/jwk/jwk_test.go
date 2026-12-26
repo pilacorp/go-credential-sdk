@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"maps"
 	"math/big"
 	"testing"
 
@@ -119,6 +120,8 @@ func TestToPublicKeyRejects(t *testing.T) {
 		unsupported bool
 	}{
 		"private key d": {with("d", "AAAA"), false},
+		"private key p": {with("p", "AAAA"), false},
+		"secret key k":  {with("k", "AAAA"), false},
 		"kty RSA":       {with("kty", "RSA"), true},
 		"kty missing":   {with("kty", nil), false},
 		"crv P-384":     {with("crv", "P-384"), true},
@@ -223,5 +226,99 @@ func TestToPublicKeySecp256k1MemberChecks(t *testing.T) {
 				wantErr(t, err, ErrBadKey)
 			}
 		})
+	}
+}
+
+// CheckMembers holds a JWK to ToPublicKey's member rules without reading its
+// key: the private class on every curve, RFC 8812 §3.2 on secp256k1 only.
+func TestCheckMembers(t *testing.T) {
+	secp, _ := FromPublicKey(newSecpKey(t))
+	p256, _ := FromPublicKey(newP256Key(t))
+	with := func(base map[string]any, k string, v any) map[string]any {
+		m := map[string]any{k: v}
+		for kk, vv := range base {
+			m[kk] = vv
+		}
+		return m
+	}
+	for name, tc := range map[string]struct {
+		jwk map[string]any
+		ok  bool
+	}{
+		"secp256k1 use sig": {with(secp, "use", "sig"), true},
+		"secp256k1 use enc": {with(secp, "use", "enc"), false},
+		"P-256 use enc":     {with(p256, "use", "enc"), true},
+		"P-256 private qi":  {with(p256, "qi", "AAAA"), false},
+		"no key material":   {map[string]any{"kty": "EC", "k": "AAAA"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := CheckMembers(tc.jwk)
+			if tc.ok && err != nil {
+				t.Fatalf("got %v, want nil", err)
+			}
+			if !tc.ok {
+				wantErr(t, err, ErrBadKey)
+			}
+		})
+	}
+	if !IsPrivateMember("dp") || IsPrivateMember("D") || IsPrivateMember("kid") {
+		t.Fatal("IsPrivateMember: want dp private, D and kid not")
+	}
+}
+
+// RFC 7517 §4.2 to §4.4: a JWK that says it is not for verifying signatures, or
+// for another algorithm than its curve has, gives no verification key.
+func TestToVerificationKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, alg, otherAlg string
+		key                 *ecdsa.PublicKey
+	}{
+		{"P-256", "ES256", "ES256K", newP256Key(t)},
+		{"secp256k1", "ES256K", "ES256", newSecpKey(t)},
+	} {
+		base, err := FromPublicKey(tc.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		with := func(k string, v any) map[string]any {
+			m := maps.Clone(base)
+			m[k] = v
+
+			return m
+		}
+
+		for name, m := range map[string]map[string]any{
+			"no member":              base,
+			"alg":                    with("alg", tc.alg),
+			"use sig":                with("use", "sig"),
+			"key_ops with verify":    with("key_ops", []any{"sign", "verify"}),
+			"kid, which is not read": with("kid", 1),
+		} {
+			got, err := ToVerificationKey(m)
+			if err != nil || !tc.key.Equal(got) {
+				t.Errorf("%s, %s: %v, %v", tc.name, name, got, err)
+			}
+		}
+
+		for name, m := range map[string]map[string]any{
+			"alg of the other curve": with("alg", tc.otherAlg),
+			"alg ECDH-ES":            with("alg", "ECDH-ES"),
+			"alg null":               with("alg", nil),
+			"use enc":                with("use", "enc"),
+			"use null":               with("use", nil),
+			"key_ops without verify": with("key_ops", []any{"sign"}),
+			"key_ops empty":          with("key_ops", []any{}),
+			"key_ops a string":       with("key_ops", "verify"),
+			"private key":            with("d", "AAAA"),
+		} {
+			_, err := ToVerificationKey(m)
+			if !errors.Is(err, ErrBadKey) {
+				t.Errorf("%s, %s: %v, want ErrBadKey", tc.name, name, err)
+			}
+		}
+
+		_, err = ToVerificationKey(with("crv", "P-384"))
+		wantErr(t, err, jose.ErrUnsupportedKey)
 	}
 }

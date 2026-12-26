@@ -9,14 +9,6 @@ import (
 // JSONMap represents a JSON object as a map.
 type JSONMap = map[string]interface{}
 
-// JSON field constants for credential serialization.
-const (
-	jsonFldSubjectID  = "id"
-	jsonFldType       = "type"
-	jsonFldSchemaID   = "id"
-	jsonFldSchemaType = "type"
-)
-
 // SerializeTypes converts a slice of type strings to a JSON-LD compatible format.
 func SerializeTypes(types []string) interface{} {
 	if len(types) == 0 {

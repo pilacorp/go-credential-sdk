@@ -1,20 +1,66 @@
 package vcanchor
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+)
+
+// VerifyReceiptForVC reports whether receipt proves that the credential with hash
+// vcHash is a leaf of the anchored tree. Compute vcHash from the credential being
+// verified, never take it from the receipt or from its sender.
+//
+// The leaf of a credential anchored by v1.15.1 or earlier can be vc.LegacyHash
+// instead of Hash: try it when Hash gives false. Two credentials that differ only
+// in what those releases left unsigned share it, so a true then says nothing about
+// such a member.
+//
+// anchoredRoot is a root you have confirmed on chain. A receipt names one, and
+// anyone can build a tree and a receipt that agree with each other, so ask
+// vccontract's IsRootAnchored about receipt.TxHash, the issuer address taken from
+// the credential, and receipt.Root. Once that is true, receipt.Root is the
+// anchored root.
+//
+// anchoredLeafCount is the count the issuer submitted with that root. The chain
+// does not record it and Authen Service gives it only to the issuer, so any other
+// verifier gets it from the issuer, not from the holder: a sender who may choose it
+// picks the count that fits a proof lifted from higher up the tree. Without it, use
+// vccontract's VerifyVCHashByTx with your own hash as Leaf.
+//
+// A true covers vc_hash, root, leaf_count, proof and hash_scheme. It says nothing
+// about issuer_did, external_tree_id, leaf_index and tx_hash, which are the
+// sender's word: the pairs are sorted before hashing, so a proof does not fix a
+// position either.
+//
+// A vcHash other than the receipt's, or a receipt that does not prove it, is
+// (false, nil). An error means a value could not be read, anchoredLeafCount is not
+// positive, or the hash scheme is not supported.
+func VerifyReceiptForVC(vcHash string, receipt Receipt, anchoredRoot string, anchoredLeafCount int) (bool, error) {
+	want, _, err := normalizeHash32(vcHash)
+	if err != nil {
+		return false, fmt.Errorf("invalid vc hash: %w", err)
+	}
+	got, _, err := normalizeHash32(receipt.VCHash)
+	if err != nil {
+		return false, fmt.Errorf("invalid vc_hash of the receipt: %w", err)
+	}
+	if got != want {
+		return false, nil
+	}
+
+	return VerifyReceiptLocal(receipt, anchoredRoot, anchoredLeafCount)
+}
 
 // VerifyReceiptLocal checks that receipt's vc_hash and proof fold to the anchored
-// root, and that the proof is the right length for a leaf.
+// root, and that the proof is the right length for a leaf. See VerifyReceiptForVC
+// for where anchoredRoot and anchoredLeafCount come from.
 //
-// anchoredRoot and anchoredLeafCount must both come from the anchored root record —
-// on chain, or from Authen Service — never from the receipt. The receipt is the thing
-// under test. Folding to receipt.Root alone proves nothing: a forger builds their own
-// tree over their own leaves and every receipt cut from it is internally consistent.
-// The root is what ties the proof to something the issuer committed on chain. The leaf
-// count matters for the same reason — measured against receipt.LeafCount, a sender
-// could declare a smaller count to match a short proof lifted from higher up the tree.
+// Deprecated: use VerifyReceiptForVC. A true here says that some leaf is in the
+// tree and not which credential it belongs to, so a receipt of another credential
+// passes too.
 func VerifyReceiptLocal(receipt Receipt, anchoredRoot string, anchoredLeafCount int) (bool, error) {
 	if receipt.HashScheme != HashSchemeKeccak256SortedPairsNoLeafHashV1 {
-		return false, fmt.Errorf("unsupported hash_scheme %q", receipt.HashScheme)
+		return false, fmt.Errorf("unsupported hash_scheme %q", errtext.Clip(receipt.HashScheme))
 	}
 
 	_, leaf, err := normalizeHash32(receipt.VCHash)

@@ -5,8 +5,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"math/big"
 	"testing"
+
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
 
 // halfOrder returns floor(n/2) for P-256.
@@ -101,5 +104,26 @@ func TestP256_VerifyAcceptsHighS(t *testing.T) {
 	}
 	if !ecdsa.Verify(&priv.PublicKey, digest[:], r, highS) {
 		t.Fatal("verify must accept high-S signatures")
+	}
+}
+
+// ecdsa.Sign dereferences the scalar and the public point, so a key without
+// them is refused when the provider is made, not when it signs.
+func TestNewP256Provider_KeyWithoutScalarOrPoint(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewP256Provider(&ecdsa.PrivateKey{PublicKey: k.PublicKey}); err == nil {
+		t.Error("a key without a scalar was accepted")
+	}
+	noPoint := &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: elliptic.P256()}, D: k.D}
+	if _, err := NewP256Provider(noPoint); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		t.Errorf("a key without a point: err = %v, want ErrKeyNotPoint", err)
+	}
+	// No curve is a key that is not a point, checked before the P-256 check.
+	noCurve := &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{X: k.X, Y: k.Y}, D: k.D}
+	if _, err := NewP256Provider(noCurve); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		t.Errorf("a key without a curve: err = %v, want ErrKeyNotPoint", err)
 	}
 }

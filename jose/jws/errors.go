@@ -15,7 +15,7 @@ import "errors"
 //     over 64 KiB, or Verify could not read back; (DigestSigner) a nil sign
 //     function;
 //   - jose.ErrUnsupportedAlg: a signer alg (Sign, DigestSigner) or an allowed
-//     entry (Verify) other than ES256 and ES256K; never an alg read from a
+//     entry (Verify, CheckAlg) other than ES256 and ES256K; never an alg read from a
 //     token, which is ErrAlgNotAllowed;
 //   - jose.ErrUnsupportedKey: a key that is not an ECDSA key on P-256 or
 //     secp256k1 (Sign, Verify, PrivateKeySigner).
@@ -24,7 +24,7 @@ import "errors"
 // what that error wraps (context.Canceled, or an SDK sentinel a Signer
 // returns): check ErrSignerFailed before this package's other sentinels.
 var (
-	// ErrAlgNotAllowed (Verify only): the header alg is not ES256 or ES256K,
+	// ErrAlgNotAllowed (Verify and CheckAlg): the header alg is not ES256 or ES256K,
 	// or not in the allowed list. For an alg the SDK does not implement the
 	// text names the algs it supports.
 	ErrAlgNotAllowed = errors.New("jws: alg not allowed")

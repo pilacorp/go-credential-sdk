@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/regclaims"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/sri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
@@ -46,12 +47,15 @@ var requestClaims = []struct {
 // given and checks only what the standard requires of the Issuer: VCT set,
 // Issuer as a StringOrURI (RFC 7519 §2), aka_vcts (draft 19 §2.2.2.2),
 // vct#integrity as integrity metadata (§6), iat, nbf and exp as NumericDate
-// (RFC 7519 §4.1.4-4.1.6), Status as statuslist.Ref.Validate checks it, iss or
+// (RFC 7519 §4.1.4-4.1.6), sub and aud as StringOrURI and jti as a string
+// (§4.1.2, §4.1.3, §4.1.7), Status as statuslist.Ref.Validate checks it, iss or
 // sub beside cnf (RFC 7800 §3), the claim metadata of TypeMetadata (§5.6), and
 // the structure it builds itself: the eight claims draft 19 §2.2.2.3 never
-// conceals and the claims the fields below set. Issuer and VCT must also be
-// valid UTF-8: the Message is UTF-8 (RFC 7519 §7.1 step 2, RFC 8259 §8.1), and
-// the encoder would meet that by signing U+FFFD in place of the caller's bytes.
+// conceals and the claims the fields below set. Issuer, VCT and Claims must
+// also be valid UTF-8: the Message is UTF-8 (RFC 7519 §7.1 step 2, RFC 8259
+// §8.1), and encoding/json would meet that by signing U+FFFD in place of the
+// caller's bytes. In Claims, jose.EncodeJSON refuses it in the Go types its
+// documentation lists; elsewhere, such as in a struct, U+FFFD is signed.
 type IssueRequest struct {
 	// Issuer is iss (draft 19 §2.2.2.3: OPTIONAL); "" writes none. One
 	// holding ":" must be a URI (RFC 7519 §2). It need not be a URL: only an
@@ -81,29 +85,28 @@ type IssueRequest struct {
 	// statuslist.Ref.Validate. Another status mechanism goes in Claims, with
 	// Status nil.
 	Status *statuslist.Ref
-	// Claims holds every other claim, sub, vct#integrity and aka_vcts
-	// included. Issue reads it through jose.EncodeJSON, so any value
-	// encoding/json encodes may be given, and never modifies it. It must not
-	// hold iss or vct, nor a claim whose field above is set (status for
-	// Status). With its field
-	// unset it may hold iat, nbf or exp as any NumericDate (RFC 7519 §2), a
-	// fraction included, cnf in any form RFC 7800 defines (draft 19
-	// §2.2.2.3 only RECOMMENDS jwk), or status with another mechanism. Those,
-	// and aud, are read as Verify reads them: cnf a JSON object with at most
+	// Claims holds every other claim, sub, vct#integrity and aka_vcts included.
+	// Issue reads it through jose.EncodeJSON, so any value that encodes may be
+	// given, and never modifies it. It must not hold iss or vct, nor a claim
+	// whose field above is set (status for Status). With its field unset it may
+	// hold iat, nbf or exp as any NumericDate (RFC 7519 §2), a fraction
+	// included, cnf in any form RFC 7800 defines (draft 19 §2.2.2.3 only
+	// RECOMMENDS jwk), or status with another mechanism. Those, and sub, aud
+	// and jti, are read as Verify reads them: cnf a JSON object with at most
 	// one of jwk, jwe and jku, a jwk being a valid asymmetric key (RFC 7800
-	// §3.1, §3.2); status a JSON object whose status_list, when present,
-	// holds a string uri and a non-negative integer idx that fits an int
-	// (draft-ietf-oauth-status-list-21 §6.2); aud a string or an array of
-	// strings (RFC 7519 §4.1.3). aka_vcts must be a non-empty array of
+	// §3.1, §3.2); status a JSON object whose status_list, when present, holds
+	// a string uri and a non-negative integer idx that fits an int
+	// (draft-ietf-oauth-status-list-21 §6.2); sub a string, aud a string or an
+	// array of strings, each of them a URI when it holds ":", jti a string (RFC
+	// 7519 §2, §4.1.2, §4.1.3, §4.1.7). aka_vcts must be a non-empty array of
 	// non-empty strings without the value of VCT (draft 19 §2.2.2.2).
-	// vct#integrity must be integrity metadata whose tokens are sha256,
-	// sha384 or sha512 hash expressions (§6, W3C SRI §3.5): take it from
-	// typemeta.Encoded.Integrity of the published document. An empty value
-	// fits that syntax. With TypeMetadata set, Issue refuses it, as no hash
-	// checks the document (§6). Without, Issue signs it; Verify with
-	// WithTypeMetadata then refuses the credential, WithOptionalTypeMetadata
-	// skips Type Metadata for it, and without either Type Metadata is not
-	// read.
+	// vct#integrity must be integrity metadata whose tokens are sha256, sha384
+	// or sha512 hash expressions (§6, W3C SRI §3.5): take it from
+	// typemeta.Encoded.Integrity of the published document. An empty value fits
+	// that syntax. With TypeMetadata set, Issue refuses it, as no hash checks
+	// the document (§6). Without, Issue signs it; Verify with WithTypeMetadata
+	// then refuses the credential, WithOptionalTypeMetadata skips Type Metadata
+	// for it, and without either Type Metadata is not read.
 	Claims map[string]any
 	// Disclose lists the claims to conceal, in any order (sdjwt.Conceal). A
 	// path must not start at one of the eight claims draft 19 §2.2.2.3
@@ -171,7 +174,8 @@ func (req IssueRequest) Validate() error {
 //     jose.ErrUnsupportedKey or jwk.ErrBadKey;
 //   - jws.Sign errors unchanged: jose.ErrUnsupportedKey or jws.ErrBadKey for
 //     key.Public, jose.ErrUnsupportedAlg or jws.ErrAlgKeyMismatch for
-//     key.Signer's alg, jose.ErrInvalidArgument for a nil key.Signer;
+//     key.Signer's alg, jose.ErrInvalidArgument for a nil key.Signer or a
+//     key.KID that is not valid UTF-8;
 //
 // and after it: jws.ErrSignerFailed wrapping the signer's error, so a ctx
 // that ends inside the signer matches context.Canceled or
@@ -293,8 +297,8 @@ func (req IssueRequest) check(claims map[string]any) error {
 		// draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3: vct is REQUIRED.
 		return fmt.Errorf("%w: dc: VCT is required", jose.ErrInvalidArgument)
 	}
-	// The Message is UTF-8 (RFC 7519 §7.1 step 2, RFC 8259 §8.1), and the
-	// encoder would sign U+FFFD in place of the caller's bytes.
+	// The Message is UTF-8 (RFC 7519 §7.1 step 2, RFC 8259 §8.1). jose.EncodeJSON
+	// refuses other bytes too; these two checks name the field.
 	if !utf8.ValidString(req.VCT) {
 		return fmt.Errorf("%w: dc: VCT is not valid UTF-8", jose.ErrInvalidArgument)
 	}
@@ -340,7 +344,7 @@ func (req IssueRequest) check(claims map[string]any) error {
 			return fmt.Errorf("%w: dc: Claims vct#integrity is not integrity metadata (sha256-, sha384- or sha512- and base64, tokens separated by spaces); take it from typemeta.Encoded.Integrity", jose.ErrInvalidArgument)
 		}
 	}
-	// A status, aud or cnf given in Claims is read by the readers Verify
+	// A status, sub, aud, jti or cnf given in Claims is read by the readers Verify
 	// uses, so Issue signs none that a Verifier on this SDK reads as
 	// malformed.
 	if _, ok := claims["status"]; ok {
@@ -353,9 +357,8 @@ func (req IssueRequest) check(claims map[string]any) error {
 			return fmt.Errorf("%w: dc: Claims status.status_list.idx is past every status list; set Status for a Status List entry", jose.ErrInvalidArgument)
 		}
 	}
-	if err := jwt.CheckAud(claims, ""); errors.Is(err, jose.ErrMalformed) {
-		// RFC 7519 §4.1.3: aud is a string or an array of strings.
-		return fmt.Errorf("%w: dc: Claims aud is not a string or an array of strings", jose.ErrInvalidArgument)
+	if err := regclaims.Check(claims); err != nil {
+		return fmt.Errorf("%w: dc: Claims %v", jose.ErrInvalidArgument, err)
 	}
 	if v, ok := claims["cnf"]; ok {
 		if _, err := cnfKey(v); errors.Is(err, jose.ErrMalformed) {

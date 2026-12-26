@@ -141,3 +141,54 @@ func TestConcealRejects(t *testing.T) {
 		})
 	}
 }
+
+// A caller that takes paths in another notation reads the path from the
+// error; the text itself is unchanged.
+func TestConcealPathErrorNamesThePath(t *testing.T) {
+	_, _, err := Conceal(map[string]any{"a": map[string]any{}}, []Path{{"a", "b"}}, ConcealOptions{})
+	var pe *PathError
+	if !errors.As(err, &pe) || !errors.Is(err, jose.ErrInvalidArgument) || !reflect.DeepEqual(pe.Path, Path{"a", "b"}) {
+		t.Fatalf("err = %#v, want a *PathError for [a b]", err)
+	}
+	if want := `jose: invalid argument: sdjwt: path ["a","b"] does not exist in the claims`; err.Error() != want {
+		t.Fatalf("Error() = %q, want %q", err.Error(), want)
+	}
+	if got := pe.Text(func(Path) string { return "a.b" }); got != `jose: invalid argument: sdjwt: path a.b does not exist in the claims` {
+		t.Fatalf("Text = %q", got)
+	}
+}
+
+// A path can be as long as the caller's input, in one name or in many elements;
+// the text of its error is not. Text gives a caller the exact path.
+func TestPathErrorTextIsBounded(t *testing.T) {
+	long := strings.Repeat("n", 1<<20)
+
+	_, _, err := Conceal(map[string]any{"a": 1}, []Path{{long}}, ConcealOptions{})
+
+	var pe *PathError
+	if !errors.As(err, &pe) {
+		t.Fatalf("err = %T, want a *PathError", err)
+	}
+
+	if n := len(pe.Error()); n >= 1<<10 {
+		t.Errorf("the text has %d bytes", n)
+	}
+	if !strings.Contains(pe.Text(Path.String), long) {
+		t.Error("Text cuts the name")
+	}
+
+	deep := make(Path, 100_000)
+	for i := range deep {
+		deep[i] = "a"
+	}
+	_, _, err = Conceal(map[string]any{"a": 1}, []Path{deep}, ConcealOptions{})
+	if !errors.As(err, &pe) {
+		t.Fatalf("a deep path: err = %T, want a *PathError", err)
+	}
+	if n := len(pe.Error()); n >= 1<<10 {
+		t.Errorf("a deep path: the text has %d bytes", n)
+	}
+	if got := pe.Text(Path.String); !strings.Contains(got, deep.String()) {
+		t.Errorf("a deep path: Text has %d bytes, so it cuts the path", len(got))
+	}
+}

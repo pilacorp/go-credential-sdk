@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"reflect"
 	"strings"
@@ -17,8 +18,8 @@ import (
 
 	btcec "github.com/btcsuite/btcd/btcec/v2"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
@@ -42,7 +43,7 @@ func signedSecp256k1Proof(t *testing.T) (JSONMap, *verificationmethod.DIDDocumen
 		did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey))))
 
 	m := testCredential()
-	if err := (&m).ensureSecp256k1SuiteContext(); err != nil {
+	if err := (&m).ensureSuiteContext(secp256k1Suite); err != nil {
 		t.Fatalf("context: %v", err)
 	}
 	proof := &dto.Proof{
@@ -56,7 +57,7 @@ func signedSecp256k1Proof(t *testing.T) (JSONMap, *verificationmethod.DIDDocumen
 	if err != nil {
 		t.Fatalf("header: %v", err)
 	}
-	signingInput, err := m.secp256k1SigningInput(proof, encHeader)
+	signingInput, err := m.secp256k1SigningInput(proof, encHeader, new(digestCache))
 	if err != nil {
 		t.Fatalf("signing input: %v", err)
 	}
@@ -71,18 +72,17 @@ func signedSecp256k1Proof(t *testing.T) (JSONMap, *verificationmethod.DIDDocumen
 	}
 	proof.JWS = encHeader + ".." + base64.RawURLEncoding.EncodeToString(signature)
 
-	if ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof); !ok || err != nil {
+	if ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, new(digestCache)); !ok || err != nil {
 		t.Fatalf("the proof this test starts from does not verify: ok=%v err=%v", ok, err)
 	}
 
 	return m, doc, proof
 }
 
-// A credential must have one byte form, because Hash() covers the proof and
-// that hash is a Merkle leaf. 64 bytes occupy 86 base64url characters — 516
-// bits for 512 — so the final character carries four bits nobody signed, and
-// all 16 values of those bits decode to the same signature. Strict() is what
-// keeps one of them.
+// A JWS signature is base64url as RFC 7515 §2 defines it. 64 bytes occupy 86
+// characters, 516 bits for 512, so the final character carries four bits that
+// the encoding sets to zero; a decoder that is not strict takes all 16 values
+// of them.
 func TestSecp256k1Suite_RejectsNonCanonicalBase64(t *testing.T) {
 	m, doc, proof := signedSecp256k1Proof(t)
 
@@ -106,18 +106,19 @@ func TestSecp256k1Suite_RejectsNonCanonicalBase64(t *testing.T) {
 		t.Fatalf("the mutation changed the signature bytes, so it does not test malleability: err=%v", err)
 	}
 
-	proof.JWS = encHeader + ".." + mutated
-	ok, err = m.verifyEcdsaSecp256k1Proof(doc, proof)
-	if ok || err == nil {
-		t.Fatalf("a second spelling of the same signature verified: ok=%v err=%v", ok, err)
+	for _, spelling := range []string{mutated, encSig[:40] + "\r\n" + encSig[40:]} {
+		proof.JWS = encHeader + ".." + spelling
+		ok, err = m.verifyEcdsaSecp256k1Proof(doc, proof, new(digestCache))
+		if ok || err == nil {
+			t.Fatalf("a second spelling %q of the same signature verified: ok=%v err=%v", spelling, ok, err)
+		}
 	}
 }
 
-// The same rule one layer down: (r, s) and (r, n-s) are both valid ECDSA
-// signatures over the same digest under the same key, and crypto/ecdsa accepts
-// both. Two byte forms again, two hashes again — so the verifier keeps low-S
-// only.
-func TestSecp256k1Suite_RejectsHighS(t *testing.T) {
+// (r, s) and (r, n-s) are both valid ECDSA signatures: FIPS 186-5 §6.4.2 step 1
+// takes any s in [1, n-1], and neither the suite nor RFC 8812 §3.2 narrows it.
+// r has the same range; outside it there is no signature.
+func TestSecp256k1Suite_AcceptsEveryValidS(t *testing.T) {
 	m, doc, proof := signedSecp256k1Proof(t)
 
 	encHeader, encSig, ok := splitDetachedJWS(proof.JWS)
@@ -130,42 +131,43 @@ func TestSecp256k1Suite_RejectsHighS(t *testing.T) {
 	}
 
 	n := ethcrypto.S256().Params().N
-	flipped := make([]byte, 64)
-	copy(flipped[:32], signature[:32])
-	new(big.Int).Sub(n, new(big.Int).SetBytes(signature[32:])).FillBytes(flipped[32:])
-	if bytes.Equal(flipped, signature) {
-		t.Fatal("n-s equals s; the fixture is not usable for this test")
+	r, low := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
+	high := new(big.Int).Sub(n, low)
+	if high.Cmp(low) <= 0 {
+		t.Fatal("the signer wrote a high s; the fixture is not usable for this test")
 	}
 
-	// Without the guard this would be enough to pass: plain ECDSA says yes.
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
-	if err != nil {
-		t.Fatalf("vm: %v", err)
-	}
-	pub, err := verificationmethod.ECPubFromVM(vm)
-	if err != nil {
-		t.Fatalf("pub: %v", err)
-	}
-	signingInput, err := m.secp256k1SigningInput(proof, encHeader)
-	if err != nil {
-		t.Fatalf("signing input: %v", err)
-	}
-	digest := sha256.Sum256(signingInput)
-	if !crypto.VerifyECDSA(pub, digest[:], flipped) {
-		t.Fatal("plain ECDSA rejected (r, n-s); this test no longer tests malleability")
-	}
+	for _, tc := range []struct {
+		name string
+		r, s *big.Int
+		want bool
+	}{
+		{"low s, as signed", r, low, true},
+		{"high s, n-s", r, high, true},
+		{"s = 0", r, new(big.Int), false},
+		{"s = n", r, n, false},
+		{"s = n+1", r, new(big.Int).Add(n, big.NewInt(1)), false},
+		{"r = 0", new(big.Int), low, false},
+		{"r = n", n, low, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := append([]byte(nil), signature...)
+			tc.r.FillBytes(sig[:32])
+			tc.s.FillBytes(sig[32:])
+			proof.JWS = encHeader + ".." + base64.RawURLEncoding.EncodeToString(sig)
 
-	proof.JWS = encHeader + ".." + base64.RawURLEncoding.EncodeToString(flipped)
-	ok, err = m.verifyEcdsaSecp256k1Proof(doc, proof)
-	if ok || err == nil || !strings.Contains(err.Error(), "low-S") {
-		t.Fatalf("the (r, n-s) form of the same signature was accepted: ok=%v err=%v", ok, err)
+			ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, new(digestCache))
+			if ok != tc.want || (tc.want && err != nil) {
+				t.Fatalf("ok=%v err=%v, want ok=%v", ok, err, tc.want)
+			}
+		})
 	}
 }
 
 // A valid signature is not a licence. The key below really did sign the
 // document — the signature is untouched — but the DID document grants it
 // authentication only, and this proof claims assertionMethod. This is the test
-// that goes red if the strictPurposeCheck call is ever dropped from the
+// that goes red if the RequireAllowedKey call is ever dropped from the
 // secp256k1 verifier.
 func TestSecp256k1Suite_RejectsVMWithoutTheClaimedPurpose(t *testing.T) {
 	m, doc, proof := signedSecp256k1Proof(t)
@@ -175,33 +177,37 @@ func TestSecp256k1Suite_RejectsVMWithoutTheClaimedPurpose(t *testing.T) {
 	doc.Authentication = doc.AssertionMethod
 	doc.AssertionMethod = nil
 
-	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof)
+	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, new(digestCache))
 	if ok || err == nil || !strings.Contains(err.Error(), "is not granted purpose") {
 		t.Fatalf("a login-only key issued a credential: ok=%v err=%v", ok, err)
 	}
 }
 
-// The other half of the same guard: the key was revoked a month before this
-// proof was created. proof.Created is left exactly as signed — moving it would
-// break the signature and the test would stop at the wrong check.
-func TestSecp256k1Suite_RejectsProofSignedAfterRevocation(t *testing.T) {
-	m, doc, proof := signedSecp256k1Proof(t) // proof.Created = 2026-01-01
+// The other half of the same guard: the key was revoked with no reason after
+// proof.created and before now, so the secp256k1 verifier refuses it. A
+// verifier that judged the key by proof.created would accept it. proof.Created
+// is left exactly as signed — moving it would break the signature and the test
+// would stop at the wrong check.
+func TestSecp256k1Suite_RejectsRevokedKey(t *testing.T) {
+	m, doc, proof := signedSecp256k1Proof(t)
 
-	revoked, err := time.Parse(time.RFC3339, "2025-12-01T00:00:00Z")
+	created, err := time.Parse(time.RFC3339, proof.Created)
 	if err != nil {
 		t.Fatalf("fixture: %v", err)
 	}
+	revoked := created.Add(24 * time.Hour)
+	if !revoked.Before(time.Now()) {
+		t.Fatalf("fixture: the key must be revoked before now, not at %v", revoked)
+	}
 	doc.VerificationMethod[0].Revoked = &revoked
-	doc.VerificationMethod[0].RevocationReason = verificationmethod.ReasonSuperseded
 
-	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof)
-	if ok || err == nil || !strings.Contains(err.Error(), "is not earlier") {
+	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, new(digestCache))
+	if ok || !errors.Is(err, verificationmethod.ErrKeyRevoked) {
 		t.Fatalf("a revoked key issued a credential: ok=%v err=%v", ok, err)
 	}
 }
 
-// And the signer never writes the form the verifier refuses, whatever the
-// provider hands back.
+// The signer always writes low S, whatever the provider hands back.
 func TestJoseSecp256k1Signature_FoldsHighS(t *testing.T) {
 	n := ethcrypto.S256().Params().N
 
@@ -234,7 +240,7 @@ func TestSecp256k1Suite_AcceptsAHeaderWithExtraFields(t *testing.T) {
 		did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey))))
 
 	m := testCredential()
-	if err := (&m).ensureSecp256k1SuiteContext(); err != nil {
+	if err := (&m).ensureSuiteContext(secp256k1Suite); err != nil {
 		t.Fatalf("context: %v", err)
 	}
 	proof := &dto.Proof{
@@ -253,7 +259,7 @@ func TestSecp256k1Suite_AcceptsAHeaderWithExtraFields(t *testing.T) {
 	}
 	encHeader := base64.RawURLEncoding.EncodeToString(headerJSON)
 
-	signingInput, err := m.secp256k1SigningInput(proof, encHeader)
+	signingInput, err := m.secp256k1SigningInput(proof, encHeader, new(digestCache))
 	if err != nil {
 		t.Fatalf("signing input: %v", err)
 	}
@@ -264,7 +270,7 @@ func TestSecp256k1Suite_AcceptsAHeaderWithExtraFields(t *testing.T) {
 	}
 	proof.JWS = encHeader + ".." + base64.RawURLEncoding.EncodeToString(signature[:64])
 
-	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof)
+	ok, err := m.verifyEcdsaSecp256k1Proof(doc, proof, new(digestCache))
 	if err != nil || !ok {
 		t.Fatalf("a correctly signed header with kid was refused: ok=%v err=%v", ok, err)
 	}
@@ -287,10 +293,10 @@ func TestSecp256k1Suite_AcceptsJsonldSpellingOfTheV11Context(t *testing.T) {
 				"name": "https://schema.org/name",
 			}}
 
-			if !m.definesSecp256k1Suite() {
-				t.Fatalf("%s already defines the suite, but definesSecp256k1Suite said no", ctx)
+			if !m.definesSuite(secp256k1Suite) {
+				t.Fatalf("%s already defines the suite, but definesSuite said no", ctx)
 			}
-			if err := (&m).addSuiteContextWithoutChangingMeaning(); err != nil {
+			if err := (&m).addSuiteContextWithoutChangingMeaning(secp256k1Suite, processor.JSONLDOptions{}); err != nil {
 				t.Fatalf("a 1.1 document written as %s became unsignable: %v", ctx, err)
 			}
 			// Nothing was appended: the document already defined the suite.
@@ -341,7 +347,7 @@ func TestSecp256k1Suite_AddSuiteContextIsANoOpWhenAlreadyDefined(t *testing.T) {
 				t.Fatalf("marshal: %v", err)
 			}
 
-			if err := (&m).addSuiteContextWithoutChangingMeaning(); err != nil {
+			if err := (&m).addSuiteContextWithoutChangingMeaning(secp256k1Suite, processor.JSONLDOptions{}); err != nil {
 				t.Fatalf("a document that already defines the suite was refused: %v", err)
 			}
 
@@ -387,7 +393,7 @@ func TestSecp256k1Suite_UncanonicalizableDocumentStillFails(t *testing.T) {
 func BenchmarkAddSuiteContext_AlreadyDefined(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		m := benchCredential([]interface{}{credentialsV1Context})
-		if err := (&m).addSuiteContextWithoutChangingMeaning(); err != nil {
+		if err := (&m).addSuiteContextWithoutChangingMeaning(secp256k1Suite, processor.JSONLDOptions{}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -396,7 +402,7 @@ func BenchmarkAddSuiteContext_AlreadyDefined(b *testing.B) {
 func BenchmarkAddSuiteContext_NeedsAppending(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		m := benchCredential([]interface{}{credentialsV2Context})
-		if err := (&m).addSuiteContextWithoutChangingMeaning(); err != nil {
+		if err := (&m).addSuiteContextWithoutChangingMeaning(secp256k1Suite, processor.JSONLDOptions{}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -444,7 +450,7 @@ func TestEnsureSecp256k1SuiteContext_Shapes(t *testing.T) {
 			if tc.ctx != nil {
 				m["@context"] = tc.ctx
 			}
-			err := (&m).ensureSecp256k1SuiteContext()
+			err := (&m).ensureSuiteContext(secp256k1Suite)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
@@ -453,6 +459,78 @@ func TestEnsureSecp256k1SuiteContext_Shapes(t *testing.T) {
 				return
 			}
 			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			got, _ := m["@context"].([]interface{})
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("@context = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+// When undefined-terms/v2 is the last @context entry, the suite context must be
+// inserted before it (VCDM 2.0 §5.2).
+func TestEnsureSecp256k1SuiteContext_InsertsBeforeUndefinedTerms(t *testing.T) {
+	const narrow = secp256k1SuiteContextNarrow
+
+	for _, tc := range []struct {
+		name string
+		ctx  interface{}
+		want []interface{}
+	}{
+		{
+			name: "undefined-terms/v2 last: suite inserted before it",
+			ctx: []interface{}{
+				"https://www.w3.org/ns/credentials/v2",
+				undefinedTermsV2Context,
+			},
+			want: []interface{}{
+				"https://www.w3.org/ns/credentials/v2",
+				narrow,
+				undefinedTermsV2Context,
+			},
+		},
+		{
+			name: "undefined-terms/v2 not last: suite appended at end",
+			ctx: []interface{}{
+				"https://www.w3.org/ns/credentials/v2",
+				undefinedTermsV2Context,
+				map[string]interface{}{"@vocab": "https://example.org/v#"},
+			},
+			want: []interface{}{
+				"https://www.w3.org/ns/credentials/v2",
+				undefinedTermsV2Context,
+				map[string]interface{}{"@vocab": "https://example.org/v#"},
+				narrow,
+			},
+		},
+		{
+			name: "examples/v2 last: suite appended at end (no special treatment)",
+			ctx: []interface{}{
+				"https://www.w3.org/ns/credentials/v2",
+				"https://www.w3.org/ns/credentials/examples/v2",
+			},
+			want: []interface{}{
+				"https://www.w3.org/ns/credentials/v2",
+				"https://www.w3.org/ns/credentials/examples/v2",
+				narrow,
+			},
+		},
+		{
+			name: "[]string with undefined-terms/v2 last",
+			ctx:  []string{"https://www.w3.org/ns/credentials/v2", undefinedTermsV2Context},
+			want: []interface{}{
+				"https://www.w3.org/ns/credentials/v2",
+				narrow,
+				undefinedTermsV2Context,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := JSONMap{"id": "urn:uuid:undefined-terms"}
+			m["@context"] = tc.ctx
+			if err := (&m).ensureSuiteContext(secp256k1Suite); err != nil {
 				t.Fatalf("ensure: %v", err)
 			}
 			got, _ := m["@context"].([]interface{})
@@ -488,7 +566,7 @@ func TestSecp256k1Suite_AcceptsASecp256k1KeyFromAnotherLibrary(t *testing.T) {
 		t.Fatalf("btcec parse: %v", err)
 	}
 	btcPub := parsed.ToECDSA()
-	if btcPub.X.Cmp(priv.PublicKey.X) != 0 {
+	if !bytes.Equal(ethcrypto.FromECDSAPub(btcPub), ethcrypto.FromECDSAPub(&priv.PublicKey)) {
 		t.Fatal("the fixture is not the same key")
 	}
 	if btcPub.Curve == ethcrypto.S256() {
@@ -548,5 +626,59 @@ func TestJoseSecp256k1Signature_FoldsAgainstTheSecp256k1Order(t *testing.T) {
 	}
 	if got := new(big.Int).SetBytes(out[32:]); got.Cmp(big.NewInt(1)) != 0 {
 		t.Fatalf("s = %s, want 1", got)
+	}
+}
+
+// JsonWebSignature2020 (#229) adds its suite context through the same helper;
+// it too goes before a trailing undefined-terms/v2.
+func TestEnsureSuiteContext_JWS2020InsertsBeforeUndefinedTerms(t *testing.T) {
+	const v2 = "https://www.w3.org/ns/credentials/v2"
+	m := JSONMap{"id": "urn:uuid:undefined-terms", "@context": []interface{}{v2, undefinedTermsV2Context}}
+	if err := (&m).ensureSuiteContext(jws2020Suite); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	want := []interface{}{v2, jws2020SuiteContext, undefinedTermsV2Context}
+	if got := m["@context"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("@context = %#v, want %#v", got, want)
+	}
+}
+
+// A key passed with WithVMPublicKey is read for its curve and point, so a key
+// without them is refused, on every suite, before anything is signed.
+func TestAddProof_VMPublicKeyWithoutCurveOrPoint(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov, err := signer.NewP256Provider(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const vm = "did:example:issuer#key-1"
+	adds := map[string]func(*JSONMap, ProofOpt) error{
+		"ECDSA": func(m *JSONMap, o ProofOpt) error { return m.AddECDSAProof(prov, vm, "assertionMethod", o) },
+		"EcdsaSecp256k1": func(m *JSONMap, o ProofOpt) error {
+			return m.AddEcdsaSecp256k1Proof(prov, vm, "assertionMethod", o)
+		},
+		"JWS": func(m *JSONMap, o ProofOpt) error { return m.AddJWSProof(prov, vm, "assertionMethod", o) },
+		"ECDSASDBase": func(m *JSONMap, o ProofOpt) error {
+			return m.AddECDSASDBaseProof(prov, vm, "assertionMethod", nil, o)
+		},
+	}
+	for name, add := range adds {
+		for keyName, key := range map[string]*ecdsa.PublicKey{
+			"zero value": {},
+			"no Y":       {Curve: elliptic.P256(), X: p256.X},
+		} {
+			t.Run(name+"/"+keyName, func(t *testing.T) {
+				m := testCredential()
+				if err := add(&m, WithVMPublicKey(key)); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+					t.Fatalf("err = %v, want the key refused", err)
+				}
+				if _, has := m["proof"]; has {
+					t.Fatal("a refused call still attached a proof")
+				}
+			})
+		}
 	}
 }

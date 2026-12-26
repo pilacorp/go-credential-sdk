@@ -1,7 +1,8 @@
 # `jose` — compact JWS with ES256 and ES256K
 
-Module `github.com/pilacorp/go-credential-sdk/jose`, tagged `jose/v0.x.y`. Shared by the SD-JWT formats:
-`digitalcredential` (IETF SD-JWT VC, `dc+sd-jwt`) uses it now, and `vc+sd-jwt` can move onto it later.
+Module `github.com/pilacorp/go-credential-sdk/jose`, tagged `jose/v0.x.y`. Shared by the JWS and SD-JWT
+formats: `digitalcredential` (IETF SD-JWT VC, `dc+sd-jwt`) uses it, and so does the root module (`vc+jwt`,
+`vc+sd-jwt`, `vp+jwt`, `vp+sd-jwt` and VC 1.1 JWT).
 
 It imports neither go-ethereum nor the root module of go-credential-sdk.
 
@@ -15,8 +16,9 @@ One package per standard:
   (never one taken from the header) and returns the header and the original payload bytes; an `allowed` entry other
   than `ES256` and `ES256K` is `jose.ErrUnsupportedAlg`, returned before the token is read, while a token whose alg is
   not supported or not allowed is `jws.ErrAlgNotAllowed`. `jws.UnverifiedHeader(token)`
-  reads the header with the structural checks of `Verify`, so the caller can pick the key by `kid`; alg is checked only
-  by `Verify`, and nothing in the header is trusted until `Verify` succeeds. `jws.UnverifiedPayload(token)` reads the
+  reads the header with the structural checks of `Verify`, so the caller can pick the key by `kid`; alg is checked by
+  `Verify`, or before it by `jws.CheckAlg(header, allowed)`, for a caller that would otherwise fetch the key of a token
+  it refuses, and nothing in the header is trusted until `Verify` succeeds. `jws.UnverifiedPayload(token)` reads the
   payload with the same checks, for a reader that needs the claims before or without `Verify`; nothing in it is
   trusted either. `Header.TypIs(mediaType)` compares `typ` as RFC 7515 §4.1.9 says (explicit typing, RFC 8725 §3.11).
 - `jose/jwt`: `jwt.NumericDate(v)` turns an `exp`, `nbf` or `iat` value into a `time.Time` (RFC 7519 §2), fractions
@@ -30,10 +32,12 @@ One package per standard:
   RFC 7517, RFC 7518, RFC 8812). A secp256k1 JWK that carries `alg`, `use` or `key_ops` must have `ES256K`, `sig`, or
   a list including `verify` (RFC 8812 §3.2). `ToPublicKey` reads the map as `jose.DecodeJSONObject` yields it, where a
   JSON array is `[]any`: for a secp256k1 key a Go `[]string` for `key_ops` is not that `[]any`, so the key is refused;
-  P-256 does not read `key_ops`.
+  on P-256 `ToPublicKey` does not read `key_ops`.
   `ToPublicKey` refuses a public JWK whose `kty`, or `crv` of an EC key, is a string it does not convert with
   `jose.ErrUnsupportedKey`, without checking the rest of the key, which may be valid or broken. Every other refusal, a
-  JWK carrying `d` included, is `jwk.ErrBadKey`; no error matches both.
+  JWK carrying `d` included, is `jwk.ErrBadKey`; no error matches both. `jwk.ToVerificationKey` is `ToPublicKey` for a
+  key that verifies signatures: on both curves `alg`, `use` and `key_ops`, when present, must be the alg of the curve,
+  `sig` and a list including `verify`, read as above, so a Go `[]string` is refused on both.
 - `jose/sdjwt`: the SD-JWT format of RFC 9901. `sdjwt.Conceal(claims, paths, opts)` makes the claims at `paths`
   selectively disclosable and returns the payload to sign and the disclosures, with decoy digests up to
   `opts.MinDigests` in every object and array (only in objects with `opts.NoArrayDecoys`, for a payload whose arrays
@@ -44,6 +48,13 @@ One package per standard:
   `NewKBJWT` do not hold their output to these limits. `Recreated.Disclosed(path)` tells whether a claim, an ancestor or a descendant came
   from a disclosure; `Recreated.Issued()` gives the payload as issued, each array element in its place at issuance
   and a hidden one marked `Hidden`.
+- `jose/sdjwt` hashes: `ConcealOptions.Algorithm` picks `AlgSHA256` (the default), `AlgSHA384` or `AlgSHA512` for
+  every digest and decoy and writes it as `_sd_alg` (§4.1.1). `Recreate` accepts sha-256 only;
+  `RecreateWithOptions(payload, disclosures, RecreateOptions{Algorithms})` accepts the ones the caller lists (§7.1
+  step 2d), and `Recreated.Alg` names the one used. `SDHashWith(sdJWT, alg)` is `sd_hash` with that hash (§4.3.1),
+  and `DigestWith(s, alg)` the §4.2.3 digest of any string under it, so a disclosure's digest is `DigestWith` of
+  its encoded form.
+  `ConcealOptions.Decoys` adds a number of decoys at chosen objects and arrays, after the `MinDigests` padding (§4.2.5).
 - `jose/sdjwt`, Key Binding JWT (RFC 9901 §4.3, §7.3): `SDHash`, `NewKBJWT` and `VerifyKBJWT` (check order in its
   godoc), which returns `ErrKBInvalid`, `ErrKBAudience`, `ErrKBNonce` or `ErrKBSDHash` for the token;
   `jose.ErrInvalidArgument` for caller mistakes, `jose.ErrUnsupportedAlg` or `jose.ErrUnsupportedKey` for an
@@ -58,7 +69,9 @@ One package per standard:
   A Holder that receives an SD-JWT+KB must reject it (§7.2): `Split` returns a non-empty `kbJWT` for one, and
   that check is the receiving Holder's, not `Recreate`'s.
 - `jose`: `EncodeSegment` / `DecodeSegment` and `EncodeJSON` / `DecodeJSON` (the strict encodings every part of a token
-  is read with), `DecodeJSONStringMember` (one top-level string member, such as `iss` before the signature is checked,
+  is read with; for a string or key that is not valid UTF-8 `DecodeJSON` returns `ErrMalformed`, and `EncodeJSON`
+  `ErrInvalidArgument` rather than write U+FFFD, except inside a Go type it does not look into, such as a struct),
+  `DecodeJSONStringMember` (one top-level string member, such as `iss` before the signature is checked,
   without building any other value), and the errors every package returns: `ErrMalformed` for bad input,
   `ErrInvalidArgument` for a caller mistake, `ErrUnsupportedAlg` for an alg the caller supplies (Signer, `DigestSigner`,
   allowed list) that the SDK does not implement, and `ErrUnsupportedKey` for a key type or curve it does not implement.

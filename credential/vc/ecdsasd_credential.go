@@ -1,11 +1,15 @@
 package vc
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // ECDSASDCredential is a JSON-LD credential signed with the ecdsa-sd-2023
@@ -39,23 +43,44 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // AddProofByProvider signs the credential into an ecdsa-sd-2023 base proof.
 // mandatoryPaths are always disclosed; all other claims become selectively
 // disclosable. Each path is either a JSON Pointer ("/credentialSubject/name",
-// as in the W3C spec) or a dot path ("credentialSubject.name"). Include
-// "/renderMethod" when the credential has render methods: otherwise a holder
-// can drop or trim them in Derive and the derived proof still verifies.
+// as in the W3C spec) or a dot path ("credentialSubject.name"). An empty path is
+// refused, wrapping jose.ErrInvalidArgument; to make the whole credential
+// mandatory, list each of its top-level members.
+//
+// A holder can leave out of a derived credential whatever is not mandatory,
+// and the verifier cannot tell: without credentialStatus it checks no status,
+// without validUntil the credential does not expire. So include each of these
+// the credential has: "/validFrom" and "/validUntil" ("/issuanceDate" and
+// "/expirationDate" under VC 1.1), "/credentialStatus", "/credentialSchema",
+// "/termsOfUse", "/relatedResource" and "/renderMethod". A path to a member the
+// credential does not have is an error.
 //
 // The proof is bound to the VM WithVerificationMethodKey pins, or by default
-// the issuer's only VM / latest active assertionMethod VM; it must hold a P-256
-// key. Verification still accepts the
+// the assertionMethod VM verificationmethod.SelectDefaultSigningVM picks; it must
+// hold a P-256 key. Verification still accepts the
 // secp256k1 base proofs earlier versions could issue.
 func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvider, mandatoryPaths []string, opts ...CredentialOpt) error {
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
-	if err := refuseReplaceOnJSONLD(getOptions(opts...)); err != nil {
+	mandatoryPointers, err := dotPathsToPointers(mandatoryPaths)
+	if err != nil {
+		return fmt.Errorf("mandatory paths: %w", err)
+	}
+	options, err := checkOptions(e.base.with(opts), optrules.Sign, optrules.JSONLD)
+	if err != nil {
 		return err
+	}
+	jsonld := options.pinToSign()
+	if err := requireConformingToSign(e.base.credentialData, jsonld); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
 	}
 	if err := e.base.executeOptions(signingOptions(opts)...); err != nil {
 		return err
+	}
+	// The derived credential would be refused for it at Verify.
+	if err := e.base.verifyCompactedForm(jsonld); err != nil {
+		return fmt.Errorf("cannot sign: %w", err)
 	}
 	vm, vmURL, err := e.base.resolveSigningVMEntry(opts...)
 	if err != nil {
@@ -64,19 +89,19 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return fmt.Errorf("verification method %q has an unrecognized key type", vmURL)
+		return fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vmURL))
 	}
 
 	switch kind {
 	case verificationmethod.KeyP256:
 		vmPub, err := verificationmethod.ECPubFromVM(vm)
 		if err != nil {
-			return fmt.Errorf("verification method %q: %w", vmURL, err)
+			return fmt.Errorf("verification method %q: %w", errtext.Clip(vmURL), err)
 		}
 
 		return (*jsonmap.JSONMap)(&e.base.credentialData).AddECDSASDBaseProof(
-			signerProvider, vmURL, "assertionMethod", dotPathsToPointers(mandatoryPaths),
-			jsonmap.WithVMPublicKey(vmPub))
+			signerProvider, vmURL, "assertionMethod", mandatoryPointers,
+			jsonmap.WithVMPublicKey(vmPub), jsonmap.WithContextLoader(jsonld.ContextLoader))
 	default:
 		return fmt.Errorf("unsupported key kind %v for ecdsa-sd-2023 credential", kind)
 	}
@@ -84,16 +109,51 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 
 // Derive returns a new credential revealing the mandatory claims plus
 // selectivePaths (JSON Pointers or dot paths, as for AddProofByProvider); the
-// rest are removed. The receiver is unchanged. The result is a plain
-// *JSONCredential — a derived SD credential cannot be derived again.
+// rest are removed. An empty path is refused, wrapping jose.ErrInvalidArgument;
+// to reveal the whole credential, list each of its top-level members except
+// proof.
+//
+// Leaving out a member the data model requires (issuanceDate under VC 1.1,
+// credentialSubject) is refused with ErrNonConformingDocument: Verify would
+// refuse the result. So is a base whose type lacks VerifiableCredential, with
+// any paths. The receiver is unchanged. The result is a plain *JSONCredential:
+// a derived SD credential cannot be derived again.
 func (e *ECDSASDCredential) Derive(selectivePaths []string) (*JSONCredential, error) {
-	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(dotPathsToPointers(selectivePaths))
+	selectivePointers, err := dotPathsToPointers(selectivePaths)
+	if err != nil {
+		return nil, fmt.Errorf("selective paths: %w", err)
+	}
+	derived, err := (*jsonmap.JSONMap)(&e.base.credentialData).DeriveECDSASD(selectivePointers, e.base.jsonld())
 	if err != nil {
 		return nil, fmt.Errorf("failed to derive selective disclosure: %w", err)
 	}
-	return &JSONCredential{
-		credentialData: CredentialData(derived),
-	}, nil
+	if err := checkDerived(e.base.credentialData, CredentialData(derived)); err != nil {
+		return nil, err
+	}
+	return &JSONCredential{keptLoader: e.base.keptLoader, credentialData: CredentialData(derived)}, nil
+}
+
+// checkDerived refuses a derived credential that misses a member the data model
+// requires. A base credential that did not conform itself, as earlier versions
+// could issue, still derives, since WithLegacyDocuments reads the result; one
+// whose type lacks VerifiableCredential does not, since Verify refuses it with
+// or without that option.
+func checkDerived(base, derived CredentialData) error {
+	if err := vcdm.RequireCredentialType(derived["type"]); err != nil {
+		return fmt.Errorf("cannot derive, Verify would refuse the result, under WithLegacyDocuments too: %w", err)
+	}
+	byName := func(m CredentialData) error {
+		doc, err := wireForm(m)
+		if err != nil {
+			return err
+		}
+		return vcdm.CheckCredential(doc, vcdm.Options{})
+	}
+	err := byName(derived)
+	if !errors.Is(err, ErrNonConformingDocument) || errors.Is(byName(base), ErrNonConformingDocument) {
+		return nil
+	}
+	return fmt.Errorf("the paths revealed leave a credential Verify would refuse, reveal the member it misses as well: %w", err)
 }
 
 // --- consumer surface: forwarded to the wrapped JSONCredential ---

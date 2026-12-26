@@ -530,6 +530,16 @@ func TestEncodedAndStatic(t *testing.T) {
 	if _, err := typemeta.ParseEncoded([]byte(doc(a, `,"display":[{"locale":"en","name":"n","rendering":{"simple":{"logo":{"uri":"data:image/svg+xml,%3Csvg%2F%3E"}}}}]`))); err != nil {
 		t.Errorf("ParseEncoded with a percent-encoded data: logo: %v", err)
 	}
+	// draft 19 §5.2: extends names another type; §7.4: no circular dependency.
+	if _, err := (typemeta.Document{VCT: a, Extends: a}).Encode(); !errors.Is(err, typemeta.ErrCycle) {
+		t.Errorf("Encode of a type that extends itself: got %v, want ErrCycle", err)
+	}
+	if _, err := typemeta.ParseEncoded([]byte(doc(a, `,"extends":"`+a+`"`))); !errors.Is(err, typemeta.ErrCycle) {
+		t.Errorf("ParseEncoded of a type that extends itself: got %v, want ErrCycle", err)
+	}
+	if _, err := (typemeta.Document{VCT: a, Extends: a + "/parent"}).Encode(); err != nil {
+		t.Errorf("Encode with another type in Extends: %v", err)
+	}
 	// A publisher cannot write an extends#integrity no Consumer can check.
 	parent := typemeta.Integrity([]byte(doc("https://b.example/t", "")))
 	for _, v := range []string{"md5-x " + parent, "  "} {

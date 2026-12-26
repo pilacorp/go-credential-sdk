@@ -1,14 +1,14 @@
 package signer
 
 import (
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"math/big"
 	"strings"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 )
 
 var _ SignerProvider = (*P256Provider)(nil)
@@ -26,6 +26,15 @@ func NewP256Provider(priv *ecdsa.PrivateKey) (*P256Provider, error) {
 	if priv == nil {
 		return nil, fmt.Errorf("p256 private key is nil")
 	}
+	// ecdsa.Sign dereferences the scalar and the public point. The point is
+	// checked before the curve, so a key that has a scalar and is not a point
+	// gets ErrNotPoint whatever its curve.
+	if priv.D == nil {
+		return nil, fmt.Errorf("p256 private key has no scalar")
+	}
+	if !eckey.IsPoint(&priv.PublicKey) {
+		return nil, fmt.Errorf("p256 private key: %w", eckey.ErrNotPoint)
+	}
 	if priv.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("private key is not P-256")
 	}
@@ -39,22 +48,13 @@ func NewP256ProviderFromHex(privHex string) (*P256Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode p256 private key hex: %w", err)
 	}
-	// Left-pad scalars whose hex omits leading zero bytes; NewPrivateKey wants 32.
+	// Left-pad scalars whose hex omits leading zero bytes; ParseRawPrivateKey wants 32.
 	if len(b) > 0 && len(b) < 32 {
 		b = append(make([]byte, 32-len(b)), b...)
 	}
-	ecdhPriv, err := ecdh.P256().NewPrivateKey(b)
+	priv, err := eckey.ParseP256PrivateKey(b)
 	if err != nil {
 		return nil, fmt.Errorf("invalid p256 private key: %w", err)
-	}
-	pubBytes := ecdhPriv.PublicKey().Bytes() // 0x04 || X(32) || Y(32)
-	priv := &ecdsa.PrivateKey{
-		PublicKey: ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(pubBytes[1:33]),
-			Y:     new(big.Int).SetBytes(pubBytes[33:65]),
-		},
-		D: new(big.Int).SetBytes(b),
 	}
 	return &P256Provider{sign: p256SignFunc(priv), pub: &priv.PublicKey}, nil
 }
@@ -95,15 +95,4 @@ func p256SignFunc(priv *ecdsa.PrivateKey) func([]byte) ([]byte, error) {
 		s.FillBytes(out[32:])
 		return out, nil
 	}
-}
-
-// NormalizeLowS returns s if s <= n/2, otherwise n-s, so signatures are
-// accepted by verifiers that reject high-S (e.g. @noble/curves).
-func NormalizeLowS(curve elliptic.Curve, s *big.Int) *big.Int {
-	n := curve.Params().N
-	halfN := new(big.Int).Rsh(n, 1)
-	if s.Cmp(halfN) > 0 {
-		return new(big.Int).Sub(n, s)
-	}
-	return s
 }

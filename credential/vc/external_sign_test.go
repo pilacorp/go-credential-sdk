@@ -11,16 +11,16 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExternalSigningFlow_VC(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	credentialData := vc.CredentialContents{
 		Context: []interface{}{
-			"https://www.w3.org/2018/credentials/v1",
-			"https://w3id.org/security/data-integrity/v2",
+			"https://www.w3.org/ns/credentials/v2",
 		},
 		Types:     []string{"VerifiableCredential"},
 		Issuer:    "did:example:issuer",
@@ -30,7 +30,7 @@ func TestExternalSigningFlow_VC(t *testing.T) {
 		},
 	}
 	credential, err := vc.NewJSONCredential(credentialData)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	proof := &dto.Proof{
 		Type:               "DataIntegrityProof",
@@ -41,13 +41,13 @@ func TestExternalSigningFlow_VC(t *testing.T) {
 	}
 
 	docHash, err := credential.GetSigningInput()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	proofHash, err := credential.CreateProofSigning(docHash, proof)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	r, s, err := ecdsa.Sign(rand.Reader, privateKey, proofHash)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	rBytes := r.Bytes()
 	sBytes := s.Bytes()
@@ -58,10 +58,10 @@ func TestExternalSigningFlow_VC(t *testing.T) {
 	proof.ProofValue = verificationmethod.EncodeMultibaseKey(sigBytes)
 
 	err = credential.AddCustomProof(proof)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	output, err := credential.Serialize()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	outMap := output.(map[string]interface{})
 	assert.NotNil(t, outMap["proof"])
 

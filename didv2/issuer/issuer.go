@@ -20,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/signeraddr"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
 )
 
@@ -35,7 +36,8 @@ import (
 // This signature is required for all DID creation transactions.
 //
 // The input parameter contains all the information needed to build the signature payload.
-// The issuerSigner parameter must be a valid SignerProvider with the Issuer's private key.
+// The issuerSigner parameter must be a valid SignerProvider with the Issuer's private key:
+// its address must be input.IssuerAddress.
 //
 // Returns a Signature containing R, S, V components, or an error if signing fails.
 func GenerateIssueDIDSignature(input *IssueDIDPayload, issuerSigner signer.SignerProvider) (*Signature, error) {
@@ -46,6 +48,11 @@ func GenerateIssueDIDSignature(input *IssueDIDPayload, issuerSigner signer.Signe
 	// 1. Build issue DID payload.
 	payload, err := BuildIssueDIDPayload(input)
 	if err != nil {
+		return nil, err
+	}
+
+	// The contract would recover another address and revert.
+	if err := signeraddr.Require("issuer signer", issuerSigner, input.IssuerAddress); err != nil {
 		return nil, err
 	}
 
@@ -77,7 +84,7 @@ func BuildIssueDIDPayload(input *IssueDIDPayload) ([]byte, error) {
 	// 2. Build issue DID payload
 	payload, err := abiEncodePacked(
 		[]string{"string", "address", "address", "uint8", "uint64", "bytes32"},
-		[]string{CapCreateAction, input.IssuerAddress, input.DidAddress, strconv.Itoa(int(input.DidType)), strconv.Itoa(int(input.Epoch)), input.CapID},
+		[]string{CapCreateAction, input.IssuerAddress, input.DidAddress, strconv.Itoa(int(input.DidType)), strconv.FormatUint(input.Epoch, 10), input.CapID},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode payload to issue DID payload: %w", err)
@@ -92,10 +99,56 @@ func BuildIssueDIDPayload(input *IssueDIDPayload) ([]byte, error) {
 	return dataToSign, nil
 }
 
+// GenerateUpdateCapabilitySignature signs the CAP_UPDATE capability that lets
+// input.DidAddress send its own setAttribute or setDocumentHash.
+func GenerateUpdateCapabilitySignature(input *UpdateCapabilityPayload, issuerSigner signer.SignerProvider) (*Signature, error) {
+	if issuerSigner == nil {
+		return nil, fmt.Errorf("issuer signer is required")
+	}
+
+	payload, err := BuildUpdateCapabilityPayload(input)
+	if err != nil {
+		return nil, err
+	}
+
+	// The contract would recover another address and revert.
+	if err := signeraddr.Require("issuer signer", issuerSigner, input.IssuerAddress); err != nil {
+		return nil, err
+	}
+
+	return SignPayload(crypto.Keccak256Hash(payload).Bytes(), issuerSigner)
+}
+
+// BuildUpdateCapabilityPayload builds the bytes the contract hashes for a
+// CAP_UPDATE:
+//
+//	0x19 0x00 ‖ registry ‖ "CAP_UPDATE" ‖ issuer ‖ did ‖ uint64 epoch ‖ capId
+//
+// the same EIP-191 version-0 framing as BuildIssueDIDPayload, with no DID type.
+func BuildUpdateCapabilityPayload(input *UpdateCapabilityPayload) ([]byte, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+
+	payload, err := abiEncodePacked(
+		[]string{"string", "address", "address", "uint64", "bytes32"},
+		[]string{CapUpdateAction, input.IssuerAddress, input.DidAddress, strconv.FormatUint(input.Epoch, 10), input.CapID},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode update capability payload: %w", err)
+	}
+
+	dataToSign := []byte{0x19, 0x00}
+	dataToSign = append(dataToSign, common.HexToAddress(input.ContractAddress).Bytes()...)
+
+	return append(dataToSign, payload...), nil
+}
+
 // SignPayload signs the provided payload using the issuer signer.
 //
 // The payload should be the hash of the EIP-191 payload (from BuildIssueDIDPayload).
-// The signature is normalized to Ethereum format (V = 27 or 28).
+// The signature is normalized to Ethereum format (V = 27 or 28) and to low s
+// (s <= n/2), which the contract's ECDSA.recover requires.
 //
 // Returns a Signature with R, S, V components, or an error if signing fails.
 func SignPayload(

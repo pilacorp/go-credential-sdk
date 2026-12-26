@@ -12,9 +12,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/vmid"
 )
 
 // Verification method types and contexts published by this package.
@@ -22,7 +25,8 @@ const (
 	secp256k1VMType = "EcdsaSecp256k1VerificationKey2019"
 	multikeyVMType  = "Multikey"
 
-	// cidContext defines Multikey, publicKeyMultibase and revoked.
+	// cidContext defines Multikey, publicKeyMultibase, JsonWebKey,
+	// publicKeyJwk and revoked.
 	cidContext = "https://www.w3.org/ns/cid/v1"
 )
 
@@ -84,7 +88,9 @@ func GenerateDualCurveKeyPair() (*KeyPair, error) {
 // The didType parameter specifies the type of DID (People, Item, Location, Activity).
 // The metadata parameter contains additional key-value pairs for the document.
 // The extraVMs parameter publishes extra verification methods with the id and
-// purposes each spec sets; "#key-1" is reserved for didPublicKey.
+// purposes each spec sets; "#key-1" is reserved for didPublicKey. Each needs its
+// Controller: an empty one is not filled in, and Validate refuses it. A revoked time
+// in a spec is written as NewVerificationMethods says.
 func GenerateDIDDocument(
 	didPublicKey, did, hash, issuerDID string,
 	didType DIDType,
@@ -121,11 +127,53 @@ func GenerateDIDDocument(
 
 // canonicalVMID expands a "#fragment" reference into a full DID URL.
 func canonicalVMID(did, idOrFragment string) string {
-	if strings.HasPrefix(idOrFragment, "#") {
-		return did + idOrFragment
+	return vmid.Absolute(did, idOrFragment)
+}
+
+// checkMethodID refuses the full id of a method that is no DID URL by the
+// characters it holds. DID Core 1.0 §3.2 takes path, query and fragment from RFC
+// 3986 §3.3 to §3.5: unreserved, sub-delims, ":", "@", "/", "?", "%" with two
+// hex digits, and one "#". It does not ask for a scheme, so a relative id passes.
+func checkMethodID(id string) error {
+	refuse := func(why string) error {
+		return fmt.Errorf("verification method id %s is not a DID URL: %s; use a DID URL such as did:nda:0xabc#key-4", errtext.Quote(id), why)
+	}
+	hashes := 0
+	for i := 0; i < len(id); i++ {
+		switch c := id[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case strings.IndexByte("-._~!$&'()*+,;=:@/?", c) >= 0:
+		case c == '#':
+			if hashes++; hashes > 1 {
+				return refuse(`it has more than one "#"`)
+			}
+		case c == '%':
+			if len(id)-i < 3 || !isHexDigit(id[i+1]) || !isHexDigit(id[i+2]) {
+				return refuse(`a "%" is not followed by two hex digits`)
+			}
+		default:
+			return refuse("it has a character a URL cannot hold")
+		}
 	}
 
-	return idOrFragment
+	return nil
+}
+
+// didSyntax is the DID syntax of DID Core 1.0 §3.1. Segments before the last may be
+// empty.
+var didSyntax = regexp.MustCompile(`^did:[a-z0-9]+:(?:(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})*:)*(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+$`)
+
+// checkDID refuses a value that is no DID of any method.
+func checkDID(s string) error {
+	if !didSyntax.MatchString(s) {
+		return fmt.Errorf("%s is not a DID", errtext.Quote(s))
+	}
+
+	return nil
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 // NewSpec pairs a VM with its purposes; no purpose means both.
@@ -136,6 +184,13 @@ func NewSpec(vm VerificationMethod, purposes ...VerificationPurpose) Verificatio
 // NewVerificationMethods splits complete specs into the document's verification
 // methods and its two relationship arrays. It rejects any purpose outside
 // supportedPurposes instead of silently dropping the key from both arrays.
+//
+// A purpose no spec asks for comes back as an empty array, which
+// DIDDocument.Validate refuses: set it to nil, which leaves the property out.
+//
+// A revoked time in a spec is written in UTC with the fraction of a second
+// dropped, also when the method comes from an existing document. To rebuild a
+// published document with its hash, put its methods in a DIDDocument as they are.
 func NewVerificationMethods(
 	specs ...VerificationMethodSpec,
 ) (vms []VerificationMethod, authentication, assertionMethod []string, err error) {
@@ -144,7 +199,7 @@ func NewVerificationMethods(
 	assertionMethod = make([]string, 0, len(specs))
 
 	for _, s := range specs {
-		vms = append(vms, s.VM)
+		vms = append(vms, ownMethod(s.VM))
 
 		for _, p := range s.purposes() {
 			switch p {
@@ -153,7 +208,7 @@ func NewVerificationMethods(
 			case PurposeAssertionMethod:
 				assertionMethod = append(assertionMethod, s.VM.Id)
 			default:
-				return nil, nil, nil, fmt.Errorf("verification method %s: unsupported purpose: %q", s.VM.Id, p)
+				return nil, nil, nil, fmt.Errorf("verification method %s: unsupported purpose: %s", errtext.Quote(s.VM.Id), errtext.Quote(string(p)))
 			}
 		}
 	}
@@ -161,9 +216,9 @@ func NewVerificationMethods(
 	return vms, authentication, assertionMethod, nil
 }
 
-// documentContext builds @context: DID Core 1.0 §6.1 requires did/v1 first,
+// documentContext builds @context: DID Core 1.0 §6.3.1 requires did/v1 first,
 // then the security context, plus the CID context when the document publishes
-// a Multikey VM.
+// a Multikey or JsonWebKey VM.
 func documentContext(vms []VerificationMethod) []string {
 	ctx := []string{
 		"https://www.w3.org/ns/did/v1",
@@ -171,12 +226,18 @@ func documentContext(vms []VerificationMethod) []string {
 	}
 
 	for i := range vms {
-		if vms[i].Type == multikeyVMType {
+		if needsCIDContext(vms[i].Type) {
 			return append(ctx, cidContext)
 		}
 	}
 
 	return ctx
+}
+
+// needsCIDContext reports whether a VM type is defined by the CID context
+// rather than the security context.
+func needsCIDContext(vmType string) bool {
+	return vmType == multikeyVMType || vmType == jsonWebKeyVMType
 }
 
 // NewSecp256k1VM builds a complete secp256k1 VM from a "#name" fragment.

@@ -79,12 +79,14 @@ An empty trusted set is for a local experiment, or for exploring a chain whose
 deployments you are still discovering — cases where a `true` does not have to mean
 anything.
 
+The emitter is what the RPC node reports. The node itself is believed: one that lies
+can make up a receipt. Use a node you trust, over `https` or `wss`.
+
 ## Inputs
 
-You supply the proof components directly (this package does not call the
-authen-service API). They typically come from the authen-service proof endpoint
-`GetVCProofByHash` / `GetVCProofByID`, which returns exactly these fields
-(including `TxHash` for the by-transaction path):
+You supply the proof components directly (this package calls no service but the
+chain's node). They typically come from the service that anchored the credential
+(with `TxHash` for the by-transaction path):
 
 - `IssuerAddress` — issuer's Ethereum address (`0x…`). **Derive it from the VC's
   own `issuer` and check it against the issuers you trust; never take it from the
@@ -96,7 +98,7 @@ authen-service API). They typically come from the authen-service proof endpoint
 - `Proof` — ordered sibling hashes (32-byte hex each; empty for a single-leaf tree)
 - `TxHash` — hash of the anchoring transaction (32-byte hex) — **`VerifyVCHashByTx` only**
 - `ContractAddress` — optional, **`VerifyVCHashByTx` only.** The deployment that
-  anchored this proof, as the proof API reported it for that anchoring. Leave it
+  anchored this proof, as the service that anchored it reported it. Leave it
   empty and any trusted deployment may supply the root; set it and only that one
   may. Setting it is strictly safer, and it must name an address already passed
   to `NewCredentialRegistry` — pinning narrows what is believed and can never
@@ -128,10 +130,18 @@ hand over a perfectly valid proof. `true` then means "that address anchored this
 — which is true and worthless. The address has to be the one the VC names, and
 one you recognise.
 
-`TxHash`, `Proof` and `ContractAddress` are safe to take from the bundle: they
-cannot make a false claim verify. A bad one yields `false`, or an error —
-`ErrTxNotFound` for an unknown hash, `ErrUntrustedContract` for an untrusted
-pin — so cap retries on `ErrTxNotFound` when the hash came from the holder.
+`TxHash` and `ContractAddress` are safe to take from the bundle: they cannot make
+a false claim verify. A bad one yields `false`, or an error — `ErrTxNotFound` for
+an unknown hash, `ErrUntrustedContract` for an untrusted pin — so cap retries on
+`ErrTxNotFound` when the hash came from the holder.
+
+`Proof` is as safe as the way the issuer made its leaves. An issuer that anchors a
+hash someone handed it may be anchoring `keccak256(a, b)`: `a` then verifies, with
+`b` as its first sibling, though the issuer never saw it. The contract records no
+leaf count, so this package cannot tell. An issuer prevents it by computing every
+leaf from the credential it signed. A verifier that has the tree's leaf count from
+the issuer, not from the holder, can check it too: `IsRootAnchored`, then
+[`vcanchor.VerifyReceiptForVC`](../vcanchor/README.md#receipt), which refuses a proof of the wrong length.
 
 ## Usage
 
@@ -196,7 +206,7 @@ complete answer, already known. Returning an error would claim the check never
 happened.
 
 It is also close to unreachable in practice: a `tx_hash` obtained from the
-authen-service proof API is always a successful anchoring, because the anchoring
+service that anchored the root is always a successful anchoring, because the anchoring
 row is only written after a successful receipt. A reverted hash arriving here
 means the caller supplied one that did not come from there.
 
@@ -228,6 +238,32 @@ case !anchored:
 }
 ```
 
+### Timeouts and error texts
+
+A call is given 30 seconds when its context has no deadline, and connecting to a
+`ws` or IPC endpoint takes no longer than that either. A deadline of your own, shorter or
+longer, is used as it is.
+
+An error text leaves out the path, the query and the credentials of the RPC URL,
+where providers put API keys, and the body of an HTTP error response. The scheme
+and host can appear, and so can text the node wrote itself, such as the message
+of a JSON-RPC error, cut to 256 bytes; a node that repeats the URL there shows
+it. The cause stays in the chain for `errors.Is` and `errors.As`, so a reporter
+that prints each error of the chain prints the URL.
+
+### Behaviour changes
+
+- `NewCredentialRegistry` with a `ws` or IPC URL fails after 30 seconds instead
+  of waiting for good, and a call whose context has no deadline ends after 30
+  seconds. A `ws` reconnect without a deadline ends after 30 seconds too, not 10.
+- `NewCredentialRegistry` refuses a URL that starts with a scheme other than
+  `http`, `https`, `ws`, `wss` and `stdio` without naming it; it was refused before, by
+  a text that printed it.
+- Error texts leave out what is listed above. The sentinels and `errors.Is` and
+  `errors.As` give what they gave.
+- `VerifyByTxRequest.Validate` and `VerifyRequest.Validate` refuse 64 characters
+  that are not hex. The verify calls already refused them, later on.
+
 ## API
 
 ### Which contract each function works against
@@ -246,16 +282,15 @@ The four marked ❌ all resolve `(issuer, treeIndex)`, and the current contract
 records no tree index anywhere — not in storage, not in an event. So there is no
 replacement that takes one, and none can be written: `(issuer, treeIndex) → root`
 is not derivable from chain data any more. That mapping now lives off-chain, in
-the issuer service's database.
+the database of the service that anchored the credential.
 
 Which is why migrating off them splits in two:
 
-- **A caller that can carry a tx hash** uses `VerifyVCHashByTx`. The proof API
-  already returns one alongside the proof, so usually nothing extra is needed.
+- **A caller that can carry a tx hash** uses `VerifyVCHashByTx`. Store
+  that hash with the proof; the service that anchored the credential has it.
 - **A caller that must keep the old call shape** — issuer, tree index, leaf,
-  proof — goes through the issuer service's `POST /api/v1/credentials/verify-hash`
-  instead. It holds the database that still maps a tree index to its anchoring
-  transaction; this package has no database and cannot.
+  proof — needs a service that stores which transaction anchored each tree index;
+  this package has no database and cannot.
 
 `GetAnchoredRoot` fails differently from the other three, and worse: they fail at
 the RPC layer, while it returns a **well-formed negative**, so a caller that
@@ -268,7 +303,8 @@ Serving both the view functions and log reading needs **two `CredentialRegistry`
 instances**, one per deployment.
 
 - `NewCredentialRegistry(rpcURL, contractAddress string, alsoTrust ...string) (*CredentialRegistry, error)` —
-  connect to the chain (RPC connection is required). The two address parameters
+  a `ws` or IPC endpoint is connected here; an `http` one is contacted by the
+  first call, so a wrong address shows up there. The two address parameters
   answer two different questions: `contractAddress` is **who to call**, needed
   only by the three view functions, and `alsoTrust` is **whose logs to believe** —
   those addresses are never called. Both feed the trusted set and position in it

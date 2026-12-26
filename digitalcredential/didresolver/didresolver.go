@@ -1,5 +1,5 @@
 // Package didresolver resolves the keys of an issuer whose iss is a DID, by
-// W3C DID Resolution v1.0 (Candidate Recommendation Draft, 3 November 2026).
+// W3C DID Resolution v1.0 (Candidate Recommendation Draft, 28 November 2026).
 // draft-ietf-oauth-sd-jwt-vc-19 §2.5 leaves key discovery beyond its own two
 // mechanisms to "separate specifications or ecosystem regulations", and a
 // Resolver is one such mechanism: an issuerkey.Resolver for the Verifier of
@@ -12,7 +12,8 @@
 // §4), not deactivated (DID Resolution §4.3), and only the verification
 // methods its assertionMethod lists (W3C Controlled Identifiers v1.0, CID,
 // §2.3.2), each belonging to this document (CID §3.3) and accepted by
-// DefaultAcceptKey or Config.AcceptKey.
+// DefaultAcceptKey or Config.AcceptKey. A document with a method whose members
+// are not in the form CID §2.2 sets is not used at all (CID §1.3, §3.3).
 //
 // Every Keys makes one Resolve: nothing is cached, so a revocation is seen on
 // the next call. A deployment that wants a cache puts it in a DIDResolver of
@@ -60,9 +61,10 @@ type Config struct {
 	// AcceptKey decides which keys of the document verify tokens, in place of
 	// DefaultAcceptKey; nil uses DefaultAcceptKey. It is called once for each
 	// method of assertionMethod that belongs to this document and holds a
-	// key this SDK reads. A method whose revoked or expires time cannot be
-	// read is dropped without a call. It is trusted code, called from several
-	// goroutines at once.
+	// key this SDK reads. A document with a method whose revoked or expires
+	// is not a dateTimeStamp has no key, so no call is made; a method whose
+	// time is the zero time is dropped without a call. It is trusted code,
+	// called from several goroutines at once.
 	AcceptKey AcceptKeyFunc
 }
 
@@ -76,7 +78,7 @@ type KeyInfo struct {
 	Revoked, Expires time.Time
 	// RevocationReason is the revocationReason the document gives, such as
 	// "superseded" or "keyCompromise" (RFC 5280 §5.3.1), "" when it gives
-	// none or not as a string. W3C CID defines no such property.
+	// none. W3C CID defines no such property.
 	RevocationReason string
 	// At is the time Keys judges the method by.
 	At time.Time
@@ -156,7 +158,8 @@ func New(cfg Config) (*Resolver, error) {
 //     reason), or holds no single key this SDK reads. The key is read from
 //     its material property, whatever the method's type: publicKeyMultibase
 //     holding a P-256 Multikey, publicKeyJwk holding a P-256 or secp256k1
-//     public JWK, or publicKeyHex, read only when the type is
+//     public JWK whose use, alg and key_ops, if present, allow verifying with
+//     it (jwk.ToVerificationKey), or publicKeyHex, read only when the type is
 //     EcdsaSecp256k1VerificationKey2019, since hex names no curve;
 //   - an error wrapping issuerkey.ErrIssuerNotSupported: before any request,
 //     iss is not a conformant DID (DID Core 1.0 §3.1); or the DID resolver
@@ -164,8 +167,9 @@ func New(cfg Config) (*Resolver, error) {
 //     the result that §9.1 gives one of those (INVALID_DID, INVALID_DID_URL,
 //     INVALID_OPTIONS, METHOD_NOT_SUPPORTED, FEATURE_NOT_SUPPORTED);
 //   - an error wrapping issuerkey.ErrNoUsableKey: the DID does not exist or
-//     is deactivated (status 404 or 410, NOT_FOUND or deactivated in the
-//     result, DID Resolution §4.4), or its document is not valid;
+//     is deactivated (status 404 or 410, NOT_FOUND in the result, or
+//     deactivated in its metadata, DID Resolution §4.3, §4.4), or its resolution result or document is
+//     not valid (ReadResolution, CheckDocument);
 //   - any other error: the document could not be found out, wrapping the
 //     cause; an error type in the result other than those above is one, such
 //     as INTERNAL_ERROR. With Config.URL that is a StatusError,

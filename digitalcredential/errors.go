@@ -18,7 +18,8 @@ const (
 	// the string is not an SD-JWT in compact form (RFC 9901 §4): see
 	// sdjwt.Split for the structural rules and the size limits. From Verify
 	// also: a JWS or JSON this SDK does not read, a header with crit or b64,
-	// an iss, exp, nbf, iat or aud of the wrong type, a vct, aka_vcts or
+	// an iss, sub, exp, nbf, iat, aud or jti of the wrong type, an iss, sub or
+	// aud holding ":" that is not a URI (RFC 7519 §2, §4.1), a vct, aka_vcts or
 	// vct#integrity of the wrong shape (draft-ietf-oauth-sd-jwt-vc-19
 	// §2.2.2.1-2.2.2.3, §5.3), or a status claim of the wrong shape
 	// (draft-ietf-oauth-status-list-21 §6.2). When Key Binding is required,
@@ -61,7 +62,8 @@ const (
 	// issuermeta.ErrRedirectNotAllowed or an issuermeta.StatusError.
 	CodeIssuerKeyUnavailable Code = "ISSUER_KEY_UNAVAILABLE"
 	// CodeAlgNotAllowed: the Issuer-signed JWT alg is none, not ES256 or
-	// ES256K, or not in WithAllowedAlgs (RFC 9901 §7.1 step 2a).
+	// ES256K, or not in WithAllowedAlgs (RFC 9901 §7.1 step 2a). Verify answers
+	// it before it asks the issuerkey.Resolver.
 	CodeAlgNotAllowed Code = "ALG_NOT_ALLOWED"
 	// CodeSignatureInvalid: the Issuer-signed JWT signature does not verify
 	// with the issuer key, or its alg does not match that key (RFC 9901 §7.1

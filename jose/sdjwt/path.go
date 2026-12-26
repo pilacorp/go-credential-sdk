@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/jose"
+	"github.com/pilacorp/go-credential-sdk/jose/internal/errtext"
 )
 
 // Path points at one claim: a string element selects an object key, an int
@@ -31,14 +32,45 @@ func (p Path) validate() error {
 		case string:
 		case int:
 			if v < 0 {
-				return fmt.Errorf("%w: sdjwt: path %s has a negative index", jose.ErrInvalidArgument, p)
+				return pathError(p, "path ", " has a negative index")
 			}
 		default:
-			return fmt.Errorf("%w: sdjwt: path %s has an element of type %T, want string or int", jose.ErrInvalidArgument, p, el)
+			return pathError(p, "path ", fmt.Sprintf(" has an element of type %T, want string or int", el))
 		}
 	}
 	return nil
 }
+
+// PathError is a jose.ErrInvalidArgument that names one claim path: a path
+// or decoy path given to Conceal, or where in the claims a reserved name sits.
+// Error writes Path as Path.String does, but at most its first jose.MaxJSONDepth
+// elements and the start of each name, since both can be as long as the caller's
+// input; Text writes it whole, by the function given, for a caller that takes
+// paths in another notation.
+type PathError struct {
+	Path          Path
+	before, after string
+}
+
+func pathError(p Path, before, after string) *PathError {
+	return &PathError{Path: p, before: before, after: after}
+}
+
+func (e *PathError) Error() string {
+	return e.Text(func(p Path) string {
+		if len(p) > jose.MaxJSONDepth {
+			return p[:jose.MaxJSONDepth].format(errtext.Quote) + "..."
+		}
+		return p.format(errtext.Quote)
+	})
+}
+
+// Text is the error text with the path written by name.
+func (e *PathError) Text(name func(Path) string) string {
+	return jose.ErrInvalidArgument.Error() + ": sdjwt: " + e.before + name(e.Path) + e.after
+}
+
+func (e *PathError) Unwrap() error { return jose.ErrInvalidArgument }
 
 // String writes the path as a JSON-like array, e.g. ["nationalities",0].
 func (p Path) String() string { return p.format(strconv.Quote) }

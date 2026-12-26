@@ -46,8 +46,9 @@ func TestJWTCredential_ChecksExpAndNbf(t *testing.T) {
 		wantErr string
 	}{
 		{
+			// nbf and exp represent the dates of the vc claim (VCDM 1.1 §6.3.1).
 			name:   "inside both windows",
-			claims: map[string]interface{}{"nbf": now.Add(-time.Hour).Unix(), "exp": now.Add(time.Hour).Unix()},
+			claims: map[string]interface{}{"nbf": now.Add(-24 * time.Hour).Unix(), "exp": now.Add(24 * time.Hour).Unix()},
 		},
 		{
 			// The case the inner pair cannot see: the credential is still valid,
@@ -59,7 +60,7 @@ func TestJWTCredential_ChecksExpAndNbf(t *testing.T) {
 		{
 			name:    "nbf is in the future",
 			claims:  map[string]interface{}{"nbf": now.Add(time.Hour).Unix()},
-			wantErr: "not valid before",
+			wantErr: "jwt: not yet valid",
 		},
 		{
 			name:   "no time claims at all",
@@ -102,24 +103,26 @@ func TestJWTCredential_ChecksExpAndNbf(t *testing.T) {
 				t.Fatalf("parse: %v", err)
 			}
 
-			// Without the option nothing about time is checked, here as before.
-			if err := parsed.Verify(vc.WithResolver(resolver)); err != nil {
-				t.Fatalf("a plain Verify must not look at time claims: %v", err)
-			}
-
-			err = parsed.Verify(vc.WithResolver(resolver), vc.WithCheckExpiration())
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("a token inside its window was refused: %v", err)
+			// exp and nbf bind the signature (RFC 7519 §4.1.4, §4.1.5), so a
+			// plain Verify checks them, as on vc+jwt; WithCheckExpiration adds
+			// the document's dates and changes nothing here.
+			for _, opts := range [][]vc.CredentialOpt{
+				{vc.WithResolver(resolver)},
+				{vc.WithResolver(resolver), vc.WithCheckExpiration()},
+			} {
+				err := parsed.Verify(opts...)
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Fatalf("a token inside its window was refused: %v", err)
+					}
+					continue
 				}
-
-				return
-			}
-			if err == nil {
-				t.Fatal("a token outside its own time claims was accepted")
-			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
+				if err == nil {
+					t.Fatal("a token outside its own time claims was accepted")
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want one mentioning %q", err, tc.wantErr)
+				}
 			}
 		})
 	}
@@ -142,7 +145,7 @@ func TestNewJOSECredential_RefusesWhatParseWouldRefuse(t *testing.T) {
 
 	contents := func() vc.CredentialContents {
 		return vc.CredentialContents{
-			Context:   []interface{}{"https://www.w3.org/ns/credentials/v2"},
+			Context:   []interface{}{"https://www.w3.org/ns/credentials/v2", examplesV2},
 			Types:     []string{"VerifiableCredential"},
 			Issuer:    did,
 			ValidFrom: time.Now().Add(-time.Hour),

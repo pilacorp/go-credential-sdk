@@ -3,7 +3,12 @@ package subdid
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
+	"strings"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
 	"github.com/pilacorp/go-credential-sdk/didv2/signer"
@@ -51,6 +56,56 @@ func TestGenerateSubDID_Refuses(t *testing.T) {
 		provider(t, rootR1PrivateKeyHex), provider(t, row1PrivateKeyHex)); err == nil {
 		t.Error("an empty subID was accepted")
 	}
+	if _, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDType(4), nil,
+		provider(t, rootR1PrivateKeyHex), provider(t, row1PrivateKeyHex)); err == nil || !strings.HasPrefix(err.Error(), "subdid: unknown DID type 4") {
+		t.Errorf("type 4: %v", err)
+	}
+}
+
+type countedSigner struct {
+	signer.SignerProvider
+	calls int
+}
+
+func (s *countedSigner) Sign(payload []byte) ([]byte, error) {
+	s.calls++
+
+	return s.SignerProvider.Sign(payload)
+}
+
+// The root key signs only for a document that stands.
+func TestGenerateSubDID_TheRootSignsLast(t *testing.T) {
+	noController := did.NewSpec(did.VerificationMethod{Id: row1SubDID + "#key-2", Type: secp256k1VMType, PublicKeyHex: row1PublicKeyHex})
+
+	for name, tt := range map[string]struct {
+		metadata map[string]any
+		options  []SubDIDOption
+	}{
+		"method without controller": {nil, []SubDIDOption{WithSubDIDVerificationMethods(noController)}},
+		"negative zero in metadata": {map[string]any{"x": math.Copysign(0, -1)}, nil},
+	} {
+		root := &countedSigner{SignerProvider: provider(t, rootR1PrivateKeyHex)}
+
+		_, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDTypePeople, tt.metadata, root, provider(t, row1PrivateKeyHex), tt.options...)
+		if err == nil || root.calls != 0 {
+			t.Errorf("%s: error %v, the root signed %d times", name, err, root.calls)
+		}
+	}
+}
+
+// The rootConsent of the caller's metadata is dropped before the document is
+// hashed, so one that cannot be hashed is replaced like any other.
+func TestGenerateSubDID_DropsTheCallersRootConsent(t *testing.T) {
+	res, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDTypePeople, map[string]any{"rootConsent": math.Copysign(0, -1)},
+		provider(t, rootR1PrivateKeyHex), provider(t, row1PrivateKeyHex))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored, err := json.Marshal(res.Document)
+	if err != nil || string(stored) != createSubDIDJSON || res.Signature != createSignature {
+		t.Errorf("document %s, signature %s, %v; want the vector", stored, res.Signature, err)
+	}
 }
 
 func ExampleGenerateSubDID() {
@@ -87,4 +142,41 @@ func ExampleGenerateSubDID() {
 	// Output:
 	// did:nda:0x86b2efd244acb31eb238a65ca05476ab42558071
 	// true
+}
+
+// highSProvider returns n-s with the recovery id flipped, as an HSM or cloud
+// KMS signer may: the same signature for the same key.
+type highSProvider struct{ signer.SignerProvider }
+
+func (h highSProvider) Sign(payload []byte) ([]byte, error) {
+	sig, err := h.SignerProvider.Sign(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	s := new(big.Int).SetBytes(sig[32:64])
+	s.Sub(crypto.S256().Params().N, s).FillBytes(sig[32:64])
+	sig[64] ^= 1
+
+	return sig, nil
+}
+
+// Review of #230 (F4): GenerateSubDID with signers that return a high s gives
+// the same document and signature as the vector: the package folds its own
+// signers' output, while the verifiers still refuse a high s they are given.
+func TestGenerateSubDIDFoldsAHighSSigner(t *testing.T) {
+	res, err := GenerateSubDID(rootR1, subIDS1, row1PublicKeyHex, did.DIDTypePeople, nil,
+		highSProvider{provider(t, rootR1PrivateKeyHex)}, highSProvider{provider(t, row1PrivateKeyHex)})
+	if err != nil {
+		t.Fatalf("GenerateSubDID: %v", err)
+	}
+
+	stored, err := json.Marshal(res.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(stored) != createSubDIDJSON || res.Signature != createSignature {
+		t.Errorf("document %s signature %s, want the vectors", stored, res.Signature)
+	}
 }

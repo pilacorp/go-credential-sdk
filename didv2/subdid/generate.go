@@ -32,7 +32,8 @@ type subDIDConfig struct {
 	extraVMs []did.VerificationMethodSpec
 }
 
-// WithSubDIDVerificationMethods adds secondary verification methods.
+// WithSubDIDVerificationMethods adds secondary verification methods. Each must have
+// its Controller set, normally to the Sub-DID: an empty one is refused, not filled in.
 func WithSubDIDVerificationMethods(specs ...did.VerificationMethodSpec) SubDIDOption {
 	return func(c *subDIDConfig) { c.extraVMs = append(c.extraVMs, specs...) }
 }
@@ -54,8 +55,8 @@ func GenerateSubDID(
 	if rootSigner == nil || subSigner == nil {
 		return nil, errors.New("subdid: root signer and Sub-DID signer are required")
 	}
-	if didType.String() == "unknown" {
-		return nil, fmt.Errorf("subdid: unknown DID type %d", didType)
+	if err := didType.Validate(); err != nil {
+		return nil, fmt.Errorf("subdid: %w", err)
 	}
 
 	var cfg subDIDConfig
@@ -80,25 +81,31 @@ func GenerateSubDID(
 		return nil, err
 	}
 
-	consent, err := signRootConsent(subDID, rootSigner)
-	if err != nil {
-		return nil, err
-	}
-
 	docMetadata := maps.Clone(metadata)
 	if docMetadata == nil {
 		docMetadata = make(map[string]any)
 	}
 	docMetadata[subIDKey] = subID
+	delete(docMetadata, rootConsentKey)
 
 	doc := did.GenerateDIDDocument(subPublicKeyHex, subDID, "", rootDID, didType, docMetadata, cfg.extraVMs...)
 	if doc == nil {
 		return nil, errors.New("subdid: build document: invalid verification methods")
 	}
-	if err := setRootConsent(doc, consent); err != nil {
+	// The root signs only for a document that stands. DocHash refuses metadata
+	// that has no canonical form, which ValidateSubDID does not read.
+	if err := ValidateSubDID(doc, rootDID); err != nil {
 		return nil, err
 	}
-	if err := ValidateSubDID(doc, rootDID); err != nil {
+	if _, err := DocHash(doc); err != nil {
+		return nil, err
+	}
+
+	consent, err := signRootConsent(subDID, rootSigner)
+	if err != nil {
+		return nil, err
+	}
+	if err := setRootConsent(doc, consent); err != nil {
 		return nil, err
 	}
 	if err := VerifyRootConsent(doc, rootDID); err != nil {

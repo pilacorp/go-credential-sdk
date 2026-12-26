@@ -282,18 +282,25 @@ func jsonKind(c byte) string {
 // EncodeJSON encodes v compactly, without HTML escaping (encoding/json turns
 // <, > and & into \u003c, \u003e and \u0026 by default; RFC 8259 §7 needs
 // none of them escaped) and with UTF-8 kept as is (RFC 8259 §8.1), except
-// U+2028 and U+2029, which encoding/json always writes as \u2028 and \u2029;
-// invalid UTF-8 in strings and keys becomes U+FFFD, as in encoding/json, so
-// keys that become equal once each invalid byte is replaced by U+FFFD (such
-// as "a\xff" and "a\xfe", or "\xff" and "\ufffd") come out as one key twice,
-// which DecodeJSON refuses as a duplicate. Map keys come out sorted, so the same
-// value gives the same bytes under one Go toolchain; from go1.27, whose
-// encoding/json is JSONv2, some of these cases come out differently, such as
-// U+FFFD written as UTF-8 rather than \ufffd. A json.Marshaler or
-// json.RawMessage keeps its own bytes, only reformatted by encoding/json: its
-// keys are not checked for duplicates, and bytes that are not UTF-8 make the
-// output ErrInvalidArgument (RFC 8259 §8.1). A value encoding/json cannot
-// encode (a channel, a function, NaN) is ErrInvalidArgument.
+// U+2028 and U+2029, which encoding/json always writes as \u2028 and \u2029.
+// Map keys come out sorted, so the same value gives the same bytes under one Go
+// toolchain; from go1.27, whose encoding/json is JSONv2, some cases come out
+// differently.
+//
+// A string or an object key that is not valid UTF-8 is ErrInvalidArgument:
+// encoding/json would replace its bytes with U+FFFD, and what is signed would
+// not be what was given. This is looked for in string, []string, []any,
+// []map[string]any, map[string]string and map[string]any, at any depth. A string
+// inside any other Go type (a struct, a pointer, a named string or map type,
+// another slice or map type such as map[string][]string, the text of an
+// encoding.TextMarshaler) is written as encoding/json writes it, with U+FFFD
+// (\ufffd before go1.27, UTF-8 from it), and keys that become equal that way come
+// out as one key twice, which DecodeJSON refuses as a duplicate.
+//
+// A json.Marshaler or json.RawMessage keeps its own bytes, only reformatted by
+// encoding/json: its keys are not checked for duplicates, and bytes that are not
+// UTF-8 make the output ErrInvalidArgument (RFC 8259 §8.1). A value encoding/json
+// cannot encode (a channel, a function, NaN) is ErrInvalidArgument.
 func EncodeJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -305,7 +312,51 @@ func EncodeJSON(v any) ([]byte, error) {
 	if !utf8.Valid(out) {
 		return nil, fmt.Errorf("%w: encode JSON: a json.Marshaler or json.RawMessage in the value gave bytes that are not UTF-8, and JSON must be UTF-8; make it write UTF-8", ErrInvalidArgument)
 	}
+	// After the encoder, which refuses a map or slice that holds itself. The
+	// output cannot tell: from go1.27 a replaced byte and a U+FFFD that was given
+	// are written the same way.
+	if !validStrings(v) {
+		return nil, fmt.Errorf("%w: encode JSON: a string or an object key in the value is not valid UTF-8, and encoding would replace its bytes with U+FFFD; give UTF-8", ErrInvalidArgument)
+	}
 	return out, nil
+}
+
+// validStrings reports whether every string and key in v is valid UTF-8, as far
+// as the types that EncodeJSON names go.
+func validStrings(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return utf8.ValidString(v)
+	case []string:
+		return allValid(v)
+	case []any:
+		return allValid(v)
+	case []map[string]any:
+		return allValid(v)
+	case map[string]string:
+		return validMap(v)
+	case map[string]any:
+		return validMap(v)
+	}
+	return true
+}
+
+func allValid[E any](s []E) bool {
+	for _, e := range s {
+		if !validStrings(e) {
+			return false
+		}
+	}
+	return true
+}
+
+func validMap[E any](m map[string]E) bool {
+	for k, e := range m {
+		if !utf8.ValidString(k) || !validStrings(e) {
+			return false
+		}
+	}
+	return true
 }
 
 func readJSONValue(dec *json.Decoder, depth int) (any, error) {

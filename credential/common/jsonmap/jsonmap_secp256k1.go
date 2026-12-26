@@ -5,14 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"math/big"
 	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ===== EcdsaSecp256k1Signature2019 (Linked Data Signatures) =====
@@ -65,7 +69,7 @@ const (
 //
 // The data model does not decide this: either data model signs with either
 // suite, depending on the key. What the data model decides is whether the
-// suite's @context has to be added — see ensureSecp256k1SuiteContext.
+// suite's @context has to be added — see ensureSuiteContext and definesSuite.
 func SigningSuiteForKey(kind verificationmethod.KeyKind) (string, error) {
 	switch kind {
 	case verificationmethod.KeyP256:
@@ -97,6 +101,10 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 	if proofPurpose == "" {
 		return fmt.Errorf("jsonmap: proof purpose is required")
 	}
+	options, err := newProofOptions(opts...)
+	if err != nil {
+		return err
+	}
 
 	// The document is only mutated on the way to a signature; a failure must
 	// leave the caller's document exactly as it was.
@@ -109,11 +117,9 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 
 	// The proof configuration is canonicalized against the document's
 	// @context, which must define the suite's terms.
-	if err = m.addSuiteContextWithoutChangingMeaning(); err != nil {
+	if err = m.addSuiteContextWithoutChangingMeaning(secp256k1Suite, options.jsonld); err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
-
-	options := newProofOptions(opts...)
 
 	// The suite binds to a secp256k1 key, so refuse another curve before
 	// signing rather than at the verifier — the same check
@@ -137,7 +143,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 		vmPub.Curve.Params().N.Cmp(ethcrypto.S256().Params().N) != 0 {
 		return fmt.Errorf(
 			"jsonmap: %s needs a secp256k1 key, but verification method %q holds a %s key",
-			EcdsaSecp256k1Signature2019, verificationMethod, vmPub.Curve.Params().Name)
+			EcdsaSecp256k1Signature2019, errtext.Clip(verificationMethod), vmPub.Curve.Params().Name)
 	}
 
 	proof := &dto.Proof{
@@ -153,7 +159,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 	if err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
-	signingInput, err := m.secp256k1SigningInput(proof, encHeader)
+	signingInput, err := m.secp256k1SigningInput(proof, encHeader, options.cache())
 	if err != nil {
 		return fmt.Errorf("jsonmap: %w", err)
 	}
@@ -171,7 +177,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 	// Catch a signer bound to the wrong VM here, not at the verifier.
 	if vmPub := options.vmPub; vmPub != nil {
 		if !crypto.VerifyECDSA(vmPub, signDigest[:], signature) {
-			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", verificationMethod)
+			return fmt.Errorf("jsonmap: the signature does not verify against verification method %q; the signer does not hold that key", errtext.Clip(verificationMethod))
 		}
 	}
 
@@ -183,10 +189,13 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 
 // verifyEcdsaSecp256k1Proof verifies an EcdsaSecp256k1Signature2019 proof,
 // rebuilding the signing input exactly as the signer did.
-func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument, proof *dto.Proof) (bool, error) {
-	vm, err := verificationmethod.FindVerificationMethod(doc, proof.VerificationMethod)
+func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return false, err
 	}
 	// The suite binds the signature to a secp256k1 key; a P-256 VM under this
 	// proof type means the issuer mixed suites, which is what this type exists
@@ -194,7 +203,7 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 	if !verificationmethod.VMIsSecp256k1(vm) {
 		return false, fmt.Errorf(
 			"%s: verification method %q does not hold a secp256k1 key",
-			EcdsaSecp256k1Signature2019, proof.VerificationMethod)
+			EcdsaSecp256k1Signature2019, errtext.Clip(proof.VerificationMethod))
 	}
 	pub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
@@ -215,38 +224,29 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 			EcdsaSecp256k1Signature2019, algES256K, alg)
 	}
 
-	// Strict() rejects a final character whose unused bits are not zero. 64
-	// bytes encode to 86 characters with 4 bits left over, so without this one
-	// signature has 16 spellings that all decode to the same bytes and all
-	// verify — while Hash() sees 16 different credentials.
-	signature, err := base64.RawURLEncoding.Strict().DecodeString(encSig)
+	// jose.DecodeSegment takes base64url as RFC 7515 § 2 defines it: no
+	// padding, no line break (Strict() alone skips CR and LF), and zero in the
+	// 4 unused bits of the 86th character.
+	signature, err := jose.DecodeSegment(encSig)
 	if err != nil {
 		return false, fmt.Errorf("decode jws signature: %w", err)
 	}
 	// RFC 8812 § 3.2: an ES256K signature in a JWS is exactly 64 bytes. The
 	// signing side trims go-ethereum's recovery byte; here a 65th byte is a
-	// byte nobody signed, and accepting it would give one credential many
-	// byte forms that all verify — and many different hashes.
+	// byte nobody signed.
 	if l := len(signature); l != 64 {
 		return false, fmt.Errorf(
 			"%s: jws signature is %d bytes, want 64 (r||s)",
 			EcdsaSecp256k1Signature2019, l)
 	}
-	// The third door to the same room: (r, s) and (r, n-s) both verify under
-	// the same key, so every signature has two numeric forms. Low-S is the one
-	// the signer writes, and the one BIP-62 and BIP-146 settled on.
-	// This suite has issued nothing yet, so refusing the other form now costs
-	// no compatibility.
-	halfN := new(big.Int).Rsh(pub.Curve.Params().N, 1)
-	if new(big.Int).SetBytes(signature[32:]).Cmp(halfN) > 0 {
-		return false, fmt.Errorf(
-			"%s: jws signature is not low-S", EcdsaSecp256k1Signature2019)
-	}
+	// (r, s) and (r, n-s) both verify, as on the other suites: FIPS 186-5
+	// §6.4.2 step 1 takes any s in [1, n-1], and RFC 8812 §3.2 adds no limit.
+	// The SDK itself signs the low one (joseSecp256k1Signature).
 
 	// RFC 7797 signs the header that travels with the proof, so the one from
 	// the jws is what goes back into the signing input — not a freshly built
 	// one, which would leave every other header field uncovered.
-	signingInput, err := m.secp256k1SigningInput(proof, encHeader)
+	signingInput, err := m.secp256k1SigningInput(proof, encHeader, cache)
 	if err != nil {
 		return false, err
 	}
@@ -256,7 +256,7 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 		return false, fmt.Errorf("%s signature verification failed", EcdsaSecp256k1Signature2019)
 	}
 
-	if err := strictPurposeCheck(doc, vm, proof.ProofPurpose, proof.Created); err != nil {
+	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -270,8 +270,8 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 // (created, challenge, domain, proofPurpose) is covered by the signature. The
 // alternative, hashing the document alone, would leave those options free to
 // be rewritten after issuance.
-func (m *JSONMap) secp256k1SigningInput(proof *dto.Proof, encHeader string) ([]byte, error) {
-	hashData, err := m.ecdsaHashData(proof)
+func (m *JSONMap) secp256k1SigningInput(proof *dto.Proof, encHeader string, cache *digestCache) ([]byte, error) {
+	hashData, err := m.ecdsaHashData(proof, cache)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build hash data: %w", err)
 	}
@@ -282,9 +282,9 @@ func (m *JSONMap) secp256k1SigningInput(proof *dto.Proof, encHeader string) ([]b
 // joseSecp256k1Signature normalizes a secp256k1 signature to the one 64-byte
 // r||s form JOSE expects: go-ethereum's trailing recovery byte is dropped, and
 // s is folded into the low half of the order. go-ethereum already signs low-S,
-// so the fold normally changes nothing. It is here for a provider that does not:
-// without it, such a provider would produce a proof this SDK's own verifier
-// refuses.
+// so the fold normally changes nothing. It is here for a provider that does not,
+// so that a proof the SDK writes has one form. SDK v1.13.0 to v1.15.1 refuse
+// high S.
 func joseSecp256k1Signature(sig []byte) ([]byte, error) {
 	switch len(sig) {
 	case 65:
@@ -296,12 +296,7 @@ func joseSecp256k1Signature(sig []byte) ([]byte, error) {
 			EcdsaSecp256k1Signature2019, len(sig))
 	}
 
-	lowS := signer.NormalizeLowS(ethcrypto.S256(), new(big.Int).SetBytes(sig[32:]))
-	out := make([]byte, 64)
-	copy(out[:32], sig[:32])
-	lowS.FillBytes(out[32:])
-
-	return out, nil
+	return signer.LowSSignature(ethcrypto.S256(), sig), nil
 }
 
 // contextSnapshot returns a function that puts @context back the way it is
@@ -319,63 +314,104 @@ func (m *JSONMap) contextSnapshot() func() {
 	}
 }
 
+// suiteContext names a pre-Data-Integrity proof suite, the narrow @context
+// the SDK adds to define it, and the context URLs that already define it.
+type suiteContext struct {
+	suite   string
+	narrow  string
+	defines func(contextURL string) bool
+	// hint says which of the narrow context's terms can redefine one the
+	// document already uses.
+	hint string
+}
+
+// secp256k1Suite: the VC 1.1 base context and security/v2 already define
+// EcdsaSecp256k1Signature2019. The ".jsonld" spelling of the 1.1 context has
+// to be recognised too, because processor.wellKnownContexts maps it to the
+// same embedded document: the loader would see a context defining the suite
+// while this list said it did not, the narrow context would be appended on top
+// of 1.1's @protected terms, and signing would fail on a redefinition the
+// caller cannot do anything about. Adding a URL there means revisiting this.
+var secp256k1Suite = suiteContext{
+	suite:  EcdsaSecp256k1Signature2019,
+	narrow: secp256k1SuiteContextNarrow,
+	hint:   "it defines proof at the root, so a term of that name used elsewhere in this document is redefined",
+	defines: func(s string) bool {
+		return s == credentialsV1Context ||
+			s == credentialsV1Context+".jsonld" ||
+			s == secp256k1SuiteContextAccepted ||
+			s == secp256k1SuiteContextNarrow
+	},
+}
+
+// jws2020Suite: no base or security context defines JsonWebSignature2020; its
+// own context does.
+var jws2020Suite = suiteContext{
+	suite:   JsonWebSignature2020,
+	narrow:  jws2020SuiteContext,
+	hint:    "it defines JsonWebSignature2020, JsonWebKey2020 and privateKeyJwk, so a term of one of those names used in this document is redefined",
+	defines: func(s string) bool { return s == jws2020SuiteContext },
+}
+
 // addSuiteContextWithoutChangingMeaning adds the suite context and refuses if
 // doing so changed what the document says.
 //
-// The suite context defines proof at the document root, while credentials/v2
-// scopes that term to the credential itself. So a document using its own term
-// named proof — under an @vocab, say — has that term redefined underneath it:
-// the value either lands on a different property or stops expanding at all.
-// Either way the issuer would sign something other than what it built, so the
-// signature is refused instead.
-func (m *JSONMap) addSuiteContextWithoutChangingMeaning() error {
-	// A document whose @context already defines the suite gets nothing added —
-	// ensureSecp256k1SuiteContext returns on this same condition — so the two
-	// digests below could only prove that nothing changed. They cost ~300µs
-	// together, against ~14ns for this comparison, and a VC 1.1 document always
-	// takes this path: its base context carries the suite already.
-	if m.definesSecp256k1Suite() {
+// The secp256k1 suite context defines proof at the document root, while
+// credentials/v2 scopes that term to the credential itself. So a document
+// using its own term named proof — under an @vocab, say — has that term
+// redefined underneath it: the value either lands on a different property or
+// stops expanding at all. Either way the issuer would sign something other
+// than what it built, so the signature is refused instead.
+func (m *JSONMap) addSuiteContextWithoutChangingMeaning(sc suiteContext, jsonld processor.JSONLDOptions) error {
+	// A document whose @context already defines the suite gets nothing added,
+	// so the two digests below could only prove that nothing changed. They cost
+	// ~300µs together, against ~14ns for this comparison.
+	if m.definesSuite(sc) {
 		return nil
 	}
 
-	before, err := m.DocumentDigest()
+	before, err := m.DocumentDigest(jsonld)
 	if err != nil {
 		return fmt.Errorf("failed to canonicalize the document: %w", err)
 	}
-	if err := m.ensureSecp256k1SuiteContext(); err != nil {
+	if err := m.ensureSuiteContext(sc); err != nil {
 		return err
 	}
-	after, err := m.DocumentDigest()
+	after, err := m.DocumentDigest(jsonld)
 	if err != nil {
 		return fmt.Errorf(
 			"adding %q, which %s needs, stopped the document from canonicalizing; a term it defines collides with one this document uses — rename that term, or define the suite in @context yourself: %w",
-			secp256k1SuiteContextNarrow, EcdsaSecp256k1Signature2019, err)
+			sc.narrow, sc.suite, err)
 	}
 	if !bytes.Equal(before, after) {
 		return fmt.Errorf(
-			"adding %q, which %s needs, changed what the document says; it defines proof at the root, so a term of that name used elsewhere in this document is redefined — rename that term, or define the suite in @context yourself",
-			secp256k1SuiteContextNarrow, EcdsaSecp256k1Signature2019)
+			"adding %q, which %s needs, changed what the document says; %s — rename that term, or define the suite in @context yourself",
+			sc.narrow, sc.suite, sc.hint)
 	}
 
 	return nil
 }
 
-// ensureSecp256k1SuiteContext makes the document's @context define the suite,
-// adding the narrow suite context when it does not.
+// undefinedTermsV2Context is the @vocab catch-all VCDM 2.0 §5.2 says MUST be
+// the last value of @context. When it is the trailing entry a suite context is
+// inserted before it, not appended after.
+const undefinedTermsV2Context = vcdm.ContextUndefinedTermsV2
+
+// ensureSuiteContext makes the document's @context define the suite, adding
+// the suite's narrow context when it does not.
 //
 // The canonicalizer runs in SafeMode: a proof whose terms no context defines
-// does not expand, and signing fails. The two data models arrive here in
-// different shapes. VC 1.1 already defines the suite in its base context, and
-// those terms are @protected, so layering another security context on top is a
-// protected-term redefinition — nothing is added. VC 2.0 defines Data
-// Integrity only, so the suite context is appended; that combination
-// canonicalizes cleanly and keeps every 2.0 property, credentialStatus
-// included.
-func (m *JSONMap) ensureSecp256k1SuiteContext() error {
+// does not expand, and signing fails. For secp256k1, VC 1.1 already defines
+// the suite in its base context with @protected terms, so nothing is added;
+// VC 2.0 defines Data Integrity only, so the suite context is added.
+//
+// VCDM 2.0 §5.2 requires undefined-terms/v2 to be the last @context entry.
+// When it is the trailing element, the suite context goes before it.
+func (m *JSONMap) ensureSuiteContext(sc suiteContext) error {
 	if m == nil {
 		return fmt.Errorf("JSONMap is nil")
 	}
-	if m.definesSecp256k1Suite() {
+	if m.definesSuite(sc) {
 		return nil
 	}
 
@@ -383,17 +419,17 @@ func (m *JSONMap) ensureSecp256k1SuiteContext() error {
 	case nil:
 		return fmt.Errorf(
 			"document has no @context, so %s cannot be expanded; build the credential through vc.NewJSONCredential or add %q yourself",
-			EcdsaSecp256k1Signature2019, secp256k1SuiteContextNarrow)
+			sc.suite, sc.narrow)
 	case string:
-		(*m)["@context"] = []interface{}{c, secp256k1SuiteContextNarrow}
+		(*m)["@context"] = []interface{}{c, sc.narrow}
 	case []interface{}:
-		(*m)["@context"] = append(append([]interface{}{}, c...), secp256k1SuiteContextNarrow)
+		(*m)["@context"] = insertBeforeUndefinedTerms(c, sc.narrow)
 	case []string:
 		out := make([]interface{}, 0, len(c)+1)
 		for _, s := range c {
 			out = append(out, s)
 		}
-		(*m)["@context"] = append(out, secp256k1SuiteContextNarrow)
+		(*m)["@context"] = insertBeforeUndefinedTerms(out, sc.narrow)
 	default:
 		return fmt.Errorf("document @context has unexpected type %T", c)
 	}
@@ -401,37 +437,37 @@ func (m *JSONMap) ensureSecp256k1SuiteContext() error {
 	return nil
 }
 
-// definesSecp256k1Suite reports whether the document's @context defines
-// EcdsaSecp256k1Signature2019 — either through the VC 1.1 base context, which
-// carries the suite's own scoped context, or through a security context the
-// caller added.
-//
-// The ".jsonld" spelling of the 1.1 context has to be recognised too, because
-// processor.wellKnownContexts maps it to the same embedded document: the loader
-// would see a context defining the suite while this function said it did not,
-// the narrow context would be appended on top of 1.1's @protected terms, and
-// signing would fail on a redefinition the caller cannot do anything about.
-// Adding a URL there means revisiting this list.
-func (m *JSONMap) definesSecp256k1Suite() bool {
-	defines := func(s string) bool {
-		return s == credentialsV1Context ||
-			s == credentialsV1Context+".jsonld" ||
-			s == secp256k1SuiteContextAccepted ||
-			s == secp256k1SuiteContextNarrow
+// insertBeforeUndefinedTerms appends entry to contexts, except when the last
+// element is undefined-terms/v2 — then it inserts entry before that element so
+// undefined-terms/v2 stays last (VCDM 2.0 §5.2).
+func insertBeforeUndefinedTerms(contexts []interface{}, entry string) []interface{} {
+	out := append([]interface{}{}, contexts...)
+	if n := len(out); n > 0 {
+		if last, ok := out[n-1].(string); ok && last == undefinedTermsV2Context {
+			// Insert before the trailing undefined-terms/v2.
+			out = append(out, "")
+			copy(out[n:], out[n-1:])
+			out[n-1] = entry
+			return out
+		}
 	}
+	return append(out, entry)
+}
 
+// definesSuite reports whether a context URL of the document defines sc.
+func (m *JSONMap) definesSuite(sc suiteContext) bool {
 	switch c := (*m)["@context"].(type) {
 	case string:
-		return defines(c)
+		return sc.defines(c)
 	case []interface{}:
 		for _, e := range c {
-			if s, ok := e.(string); ok && defines(s) {
+			if s, ok := e.(string); ok && sc.defines(s) {
 				return true
 			}
 		}
 	case []string:
 		for _, s := range c {
-			if defines(s) {
+			if sc.defines(s) {
 				return true
 			}
 		}

@@ -3,6 +3,7 @@ package jose
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -172,5 +173,60 @@ func TestEncodeJSONRejectsUnencodable(t *testing.T) {
 	_, err := EncodeJSON(map[string]any{"f": func() {}})
 	if !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("got %v, want ErrInvalidArgument", err)
+	}
+}
+
+// What is signed is what was given: a string that is not UTF-8 is refused, not
+// written as U+FFFD.
+func TestEncodeJSONRefusesStringsThatAreNotUTF8(t *testing.T) {
+	const bad = "Nguy\xe1\xbb"
+
+	for name, v := range map[string]any{
+		"value":                 bad,
+		"claim":                 map[string]any{"name": bad},
+		"claim name":            map[string]any{bad: 1},
+		"[]string":              map[string]any{"a": []string{"x", bad}},
+		"[]any":                 map[string]any{"a": []any{1, bad}},
+		"[]map[string]any":      map[string]any{"a": []map[string]any{{"b": "x"}, {"b": bad}}},
+		"map[string]string":     map[string]any{"a": map[string]string{"b": bad}},
+		"map[string]string key": map[string]any{"a": map[string]string{bad: "b"}},
+		"nested":                []any{map[string]any{"a": []any{map[string]any{"b": bad}}}},
+	} {
+		if out, err := EncodeJSON(v); !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "UTF-8") {
+			t.Errorf("%s: %q, %v", name, out, err)
+		}
+	}
+}
+
+// The other half of the rule: what is UTF-8 passes, and what EncodeJSON does not
+// look into is as its godoc says.
+func TestEncodeJSONKeepsWhatIsUTF8(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want any }{
+		"U+FFFD given":        {"\ufffd", "\ufffd"},
+		"the text \\ufffd":    {`\ufffd`, `\ufffd`},
+		"a field of a struct": {struct{ A string }{"\xff"}, map[string]any{"A": "\ufffd"}},
+	} {
+		out, err := EncodeJSON(tc.in)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+
+			continue
+		}
+
+		if got, err := DecodeJSON(out); err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %s reads back as %v, %v", name, out, got, err)
+		}
+	}
+
+	m := map[string]any{}
+	m["m"] = m
+	s := []any{nil}
+	s[0] = s
+
+	for name, v := range map[string]any{"map": m, "slice": s} {
+		_, err := EncodeJSON(v)
+		if !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("a %s that holds itself: %v", name, err)
+		}
 	}
 }

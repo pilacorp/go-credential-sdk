@@ -13,7 +13,11 @@ const MaxLeavesPerBatch = 10000
 type BatchInput struct {
 	IssuerDID      string
 	ExternalTreeID string
-	VCHashes       []string
+	// VCHashes are the leaves, in order. Compute each one from the credential the
+	// issuer signed. Never anchor a hash someone hands in: whoever chooses a leaf
+	// can choose keccak256(a, b), and a then verifies as anchored by this issuer,
+	// one step below the leaf.
+	VCHashes []string
 }
 
 type Batch struct {

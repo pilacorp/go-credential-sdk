@@ -2,6 +2,7 @@ package vc_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ type signPath struct {
 func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 	return []signPath{
 		{"JWT AddProofByProvider", func(t *testing.T, c vc.CredentialContents, s signer.SignerProvider, opts ...vc.CredentialOpt) (func() error, func() bool, error) {
-			cred, err := vc.NewJWTCredential(c, vc.WithResolver(resolver))
+			cred, err := vc.NewJWTCredential(vc11(c), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("new jwt credential: %v", err)
 			}
@@ -33,7 +34,7 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 				func() bool { _, herr := cred.Hash(); return herr == nil }, err
 		}},
 		{"JWT AddCustomProof", func(t *testing.T, c vc.CredentialContents, s signer.SignerProvider, opts ...vc.CredentialOpt) (func() error, func() bool, error) {
-			cred, err := vc.NewJWTCredential(c, vc.WithResolver(resolver))
+			cred, err := vc.NewJWTCredential(vc11(c), vc.WithResolver(resolver))
 			if err != nil {
 				t.Fatalf("new jwt credential: %v", err)
 			}
@@ -68,7 +69,9 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 			if err != nil {
 				t.Fatalf("new ecdsa-sd credential: %v", err)
 			}
-			err = cred.AddProofByProvider(s, nil, append([]vc.CredentialOpt{vc.WithResolver(resolver)}, opts...)...)
+			// issuer is mandatory: a derived credential without it does not
+			// conform (VCDM 2.0 §4.7) and Verify refuses it.
+			err = cred.AddProofByProvider(s, []string{"/issuer"}, append([]vc.CredentialOpt{vc.WithResolver(resolver)}, opts...)...)
 			attached := func() bool { _, derr := cred.Derive([]string{"credentialSubject.name"}); return derr == nil }
 			verify := func() error {
 				derived, derr := cred.Derive([]string{"credentialSubject.name"})
@@ -94,6 +97,29 @@ func TestSign_VerifyOptionDoesNotBlockACorrectSignature(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			verify, _, err := path.sign(t, jwtMultikeyContents(did), p256,
 				vc.WithVerifyProof(), vc.WithResolver(resolver))
+			if err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			if err := verify(); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
+// One option list kept for signing and verifying: WithCheckExpiration reads the
+// document before the proof WithProofVerificationMethod names is on it, which
+// must not refuse the call that puts it there.
+func TestSign_PinnedProofWithTheDatesDoesNotBlockSigning(t *testing.T) {
+	const did = "did:example:sign-dates"
+	resolver, _, p256 := dualCurveDID(t, did)
+	opts := []vc.CredentialOpt{vc.WithResolver(resolver), vc.WithCheckExpiration(), vc.WithProofVerificationMethod(did + "#not-there-yet")}
+	if _, err := vc.NewJSONCredential(jwtMultikeyContents(did), opts...); err != nil {
+		t.Errorf("build: %v", err)
+	}
+	for _, path := range signPaths(resolver) {
+		t.Run(path.name, func(t *testing.T) {
+			verify, _, err := path.sign(t, jwtMultikeyContents(did), p256, opts...)
 			if err != nil {
 				t.Fatalf("sign: %v", err)
 			}
@@ -162,8 +188,8 @@ func externalJSONProof(t *testing.T, c vc.CredentialContents, s signer.SignerPro
 func TestJWT_SigningRefusesBuildTimeOptions(t *testing.T) {
 	const (
 		did    = "did:example:sign-opts"
-		wantVM = "WithVerificationMethodKey cannot be applied when signing a JWT"
-		wantSD = "SD-JWT options cannot be applied when signing"
+		wantVM = "WithVerificationMethodKey"
+		wantSD = "WithSD*"
 	)
 	resolver, _, p256 := dualCurveDID(t, did)
 
@@ -192,8 +218,8 @@ func TestJWT_SigningRefusesBuildTimeOptions(t *testing.T) {
 			t.Run(path.name+"/"+o.name, func(t *testing.T) {
 				s := &jwttest.Counting{SignerProvider: p256}
 				_, attached, err := path.sign(t, jwtMultikeyContents(did), s, o.opt)
-				if err == nil || !strings.Contains(err.Error(), o.want) {
-					t.Fatalf("sign err = %v, want a refusal containing %q", err, o.want)
+				if !errors.Is(err, vc.ErrOptionNotApplicable) || !strings.Contains(err.Error(), o.want) {
+					t.Fatalf("sign err = %v, want ErrOptionNotApplicable naming %q", err, o.want)
 				}
 				if s.Calls != wantCalls {
 					t.Fatalf("signer called %d time(s), want %d: refuse before signing", s.Calls, wantCalls)

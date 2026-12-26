@@ -3,7 +3,7 @@
 `vcanchor` helps applications build their own Merkle tree for VC hashes, keep it, and
 issue receipts that prove one VC hash belongs to an anchored root.
 
-The anchoring call itself is not in here. Handing a root to Authen Service is an
+The anchoring call itself is not in here. Handing a root to the anchoring service is an
 internal-service concern, so the application makes that call with its own client and
 reports the resulting transaction back through `MarkAnchored`. Everything this package
 does — building trees, storing them, generating receipts, verifying them — is local and
@@ -30,13 +30,18 @@ Rules:
 application creates VC
 -> application computes vc_hash
 -> SDK builds Merkle batch
--> application submits {root, leaf_count} to Authen Service (its own client)
--> Authen Service anchors root on-chain asynchronously
+-> application submits {root, leaf_count} to the anchoring service (its own client)
+-> the service anchors root on-chain asynchronously
 -> application polls its own call, then reports tx_hash via MarkAnchored
 -> SDK generates receipt for each VC hash
 -> holder keeps VC + receipt
--> verifier checks receipt locally
+-> verifier asks the chain about the root, then checks the receipt locally
 ```
+
+Compute every hash from the credential the issuer signed, and never anchor one
+that someone hands in. Leaves go into the tree unhashed, so whoever chooses a leaf can
+choose `keccak256(a, b)`, and `a` then verifies as anchored by this issuer, one step
+below that leaf.
 
 ## Recommended usage
 
@@ -59,7 +64,7 @@ if err != nil {
 	panic(err)
 }
 
-// Hand the root to Authen Service with your own client. The submission is
+// Hand the root to the anchoring service with your own client. The submission is
 // {root, leaf_count}; the issuer comes from the credential you authenticate
 // with. Anchoring is asynchronous, so the first answer is "pending" with an
 // empty tx_hash.
@@ -84,6 +89,17 @@ if err != nil {
 	panic(err)
 }
 ```
+
+`MarkAnchored` takes 32 bytes of hex, with or without `0x`, and stores `0x` and lower
+case. The same hash again is fine and writes nothing. Another one is
+`ErrAlreadyAnchored`, since a batch keeps one transaction:
+
+- The service can anchor one root on several chains, each in its own transaction.
+  Report the one it gives as `tx_hash`. Keep the others in the application, and set
+  `Receipt.TxHash` for a verifier of that chain. A receipt does not name its chain,
+  so tell the verifier which one it is for.
+- A wrong hash is corrected in your own store; a second `MarkAnchored` does not
+  replace it.
 
 The manager can also validate local storage at startup or on a schedule:
 
@@ -117,24 +133,24 @@ func main() {
 		panic(err)
 	}
 
-	// Send this payload to Authen Service with your own client: the root and the
+	// Send this payload to the anchoring service with your own client: the root and the
 	// number of leaves it commits to, and nothing else.
 	fmt.Println(batch.Root, batch.LeafCount)
 
-	// Use the tx_hash returned by Authen Service after root anchoring.
-	receipt, err := batch.Receipt(hashes[0], "0xtxhash")
+	// Use the tx_hash returned by the service after root anchoring: 32 bytes of
+	// hex, or "" while there is none.
+	txHash := "0x00000000000000000000000000000000000000000000000000000000000000aa"
+	receipt, err := batch.Receipt(hashes[0], txHash)
 	if err != nil {
 		panic(err)
 	}
 
-	// A verifier holds only the receipt. Both the root and the leaf_count it checks
-	// against must come from the anchored record — read on chain by tx_hash, or from
-	// what Authen Service reported — never from the batch or receipt under test. Shown
-	// here as anchoredRoot/anchoredLeafCount, which this issuing-side example
-	// happens to know.
-	anchoredRoot, anchoredLeafCount := batch.Root, batch.LeafCount
+	// A verifier computes vcHash from the credential in front of it, confirms the
+	// root on chain and has the leaf count from the issuer; see "Receipt" below.
+	// This issuing-side example happens to know all three.
+	vcHash, anchoredRoot, anchoredLeafCount := hashes[0], batch.Root, batch.LeafCount
 
-	verified, err := vcanchor.VerifyReceiptLocal(*receipt, anchoredRoot, anchoredLeafCount)
+	verified, err := vcanchor.VerifyReceiptForVC(vcHash, *receipt, anchoredRoot, anchoredLeafCount)
 	if err != nil {
 		panic(err)
 	}
@@ -158,24 +174,38 @@ func main() {
 }
 ```
 
-`VerifyReceiptLocal` checks that `vc_hash + proof` folds to the **anchored** root,
-and that the proof has exactly `ceil(log2(leaf_count))` siblings. The length check is
+`VerifyReceiptForVC` checks that the receipt is about your credential, that
+`vc_hash + proof` folds to the **anchored** root, and that the proof has exactly `ceil(log2(leaf_count))` siblings. The length check is
 not cosmetic: this scheme feeds leaves into the tree unhashed, so an internal node is
 indistinguishable from a leaf to the fold, and an internal node recomputed from any
 published receipt would otherwise verify as a VC hash.
 
-Both the root and the `leaf_count` it measures against are arguments, and both must
-come from the anchored root record — on-chain, or from Authen Service — never from
-the receipt. The receipt is the thing under test:
+The receipt is the thing under test, so the other three arguments come from
+elsewhere:
 
-- folding to `receipt.Root` alone proves nothing. A forger builds their own tree over
-  their own leaves, and every receipt cut from it is internally consistent. The
-  anchored root is what ties the proof to something the issuer committed on chain.
-- passing `receipt.LeafCount` defeats the length check: a sender who lowers its
-  declared count to match a short proof would pass.
+- `vcHash`: compute it from the credential being verified. A receipt of another
+  credential is then `false`. For a credential anchored by v1.15.1 or earlier, when
+  `cred.Hash()` gives `false`, try `vc.LegacyHash(cred)`: some of those hashes changed. Two
+  credentials that differ only in what those releases left unsigned share it.
+- `anchoredRoot`: a root you have confirmed on chain. A forger builds a tree over their
+  own leaves, and every receipt cut from it agrees with itself, so `receipt.Root`
+  alone proves nothing. Ask `vccontract`'s `IsRootAnchored` with `receipt.TxHash`, the
+  issuer address taken from the credential, and `receipt.Root`. Once that is true,
+  `receipt.Root` is the anchored root.
+- `anchoredLeafCount`: the count the issuer submitted with that root. The chain does not
+  record it, and the service gives it only to the issuer, so any other verifier gets
+  it from the issuer, not from the holder. A sender who may choose it picks the count
+  that fits a proof taken from higher up the tree, or one that goes below a leaf.
+
+Without the leaf count, use `vccontract`'s `VerifyVCHashByTx` with your own hash as
+`Leaf`; its README says what that leaves open.
 
 The receipt's own `root` and `leaf_count` are compared against the anchored ones and
-a mismatch is rejected.
+a mismatch is `false`. A `true` says nothing about `issuer_did`, `external_tree_id`,
+`leaf_index` and `tx_hash`: they are the sender's word.
+
+`VerifyReceiptLocal` is deprecated. It leaves out the first check, so its `true` does not
+say which credential the receipt belongs to.
 
 Anchoring is asynchronous on the service side: submitting a root records it and
 answers `pending`, and the transaction hash only appears once it is on chain. Poll
@@ -193,13 +223,13 @@ on receipts, and never goes on the wire.
 Two batches of the same issuer with identical leaves are therefore the same tree to the
 service, anchored once, no matter what you called them locally.
 
-Local verification stops there, and it is all this package does. The SDK makes no
+Local verification stops there, and it is all this package does. It makes no
 network calls at all; applications that need server-side verification should use their
-own client against Authen Service.
+own client against the anchoring service.
 
 ## Storage responsibility
 
-For external-managed anchoring, Authen Service does not store all leaves. The
+For external-managed anchoring, the service does not store all leaves. The
 integrating application must preserve enough data to regenerate receipts:
 
 - `ordered_vc_hashes`
@@ -210,7 +240,30 @@ integrating application must preserve enough data to regenerate receipts:
 - `leaves_digest`
 - `tx_hash` after anchoring
 
-Implement `Store` on top of your own database or object storage. Do not hard
+Implement `Store` on top of your own database or object storage; the godoc of its
+methods says what each returns on a miss, a retry and a conflict. `MarkAnchored` has to
+refuse another transaction itself, in one atomic step, because `Manager` reads before
+it writes. A store that returns a batch of another issuer or tree makes `Manager` fail
+with an error that is not `ErrBatchNotFound`. Do not hard
 delete anchored batches unless every holder already has a receipt and your
 retention policy accepts that trade-off. The SDK does not provide memory or file
 stores because those choices are application-specific persistence concerns.
+
+## Behaviour changes
+
+- `MarkAnchored` refuses a value that is not a transaction hash, the zero hash
+  included, and stores one form. A placeholder such as `"0xtx"` in a test has to become
+  32 bytes of hex.
+- `MarkAnchored` with another hash than the one stored is `ErrAlreadyAnchored`; it
+  used to replace it.
+- `Batch.Receipt` refuses a value that is neither empty nor a transaction hash, and
+  writes the same form.
+- `GenerateReceipt` refuses a batch whose stored `tx_hash` is not a transaction hash,
+  which the old `MarkAnchored` accepted. `ValidateStoredBatch` reports such a batch;
+  correct it in your own store, since `MarkAnchored` does not replace it.
+- `Store.MarkAnchored` has a new duty: to refuse another transaction with
+  `ErrAlreadyAnchored`, in one atomic step. A store that overwrites still compiles, and
+  two calls at once can still lose the first transaction.
+- `Manager` refuses a batch of another issuer or tree than the one it asked the store
+  for. The two are compared as strings, so a store that finds a DID in another letter
+  case is refused too: ask with the spelling the batch was created with.

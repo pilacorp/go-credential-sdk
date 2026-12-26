@@ -88,8 +88,10 @@ issued := cred.Serialize()
 - `aka_vcts` must be a non-empty array of strings without the value of `vct` (§2.2.2.2). A credential with `cnf`
   needs `iss` or `sub` (RFC 7800 §3). Decoys (`MinDigests`) need at least one `Disclose` path (§2.2.2.5).
 - `Issuer` holding `:` must be a URI (RFC 7519 §2). `Issuer` and `VCT` must be valid UTF-8: the Message is UTF-8
-  (RFC 7519 §7.1 step 2, RFC 8259 §8.1), and the JSON encoder would meet that by signing U+FFFD in place of the caller's
-  bytes. A value in `Claims` that is not valid UTF-8 is signed that way, unchecked.
+  (RFC 7519 §7.1 step 2, RFC 8259 §8.1). A string or name in `Claims` that is not valid UTF-8 is refused too, unless it
+  is inside a Go type `jose.EncodeJSON` does not look into, such as a struct: there it is signed with U+FFFD.
+- `sub`, `aud` and `jti` in `Claims` must have the types RFC 7519 gives them: `sub` a string, `aud` a string or an array
+  of strings, each a URI when it holds `:` (§2, §4.1.2, §4.1.3), `jti` a string (§4.1.7).
 - `Issue` caps no size. `sdjwt.Conceal` refuses work that is too large for one call; Holders and Verifiers built on
   this SDK refuse a credential over 1 MiB, with more than 1000 disclosures or nested deeper than 32 levels.
 - `TypeMetadata`, from `typemeta.Load`, makes `Issue` check the payload against the claim metadata before signing
@@ -132,7 +134,9 @@ send(vp.Serialize())
 
 With `KeyBinding` set, the key comes from `cnf.jwk`. A credential with no `cnf` is `jose.ErrInvalidArgument`. A `cnf`
 this SDK cannot bind (no `jwk`, or a key type other than EC P-256 or secp256k1) is `dc.ErrKeyBindingUnsupported`. A
-`cnf` the Issuer got wrong (concealed, more than one key, not an object, symmetric, broken) is `jose.ErrMalformed`.
+`cnf` the Issuer got wrong (concealed, more than one key, not an object, symmetric, broken) is `jose.ErrMalformed`. On a
+P-256 `cnf.jwk`, `use`, `alg` and `key_ops` are not read, unlike on an issuer key: RFC 7517 §4.3 leaves `use` and
+`key_ops` to the application, and `alg` (§4.4) is a choice of this SDK.
 
 For OpenID4VP 1.0 transaction data (§8.4), put the claim its type defines, such as `transaction_data_hashes`
 (Appendix B.3.3.1), in `KeyBinding.Claims`.
@@ -193,6 +197,10 @@ Each option may be passed once per call. An option the call cannot use (no alg, 
 `WithoutStatusCheck`, `KeyBindingRequired` without `WithAudience` and `WithNonce`, both Type Metadata options,
 `WithAllDisclosures` or `WithExtendedVCTMatch` without a Type Metadata option) is `dc.ErrPolicy`, before the token is
 read.
+
+The alg is judged before `iss` and before the resolver is asked, so a token whose alg is refused is `ALG_NOT_ALLOWED`
+and costs no request for a key. A `sub`, `aud` or `jti`, disclosed or not concealed, that `Issue` would refuse is `MALFORMED`,
+before `exp`, `nbf` and the audience are judged; one that is withheld is not judged.
 
 An `iss` holding `:` that is not a URI (RFC 7519 §2, RFC 3986), a host in Unicode included, is `MALFORMED`, and the
 resolver is not asked. Any other `iss` reaches the resolver as written, whatever its scheme, since a key may come from a
@@ -283,11 +291,12 @@ credentials exist (§12.4, §12.5.1).
 
 The Verifier builds one `statuslist.Checker` and passes it with `dc.WithStatus`. It fetches the list over https only
 (http too with `Config.InsecureHTTP`), verifies its signature with a key of the credential's `iss` from
-`Config.Issuers`, checks `typ`, `sub`, `iat`, `exp` and `aud` (§5.1, §8.3), and caches it for its `ttl`, at most 24
-hours. A list without `ttl` is fetched again on every check. `Status` returns the raw value; `Verify` maps it: `0x01` is
-`REVOKED`, `0x02` `SUSPENDED`, any other value not accepted `STATUS_NOT_ACCEPTED`, and a list it cannot fetch or verify
-`STATUS_UNAVAILABLE`. An index outside the list is `MALFORMED` (§8.3 step 6). `Config.AllowedAlgs`, `ClockSkew` and the
-clock of the Checker are its own: `dc.WithAllowedAlgs`, `dc.WithClockSkew` and `dc.WithNow` do not reach it.
+`Config.Issuers`, checks `typ` and the alg before it asks for a key, then `sub`, `iss`, `iat`, `exp`, `nbf`, `aud` and
+the type of `jti` (§5.1, §8.3), and caches it for its `ttl`, at most 24 hours. A list without `ttl` is fetched again on
+every check. `Status` returns the raw value; `Verify` maps it: `0x01` is `REVOKED`, `0x02` `SUSPENDED`, any other value
+not accepted `STATUS_NOT_ACCEPTED`, and a list it cannot fetch or verify `STATUS_UNAVAILABLE`. An index outside the list
+is `MALFORMED` (§8.3 step 6). `Config.AllowedAlgs`, `ClockSkew` and the clock of the Checker are its own:
+`dc.WithAllowedAlgs`, `dc.WithClockSkew` and `dc.WithNow` do not reach it.
 
 The Checker follows up to 3 redirects to any origin (§8.2), each to an https URL with a host and no userinfo (http too
 with `Config.InsecureHTTP`). The response's Content-Type is not judged: §8.2 puts that MUST on the Status Provider, and
@@ -389,10 +398,22 @@ if err != nil {
 - Keys are the verification methods `assertionMethod` lists (CID §2.3.2), with the absolute URL of the method as `kid`,
   so a token's `kid` is that URL. It may be absent only while one key of the document is accepted, and a retired key
   that `AcceptKey` keeps counts, so an issuer that rotates keys sets `kid`. A method is left out when it belongs to
-  another document or controller (CID §3.3), when `Config.AcceptKey` refuses it (a `revoked` or `expires` time that
-  cannot be read refuses it before), or when it holds no single key this SDK reads. The key comes from the material
-  property, whatever `type` says: `publicKeyMultibase` holding a P-256 Multikey, `publicKeyJwk` holding a P-256 or
-  secp256k1 public JWK, or `publicKeyHex`, read only on `EcdsaSecp256k1VerificationKey2019` since hex names no curve.
+  another document or controller (CID §3.3), when `Config.AcceptKey` refuses it, or when it holds no single key this SDK
+  reads, or a JWK whose `use`, `alg` or `key_ops` does not allow verifying with it, as in `issuermeta`. The key comes
+  from the material property, whatever `type` says: `publicKeyMultibase` holding a P-256 Multikey, `publicKeyJwk`
+  holding a P-256 or secp256k1 public JWK, or `publicKeyHex`, read only on `EcdsaSecp256k1VerificationKey2019` since hex
+  names no curve.
+- A document that does not conform has no key (CID §1.3, §3.3) and is `ErrNoUsableKey`: a method, listed or embedded,
+  without `id`, `type` or `controller` as a string, with a `revoked` or `expires` that is not an XML Schema
+  dateTimeStamp, with more than one material (CID §2.2, §2.2.1), or with a member this SDK reads given as null or of
+  another type (`publicKeyHex`, `publicKeyMultibase`, `revocationReason`, `publicKeyJwk` and its `kty`, `crv`, `x`,
+  `y`, `n`, `e`); a `verificationMethod`, `authentication` or
+  `assertionMethod` that is not an array; or two different methods of one id within one of those lists. A method
+  embedded in `assertionMethod` is read as written, whatever `verificationMethod` holds for its id, so a
+  clean embedded copy verifies even where `verificationMethod` marks that id revoked: CID §3.4 leaves two
+  methods of one id undefined, and this is the reading chosen. An empty `authentication` or
+  `assertionMethod` reads as no method, looser than CID §2.3.1 and §2.3.2, which ask for one or more.
+  `didresolver.CheckDocument` exports this rule.
 - `AcceptKey` decides which keys verify. It is called once for each method left after those checks, with a `KeyInfo`
   (`ID`, `Revoked`, `Expires`, `RevocationReason`, `At`). nil uses `DefaultAcceptKey`: a key verifies until its `revoked`
   or `expires` time (CID §2.2), except that a key revoked with a `revocationReason` other than `keyCompromise`, such as
@@ -409,10 +430,12 @@ if err != nil {
 - An `iss` that is not a conformant DID (DID Core 1.0 §3.1) is `ErrIssuerNotSupported` with no request made, and an
   https `iss` gets text that names `issuermeta`. A resolver that refuses the DID or its method (400, 501, or in a
   resolution result an error type §9.1 gives those) is `ErrIssuerNotSupported`. A DID that does not exist or is
-  deactivated (404, 410, `NOT_FOUND`, or `deactivated` in the metadata) and a document that must not be used are
-  `ErrNoUsableKey`. A failed retrieval is any other error, an error type such as `INTERNAL_ERROR` in a result included,
-  so an outage never reads as a missing key. It wraps the cause as in `issuermeta`: `didresolver.StatusError`,
-  `ErrRedirectNotAllowed` for a redirect off the origin of `URL`, and the others the godoc of `Keys` lists.
+  deactivated (404, 410, `NOT_FOUND`, or `deactivated` in the metadata, beside the document or in it), and a document
+  that must not be used are `ErrNoUsableKey`. So is, in a response with no error of its own, a `didDocumentMetadata`
+  that is neither an object nor null, or a `deactivated` that is not `true` or `false` (DID Resolution §4.3). A failed retrieval is
+  any other error, an error type such as `INTERNAL_ERROR` in a result included, so an outage never reads as a missing
+  key. It wraps the cause as in `issuermeta`: `didresolver.StatusError`, `ErrRedirectNotAllowed` for a redirect off the origin
+  of `URL`, and the others the godoc of `Keys` lists.
 - Nothing is cached, so a removed key stops verifying on the next call, and each `Keys` is one request. A `Verify` that
   also checks status asks twice unless the Status List Token is cached. To cache, wrap a `DIDResolver` or pass an
   `HTTPClient` that caches.

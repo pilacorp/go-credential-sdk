@@ -2,12 +2,14 @@ package ecdsasd
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -31,6 +33,15 @@ import (
 // green run means the implementation reproduces the W3C example exactly.
 
 const w3cDir = "testdata/w3c"
+
+// w3cJSONLD supplies the one context the W3C credential names and the SDK does
+// not bundle.
+var w3cJSONLD = processor.JSONLDOptions{ContextLoader: func(_ context.Context, url string) ([]byte, error) {
+	if url != "https://w3id.org/citizenship/v4rc1" {
+		return nil, fmt.Errorf("no test context for %s", url)
+	}
+	return os.ReadFile(filepath.Join(w3cDir, "citizenship-v4rc1.json"))
+}}
 
 type w3cKeyPair struct {
 	PublicKeyMultibase string `json:"publicKeyMultibase"`
@@ -126,7 +137,7 @@ func TestW3CConformance_Phase0_CanonicalizeWithIdMap(t *testing.T) {
 		t.Fatalf("parse credential.json: %v", err)
 	}
 
-	nquads, idMap, err := processor.CanonicalizeWithIdMap(cred)
+	nquads, idMap, err := processor.CanonicalizeWithIdMap(cred, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("CanonicalizeWithIdMap: %v", err)
 	}
@@ -262,7 +273,7 @@ func TestW3CConformance_Phase3_Grouping(t *testing.T) {
 		t.Fatalf("decode hmacKey: %v", err)
 	}
 
-	grouped, err := canonicalizeAndGroup(cred, hmacKey, map[string][]string{"mandatory": {"/issuer"}})
+	grouped, err := canonicalizeAndGroup(cred, hmacKey, map[string][]string{"mandatory": {"/issuer"}}, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("canonicalizeAndGroup: %v", err)
 	}
@@ -310,7 +321,7 @@ func TestW3CConformance_Phase4_Hashes(t *testing.T) {
 		t.Fatalf("hmacKey: %v", err)
 	}
 
-	ph, err := hashProofConfig(w3cProofConfig(exp, cred["@context"]))
+	ph, err := hashProofConfig(w3cProofConfig(exp, cred["@context"]), w3cJSONLD)
 	if err != nil {
 		t.Fatalf("hashProofConfig: %v", err)
 	}
@@ -318,7 +329,7 @@ func TestW3CConformance_Phase4_Hashes(t *testing.T) {
 		t.Fatalf("proofHash = %s, want %s (Example 80)", got, exp.ProofHash)
 	}
 
-	grouped, err := canonicalizeAndGroup(cred, hmacKey, map[string][]string{"mandatory": {"/issuer"}})
+	grouped, err := canonicalizeAndGroup(cred, hmacKey, map[string][]string{"mandatory": {"/issuer"}}, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("canonicalizeAndGroup: %v", err)
 	}
@@ -344,12 +355,12 @@ func TestW3CConformance_Phase5_RoundTrip(t *testing.T) {
 		t.Fatalf("issuer signer: %v", err)
 	}
 
-	basePV, err := createBaseProof(cred, w3cProofConfig(exp, cred["@context"]), []string{"/issuer"}, issuerSigner, nil)
+	basePV, err := createBaseProof(cred, w3cProofConfig(exp, cred["@context"]), []string{"/issuer"}, issuerSigner, nil, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("createBaseProof: %v", err)
 	}
 
-	dd, err := createDisclosureData(cred, basePV, exp.Derived.SelectivePointers)
+	dd, err := createDisclosureData(cred, basePV, exp.Derived.SelectivePointers, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("createDisclosureData: %v", err)
 	}
@@ -368,7 +379,7 @@ func TestW3CConformance_Phase5_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issuer pub: %v", err)
 	}
-	if err := verifyDerivedProof(dd.revealDoc, w3cProofConfig(exp, dd.revealDoc["@context"]), derivedPV, issuerPub); err != nil {
+	if err := verifyDerivedProof(canonicalizer(dd.revealDoc, w3cJSONLD), w3cProofConfig(exp, dd.revealDoc["@context"]), derivedPV, issuerPub, w3cJSONLD); err != nil {
 		t.Fatalf("round-trip verify: %v", err)
 	}
 }
@@ -401,7 +412,7 @@ func TestW3CConformance_Phase7_Derive(t *testing.T) {
 	cred := w3cCred(t)
 	exp := w3cLoadExpected(t)
 
-	dd, err := createDisclosureData(cred, exp.BaseProofValue, exp.Derived.SelectivePointers)
+	dd, err := createDisclosureData(cred, exp.BaseProofValue, exp.Derived.SelectivePointers, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("createDisclosureData: %v", err)
 	}
@@ -435,7 +446,7 @@ func TestW3CConformance_Phase8_VerifyDerived(t *testing.T) {
 	exp := w3cLoadExpected(t)
 	keys := w3cLoadKeys(t)
 
-	dd, err := createDisclosureData(cred, exp.BaseProofValue, exp.Derived.SelectivePointers)
+	dd, err := createDisclosureData(cred, exp.BaseProofValue, exp.Derived.SelectivePointers, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("createDisclosureData: %v", err)
 	}
@@ -454,7 +465,7 @@ func TestW3CConformance_Phase8_VerifyDerived(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode issuer pub: %v", err)
 	}
-	if err := verifyDerivedProof(dd.revealDoc, w3cProofConfig(exp, dd.revealDoc["@context"]), derivedPV, issuerPub); err != nil {
+	if err := verifyDerivedProof(canonicalizer(dd.revealDoc, w3cJSONLD), w3cProofConfig(exp, dd.revealDoc["@context"]), derivedPV, issuerPub, w3cJSONLD); err != nil {
 		t.Fatalf("verify derived (W3C round-trip): %v", err)
 	}
 }
@@ -535,15 +546,20 @@ func hashToIntECDSA(hash []byte, q *big.Int) *big.Int {
 	return ret
 }
 
-func signRFC6979(priv *ecdsa.PrivateKey, hash []byte) []byte {
+func signRFC6979(priv *ecdsa.PrivateKey, hash []byte) ([]byte, error) {
+	raw, err := priv.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	d := new(big.Int).SetBytes(raw)
 	c := priv.Curve
 	q := c.Params().N
-	k := rfc6979Nonce(priv.D, q, hash)
+	k := rfc6979Nonce(d, q, hash)
 	kx, _ := c.ScalarBaseMult(k.Bytes()) //nolint:staticcheck // need scalar*G; stdlib has no non-deprecated path
 	r := new(big.Int).Mod(kx, q)
 	e := hashToIntECDSA(hash, q)
 	kInv := new(big.Int).ModInverse(k, q)
-	s := new(big.Int).Mul(r, priv.D)
+	s := new(big.Int).Mul(r, d)
 	s.Add(s, e)
 	s.Mul(s, kInv)
 	s.Mod(s, q)
@@ -552,17 +568,17 @@ func signRFC6979(priv *ecdsa.PrivateKey, hash []byte) []byte {
 	out := make([]byte, 64)
 	r.FillBytes(out[:32])
 	s.FillBytes(out[32:])
-	return out
+	return out, nil
 }
 
 // createBaseProofDeterministic reproduces a base proof byte-for-byte given fixed
 // randomness: hmacKey + ephemeral key + deterministic (RFC 6979) signing.
 func createBaseProofDeterministic(document, proofConfig map[string]interface{}, mandatoryPointers []string, hmacKey []byte, ephemeralPriv, issuerPriv *ecdsa.PrivateKey) (string, error) {
-	proofHash, err := hashProofConfig(proofConfig)
+	proofHash, err := hashProofConfig(proofConfig, w3cJSONLD)
 	if err != nil {
 		return "", err
 	}
-	grouped, err := canonicalizeAndGroup(document, hmacKey, map[string][]string{"mandatory": mandatoryPointers})
+	grouped, err := canonicalizeAndGroup(document, hmacKey, map[string][]string{"mandatory": mandatoryPointers}, w3cJSONLD)
 	if err != nil {
 		return "", err
 	}
@@ -573,7 +589,9 @@ func createBaseProofDeterministic(document, proofConfig map[string]interface{}, 
 	signatures := make([][]byte, len(nonMandatory))
 	for i, nq := range nonMandatory {
 		d := sha256.Sum256([]byte(nq))
-		signatures[i] = signRFC6979(ephemeralPriv, d[:])
+		if signatures[i], err = signRFC6979(ephemeralPriv, d[:]); err != nil {
+			return "", err
+		}
 	}
 	ephPub, err := verificationmethod.PubToMultikeyBytes(&ephemeralPriv.PublicKey)
 	if err != nil {
@@ -585,7 +603,10 @@ func createBaseProofDeterministic(document, proofConfig map[string]interface{}, 
 	toSign = append(toSign, ephPub...)
 	toSign = append(toSign, mandatoryHash...)
 	d := sha256.Sum256(toSign)
-	baseSig := signRFC6979(issuerPriv, d[:])
+	baseSig, err := signRFC6979(issuerPriv, d[:])
+	if err != nil {
+		return "", err
+	}
 
 	return serializeBaseProofValue(&specBaseProof{
 		BaseSignature:     baseSig,
@@ -622,4 +643,47 @@ func TestW3CConformance_Phase5_ByteExactIssuance(t *testing.T) {
 	if got != exp.BaseProofValue {
 		t.Fatalf("byte-exact issuance mismatch (Example 82):\ngot  %s\nwant %s", got, exp.BaseProofValue)
 	}
+}
+
+// A statement whose signature fails is quoted in the error: a canonical N-Quad
+// ends in a line break, which must not start a new line in the caller's log.
+func TestStatementSignatureError_IsOneLine(t *testing.T) {
+	cred := w3cCred(t)
+	exp := w3cLoadExpected(t)
+	keys := w3cLoadKeys(t)
+	issuerPub, err := verificationmethod.ECPubFromMultibase(keys.BaseKeyPair.PublicKeyMultibase)
+	if err != nil {
+		t.Fatalf("issuer pub: %v", err)
+	}
+	oneLine := func(name string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "statement signature invalid") || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %q, want a one-line statement signature error", name, err)
+		}
+	}
+
+	bp, err := parseBaseProofValue(exp.BaseProofValue)
+	if err != nil {
+		t.Fatalf("parseBaseProofValue: %v", err)
+	}
+	bp.Signatures[0][5] ^= 1
+	basePV, err := serializeBaseProofValue(bp)
+	if err != nil {
+		t.Fatalf("serialize base: %v", err)
+	}
+	oneLine("base", verifyBaseProof(cred, w3cProofConfig(exp, cred["@context"]), basePV, issuerPub, w3cJSONLD))
+
+	dd, err := createDisclosureData(cred, exp.BaseProofValue, exp.Derived.SelectivePointers, w3cJSONLD)
+	if err != nil {
+		t.Fatalf("createDisclosureData: %v", err)
+	}
+	dd.signatures[0][5] ^= 1
+	derivedPV, err := serializeDisclosureProofValue(&specDerivedProof{
+		BaseSignature: dd.baseSignature, PublicKey: dd.publicKey, Signatures: dd.signatures,
+		LabelMap: dd.labelMap, MandatoryIndexes: dd.mandatoryIndexes,
+	})
+	if err != nil {
+		t.Fatalf("serialize derived: %v", err)
+	}
+	oneLine("derived", verifyDerivedProof(canonicalizer(dd.revealDoc, w3cJSONLD), w3cProofConfig(exp, dd.revealDoc["@context"]), derivedPV, issuerPub, w3cJSONLD))
 }

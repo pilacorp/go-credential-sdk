@@ -2,17 +2,18 @@ package vc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/xeipuuv/gojsonschema"
 
 	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // extractFieldFromMap extracts a field value from a map using dot-notation path.
@@ -176,9 +177,10 @@ func normalizeValue(v interface{}) interface{} {
 	case map[string]interface{}:
 		return normalizeMap(val)
 	case []CredentialData:
-		// util.MapSlice returns []CredentialData, which generic processors do not
-		// recognise: json-gold stringifies it into a literal instead of walking it
-		// as a list of nodes. Widen it to []interface{} so the entries survive.
+		// A caller may put []CredentialData in CustomFields, and generic
+		// processors do not recognise it: json-gold stringifies it into a
+		// literal instead of walking it as a list of nodes. Widen it to
+		// []interface{} so the entries survive.
 		out := make([]interface{}, len(val))
 		for i, e := range val {
 			out[i] = normalizeMap(map[string]interface{}(e))
@@ -208,14 +210,16 @@ func serializeSubjects(subjects []Subject) interface{} {
 	return util.MapSlice(subjects, serializeSubject)
 }
 
-// serializeSubject converts a single Subject struct to a JSON object.
-func serializeSubject(subject Subject) CredentialData {
+// serializeSubject converts a single Subject struct to a JSON object. Like the
+// other element serializers it returns a plain map, and as interface{} so that
+// util.MapSlice gives []interface{}: the types a parsed credential has.
+func serializeSubject(subject Subject) interface{} {
 	jsonObj := util.ShallowCopyObj(subject.CustomFields)
 	if subject.ID != "" {
 		jsonObj["id"] = subject.ID
 	}
 
-	return jsonObj
+	return map[string]interface{}(jsonObj)
 }
 
 // serializeSchemas converts a slice of Schema structs to a JSON-LD compatible format.
@@ -232,8 +236,8 @@ func serializeSchemas(schemas []Schema) interface{} {
 }
 
 // serializeSchema converts a single Schema struct to a JSON object.
-func serializeSchema(schema Schema) CredentialData {
-	return CredentialData{
+func serializeSchema(schema Schema) interface{} {
+	return map[string]interface{}{
 		"id":   schema.ID,
 		"type": schema.Type,
 	}
@@ -253,8 +257,8 @@ func serializeStatuses(statuses []Status) interface{} {
 }
 
 // serializeStatus converts a single Status struct to a JSON object.
-func serializeStatus(status Status) CredentialData {
-	result := CredentialData{"type": status.Type}
+func serializeStatus(status Status) interface{} {
+	result := map[string]interface{}{"type": status.Type}
 
 	if status.ID != "" {
 		result["id"] = status.ID
@@ -277,127 +281,14 @@ func serializeStatus(status Status) CredentialData {
 
 // serializeTermsOfUse converts a single TermsOfUse struct to a JSON object.
 // Type is required by the W3C data model, so it is always written.
-func serializeTermsOfUse(term TermsOfUse) CredentialData {
-	result := CredentialData{"type": term.Type}
+func serializeTermsOfUse(term TermsOfUse) interface{} {
+	result := map[string]interface{}{"type": term.Type}
 
 	if term.ID != "" {
 		result["id"] = term.ID
 	}
 
 	return result
-}
-
-// parseContext extracts the @context field from a Credential.
-func parseContext(c CredentialData, contents *CredentialContents) error {
-	if context, ok := c["@context"].([]interface{}); ok {
-		for _, ctx := range context {
-			switch v := ctx.(type) {
-			case string, map[string]interface{}:
-				contents.Context = append(contents.Context, v)
-			default:
-				return fmt.Errorf("unsupported context type: %T", v)
-			}
-		}
-	}
-	return nil
-}
-
-// parseID extracts the ID field from a Credential.
-func parseID(c CredentialData, contents *CredentialContents) error {
-	if id, ok := c["id"].(string); ok {
-		contents.ID = id
-	}
-
-	return nil
-}
-
-// parseTypes extracts the type field from a Credential.
-func parseTypes(c CredentialData, contents *CredentialContents) error {
-	switch v := c["type"].(type) {
-	case string:
-		contents.Types = append(contents.Types, v)
-	case []interface{}:
-		for _, t := range v {
-			if typeStr, ok := t.(string); ok {
-				contents.Types = append(contents.Types, typeStr)
-			}
-		}
-	default:
-		return fmt.Errorf("unsupported type field: %T", v)
-	}
-
-	return nil
-}
-
-// parseIssuer extracts the issuer field from a Credential. Per the VC Data
-// Model it may be a plain URL/DID string or an object with an id; either way
-// Contents keeps only the id.
-func parseIssuer(c CredentialData, contents *CredentialContents) error {
-	if issuer, ok := jsonmap.DIDFromField(c["issuer"]); ok {
-		contents.Issuer = issuer
-	}
-
-	return nil
-}
-
-// parseDates extracts validFrom and validUntil fields from a Credential.
-func parseDates(c CredentialData, contents *CredentialContents) error {
-	if validFrom, ok := c["validFrom"].(string); ok {
-		t, err := time.Parse(time.RFC3339, validFrom)
-		if err != nil {
-			return fmt.Errorf("failed to parse validFrom: %w", err)
-		}
-		contents.ValidFrom = t
-	}
-
-	if validUntil, ok := c["validUntil"].(string); ok {
-		t, err := time.Parse(time.RFC3339, validUntil)
-		if err != nil {
-			return fmt.Errorf("failed to parse validUntil: %w", err)
-		}
-		contents.ValidUntil = t
-	}
-
-	return nil
-}
-
-// parseSubject extracts the credentialSubject field from a Credential.
-func parseSubject(c CredentialData, contents *CredentialContents) error {
-	subjectRaw := c["credentialSubject"]
-	if subjectRaw == nil {
-		return nil
-	}
-
-	switch subject := subjectRaw.(type) {
-	case string:
-		contents.Subject = []Subject{{ID: subject}}
-	case map[string]interface{}:
-		parsed, err := SubjectFromJSON(subject)
-		if err != nil {
-			return fmt.Errorf("failed to parse subject: %w", err)
-		}
-
-		contents.Subject = []Subject{parsed}
-	case []interface{}:
-		subjects := make([]Subject, 0, len(subject))
-		for _, raw := range subject {
-			sub, ok := raw.(map[string]interface{})
-			if !ok {
-				return fmt.Errorf("unsupported subject format: %T", raw)
-			}
-			parsed, err := SubjectFromJSON(sub)
-			if err != nil {
-				return fmt.Errorf("failed to parse subjects array: %w", err)
-			}
-			subjects = append(subjects, parsed)
-		}
-
-		contents.Subject = subjects
-	default:
-		return fmt.Errorf("unsupported subject format: %T", subject)
-	}
-
-	return nil
 }
 
 // SubjectFromJSON creates a credential subject from a JSON object.
@@ -412,126 +303,6 @@ func SubjectFromJSON(subjectObj CredentialData) (Subject, error) {
 	return Subject{ID: id, CustomFields: rest}, nil
 }
 
-// parseSchema extracts the credentialSchema field from a Credential.
-func parseSchema(c CredentialData, contents *CredentialContents) error {
-	schemaRaw := c["credentialSchema"]
-	if schemaRaw == nil {
-		return nil
-	}
-
-	switch schema := schemaRaw.(type) {
-	case map[string]interface{}:
-		parsed, err := parseSchemaID(schema)
-		if err != nil {
-			return fmt.Errorf("failed to parse schema: %w", err)
-		}
-		contents.Schemas = append(contents.Schemas, parsed)
-	case []interface{}:
-		for _, raw := range schema {
-			parsed, err := parseSchemaID(raw)
-			if err != nil {
-				return fmt.Errorf("failed to parse schema: %w", err)
-			}
-			contents.Schemas = append(contents.Schemas, parsed)
-		}
-	default:
-		return fmt.Errorf("unsupported schema format: %T", schema)
-	}
-
-	return nil
-}
-
-// parseStatus extracts the credentialStatus field from a Credential.
-func parseStatus(c CredentialData, contents *CredentialContents) error {
-	statusRaw := c["credentialStatus"]
-	if statusRaw == nil {
-		return nil
-	}
-
-	switch status := statusRaw.(type) {
-	case map[string]interface{}:
-		parsed, err := parseStatusEntry(status)
-		if err != nil {
-			return fmt.Errorf("failed to parse status: %w", err)
-		}
-
-		contents.CredentialStatus = append(contents.CredentialStatus, parsed)
-	case []interface{}:
-		for _, raw := range status {
-			if statusMap, ok := raw.(map[string]interface{}); ok {
-				parsed, err := parseStatusEntry(statusMap)
-				if err != nil {
-					return fmt.Errorf("failed to parse status: %w", err)
-				}
-
-				contents.CredentialStatus = append(contents.CredentialStatus, parsed)
-			} else {
-				return fmt.Errorf("unsupported status format: %T", raw)
-			}
-		}
-	default:
-		return fmt.Errorf("unsupported status format: %T", status)
-	}
-	return nil
-}
-
-// parseStatusEntry parses a single status entry from a JSON object.
-func parseStatusEntry(status map[string]interface{}) (Status, error) {
-	s := Status{}
-
-	if id, ok := status["id"].(string); ok {
-		s.ID = id
-	}
-
-	if t, ok := status["type"].(string); ok {
-		s.Type = t
-	}
-
-	if purpose, ok := status["statusPurpose"].(string); ok {
-		s.StatusPurpose = purpose
-	}
-
-	if index, ok := status["statusListIndex"].(string); ok {
-		s.StatusListIndex = index
-	}
-
-	if cred, ok := status["statusListCredential"].(string); ok {
-		s.StatusListCredential = cred
-	}
-
-	return s, nil
-}
-
-// parseSchemaID parses a Schema from a value.
-func parseSchemaID(value interface{}) (Schema, error) {
-	var schema Schema
-	switch v := value.(type) {
-	case string:
-		schema.ID = v
-	case map[string]interface{}:
-		if id, ok := v["id"].(string); ok {
-			schema.ID = id
-		}
-		if t, ok := v["type"].(string); ok {
-			schema.Type = t
-		}
-	default:
-		return schema, fmt.Errorf("invalid schema format: %T", v)
-	}
-
-	return schema, nil
-}
-
-// parseProofs extracts the proof field from a Credential.
-func parseProofs(c CredentialData, contents *CredentialContents) error {
-	proofRaw := c["proof"]
-	if proofRaw == nil {
-		return nil
-	}
-
-	return nil
-}
-
 // parseStringField extracts a string field from a JSON object.
 func parseStringField(obj CredentialData, fieldName string) (string, error) {
 	if value, ok := obj[fieldName]; ok {
@@ -544,7 +315,39 @@ func parseStringField(obj CredentialData, fieldName string) (string, error) {
 	return "", nil
 }
 
+// wellFormedType reports whether t is a type as VCDM 2.0 §4.5 writes one: a
+// non-empty string, or a non-empty array of non-empty strings.
+func wellFormedType(t interface{}) bool {
+	switch v := t.(type) {
+	case string:
+		return v != ""
+	case []interface{}:
+		for _, e := range v {
+			if s, ok := e.(string); !ok || s == "" {
+				return false
+			}
+		}
+		return len(v) > 0
+	}
+	return false
+}
+
+// knownSchemaType reports whether the SDK implements a credentialSchema type.
+func knownSchemaType(t interface{}) bool {
+	return hasType(t, "JsonSchema") || hasType(t, "JsonSchemaValidator2018")
+}
+
 // validateCredential validates the Credential against its schema.
+// Only schema entries with a type the SDK implements (JsonSchema,
+// JsonSchemaValidator2018) are validated; an entry of another type is
+// skipped. VC-JOSE-COSE §5.4 requires that for a JOSE- or COSE-secured
+// credential: "If the extension mechanism type is not understood, this
+// property MUST be ignored." VC Data Model 2.0 §4.11 does not say what a
+// verifier of a Data Integrity credential does with such a type, and the SDK
+// skips it the same way; checkRevocation does the same for credentialStatus.
+// If every entry has such a type, validation succeeds. An entry without a type,
+// or with an empty one, is validated: v1.15.1 and earlier wrote an empty type
+// when Schema.Type was empty, which every builder now refuses.
 func validateCredential(m CredentialData, opts *credentialOptions) error {
 	copyMap := util.ShallowCopyObj(m)
 
@@ -561,6 +364,10 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 		}
 	}
 
+	schemas, err := credschema.New(m, opts.schemaSource(m))
+	if err != nil {
+		return err
+	}
 	for _, schema := range schemaList {
 		var schemaMap map[string]interface{}
 
@@ -573,6 +380,18 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 			return fmt.Errorf("failed to unmarshal schema: %w", err)
 		}
 
+		// VC-JOSE-COSE §5.4 has a verifier ignore a type it does not
+		// understand; type may be a string or an array. An entry with no
+		// type, an empty one or one of another JSON kind (VCDM 2.0 §4.11
+		// requires one) is not a type the verifier failed to understand, so
+		// it is validated as a JSON Schema, as every entry was before
+		// unknown types were skipped: credentials signed with "type": "",
+		// which this SDK writes for an empty vc.Schema.Type as earlier versions
+		// did, keep the check they had.
+		if wellFormedType(schemaMap["type"]) && !knownSchemaType(schemaMap["type"]) {
+			continue
+		}
+
 		if schemaMap["id"] == nil {
 			return fmt.Errorf("credentialSchema.id is required")
 		}
@@ -582,103 +401,218 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 			return fmt.Errorf("credentialSchema.id must be a non-empty string")
 		}
 
-		var schemaLoader gojsonschema.JSONLoader
-		if opts != nil && opts.loadedSchemaLoader != nil {
-			schemaBytes, err := opts.loadedSchemaLoader(schemaID)
-			if err != nil {
-				return fmt.Errorf("failed to load schema via custom loader: %w", err)
-			}
-			if len(schemaBytes) == 0 {
-				return fmt.Errorf("failed to load schema via custom loader: schema is empty")
-			}
-			schemaLoader = gojsonschema.NewStringLoader(string(schemaBytes))
-		} else {
-			// Fallback to default behavior: load schema by reference (remote URL or file).
-			schemaLoader = gojsonschema.NewReferenceLoader(schemaID)
-		}
-		credentialLoader := gojsonschema.NewGoLoader(copyMap)
-
-		result, err := gojsonschema.Validate(schemaLoader, credentialLoader)
-		if err != nil {
-			return fmt.Errorf("failed to validate schema: %w", err)
-		}
-		if !result.Valid() {
-			return fmt.Errorf("credential validation failed: %v", result.Errors())
+		if err := schemas.Validate(schemaID); err != nil {
+			return err
 		}
 	}
 
 	return nil
 }
 
-// checkExpiration checks that the credential is inside its validFrom/validUntil
-// window, widened by leeway on both sides to absorb clock skew.
-func checkExpiration(c CredentialData, leeway time.Duration) error {
-	validFrom, err := parseStringField(c, "validFrom")
-	if err != nil {
-		return fmt.Errorf("failed to parse validFrom: %w", err)
+// schemaSource returns what reads a schema of m: the loader of
+// WithSchemaLoader. The bytes are held to the digest m states for them before
+// they are evaluated: under a digest that differs, the rules are not the ones
+// the issuer meant (VC Data Model 2.0 §5.3).
+func (o *credentialOptions) schemaSource(m CredentialData) credschema.Load {
+	digests := o.relatedDigests(m)
+	return func(url string) ([]byte, error) {
+		if o.loadedSchemaLoader == nil {
+			return nil, ErrNoSchemaLoader
+		}
+		schema, err := o.loadedSchemaLoader(url)
+		if err != nil {
+			return nil, err
+		}
+		if len(schema) == 0 {
+			return nil, errors.New("schema is empty")
+		}
+		if err := digests.Check(url, schema); err != nil {
+			return nil, err
+		}
+		return schema, nil
 	}
-	validUntil, err := parseStringField(c, "validUntil")
-	if err != nil {
-		return fmt.Errorf("failed to parse validUntil: %w", err)
-	}
-
-	return vcdm.CheckValidityPeriod("credential", validFrom, validUntil, leeway)
 }
 
-// checkRevocation checks that credentialStatus is present and, if using a
-// status list, verifies the credential is not revoked.
-func checkRevocation(c CredentialData) error {
+// checkExpiration checks the validity period the credential states (vcdm.CheckValidity),
+// widened by leeway on both sides to absorb clock skew.
+func checkExpiration(c CredentialData, leeway time.Duration) error {
+	return vcdm.CheckValidity("credential", c, leeway)
+}
+
+// checkRevocation checks each credentialStatus entry, when there is one, and,
+// for a status list entry, verifies the credential is not revoked. It also verifies the
+// status list credential itself: its proof, issuer match, and validity period.
+//
+// Only BitstringStatusListEntry entries are read. An entry of another type is
+// ignored, the same rule the SDK applies to a credentialSchema type it does
+// not implement, rather than having its index read as a bitstring position.
+// Every entry's fields are checked against §2.1; a refresh entry's list is not
+// read.
+//
+// A list is a credential the caller did not hand in, so what the caller set to
+// say who it is, where to read from and how much work to do holds for it too.
+// TestCredentialOptionReach lists every option and how far it goes.
+//
+// issuerDIDFallbacks supplies additional DID strings to try when c["issuer"]
+// is missing (e.g. the JWT "iss" claim for VC Data Model v1.1 §6.3.1).
+func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFallbacks ...string) error {
 	// If there's no credentialStatus at all, treat as not using revocation → no error.
 	rawStatus, ok := c["credentialStatus"]
 	if !ok || rawStatus == nil {
 		return nil
 	}
 
-	statusMap, ok := rawStatus.(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("credentialStatus must be an object")
+	// VC Data Model v2.0 §4.10: credentialStatus is a single object or a set
+	// of one or more objects; every entry is checked.
+	var entries []interface{}
+	switch v := rawStatus.(type) {
+	case map[string]interface{}:
+		entries = []interface{}{v}
+	case []interface{}:
+		if len(v) == 0 {
+			return fmt.Errorf("credentialStatus must not be an empty array")
+		}
+		entries = v
+	default:
+		return fmt.Errorf("credentialStatus must be an object or an array of objects")
 	}
 
-	// If credentialStatus is an empty object, also treat it as "no revocation info".
-	if len(statusMap) == 0 {
-		return nil
+	// Extract the credential's issuer DID for the issuer-match check.
+	// For JWT VCs, VC Data Model v1.1 (W3C REC 2022-03-03) §6.3.1: when "iss"
+	// is present it sets the issuer.
+	var issuerDID string
+	for _, fb := range issuerDIDFallbacks {
+		if fb != "" {
+			issuerDID = fb
+			break
+		}
+	}
+	if issuerDID == "" {
+		issuerDID, _ = jsonmap.DIDFromField(c["issuer"])
 	}
 
-	rawStatusListCredential, ok := statusMap["statusListCredential"]
-	if !ok || rawStatusListCredential == nil {
-		return fmt.Errorf("credentialStatus.statusListCredential is required")
+	digests := options.relatedDigests(c)
+	clientOpts := []credentialstatus.Option{
+		credentialstatus.WithResolver(options.resolver),
+		credentialstatus.WithMaxProofs(options.maxProofs),
+		credentialstatus.WithJSONLDLimits(options.jsonldLimits),
+		credentialstatus.WithExpectedAudience(options.expectedAudience),
+		credentialstatus.WithKnownContexts(options.knownContexts...),
+		credentialstatus.WithContextLoader(options.contextLoader),
+		credentialstatus.WithBodyCheck(digests.Check),
 	}
-
-	statusListCredential, ok := rawStatusListCredential.(string)
-	if !ok || statusListCredential == "" {
-		return fmt.Errorf("credentialStatus.statusListCredential must be a non-empty string")
+	if options.acceptLegacyStatusList {
+		clientOpts = append(clientOpts, credentialstatus.WithLegacyStatusList())
 	}
-
-	rawStatusListIndex, ok := statusMap["statusListIndex"]
-	if !ok || rawStatusListIndex == nil {
-		return fmt.Errorf("credentialStatus.statusListIndex is required")
+	for credentialIssuer, listIssuers := range options.statusListIssuers {
+		clientOpts = append(clientOpts, credentialstatus.WithAcceptedListIssuers(credentialIssuer, listIssuers...))
 	}
-
-	statusListIndex, ok := rawStatusListIndex.(string)
-	if !ok || statusListIndex == "" {
-		return fmt.Errorf("credentialStatus.statusListIndex must be a non-empty string")
+	if options.statusListHTTPClient != nil {
+		clientOpts = append(clientOpts, credentialstatus.WithHTTPClient(options.statusListHTTPClient))
 	}
-
-	position, err := strconv.Atoi(statusListIndex)
+	lists := &statusLists{
+		client:    credentialstatus.NewClient(clientOpts...),
+		issuerDID: issuerDID,
+		verified:  map[string]*credentialstatus.StatusList{},
+		remaining: map[string]int{},
+	}
+	// Check every entry before any list is fetched, so a malformed entry or
+	// too many lists costs no fetch.
+	reads, err := readStatusEntries(entries)
 	if err != nil {
-		return fmt.Errorf("invalid credentialStatus.statusListIndex: %w", err)
+		return err
+	}
+	for _, r := range reads {
+		lists.remaining[r.entry.ListURL]++
+	}
+	if n := options.maxStatusLists; n > 0 && len(lists.remaining) > n {
+		return fmt.Errorf("%w: credentialStatus names %d status lists and this verifier accepts at most %d; raise WithMaxStatusLists", ErrTooManyStatusLists, len(lists.remaining), n)
 	}
 
-	// Call status list API and check revocation based on encodedList bits.
-	isRevoked, err := credentialstatus.FetchAndCheckRevocation(statusListCredential, position)
-	if err != nil {
-		return fmt.Errorf("failed to check revocation: %w", err)
+	for _, r := range reads {
+		if err := lists.check(r.entry.ListURL, r.entry.Purpose, r.position); err != nil {
+			return entryError(len(entries), r.index, fmt.Errorf("failed to check revocation: %w", err))
+		}
 	}
-	if isRevoked {
-		return fmt.Errorf("credential is revoked")
-	}
-
 	return nil
+}
+
+// readEntry is a credentialStatus entry whose list will be read.
+type readEntry struct {
+	index    int
+	entry    credentialstatus.Entry
+	position int
+}
+
+// readStatusEntries checks every entry of credentialStatus and returns the
+// ones whose list is read. An empty object and an entry of another type are
+// skipped, as is a refresh entry once its fields are checked.
+func readStatusEntries(entries []interface{}) ([]readEntry, error) {
+	var reads []readEntry
+	for i, raw := range entries {
+		statusMap, ok := raw.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("credentialStatus[%d] must be an object", i)
+		}
+		if len(statusMap) == 0 || !hasType(statusMap["type"], "BitstringStatusListEntry") {
+			continue
+		}
+		entry, err := credentialstatus.ParseEntry(statusMap)
+		if err != nil {
+			return nil, entryError(len(entries), i, err)
+		}
+		if entry.IsRefresh() {
+			continue
+		}
+		position, err := entry.Position()
+		if err != nil {
+			return nil, entryError(len(entries), i, err)
+		}
+		reads = append(reads, readEntry{index: i, entry: entry, position: position})
+	}
+	return reads, nil
+}
+
+// entryError names the entry's index when credentialStatus holds several.
+func entryError(count, i int, err error) error {
+	if count > 1 {
+		return fmt.Errorf("credentialStatus[%d]: %w", i, err)
+	}
+	return err
+}
+
+// statusLists fetches and verifies each status list once per credential, so
+// entries that share a list cost one fetch and one proof check between them.
+// A list is kept only while a later entry still reads it: a decoded list can
+// be 16 MiB, and a credential can name many lists.
+type statusLists struct {
+	client    *credentialstatus.Client
+	issuerDID string
+	verified  map[string]*credentialstatus.StatusList // by list URL
+	remaining map[string]int                          // entries still to read each list
+}
+
+// check reads the entry's bit from the list at url, verifying the list first
+// if no earlier entry of this credential has. A list verified for another
+// purpose is reused when it also serves this one (Bitstring Status List v1.0
+// §2.2, §3.2 step 5), so one list costs one fetch whatever purposes it serves.
+func (s *statusLists) check(url, purpose string, position int) error {
+	cached, ok := s.verified[url]
+	if !ok {
+		var err error
+		if cached, err = s.client.VerifyStatusList(url, purpose, s.issuerDID); err != nil {
+			return err
+		}
+		s.verified[url] = cached
+	}
+	if s.remaining[url]--; s.remaining[url] <= 0 {
+		delete(s.verified, url)
+	}
+	list, err := cached.ForPurpose(purpose)
+	if err != nil {
+		return err
+	}
+	return list.Check(position)
 }
 
 // convertToArray ensures a value is represented as an array.
@@ -698,12 +632,15 @@ func convertToArray(value interface{}) []interface{} {
 // anything else is a dot path ("credentialSubject.name") and is converted,
 // escaping "~" and "/" within segments. The two cannot collide: a dot path
 // never starts with "/" because JSON-LD drops such keys.
-func dotPathsToPointers(paths []string) []string {
-	esc := strings.NewReplacer("~", "~0", "/", "~1")
+//
+// An empty path is refused. RFC 6901 §5 reads it as the whole document, and it
+// is also what a setting nobody filled in holds: a holder would disclose every
+// claim without having asked for it.
+func dotPathsToPointers(paths []string) ([]string, error) {
 	out := make([]string, 0, len(paths))
-	for _, p := range paths {
+	for i, p := range paths {
 		if p == "" {
-			continue
+			return nil, fmt.Errorf("%w: path %d of %d is empty; to name the whole credential, list each of its top-level members except proof, such as \"/issuer\" and \"/credentialSubject\"", jose.ErrInvalidArgument, i+1, len(paths))
 		}
 		if strings.HasPrefix(p, "/") {
 			out = append(out, p)
@@ -712,9 +649,9 @@ func dotPathsToPointers(paths []string) []string {
 		var b strings.Builder
 		for _, seg := range strings.Split(p, ".") {
 			b.WriteByte('/')
-			b.WriteString(esc.Replace(seg))
+			b.WriteString(jsonpointer.Escape(seg))
 		}
 		out = append(out, b.String())
 	}
-	return out
+	return out, nil
 }

@@ -2,6 +2,7 @@ package vp_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -27,15 +28,15 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 	}
 	return []signPath{
 		{"JWT AddProofByProvider", func(t *testing.T, c vp.PresentationContents, s signer.SignerProvider, opts ...vp.PresentationOpt) (func() error, func() bool, error) {
-			p, err := vp.NewJWTPresentation(c, vp.WithResolver(resolver))
+			p, err := vp.NewJWTPresentation(vp11(c), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)
 			}
 			err = p.AddProofByProvider(s, opts...)
-			return func() error { return p.Verify(vp.WithResolver(resolver)) }, jwtAttached(p), err
+			return func() error { return p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)) }, jwtAttached(p), err
 		}},
 		{"JWT AddCustomProof", func(t *testing.T, c vp.PresentationContents, s signer.SignerProvider, opts ...vp.PresentationOpt) (func() error, func() bool, error) {
-			p, err := vp.NewJWTPresentation(c, vp.WithResolver(resolver))
+			p, err := vp.NewJWTPresentation(vp11(c), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 			if err != nil {
 				t.Fatalf("NewJWTPresentation: %v", err)
 			}
@@ -44,7 +45,7 @@ func signPaths(resolver vmpkg.ResolverProvider) []signPath {
 				t.Fatalf("GetSigningInput: %v", err)
 			}
 			err = p.AddCustomProof(&dto.Proof{Signature: jwttest.SignExternally(t, s, string(input))}, opts...)
-			return func() error { return p.Verify(vp.WithResolver(resolver)) }, jwtAttached(p), err
+			return func() error { return p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)) }, jwtAttached(p), err
 		}},
 		{"JSON AddCustomProof", func(t *testing.T, c vp.PresentationContents, s signer.SignerProvider, opts ...vp.PresentationOpt) (func() error, func() bool, error) {
 			p, err := vp.NewJSONPresentation(c)
@@ -96,6 +97,28 @@ func TestSign_VerifyOptionDoesNotBlockACorrectSignature(t *testing.T) {
 	}
 }
 
+// One option list kept for signing and verifying: WithCheckExpiration reads the
+// document before the proof WithProofVerificationMethod names is on it, which
+// must not refuse the call that puts it there.
+func TestSign_PinnedProofWithTheDatesDoesNotBlockSigning(t *testing.T) {
+	resolver := testResolver(t)
+	opts := []vp.PresentationOpt{vp.WithResolver(resolver), vp.WithCheckExpiration(), vp.WithProofVerificationMethod(testDID + "#not-there-yet")}
+	if _, err := vp.NewJSONPresentation(signOptionsContents(), opts...); err != nil {
+		t.Errorf("build: %v", err)
+	}
+	for _, path := range signPaths(resolver) {
+		t.Run(path.name, func(t *testing.T) {
+			verify, _, err := path.sign(t, signOptionsContents(), mustP256Signer(t), opts...)
+			if err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			if err := verify(); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
 // Content options (here WithCheckExpiration) run before signing: a
 // presentation that fails them is never handed to the signer and nothing is
 // attached.
@@ -103,6 +126,8 @@ func TestSign_ContentOptionsRunBeforeSigning(t *testing.T) {
 	resolver := testResolver(t)
 	notYetValid := signOptionsContents()
 	notYetValid.ValidFrom = time.Now().Add(time.Hour)
+	// No other context defines validFrom on a presentation.
+	notYetValid.Context = append(notYetValid.Context, "https://www.w3.org/ns/credentials/undefined-terms/v2")
 
 	for _, path := range signPaths(resolver) {
 		wantCalls := 0
@@ -129,9 +154,8 @@ func TestSign_ContentOptionsRunBeforeSigning(t *testing.T) {
 // the proof, as a client signing outside would hand it to AddCustomProof.
 func externalJSONProof(t *testing.T, c vp.PresentationContents, s signer.SignerProvider, resolver vmpkg.ResolverProvider) *dto.Proof {
 	t.Helper()
-	// The v2 context defines no validFrom/validUntil on a presentation, so a copy
-	// carrying them cannot be canonicalized; the proof only has to reach the
-	// option checks, which read the target presentation, not this copy.
+	// The proof only has to reach the option checks, which read the target
+	// presentation and not this copy, so the copy states no dates.
 	c.ValidFrom, c.ValidUntil = time.Time{}, time.Time{}
 	signed, err := vp.NewJSONPresentation(c)
 	if err != nil {
@@ -156,8 +180,8 @@ func externalJSONProof(t *testing.T, c vp.PresentationContents, s signer.SignerP
 // would set them instead of dropping them, and attach nothing.
 func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 	const (
-		wantVM        = "WithVerificationMethodKey cannot be applied when signing a JWT"
-		wantChallenge = "pass them to NewJWTPresentation before GetSigningInput"
+		wantVM        = "WithVerificationMethodKey"
+		wantChallenge = "WithChallenge or WithDomain"
 	)
 	resolver := testResolver(t)
 	p256 := mustP256Signer(t)
@@ -188,8 +212,8 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 			t.Run(path.name+"/"+tc.name, func(t *testing.T) {
 				s := &jwttest.Counting{SignerProvider: p256}
 				_, attached, err := path.sign(t, jwtVPContents(), s, tc.opt)
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("err = %v, want a refusal containing %q", err, tc.want)
+				if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want ErrOptionNotApplicable naming %q", err, tc.want)
 				}
 				if s.Calls != wantCalls {
 					t.Fatalf("signer called %d time(s), want %d: refuse before signing", s.Calls, wantCalls)
@@ -204,14 +228,14 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 	// The refusal comes before applyChallengeDomain: a refused call leaves the
 	// payload untouched even when WithChallenge is passed alongside.
 	t.Run("AddProofByProvider leaves the payload untouched", func(t *testing.T) {
-		p, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithResolver(resolver))
+		p, err := vp.NewJWTPresentation(vp11(jwtVPContents()), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 		if err != nil {
 			t.Fatalf("new: %v", err)
 		}
 		before, _ := p.GetSigningInput()
 		err = p.AddProofByProvider(p256, vp.WithVerificationMethodKey("key-2"), vp.WithChallenge("n"))
-		if err == nil || !strings.Contains(err.Error(), wantVM) {
-			t.Fatalf("err = %v, want %q", err, wantVM)
+		if !errors.Is(err, vp.ErrOptionNotApplicable) || !strings.Contains(err.Error(), wantVM) {
+			t.Fatalf("err = %v, want ErrOptionNotApplicable naming %q", err, wantVM)
 		}
 		if after, _ := p.Serialize(); after.(string) != string(before) {
 			t.Fatal("a refused call must leave the presentation unsigned and its payload unchanged")
@@ -221,7 +245,7 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 	// The same external signature without the option is accepted and verifies:
 	// the refusal is about the option, not the signature.
 	t.Run("plain AddCustomProof still verifies", func(t *testing.T) {
-		p, err := vp.NewJWTPresentation(jwtVPContents(), vp.WithResolver(resolver))
+		p, err := vp.NewJWTPresentation(vp11(jwtVPContents()), vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience))
 		if err != nil {
 			t.Fatalf("new: %v", err)
 		}
@@ -229,7 +253,7 @@ func TestJWTPresentation_SigningRefusesBuildTimeOptions(t *testing.T) {
 		if err := p.AddCustomProof(&dto.Proof{Signature: jwttest.SignExternally(t, p256, string(input))}); err != nil {
 			t.Fatalf("plain AddCustomProof: %v", err)
 		}
-		if err := p.Verify(vp.WithResolver(resolver)); err != nil {
+		if err := p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience)); err != nil {
 			t.Fatalf("verify: %v", err)
 		}
 	})

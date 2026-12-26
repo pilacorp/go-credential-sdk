@@ -19,7 +19,7 @@ type disclosureData struct {
 // createDisclosureData derives the data needed for a disclosure (derived) proof
 // from the base proof and the holder's selective pointers. Ports
 // ecdsa-sd-2023-cryptosuite createDisclosureData.
-func createDisclosureData(document map[string]interface{}, baseProofValue string, selectivePointers []string) (*disclosureData, error) {
+func createDisclosureData(document map[string]interface{}, baseProofValue string, selectivePointers []string, jsonld processor.JSONLDOptions) (*disclosureData, error) {
 	// 1. Parse base proof value.
 	bp, err := parseBaseProofValue(baseProofValue)
 	if err != nil {
@@ -32,8 +32,13 @@ func createDisclosureData(document map[string]interface{}, baseProofValue string
 		"mandatory": bp.MandatoryPointers,
 		"selective": selectivePointers,
 		"combined":  combined,
-	})
+	}, jsonld)
 	if err != nil {
+		return nil, err
+	}
+	// The combined group is what the derived document states. A stored pointer
+	// to a part of a value is harmless once the whole value is revealed too.
+	if err := grouped.onlyStatements("combined"); err != nil {
 		return nil, err
 	}
 	mandatoryGroup := grouped.groups["mandatory"]
@@ -50,7 +55,7 @@ func createDisclosureData(document map[string]interface{}, baseProofValue string
 
 	// 6. Filter base signatures to non-mandatory quads that are selectively
 	//    disclosed.
-	var filtered [][]byte
+	filtered := [][]byte{} // not nil, which CBOR writes as null
 	index := 0
 	for _, sig := range bp.Signatures {
 		for {

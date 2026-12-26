@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 )
 
 // This file ports the selective-disclosure label primitives from the
@@ -66,8 +67,8 @@ func skolemizeExpanded(expanded []interface{}, l *skolemLabeler) []interface{} {
 
 // skolemizeCompactJsonLd expands, skolemizes, then re-compacts the document.
 // Returns the skolemized expanded and compact forms.
-func skolemizeCompactJsonLd(document map[string]interface{}) ([]interface{}, map[string]interface{}, error) {
-	expanded, err := processor.ExpandJSONLD(document)
+func skolemizeCompactJsonLd(document map[string]interface{}, jsonld processor.JSONLDOptions) ([]interface{}, map[string]interface{}, error) {
+	expanded, err := processor.ExpandJSONLD(document, jsonld)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -77,7 +78,7 @@ func skolemizeCompactJsonLd(document map[string]interface{}) ([]interface{}, map
 	}
 	labeler := &skolemLabeler{prefix: "urn:bnid:", random: random}
 	skolemized := skolemizeExpanded(expanded, labeler)
-	compact, err := processor.CompactJSONLD(skolemized, document["@context"])
+	compact, err := processor.CompactJSONLD(skolemized, document["@context"], jsonld)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,38 +86,39 @@ func skolemizeCompactJsonLd(document map[string]interface{}) ([]interface{}, map
 }
 
 // deskolemizeNQuads converts `<urn:bnid:X>` IRIs back to `_:X` blank nodes.
-func deskolemizeNQuads(nquads []string) []string {
-	out := make([]string, len(nquads))
-	for i, nq := range nquads {
-		if strings.Contains(nq, "<urn:bnid:") {
-			out[i] = urnBnidRe.ReplaceAllString(nq, "_:$1")
-		} else {
-			out[i] = nq
-		}
+func deskolemizeNQuads(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, nq := range lines {
+		out[i] = nquads.ReplaceTerms(nq, func(terms string) string {
+			return urnBnidRe.ReplaceAllString(terms, "_:$1")
+		})
 	}
 	return out
 }
 
 // toDeskolemizedNQuads converts a (skolemized) JSON-LD document to N-Quads with
 // blank-node labels restored.
-func toDeskolemizedNQuads(document interface{}) ([]string, error) {
-	nquads, err := processor.ToRDFNQuads(document)
+func toDeskolemizedNQuads(document interface{}, jsonld processor.JSONLDOptions) ([]string, error) {
+	lines, err := processor.ToRDFNQuads(document, jsonld)
 	if err != nil {
 		return nil, err
 	}
-	return deskolemizeNQuads(nquads), nil
+	return deskolemizeNQuads(lines), nil
 }
 
 // relabelBlankNodes replaces each `_:label` using labelMap[label] -> `_:newLabel`.
-func relabelBlankNodes(nquads []string, labelMap map[string]string) []string {
-	out := make([]string, len(nquads))
-	for i, nq := range nquads {
-		out[i] = bnodeRe.ReplaceAllStringFunc(nq, func(match string) string {
-			label := match[2:] // strip "_:"
-			if nl, ok := labelMap[label]; ok {
-				return "_:" + nl
-			}
-			return match
+func relabelBlankNodes(lines []string, labelMap map[string]string) []string {
+	relabel := func(match string) string {
+		label := match[2:] // strip "_:"
+		if nl, ok := labelMap[label]; ok {
+			return "_:" + nl
+		}
+		return match
+	}
+	out := make([]string, len(lines))
+	for i, nq := range lines {
+		out[i] = nquads.ReplaceTerms(nq, func(terms string) string {
+			return bnodeRe.ReplaceAllStringFunc(terms, relabel)
 		})
 	}
 	return out
@@ -160,7 +162,7 @@ func labelReplacementCanonicalizeNQuads(nquads []string, hmacKey []byte) ([]stri
 // selectCanonicalNQuads selects a sub-document by pointers and returns its
 // deskolemized N-Quads (input bnode labels) and the HMAC-relabeled N-Quads
 // (consistent with the full document).
-func selectCanonicalNQuads(compact map[string]interface{}, pointers []string, labelMap map[string]string) (deskolemized, relabeled []string, err error) {
+func selectCanonicalNQuads(compact map[string]interface{}, pointers []string, labelMap map[string]string, jsonld processor.JSONLDOptions) (deskolemized, relabeled []string, err error) {
 	selection, err := selectJsonLd(compact, pointers)
 	if err != nil {
 		return nil, nil, err
@@ -168,7 +170,7 @@ func selectCanonicalNQuads(compact map[string]interface{}, pointers []string, la
 	if selection == nil {
 		return nil, nil, nil
 	}
-	deskolemized, err = toDeskolemizedNQuads(selection)
+	deskolemized, err = toDeskolemizedNQuads(selection, jsonld)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -179,6 +181,7 @@ type groupIndexes struct {
 	matching           map[int]string
 	nonMatching        map[int]string
 	deskolemizedNQuads []string
+	selected           []string // the statements the pointers select, HMAC-relabeled
 }
 
 type groupedCanon struct {
@@ -191,12 +194,12 @@ type groupedCanon struct {
 // canonicalizeAndGroup produces the HMAC-relabeled canonical N-Quads for the
 // document and, for each named group of JSON pointers, the indexes of the
 // matching (selected) and non-matching N-Quads (ports canonicalizeAndGroup).
-func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, groups map[string][]string) (*groupedCanon, error) {
-	expanded, compact, err := skolemizeCompactJsonLd(document)
+func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, groups map[string][]string, jsonld processor.JSONLDOptions) (*groupedCanon, error) {
+	expanded, compact, err := skolemizeCompactJsonLd(document, jsonld)
 	if err != nil {
 		return nil, err
 	}
-	deskolemized, err := toDeskolemizedNQuads(expanded)
+	deskolemized, err := toDeskolemizedNQuads(expanded, jsonld)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +215,7 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		groups:            make(map[string]*groupIndexes, len(groups)),
 	}
 	for name, pointers := range groups {
-		deskolemized, selNQuads, err := selectCanonicalNQuads(compact, pointers, labelMap)
+		deskolemized, selNQuads, err := selectCanonicalNQuads(compact, pointers, labelMap, jsonld)
 		if err != nil {
 			return nil, err
 		}
@@ -220,7 +223,7 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		for _, nq := range selNQuads {
 			selSet[nq] = true
 		}
-		gi := &groupIndexes{matching: map[int]string{}, nonMatching: map[int]string{}, deskolemizedNQuads: deskolemized}
+		gi := &groupIndexes{matching: map[int]string{}, nonMatching: map[int]string{}, deskolemizedNQuads: deskolemized, selected: selNQuads}
 		for idx, nq := range hmacNQuads {
 			if selSet[nq] {
 				gi.matching[idx] = nq
@@ -231,6 +234,24 @@ func canonicalizeAndGroup(document map[string]interface{}, hmacKey []byte, group
 		result.groups[name] = gi
 	}
 	return result, nil
+}
+
+// onlyStatements refuses a group that selects a statement the document does not
+// make. Pointing at a part of a value does so: "/name/@value" of a name with a
+// @language selects the plain string. A proof derived from that selection does
+// not verify, so whoever makes a proof asks; a verifier does not, since a base
+// proof may already store such a pointer and still hold.
+func (g *groupedCanon) onlyStatements(group string) error {
+	stated := make(map[string]bool, len(g.hmacNQuads))
+	for _, nq := range g.hmacNQuads {
+		stated[nq] = true
+	}
+	for _, nq := range g.groups[group].selected {
+		if !stated[nq] {
+			return fmt.Errorf("ecdsasd: the pointers select part of a value, which says something else than the whole; point at the whole value (statement %.200q)", nq)
+		}
+	}
+	return nil
 }
 
 func randomHex(n int) (string, error) {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/jsonint"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/regclaims"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/sri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
@@ -119,7 +120,9 @@ var neverDisclosableSorted = slices.Sorted(maps.Keys(neverDisclosable))
 // each step returning at its first failure:
 //  1. the receiver, ctx, issuers and opts: ErrPolicy;
 //  2. the compact form (RFC 9901 §4) and the Issuer-signed JWT header:
-//     MALFORMED; typ dc+sd-jwt (§2.2.1, RFC 9901 §9.11): TYP_INVALID;
+//     MALFORMED; typ dc+sd-jwt (§2.2.1, RFC 9901 §9.11): TYP_INVALID; alg by
+//     WithAllowedAlgs (RFC 9901 §7.1 step 2a, RFC 8725 §3.1), before a key is
+//     asked for: ALG_NOT_ALLOWED;
 //  3. the key: iss is the one claim read before the signature, and only as
 //     a string (jose.DecodeJSONStringMember: nothing else is built). An iss
 //     that is not a string, one holding ":" that is not a URI (RFC 7519 §2,
@@ -128,18 +131,18 @@ var neverDisclosableSorted = slices.Sorted(maps.Keys(neverDisclosable))
 //     WithAcceptedIssuers, an iss not in it: ISSUER_NOT_ACCEPTED. It goes
 //     to issuers, and issuerkey.Select picks the key by kid:
 //     ISSUER_NOT_SUPPORTED, ISSUER_KEY_UNAVAILABLE, ISSUER_KEY_NOT_FOUND;
-//  4. the signature with WithAllowedAlgs (RFC 9901 §7.1 step 2):
-//     ALG_NOT_ALLOWED, SIGNATURE_INVALID; then the signed payload, decoded
-//     in full under jose.DecodeJSON's rules, with the iss of step 3:
-//     MALFORMED. A payload fault the scan of step 3 does not see, such as a
-//     duplicate claim other than iss, is SIGNATURE_INVALID when the
+//  4. the signature (RFC 9901 §7.1 step 2b): SIGNATURE_INVALID; then the signed
+//     payload, decoded in full under jose.DecodeJSON's rules, with the iss of
+//     step 3: MALFORMED. A payload fault the scan of step 3 does not see, such
+//     as a duplicate claim other than iss, is SIGNATURE_INVALID when the
 //     signature is bad too;
 //  5. the Disclosures (RFC 9901 §7.1 steps 3-5), and none of a claim §2.2.2.3
 //     keeps out of them: DISCLOSURE_INVALID;
-//  6. exp, nbf (RFC 7519 §4.1.4, §4.1.5), iat (§4.1.6) and aud (§4.1.3):
-//     EXPIRED, NOT_YET_VALID, AUDIENCE_MISMATCH. An iat that is not a
-//     NumericDate is MALFORMED; a future one is NOT_YET_VALID only with
-//     WithRejectFutureIAT;
+//  6. sub and each aud as a StringOrURI, jti as a string (RFC 7519 §2, §4.1.2,
+//     §4.1.3, §4.1.7), when present: MALFORMED. Then exp, nbf (§4.1.4, §4.1.5),
+//     iat (§4.1.6) and aud (§4.1.3): EXPIRED, NOT_YET_VALID, AUDIENCE_MISMATCH.
+//     An iat that is not a NumericDate is MALFORMED; a future one is
+//     NOT_YET_VALID only with WithRejectFutureIAT;
 //  7. vct, aka_vcts, vct#integrity as integrity metadata (§2.2.2.1-2.2.2.3,
 //     §5.3) and the shape of status (draft-ietf-oauth-status-list-21 §6.2):
 //     MALFORMED. idx is read by its value (RFC 8259 §6), so 1.0, 1e3 and -0
@@ -231,6 +234,11 @@ func (c *Credential) Verify(ctx context.Context, issuers issuerkey.Resolver, opt
 		}
 		return reject(CodeTypInvalid, errors.New("typ is not dc+sd-jwt"))
 	}
+	// RFC 9901 §7.1 step 2a and RFC 8725 §3.1. Judged on the unverified header,
+	// which accepts nothing and spares the resolver a request.
+	if err := jws.CheckAlg(header, cfg.algs); err != nil {
+		return reject(CodeAlgNotAllowed, err)
+	}
 
 	// draft 19 §2.5 leaves to the Verifier how the key is found. This SDK
 	// resolves iss through issuers and never takes a key from the header (no
@@ -281,8 +289,6 @@ func (c *Credential) Verify(ctx context.Context, issuers issuerkey.Resolver, opt
 	// resolver, not the token, so ErrPolicy, which keeps the key's class.
 	case keySentinel(err) != nil:
 		return nil, fmt.Errorf("%w: dc: the issuerkey.Resolver returned a key that cannot verify: %w", ErrPolicy, err)
-	case errors.Is(err, jws.ErrAlgNotAllowed):
-		return reject(CodeAlgNotAllowed, err)
 	case errors.Is(err, jws.ErrAlgKeyMismatch), errors.Is(err, jws.ErrBadSignature):
 		return reject(CodeSignatureInvalid, err)
 	default:
@@ -314,6 +320,11 @@ func (c *Credential) Verify(ctx context.Context, issuers issuerkey.Resolver, opt
 	}
 	claims := r.Claims
 
+	// Before the times and the audience: a claim that cannot be read as RFC 7519
+	// defines it is the issuer's fault, whatever the time or the audience is.
+	if err := regclaims.Check(claims); err != nil {
+		return reject(CodeMalformed, fmt.Errorf("%w: %v", jose.ErrMalformed, err))
+	}
 	if err := jwt.CheckExpNbf(claims, cfg.now, cfg.skew); err != nil {
 		switch {
 		case errors.Is(err, jwt.ErrExpired):
@@ -335,10 +346,8 @@ func (c *Credential) Verify(ctx context.Context, issuers issuerkey.Resolver, opt
 		return reject(CodeNotYetValid, fmt.Errorf("iat %s is later than the time of the check plus the clock skew", iat.UTC()))
 	}
 	if err := jwt.CheckAud(claims, cfg.credAudience); err != nil {
-		if errors.Is(err, jwt.ErrAudience) {
-			return reject(CodeAudienceMismatch, fmt.Errorf("WithCredentialAudience: %w", err))
-		}
-		return reject(CodeMalformed, err)
+		// jwt.ErrAudience: regclaims.Check has refused an aud of another shape.
+		return reject(CodeAudienceMismatch, fmt.Errorf("WithCredentialAudience: %w", err))
 	}
 	res := &Result{Claims: claims, Issuer: iss}
 	if res.VCT, res.AKAVCTs, err = readTypes(claims); err != nil {

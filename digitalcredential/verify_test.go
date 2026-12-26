@@ -332,6 +332,7 @@ func TestVerifyRejects(t *testing.T) {
 		// explicit type, vc+sd-jwt no longer.
 		{"typ vc+sd-jwt", withHeader(`{"alg":"ES256","typ":"vc+sd-jwt","kid":"doc-signer-05-25-2022"}`), nil, CodeTypInvalid, nil},
 		// RFC 9901 §7.1 step 2a: none is never accepted.
+		{"typ vc+sd-jwt, alg none", withHeader(`{"alg":"none","typ":"vc+sd-jwt","kid":"doc-signer-05-25-2022"}`), nil, CodeTypInvalid, nil},
 		{"alg none", withHeader(`{"alg":"none","typ":"dc+sd-jwt","kid":"doc-signer-05-25-2022"}`), nil, CodeAlgNotAllowed, nil},
 		// RFC 8725 §3.1: only the algorithms the verifier allows.
 		{"issuer alg not allowed", draft19Fig8, func(s *setting) { s.extra = []VerifyOption{WithAllowedAlgs(jws.AlgES256K)} }, CodeAlgNotAllowed, nil},
@@ -434,6 +435,7 @@ func TestVerifyRejects(t *testing.T) {
 		{"status 0x03", issued, withStatus(fixedStatus{ref: ref, iss: iss, v: 0x03}), CodeStatusNotAccepted, nil},
 		// draft-ietf-oauth-status-list-21 §8.3: no statement can be made.
 		{"status unavailable", issued, withStatus(fixedStatus{ref: ref, iss: iss, err: fmt.Errorf("list: %w", errUnreachable)}), CodeStatusUnavailable, errUnreachable},
+		{"status token malformed", issued, withStatus(fixedStatus{ref: ref, iss: iss, err: fmt.Errorf("list: %w", jose.ErrMalformed)}), CodeStatusUnavailable, jose.ErrMalformed},
 		// draft-ietf-oauth-status-list-21 §8.3 step 6: MUST be rejected.
 		{"idx out of bounds", issued, withStatus(fixedStatus{ref: ref, iss: iss, err: fmt.Errorf("list: %w", statuslist.ErrIndexOutOfBounds)}), CodeMalformed, statuslist.ErrIndexOutOfBounds},
 		// The checker's wiring, such as a statuslist.Checker not made by NewChecker.
@@ -1038,5 +1040,127 @@ func TestVerifyIATCheckOrder(t *testing.T) {
 	_, err := s.verify(t.Context(), own.issue(map[string]any{"iss": iss, "vct": "urn:example:pid", "status": ref}, nil))
 	if !errors.As(err, &e) || e.Code != refused || calls != 1 || len(status.refs) != 0 {
 		t.Errorf("status: err = %v, %d calls, %d fetches; want the refusal and no fetch", err, calls, len(status.refs))
+	}
+}
+
+// RFC 9901 §7.1 step 2a, RFC 8725 §3.1: a token whose alg is refused is refused
+// on its header, so it costs no request for a key.
+func TestVerifyRefusesTheAlgBeforeTheKey(t *testing.T) {
+	_, own := ownCredentials(t)
+	jwt, _, _ := strings.Cut(own.noStatus, "~")
+	_, payload, sig := splitJWS(t, jwt)
+	badISS := jose.EncodeSegment([]byte(`{"iss":7}`))
+
+	for name, token := range map[string]string{
+		"none":                       `{"alg":"none","typ":"dc+sd-jwt"}` + "." + payload,
+		"RS256":                      `{"alg":"RS256","typ":"dc+sd-jwt"}` + "." + payload,
+		"ES256K, not allowed":        `{"alg":"ES256K","typ":"dc+sd-jwt"}` + "." + payload,
+		"RS256 over a malformed iss": `{"alg":"RS256","typ":"dc+sd-jwt"}` + "." + badISS,
+	} {
+		header, body, _ := strings.Cut(token, ".")
+		var s setting
+		own.set(&s)
+		s.issuers = failingResolver{errUnreachable}
+		s.extra = []VerifyOption{WithAllowedAlgs(jws.AlgES256), WithAcceptedIssuers("https://other.example")}
+
+		_, err := s.verify(t.Context(), jose.EncodeSegment([]byte(header))+"."+body+"."+sig+"~")
+		var e *Error
+		if !errors.As(err, &e) || e.Code != CodeAlgNotAllowed || !errors.Is(err, jws.ErrAlgNotAllowed) {
+			t.Errorf("%s: %v; want ALG_NOT_ALLOWED", name, err)
+		}
+	}
+}
+
+// RFC 7519 §4.1.1-4.1.3, §4.1.7: the types of the registered claims, read from
+// the processed claims, so a disclosed sub is judged and a withheld one is not.
+func TestVerifyRegisteredClaims(t *testing.T) {
+	_, own := ownCredentials(t)
+	verify := func(token string, opts ...VerifyOption) error {
+		var s setting
+		own.set(&s)
+		s.extra = opts
+		_, err := s.verify(t.Context(), token)
+		return err
+	}
+	claims := func(name string, v any, more ...any) map[string]any {
+		m := map[string]any{"iss": "https://issuer.example", "vct": "urn:example:pid", name: v}
+		for i := 0; i < len(more); i += 2 {
+			m[more[i].(string)] = more[i+1]
+		}
+		return m
+	}
+	codeOf := func(err error) Code {
+		var e *Error
+		if errors.As(err, &e) {
+			return e.Code
+		}
+		return ""
+	}
+
+	for name, m := range map[string]map[string]any{
+		"sub a number":             claims("sub", 5),
+		"sub null":                 claims("sub", nil),
+		"sub not a URI":            claims("sub", "a:b c"),
+		"jti a number":             claims("jti", 7),
+		"jti null":                 claims("jti", nil),
+		"aud not a URI":            claims("aud", "a:b c"),
+		"aud listing a non-URI":    claims("aud", []any{"https://verifier.example", "a:b c"}),
+		"sub, expired":             claims("sub", 5, "exp", 1600000000),
+		"jti, not yet valid":       claims("jti", 7, "nbf", 1800000000),
+		"jti, another audience":    claims("jti", 7, "aud", "https://other.example"),
+		"sub, a status to look up": claims("sub", 5, "status", map[string]any{"status_list": map[string]any{"uri": "https://status.example/1", "idx": 1}}),
+	} {
+		status := &recordingStatus{}
+		err := verify(own.issue(m, nil), WithCredentialAudience("https://verifier.example"), WithStatus(status))
+		if codeOf(err) != CodeMalformed || !errors.Is(err, jose.ErrMalformed) || len(status.refs) != 0 {
+			t.Errorf("%s: %v, %d status lookups; want MALFORMED wrapping jose.ErrMalformed, and none", name, err, len(status.refs))
+		}
+	}
+
+	for name, m := range map[string]map[string]any{
+		"names": claims("sub", "user-42", "jti", "a:b c", "aud", "https://verifier.example"),
+		"URIs":  claims("sub", "did:example:123", "aud", []any{"verifier", "https://verifier.example"}),
+	} {
+		if err := verify(own.issue(m, nil), WithCredentialAudience("https://verifier.example")); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	concealed := own.issue(claims("sub", 5), []sdjwt.Path{{"sub"}})
+	if err := verify(concealed); codeOf(err) != CodeMalformed {
+		t.Errorf("sub in a Disclosure: %v; want MALFORMED", err)
+	}
+	withheld, _, _ := strings.Cut(concealed, "~")
+	if err := verify(withheld + "~"); err != nil {
+		t.Errorf("sub withheld: %v", err)
+	}
+	// RFC 9901 §9.7: an issuer may conceal single entries of aud.
+	aud, _, _ := strings.Cut(own.issue(claims("aud", []any{"https://verifier.example"}), []sdjwt.Path{{"aud", 0}}), "~")
+	if err := verify(aud+"~", WithCredentialAudience("https://verifier.example")); codeOf(err) != CodeAudienceMismatch {
+		t.Errorf("the one aud entry withheld: %v; want AUDIENCE_MISMATCH", err)
+	}
+}
+
+// RFC 9901 §4.3 leaves the form of the Key Binding JWT's aud to the protocol, and
+// OpenID4VP 1.0 §5.9.3 uses client identifiers that are no URI.
+func TestVerifyKeyBindingAudienceNeedNotBeAURI(t *testing.T) {
+	req, key := testRequest(t), testKey(t)
+	holder := testKey(t)
+	req.HolderKey = holder.Public
+	cred, err := Issue(t.Context(), req, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const audience = "x509_san_dns:client.example.org"
+	now := time.Unix(1700000500, 0)
+	presented, err := cred.Present(t.Context(), PresentRequest{
+		KeyBinding: &KeyBinding{Signer: holder.Signer, Audience: audience, Nonce: "n-1", IssuedAt: now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := setting{issuers: keysOf{req.Issuer: {{KID: key.KID, Public: key.Public}}}, audience: audience, nonce: "n-1", now: now}
+	if res, err := s.verify(t.Context(), presented.Serialize()); err != nil || !res.KeyBound {
+		t.Errorf("Verify = %+v, %v; want a bound credential", res, err)
 	}
 }

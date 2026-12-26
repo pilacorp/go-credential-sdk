@@ -11,6 +11,8 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/did"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 )
 
 const (
@@ -37,7 +39,7 @@ func ParseSubID(s string) ([]byte, error) {
 
 // SubDIDFor returns the Sub-DID whose #key-1 is pub, under the prefix of rootDID.
 func SubDIDFor(rootDID string, pub *ecdsa.PublicKey) (string, error) {
-	if pub == nil || pub.Curve != crypto.S256() || pub.X == nil || pub.Y == nil || !crypto.S256().IsOnCurve(pub.X, pub.Y) {
+	if !ecpoint.OnSecp256k1(pub) {
 		return "", errors.New("subdid: public key must be a point on secp256k1")
 	}
 	if err := checkDID(rootDID); err != nil {
@@ -69,11 +71,11 @@ func ValidateSubDID(doc *did.DIDDocument, rootDID string) error {
 		return errors.New("subdid: a Sub-DID cannot be its own root")
 	}
 	if doc.Controller != rootDID {
-		return fmt.Errorf("subdid: controller %q is not the root DID %s", doc.Controller, rootDID)
+		return fmt.Errorf("subdid: controller %s is not the root DID %s", errtext.Quote(doc.Controller), rootDID)
 	}
 	for _, vm := range doc.VerificationMethod {
 		if !strings.HasPrefix(vm.Id, doc.Id+"#") {
-			return fmt.Errorf("subdid: verification method id %q must start with %s#", vm.Id, doc.Id)
+			return fmt.Errorf("subdid: verification method id %s must start with %s#", errtext.Quote(vm.Id), doc.Id)
 		}
 	}
 	if err := checkPrimaryKey(doc); err != nil {
@@ -111,7 +113,7 @@ func checkPrimaryKey(doc *did.DIDDocument) error {
 
 func checkDID(s string) error {
 	if !didPattern.MatchString(s) {
-		return fmt.Errorf("%q does not match %s", s, didPattern)
+		return fmt.Errorf("%s does not match %s", errtext.Quote(s), didPattern)
 	}
 
 	return nil
