@@ -24,51 +24,7 @@ import (
 // is, and only the DID document changes.
 func TestEverySuite_RefusesAKeyThatMayNotSign(t *testing.T) {
 	const did = "did:example:allowed"
-	sp, pub := p256Signer(t)
-	k1, k1VM := secp256k1Signer(t, did)
-	p256VM, err := verificationmethod.NewP256VM(did, "key-1", pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for name, suite := range map[string]struct {
-		sign func(m *JSONMap) error
-		vm   verificationmethod.VerificationMethodEntry
-		opts []ProofVerifyOpt
-	}{
-		"ecdsa-rdfc-2019": {
-			sign: func(m *JSONMap) error { return m.AddECDSAProof(sp, did+"#key-1", "assertionMethod") },
-			vm:   p256VM,
-		},
-		"ecdsa-rdfc-2019, hex of SDK v1.10.0 and earlier": {
-			sign: func(m *JSONMap) error { return addLegacyHexProof(m, k1, did+"#key-1", "assertionMethod") },
-			vm:   k1VM,
-		},
-		"ecdsa-sd-2023": {
-			sign: func(m *JSONMap) error {
-				if err := m.AddECDSASDBaseProof(sp, did+"#key-1", "assertionMethod", []string{"/issuer"}); err != nil {
-					return err
-				}
-				derived, err := m.DeriveECDSASD([]string{"/credentialSubject"})
-				*m = derived
-				return err
-			},
-			vm: p256VM,
-		},
-		"EcdsaSecp256k1Signature2019": {
-			sign: func(m *JSONMap) error { return m.AddEcdsaSecp256k1Proof(k1, did+"#key-1", "assertionMethod") },
-			vm:   k1VM,
-		},
-		"JsonWebSignature2020": {
-			sign: func(m *JSONMap) error { return m.AddJWSProof(sp, did+"#key-1", "assertionMethod") },
-			vm:   p256VM,
-		},
-		"JsonWebSignature2020 of SDK v1.15.1 and earlier": {
-			sign: func(m *JSONMap) error { return addLegacyJWSProof(m, sp, did+"#key-1") },
-			vm:   p256VM,
-			opts: []ProofVerifyOpt{func(c *proofVerifyConfig) { c.legacyForm = true }},
-		},
-	} {
+	for name, suite := range everySuite(t, did) {
 		t.Run(name, func(t *testing.T) {
 			m := testCredential()
 			if err := suite.sign(&m); err != nil {
@@ -121,6 +77,103 @@ func TestEverySuite_RefusesAKeyThatMayNotSign(t *testing.T) {
 // only is a verifier's rule that accepts a key in force, or revoked for reason.
 func only(reason string) didresolver.AcceptKeyFunc {
 	return func(k didresolver.KeyInfo) bool { return k.Revoked.IsZero() || k.RevocationReason == reason }
+}
+
+// A suiteCase signs a credential in one suite with key-1 of a DID.
+type suiteCase struct {
+	sign func(m *JSONMap) error
+	vm   verificationmethod.VerificationMethodEntry
+	opts []ProofVerifyOpt // what verifying it needs
+	// signsOptions says whether the signature covers the proof options.
+	signsOptions bool
+}
+
+// everySuite is every proof whose key the proof names, old forms included.
+func everySuite(t *testing.T, did string) map[string]suiteCase {
+	t.Helper()
+	sp, pub := p256Signer(t)
+	k1, k1VM := secp256k1Signer(t, did)
+	p256VM, err := verificationmethod.NewP256VM(did, "key-1", pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return map[string]suiteCase{
+		"ecdsa-rdfc-2019": {
+			signsOptions: true,
+			sign:         func(m *JSONMap) error { return m.AddECDSAProof(sp, did+"#key-1", "assertionMethod") },
+			vm:           p256VM,
+		},
+		"ecdsa-rdfc-2019, hex of SDK v1.10.0 and earlier": {
+			sign: func(m *JSONMap) error { return addLegacyHexProof(m, k1, did+"#key-1", "assertionMethod") },
+			vm:   k1VM,
+		},
+		"ecdsa-sd-2023": {
+			signsOptions: true,
+			sign: func(m *JSONMap) error {
+				if err := m.AddECDSASDBaseProof(sp, did+"#key-1", "assertionMethod", []string{"/issuer"}); err != nil {
+					return err
+				}
+				derived, err := m.DeriveECDSASD([]string{"/credentialSubject"})
+				*m = derived
+				return err
+			},
+			vm: p256VM,
+		},
+		"EcdsaSecp256k1Signature2019": {
+			signsOptions: true,
+			sign:         func(m *JSONMap) error { return m.AddEcdsaSecp256k1Proof(k1, did+"#key-1", "assertionMethod") },
+			vm:           k1VM,
+		},
+		"JsonWebSignature2020": {
+			signsOptions: true,
+			sign:         func(m *JSONMap) error { return m.AddJWSProof(sp, did+"#key-1", "assertionMethod") },
+			vm:           p256VM,
+		},
+		"JsonWebSignature2020 of SDK v1.15.1 and earlier": {
+			sign: func(m *JSONMap) error { return addLegacyJWSProof(m, sp, did+"#key-1") },
+			vm:   p256VM,
+			opts: []ProofVerifyOpt{func(c *proofVerifyConfig) { c.legacyForm = true }},
+		},
+	}
+}
+
+// WithCheckSignedChallenge refuses the suites whose signature covers the document
+// alone, and no other. What each covers is shown by adding a challenge to the
+// signed proof: where the signature covers the options, the proof no longer holds.
+func TestEverySuite_SignedChallenge(t *testing.T) {
+	const did = "did:example:challenged"
+	for name, suite := range everySuite(t, did) {
+		t.Run(name, func(t *testing.T) {
+			m := testCredential()
+			if err := suite.sign(&m); err != nil {
+				t.Fatal(err)
+			}
+			resolver := verificationmethod.NewStaticResolver(verificationmethod.NewDIDDocument(did, suite.vm))
+			verify := func(opts ...ProofVerifyOpt) error {
+				ok, err := m.VerifyProof(resolver, "", append(opts, suite.opts...)...)
+				if err == nil && !ok {
+					err = errSignatureMismatch
+				}
+				return err
+			}
+
+			if err := verify(); err != nil {
+				t.Fatalf("as signed: %v", err)
+			}
+			if err := verify(WithCheckSignedChallenge()); errors.Is(err, ErrChallengeUnsigned) == suite.signsOptions || suite.signsOptions && err != nil {
+				t.Errorf("as signed, WithCheckSignedChallenge: err = %v, want ErrChallengeUnsigned: %v", err, !suite.signsOptions)
+			}
+
+			m.getFirstProof().(map[string]interface{})["challenge"] = "written by a holder"
+			if err := verify(); (err == nil) == suite.signsOptions {
+				t.Errorf("a challenge added: err = %v, want it refused: %v", err, suite.signsOptions)
+			}
+			if err := verify(WithCheckSignedChallenge()); err == nil || errors.Is(err, ErrChallengeUnsigned) == suite.signsOptions {
+				t.Errorf("a challenge added, WithCheckSignedChallenge: err = %v, want ErrChallengeUnsigned: %v", err, !suite.signsOptions)
+			}
+		})
+	}
 }
 
 // secp256k1Signer returns a signer and its method, did#key-1.

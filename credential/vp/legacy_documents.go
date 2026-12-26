@@ -39,8 +39,14 @@ import (
 // v1.15.1 signed, once every @context is bundled or approved.
 // What those forms drop is then unsigned. A hex proof, and a
 // JsonWebSignature2020 proof checked that way, do not sign challenge and
-// domain either: anyone holding such a presentation can present it again
-// under a new challenge, and the verifier cannot tell. Those forms also do
+// domain either, so they are still refused with ErrChallengeUnsigned when
+// WithExpectedChallenge or WithExpectedDomain is passed: this option does not
+// lift that, WithAcceptUnsignedChallenge does. Without an expected challenge or
+// domain, or with that waiver, a hex proof does not show that the holder made a
+// presentation: anyone holding a document with a hex proof can send it as one
+// whose holder is its signer, or any DID whose document lists the signer's key,
+// with a relative id, which makes the form drop the presentation's type and
+// holder, and WithRequireHolderMatch passes. Those forms also do
 // not keep a carried credential in its own graph: anyone holding such a
 // presentation can move a member between it and a carried credential, or
 // between two carried credentials (holder into a credential, a credential's

@@ -206,7 +206,7 @@ func WithVMPublicKey(pub *ecdsa.PublicKey) ProofOpt {
 
 // WithChallenge sets proof.challenge — the verifier-issued nonce a presentation
 // binds to so it cannot be replayed. It is part of the signed proof
-// configuration (Data Integrity § 3.2.5).
+// configuration (VC DI ECDSA 1.0 §3.2.5).
 func WithChallenge(challenge string) ProofOpt {
 	return func(o *proofOptions) { o.challenge = challenge }
 }
@@ -434,11 +434,15 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // A Data Integrity proof's expires and a JwtProof2020 JWT's exp, nbf and aud
 // are not checked here, since they depend on the verifier's leeway and
 // identity and on the document kind: vc Verify, vp Verify and the status list
-// check them. A direct caller checks them itself. A proof over the RDF does
-// not cover @context either, and checking one loads the contexts the
-// document names: before calling this, a direct caller runs the context
-// validation of VC Data Integrity 1.0 §4.6 (processor.ValidateContext) on
-// every @context in the document, as they do.
+// check them. A direct caller checks them itself. Nor are proof.challenge and
+// proof.domain compared: a direct caller that compares them passes
+// WithCheckSignedChallenge, since two old proof forms do not sign them. A
+// JwtProof2020 proof never signs these two members, whatever they say: compare
+// the nonce and aud of its JWT instead. A proof over the RDF does not cover
+// @context either, and checking one loads the contexts the document names:
+// before calling this, a direct caller runs the context validation of VC Data
+// Integrity 1.0 §4.6 (processor.ValidateContext) on every @context in the
+// document, as they do.
 func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targetVM string, opts ...ProofVerifyOpt) (bool, error) {
 	if m == nil {
 		return false, fmt.Errorf("JSONMap is nil")
@@ -527,7 +531,8 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	// A JwtProof2020 proof names its signer in its signed JWT (iss, or the
 	// vc.issuer or vp.holder when there is no iss), not in verificationMethod,
 	// and is checked by the rules every JWT route shares. proof.created is not
-	// read: no standard defines it for JwtProof2020.
+	// read: no standard defines it for JwtProof2020. cfg.signedChallenge asks
+	// nothing more of it: the JWT signs its nonce and aud.
 	if proof.Type == JwtProof2020 {
 		return m.verifyJWTProof(resolver, proof, cfg, keys)
 	}
@@ -554,20 +559,48 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return false, err
 	}
 
-	if ok, err := m.verifySignature(vm, proof, cache); err != nil || !ok {
-		return ok, err
+	covers, err := m.verifySignature(vm, proof, cache)
+	if err != nil || covers == coversNothing {
+		return false, err
 	}
 	// A good signature is not a licence.
 	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose, cfg.acceptKey); err != nil {
 		return false, err
 	}
+	if cfg.signedChallenge && covers != coversOptions {
+		return false, ErrChallengeUnsigned
+	}
 	return true, nil
 }
 
-// verifySignature checks proof's signature by its suite, with the key of vm.
-// Whether that key may still be used is left to verifyOneProof, for every suite
-// at once.
-func (m *JSONMap) verifySignature(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (bool, error) {
+// coverage is what a proof's signature covers, once it holds.
+type coverage int
+
+const (
+	// coversNothing is a signature that does not hold.
+	coversNothing coverage = iota
+	// coversDocument is a signature over the document alone. Whoever holds the
+	// document can rewrite every other member of the proof, challenge and domain
+	// included.
+	coversDocument
+	// coversOptions is a signature over the document and the proof options.
+	coversOptions
+)
+
+// when is c for a signature that holds, coversNothing for one that does not. It
+// takes the result of a suite's check as it is.
+func (c coverage) when(ok bool, err error) (coverage, error) {
+	if err != nil || !ok {
+		return coversNothing, err
+	}
+	return c, nil
+}
+
+// verifySignature checks proof's signature by its suite, with the key of vm, and
+// says what that signature covers: each case below states it for its suite, and
+// nothing else in the SDK does. Whether the key may still be used, and whether
+// that coverage is enough, is left to verifyOneProof, for every suite at once.
+func (m *JSONMap) verifySignature(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (coverage, error) {
 	switch {
 	// One type, one verifier. A second branch used to sit here for an in-house
 	// shape that shared this type name but carried a hex proofValue, and it read
@@ -578,25 +611,31 @@ func (m *JSONMap) verifySignature(vm *verificationmethod.VerificationMethodEntry
 	// it moved onto this SDK; those documents are rejected now, deliberately,
 	// because a key taken from the proof cannot tell them apart from a forgery.
 	case proof.Type == EcdsaSecp256k1Signature2019:
-		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyEcdsaSecp256k1Proof(vm, proof, c) })
+		return coversOptions.when(cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyEcdsaSecp256k1Proof(vm, proof, c) }))
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSARDFC2019:
 		// A hex proofValue has its own old form (proofVerifyConfig.lossyLegacyHex).
 		if !strings.HasPrefix(proof.ProofValue, MultibaseBase58BTCPrefix) {
-			return m.verifyDataIntegrityProof(vm, proof, cache)
+			return coversDocument.when(m.verifyDataIntegrityProof(vm, proof, cache))
 		}
-		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyDataIntegrityProof(vm, proof, c) })
+		return coversOptions.when(cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyDataIntegrityProof(vm, proof, c) }))
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSASD2023:
-		return m.verifyECDSASDProof(vm, proof, cache)
+		return coversOptions.when(m.verifyECDSASDProof(vm, proof, cache))
 
 	case proof.Type == JsonWebSignature2020:
-		return cache.orLegacy(
+		// The legacy check runs only when the standard one did not hold.
+		covers := coversOptions
+		ok, err := cache.orLegacy(
 			func(c *digestCache) (bool, error) { return m.verifyJWSProof(vm, proof, c) },
-			func(c *digestCache) (bool, error) { return m.verifyLegacyJWSProof(vm, proof, c) })
+			func(c *digestCache) (bool, error) {
+				covers = coversDocument
+				return m.verifyLegacyJWSProof(vm, proof, c)
+			})
+		return covers.when(ok, err)
 
 	default:
-		return false, fmt.Errorf("unsupported proof type: %q", errtext.Clip(proof.Type))
+		return coversNothing, fmt.Errorf("unsupported proof type: %q", errtext.Clip(proof.Type))
 	}
 }
 
@@ -635,9 +674,7 @@ func (m *JSONMap) verifyECDSA(pub *ecdsa.PublicKey, proof *dto.Proof, cache *dig
 		return m.verifyECDSASpecConformant(pub, proof, cache)
 	}
 
-	// Legacy hex proofs (SDK <= v1.10.0) sign the body only. No proof member is
-	// covered by the signature, challenge and domain included, so verifiers must
-	// prevent replay themselves.
+	// Legacy hex proofs (SDK <= v1.10.0) sign the body only (coversDocument).
 
 	// Under lossyLegacyHex a proof that does not verify over the standard
 	// form is checked again over the lossy one. The standard form goes first:
@@ -997,6 +1034,9 @@ type proofVerifyConfig struct {
 	maxProofs int
 	// acceptKey is the rule for a key's revoked and expires; nil accepts neither.
 	acceptKey didresolver.AcceptKeyFunc
+	// signedChallenge refuses a proof that does not sign its challenge and
+	// domain.
+	signedChallenge bool
 	// jsonld is what canonicalizing the document takes from the caller, pinned
 	// for the one verification.
 	jsonld processor.JSONLDOptions
@@ -1062,6 +1102,28 @@ func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 // signed, as vc.WithAcceptKey says. nil is the default: neither.
 func WithAcceptKey(accept didresolver.AcceptKeyFunc) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) { cfg.acceptKey = accept }
+}
+
+// ErrChallengeUnsigned is returned, wrapped, when WithCheckSignedChallenge is
+// passed and the signature of a proof covers the document alone. Use errors.Is
+// to test.
+var ErrChallengeUnsigned = errors.New("the proof does not sign its challenge and domain")
+
+// WithCheckSignedChallenge refuses, with ErrChallengeUnsigned, a proof whose
+// signature does not cover proof.challenge and proof.domain, for a caller that
+// compares them with what it expects (Data Integrity 1.0 §4.4): whoever holds
+// such a document can write any value there. §4.4 does not name the case, since
+// a proof made by the suite signs all its options (VC DI ECDSA 1.0 §3.2.5): the
+// refusal is this SDK's rule for two old proofs it still reads, the
+// ecdsa-rdfc-2019 one with a hex proofValue of SDK v1.10.0 and earlier, and the
+// JsonWebSignature2020 one of v1.8.0 to v1.15.1 that WithLegacyDocuments of vc
+// and vp accepts.
+//
+// It does not refuse a JwtProof2020 proof, whose JWT signs a nonce and an aud but
+// not these two members: compare the nonce and the aud, never proof.challenge
+// and proof.domain. VerifyProof itself compares none of the four.
+func WithCheckSignedChallenge() ProofVerifyOpt {
+	return func(cfg *proofVerifyConfig) { cfg.signedChallenge = true }
 }
 
 // DocumentKind is what the document VerifyProof checks is. Only a

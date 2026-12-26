@@ -95,6 +95,13 @@ var ErrAudienceUnbound = errors.New("the presentation's audience cannot be check
 // proof.challenge on JSON-LD. Use errors.Is to test.
 var ErrChallengeMismatch = errors.New("presentation challenge does not match the expected challenge")
 
+// ErrChallengeUnsigned is returned by Verify when WithExpectedChallenge or
+// WithExpectedDomain is set and a proof that is checked does not sign
+// proof.challenge and proof.domain, so whoever holds the presentation can write
+// the expected value there. WithAcceptUnsignedChallenge accepts such a proof.
+// It is jsonmap.ErrChallengeUnsigned. Use errors.Is to test.
+var ErrChallengeUnsigned = jsonmap.ErrChallengeUnsigned
+
 // ErrDomainMismatch is returned by Verify when WithExpectedDomain is set and
 // the presentation is not bound to it: aud on the JWT paths, a JwtProof2020
 // proof included, and on vp+cose; proof.domain on JSON-LD. Use errors.Is to test.
@@ -173,6 +180,8 @@ type presentationOptions struct {
 	// requireHolderMatch refuses a JSON presentation none of whose proofs is by
 	// its holder.
 	requireHolderMatch bool
+	// acceptsUnsignedChallenge is WithAcceptUnsignedChallenge.
+	acceptsUnsignedChallenge bool
 	// Signing: allow a signing call to replace a signature already present.
 	replaceProof bool
 	// maxProofs caps the proofs a JSON-LD presentation may carry; 0 means no cap.
@@ -457,7 +466,7 @@ func WithLeeway(d time.Duration) PresentationOpt {
 
 // WithChallenge (signing) binds the presentation proof to the nonce the
 // verifier issued, so the presentation cannot be replayed. It is signed as part
-// of the proof configuration (Data Integrity § 3.2.5). JWT: nonce claim, set by
+// of the proof configuration (VC DI ECDSA 1.0 §3.2.5). JWT: nonce claim, set by
 // NewJWTPresentation or AddProofByProvider. AddCustomProof (JWT or JSON) refuses
 // it: the proof arrives signed — for JSON set proof.Challenge before signing.
 // NewJSONPresentation refuses it too, since the JSON-LD proof is written when
@@ -521,11 +530,22 @@ func refuseOverwrite(current string, options *presentationOptions) error {
 // An empty challenge is refused with jose.ErrInvalidArgument, before a context
 // is loaded or a DID resolved: it is a nonce the verifier lost, and leaving the
 // option out is how to check none.
-// Two older proofs sign neither challenge nor domain: the hex proofValue of SDK
-// v1.10.0 and earlier, with or without WithLegacyDocuments, and the
-// JsonWebSignature2020 proof of v1.8.0 to v1.15.1, which that option accepts.
-// Whoever holds such a presentation can write the value expected here, so it
-// proves nothing.
+// A proof that does not sign its challenge answers none, so it is refused with
+// ErrChallengeUnsigned before the comparison: the hex proofValue of SDK v1.10.0
+// and earlier, and the JsonWebSignature2020 proof of v1.8.0 to v1.15.1 that
+// WithLegacyDocuments accepts. The holder makes a new presentation and signs it
+// with a current release, since a proof added to the old one leaves the old proof
+// there; WithAcceptUnsignedChallenge accepts the proof as it is.
+//
+// On a JSON-LD proof other than JwtProof2020 this shows that the owner of
+// proof.verificationMethod answered, not that this is holder: whoever holds the
+// presentation can sign it again under a DID of their own. Pass
+// WithRequireHolderMatch too to require a proof by holder.
+//
+// If WithAcceptKey or WithAcceptRevokedKeys accepts a revoked key, whoever holds
+// that key can answer a fresh challenge too. To accept old issuer keys only, pass
+// the rule through WithVCValidation.
+//
 // A signing call compares nothing with it, as with every verify-only option; use
 // WithChallenge there.
 func WithExpectedChallenge(challenge string) PresentationOpt {
@@ -554,7 +574,10 @@ func WithExpectedChallenge(challenge string) PresentationOpt {
 // credential as vc.WithExpectedAudience, unless WithVCValidation sets one.
 //
 // Implies WithVerifyProof, since the domain is only trustworthy on a verified
-// proof. Two older proofs do not sign it, as WithExpectedChallenge says.
+// proof. A proof that does not sign its domain is refused with
+// ErrChallengeUnsigned, and a JSON-LD proof other than JwtProof2020 does not show
+// that holder answered: see WithExpectedChallenge.
+//
 // A signing call compares nothing with it, as with every verify-only option; use
 // WithDomain there.
 func WithExpectedDomain(domain string) PresentationOpt {
@@ -571,8 +594,9 @@ func WithExpectedDomain(domain string) PresentationOpt {
 // than appearing to enforce something. The binding itself comes from
 // WithExpectedDomain, which refuses a presentation with no aud or
 // proof.domain; this option makes forgetting it an error, since without it
-// such a verifier accepts a presentation that names no verifier. It binds no
-// presentation with one of the two older proofs WithExpectedChallenge names.
+// such a verifier accepts a presentation that names no verifier. With
+// WithAcceptUnsignedChallenge beside it, a presentation can name this verifier
+// without its holder having said so.
 func WithRequireAudience() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.requireAudience = true
@@ -594,6 +618,10 @@ var ErrSignerNotHolder = errors.New("the presentation is not signed by its holde
 // makes holder optional. Without this option Verify does not compare the two,
 // and holder is only what the presenter wrote.
 //
+// Under WithLegacyDocuments a hex proof by holder is not enough to know that
+// holder made the presentation (see there): pass WithExpectedChallenge too,
+// without WithAcceptUnsignedChallenge.
+//
 // It does not compare holder with the subject of any credential. On a JWT,
 // vp+sd-jwt or COSE presentation and on a JwtProof2020 proof it changes
 // nothing: their key is looked up in the DID document of the holder, or of iss
@@ -604,6 +632,34 @@ func WithRequireHolderMatch() PresentationOpt {
 		p.requireHolderMatch = true
 		p.isVerifyProof = true
 	}
+}
+
+// WithAcceptUnsignedChallenge (verifying) accepts, beside WithExpectedChallenge
+// or WithExpectedDomain, a proof that does not sign the challenge and the domain
+// (ErrChallengeUnsigned). The two values are still compared, but anyone who holds
+// the presentation can write them, so anyone who holds it can replay it, to this
+// verifier and to others. It is for a caller that prevents replay in another way
+// or knows its presenter, and it turns no other check off: an old
+// JsonWebSignature2020 proof still needs WithLegacyDocuments.
+// WithRequireHolderMatch is no such way: a replayed presentation still carries
+// its holder's old proof. Beside WithLegacyDocuments not even an old
+// presentation is needed: a credential with a hex proof can be sent as a
+// presentation by its issuer.
+//
+// It concerns the presentation's own JSON-LD proofs. Verify and the Parse
+// functions accept it on every format, so one option list can serve
+// presentations of several; a constructor or a signing call refuses it with
+// ErrOptionNotApplicable.
+func WithAcceptUnsignedChallenge() PresentationOpt {
+	return func(p *presentationOptions) {
+		p.acceptsUnsignedChallenge = true
+	}
+}
+
+// needsSignedChallenge reports whether a proof must sign its challenge and
+// domain: the caller compares one of them and did not waive the signature.
+func (o *presentationOptions) needsSignedChallenge() bool {
+	return (o.expectedChallenge != "" || o.expectedDomain != "") && !o.acceptsUnsignedChallenge
 }
 
 // requireVerifier refuses the expectations that name nothing to compare with: an
