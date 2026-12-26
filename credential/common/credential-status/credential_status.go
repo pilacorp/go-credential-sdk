@@ -256,12 +256,26 @@ func (c *Client) FetchStatusListCredential(statusListCredentialURL string) (*Sta
 		return nil, withKind(ErrStatusRetrieval, err)
 	}
 
-	var result StatusListCredentialResponse
+	// @context is read apart from the type, which has no UnmarshalJSON: a struct
+	// that embeds it would take that method over and lose its own fields.
+	type dataWithContext struct {
+		StatusListCredential
+		Context any `json:"@context"`
+	}
+	type statusListResponse struct {
+		Data dataWithContext `json:"data"`
+	}
+	var result statusListResponse
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, withKind(ErrStatusRetrieval, fmt.Errorf("failed to unmarshal status list credential JSON: %w", clippedError{err}))
 	}
+	credential := result.Data.StatusListCredential
+	var ok bool
+	if credential.Context, ok = vcdm.ContextStrings(result.Data.Context); !ok {
+		return nil, withKind(ErrStatusRetrieval, errors.New("failed to unmarshal status list credential JSON: @context is not a string, an object, null or an array of those"))
+	}
 
-	return &result, nil
+	return &StatusListCredentialResponse{Data: credential}, nil
 }
 
 // fetchStatusListBody fetches the status list credential body from the given

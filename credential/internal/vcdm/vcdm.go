@@ -163,6 +163,31 @@ func FirstContext(v interface{}) string {
 	return ""
 }
 
+// ContextStrings returns the strings of an @context, for a type that holds only
+// those: the string, or the strings of the list, without anything else. ok is
+// whether the @context has a form JSON-LD 1.1 §9.2 allows: null, a string, an
+// object, or an array of those.
+func ContextStrings(v interface{}) (strs []string, ok bool) {
+	list, isList := v.([]interface{})
+	if isList {
+		strs = make([]string, 0, len(list)) // [] is written back as [], not as null
+	} else {
+		list = []interface{}{v}
+	}
+	ok = true
+	for _, e := range list {
+		switch e := e.(type) {
+		case string:
+			strs = append(strs, e)
+		case nil, map[string]interface{}:
+		default:
+			ok = false
+		}
+	}
+
+	return strs, ok
+}
+
 // dateTimePattern is the lexical space of XML Schema 1.1 Part 2 dateTime
 // (§3.3.7.2). The zone group is optional there and required in dateTimeStamp
 // (§3.4.28). Years outside 0000-9999 match but cannot be read as time.Time.

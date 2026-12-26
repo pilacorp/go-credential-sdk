@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
@@ -336,7 +337,7 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	dropCaseVariants(obj)
-	obj["@context"] = contextStrings(obj["@context"])
+	obj["@context"], _ = vcdm.ContextStrings(obj["@context"]) // its form is not checked
 	if data, err = marshalUnescaped(obj); err != nil {
 		return err
 	}
@@ -384,24 +385,6 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 	}
 	if d.AssertionMethod, err = read("assertionMethod", raw.AssertionMethod); err != nil {
 		return err
-	}
-	return nil
-}
-
-// contextStrings returns what DIDDocument.Context holds of an @context: the
-// string, or the strings of the list, without anything else.
-func contextStrings(v any) []string {
-	switch v := v.(type) {
-	case string:
-		return []string{v}
-	case []any:
-		strs := make([]string, 0, len(v)) // [] is written back as [], not as null
-		for _, e := range v {
-			if s, ok := e.(string); ok {
-				strs = append(strs, s)
-			}
-		}
-		return strs
 	}
 	return nil
 }
