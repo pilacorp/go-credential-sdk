@@ -9,7 +9,7 @@
 // a key verifies when it is under assertionMethod, belongs to the document,
 // holds material module jose can verify with and, in a publicKeyJwk, whose
 // use, alg and key_ops, if present, allow it, and is accepted by
-// Config.AcceptKey (didresolver.DefaultAcceptKey by default). The rule has
+// Config.AcceptKey, by default until its revoked or expires time. The rule has
 // one copy, versioned with the digitalcredential module.
 //
 // The provider decodes the document as a verificationmethod.DIDDocument
@@ -40,8 +40,11 @@ type KeyFilter func(pub crypto.PublicKey) bool
 type Config struct {
 	// Provider resolves DID documents. Required.
 	Provider verificationmethod.ResolverProvider
-	// AcceptKey decides which keys of the document verify tokens; nil uses
-	// didresolver.DefaultAcceptKey. See didresolver.Config.AcceptKey.
+	// AcceptKey decides which keys of the document verify tokens; nil accepts no
+	// key at or after its revoked or expires time. Leave it nil for that:
+	// didresolver.DefaultAcceptKey of digitalcredential before v0.2.2 keeps a
+	// key revoked for a reason other than keyCompromise. To accept some
+	// reasons, set it to what didresolver.AcceptRevokedKeys returns.
 	AcceptKey didresolver.AcceptKeyFunc
 	// KeyFilter, when non-nil, drops the keys for which it returns false.
 	KeyFilter KeyFilter
@@ -54,8 +57,8 @@ type resolver struct {
 
 var _ issuerkey.Resolver = (*resolver)(nil)
 
-// NewResolver returns an issuerkey.Resolver backed by provider, with
-// didresolver.DefaultAcceptKey.
+// NewResolver returns an issuerkey.Resolver backed by provider, with the
+// default of Config.AcceptKey.
 func NewResolver(provider verificationmethod.ResolverProvider) (issuerkey.Resolver, error) {
 	return NewResolverWithConfig(Config{Provider: provider})
 }
@@ -65,14 +68,26 @@ func NewResolverWithConfig(cfg Config) (issuerkey.Resolver, error) {
 	if cfg.Provider == nil {
 		return nil, errors.New("didkeys: provider is nil")
 	}
+	accept := cfg.AcceptKey
+	if accept == nil {
+		accept = acceptNoRevokedKey
+	}
 	keys, err := didresolver.New(didresolver.Config{
 		Resolver:  providerResolver{cfg.Provider},
-		AcceptKey: cfg.AcceptKey,
+		AcceptKey: accept,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &resolver{keys: keys, keyFilter: cfg.KeyFilter}, nil
+}
+
+// acceptNoRevokedKey is didresolver.DefaultAcceptKey asked without the reason.
+// A digitalcredential release before AcceptRevokedKeys made that function
+// keep a key revoked for some reasons, and this module may be built with one.
+func acceptNoRevokedKey(k didresolver.KeyInfo) bool {
+	k.RevocationReason = ""
+	return didresolver.DefaultAcceptKey(k)
 }
 
 // Keys returns the keys of didresolver.Resolver.Keys, narrowed by

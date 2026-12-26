@@ -2,6 +2,7 @@ package vc
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,6 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
 const entriesIssuer = "did:example:status-issuer"
@@ -269,4 +271,24 @@ func TestCheckRevocation_ListWithoutMultibasePrefix(t *testing.T) {
 		assert.NoError(t, check("17", WithLegacyStatusList()), format)
 		assert.ErrorContains(t, check("17"), "WithLegacyStatusList", format)
 	}
+}
+
+// The rule a verifier gives for keys holds for the key that signed a status list
+// too, in either form, and without one a list of a revoked key is refused.
+func TestCheckRevocation_ListSignedByARevokedKey(t *testing.T) {
+	url, resolver, _ := serveSignedStatusList(t, 9)
+	doc, err := resolver.ResolveDocument(context.Background(), entriesIssuer)
+	require.NoError(t, err)
+	revoked := time.Now().Add(-time.Hour)
+	doc.VerificationMethod[0].Revoked = &revoked
+	doc.VerificationMethod[0].RevocationReason = verificationmethod.ReasonSuperseded
+	resolver = verificationmethod.NewStaticResolver(doc)
+
+	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "3")}
+	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver))), verificationmethod.ErrKeyRevoked)
+	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded))))
+	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(k didresolver.KeyInfo) bool { return k.ID == doc.VerificationMethod[0].ID }))))
+	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(didresolver.KeyInfo) bool { return false }))), verificationmethod.ErrKeyRevoked)
+	data["credentialStatus"] = revocationEntry(url, "9")
+	assert.ErrorContains(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded))), "credential status is set")
 }

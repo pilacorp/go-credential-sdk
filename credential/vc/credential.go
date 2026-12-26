@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,8 +21,10 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didsource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/keyrule"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcknown"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -195,6 +198,8 @@ type credentialOptions struct {
 	// bindHolder records that WithConfirmationKey was passed, so a nil key is
 	// refused instead of issuing a bearer credential.
 	bindHolder bool
+	// keyRule is what WithAcceptKey and WithAcceptRevokedKeys say.
+	keyRule keyrule.Rule
 	// expectedProofPurpose overrides the assertionMethod a VC verifier expects.
 	expectedProofPurpose string
 	// expectedAudience is this verifier's identity, compared with the aud of
@@ -538,6 +543,77 @@ func WithKnownContexts(contexts ...interface{}) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.knownContexts = append(c.knownContexts, contexts...)
 	}
+}
+
+// WithAcceptKey makes accept decide, at Verify, over both the revoked and the
+// expires of the key that signed, in place of the default, which refuses the key
+// from either time on. It is the verifier's own rule, the same function
+// didresolver.Config.AcceptKey takes for digitalcredential. To change only what
+// revoked does, end with didresolver.DefaultAcceptKey, which still refuses an
+// expired key:
+//
+//	vc.WithAcceptKey(func(k didresolver.KeyInfo) bool {
+//		if k.ID == "did:web:registry.example#key-2024" && k.RevocationReason == "" {
+//			k.Revoked = time.Time{} // the registry told us it retired this key and still holds it
+//		}
+//		return didresolver.DefaultAcceptKey(k)
+//	})
+//
+// Name the method, not the DID: a document that gives no reason does not tell a
+// retired key from a leaked one. accept is given the id of the method, and the
+// same public key under another id is asked about on its own, so a rule that is
+// to block a key must block every id the document lists it under.
+//
+// CID 1.0 §2.2 says a method "MUST NOT be used" from its revoked time on, and
+// that systems "are expected to not verify any proofs associated with the
+// verification method at or after the time of revocation"; that is the default.
+// §5.5, in a section that is guidance and not normative, lets verifiers "still
+// choose to accept or reject any such proofs or signatures at their own
+// discretion"; that is this option. At expires a method "SHOULD cease to be used"
+// (§2.2), with the same expectation on systems, and §5.3, guidance too, lets a
+// verifier ignore it. An accepted key also verifies what is signed after it was
+// revoked or expired: the SDK has no reliable time of signing to compare, and
+// proof.created and iat are written by the signer (§5.5.1), so accept is given
+// none.
+//
+// accept is asked once a signature holds, for a key in force too, possibly more
+// than once for a key, and from several goroutines when calls that share the
+// option run at once. It is trusted code: one that returns true for
+// everything accepts an expired key and a compromised one. Whatever it says, a
+// key must be listed for the proof's purpose in the document of a DID that is
+// not deactivated, and a method whose revoked or expires is the zero time is
+// refused.
+//
+// The rule holds for every format, and for the status lists WithCheckRevocation
+// reads. Of this option and WithAcceptRevokedKeys the later one is used;
+// nil changes nothing. Build, sign and attach calls refuse it with
+// ErrOptionNotApplicable: it is a verifier's rule and never decides which key
+// may sign.
+func WithAcceptKey(accept didresolver.AcceptKeyFunc) CredentialOpt {
+	return func(c *credentialOptions) { c.keyRule.UseAcceptKey(accept) }
+}
+
+// WithAcceptRevokedKeys is the short form of WithAcceptKey for documents
+// that give a revocationReason: Verify accepts a signature by a key revoked for
+// one of reasons until the key's expires, and for good when it has none. Without
+// either option a revoked key verifies nothing, whatever the reason, and Verify
+// fails with verificationmethod.ErrKeyRevoked.
+//
+// revocationReason is a property NDA documents add; W3C CID 1.0 and DID Core
+// define none, so a document of another DID method usually needs WithAcceptKey.
+// Reasons are compared as written. No reason at all, "" or "keyCompromise" is
+// refused with jose.ErrInvalidArgument before a DID of the credential is
+// resolved.
+//
+// As WithAcceptKey says, such a key also verifies what is signed after it was
+// revoked. Name only reasons that say the issuer retired the key and still holds
+// it, such as the "superseded" a didv2 rotation writes.
+//
+// It reaches what WithAcceptKey reaches and is refused where that is. Repeated
+// calls add reasons.
+func WithAcceptRevokedKeys(reasons ...string) CredentialOpt {
+	reasons = slices.Clone(reasons)
+	return func(c *credentialOptions) { c.keyRule.AddReasons(reasons...) }
 }
 
 // WithMaxStatusLists makes WithCheckRevocation refuse a credential whose

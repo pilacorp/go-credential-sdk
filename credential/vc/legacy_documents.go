@@ -79,7 +79,7 @@ import (
 // unsigned. One with a term, a type or a relative id no context defines stays
 // refused.
 // Neither check reaches a status list's own proof: WithCheckRevocation refuses
-// a list signed that way, so have it signed again.
+// a list signed that way, so have the list made again and signed.
 //
 // The old forms (the hex path and the second check above) run
 // piprate/json-gold v0.7.0, whose time grows with the square of the values one

@@ -318,8 +318,8 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
 - **Breaking change.** `Verify` of a credential or presentation secured as a JWT or
   COSE_Sign1 refuses `WithProofVerificationMethod`, and `WithExpectedProofPurpose` with any
   other purpose than `assertionMethod` for a credential or `authentication` for a
-  presentation. v1.15.1 has no `WithExpectedProofPurpose`; it ignored
-  `WithProofVerificationMethod` there, so a verifier that pinned a key accepted any key of the
+  presentation. v1.15.1 has neither COSE_Sign1 nor `WithExpectedProofPurpose`; on a JWT it
+  ignored `WithProofVerificationMethod`, so a verifier that pinned a key accepted any key of the
   signer. Leave both out for these formats; to accept one key only, pass
   `WithResolver` a resolver whose documents list that key alone.
 - **Breaking change.** `Parse*` of any format refuses the same two options without
@@ -501,8 +501,9 @@ the fraction, read null as absent and refused zero and negative values as invali
 `digitalcredential/statuslist` already read them this way.
 
 A verification method's `expires` (W3C CID 1.0 §2.2) is now read. A proof is refused once
-the key is at or past its `expires`, and such a key is never used to sign; the latest-active
-selectors skip it. v1.15.0 ignored the property.
+the key is at or past its `expires`, unless the verifier's own rule accepts it
+([`WithAcceptKey`](#vcwithacceptkeyaccept--vpwithacceptkeyaccept)), and such a key is never
+picked to sign with; the latest-active selectors skip it. v1.15.0 ignored the property.
 
 A DID whose `didDocumentMetadata` says `deactivated: true` is
 `verificationmethod.ErrDIDNotFound`, for signing and for verifying, and for the selectors
@@ -582,28 +583,14 @@ that is not that DID, does not verify, whichever resolver returns the document. 
 [`vc.WithBaseURL`](#vcwithbaseurlurl). v1.15.1 used many of them. The publisher of the document
 corrects it.
 
-A revoked verification method (W3C CID 1.0 §2.2) is judged at the time of verifying, on
-every `vc`, `vp` and `jsonmap` route, as `digitalcredential/didresolver.DefaultAcceptKey`
-judges it: a key revoked with no reason or as `keyCompromise` verifies nothing from its
-`revoked` time on, and a key revoked for another reason verifies until its `expires`. The
-reason is compared as written, so `cACompromise`, `aACompromise`, `unspecified` and
-`KeyCompromise` are other reasons. CID 1.0 §2.2 says a method MUST NOT be used from its
-`revoked` time on, whatever the reason; keeping the key is the SDK's choice, for planned
-key replacement. A `revocationReason` with no `revoked` time does not revoke the key.
-
-The time a proof states it was signed (`proof.created`, `iat`) is not read for this: the
-signer writes it, and CID 1.0 §5.5.1 leaves only the present moment when that time cannot
-be trusted. v1.15.0 refused a key with a `revoked` time, for any reason, when the proof
-stated a time at or after it or stated none, and refused a `keyCompromise` key always.
-After upgrading:
-
-- a key revoked for a reason other than `keyCompromise` verifies until it expires, whatever
-  time the proof states, and also when it states none (did-jwt-vc 5.0.2 writes no `iat` by
-  default);
-- a key revoked with no reason is refused from its `revoked` time on, even when the proof
-  states an earlier time, and verifies before it, even when the proof states a later time
-  or none;
-- a `keyCompromise` key with no `revoked` time, or with one still ahead, verifies.
+A revoked key verifies nothing from its `revoked` time on, whatever `revocationReason` the DID
+document gives (W3C CID 1.0 §2.2), on every `vc`, `vp`, `jsonmap` and `jwt` route and for the status
+lists `WithCheckRevocation` reads. The time a proof states it was signed (`proof.created`, `iat`)
+is not read. A `didv2` rotation revokes the old key as `superseded`, so from that time on what it
+signed no longer verifies: the issuer issues those credentials and status lists again as new
+documents, since a proof added to the old JSON-LD one leaves the old proof there. A verifier that
+still trusts such keys decides so with
+[`vc.WithAcceptKey`](#vcwithacceptkeyaccept--vpwithacceptkeyaccept).
 
 On verifying, the v1.15.0 texts `revoked with hard reason`, `; proof.created ... is not
 earlier`, `; iat ... is not earlier` and `(missing iat for time-based revocation check)` are
@@ -611,7 +598,24 @@ gone, and so is `invalid proof.created timestamp ''` for a proof with no `proof.
 refusal reads `was revoked at <time>`, with ` as "<reason>"` when the document gives one, and
 wraps `ErrKeyRevoked`.
 
-A key with a `revoked` time, past or future, or the `keyCompromise` reason never signs.
+A key is revoked only in the verification method that says so. The same public
+key left in force under another id still verifies a signature that names that id, whatever the
+reason on the revoked one, `keyCompromise` included. So does a copy embedded without `revoked`
+in `assertionMethod` or `authentication`, even under the revoked id. A hex proof and a `JsonWebSignature2020` one of
+v1.8.0 to v1.15.1 do not sign `verificationMethod`, so whoever holds the document can change a
+revoked id there to the id that is in force. Revoke every form of the key. Another DID can list
+the same public key, and your revocation does not reach it. Such a proof, its id changed to one of
+that DID, is refused by the comparison with `issuer` on a credential, or by
+`vp.WithRequireHolderMatch()` on a presentation; where neither is made, it can verify. Under
+`WithLegacyDocuments`, whoever holds a document with a hex proof can change `issuer` or `holder`
+to that DID as well, and the comparison passes. The rotate and
+revoke calls of `didv2` after v1.10.0 do it for every method that holds the same public key;
+those of v1.10.0 revoke only the method named: see
+[Revoke or rotate a key](didv2/README.md#revoke-or-rotate-a-key).
+
+A key with a `revoked` time, past or future, or the `keyCompromise` reason is never picked to
+sign with. A token reads its DID document when it is built, so one built before the key was
+revoked can still be signed.
 
 **Breaking change.** A Data Integrity proof's `expires` (VC Data Integrity 1.0 §2.1) is now
 read: `vc` and `vp` `Verify` refuse a proof at or past it with `jwt.ErrExpired`, widened by
@@ -1142,8 +1146,8 @@ A list whose proof is a `JwtProof2020`, which signs a JWT, is not held to this.
 - The list needs a proof by the credential's issuer, or by an issuer named with
   `vc.WithStatusListIssuers`; v1.15.1 and earlier verified no proof on it. A
   `JsonWebSignature2020` proof made by v1.8.0 to v1.15.1 is refused, and
-  `WithLegacyDocuments` does not reach a list: sign the list again before you upgrade its
-  verifiers.
+  `WithLegacyDocuments` does not reach a list: make the list again and sign it before you
+  upgrade its verifiers. A proof added to the old list leaves the old proof there.
 - A list served as the credential itself is read. v1.15.1 read only one wrapped as
   `{"data": <credential>}`, and let every credential on any other list pass.
 - A list whose `type` does not name `BitstringStatusListCredential`, or whose
@@ -1180,7 +1184,8 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   and `SelectLatestActiveVMForKey` skip it too. When the DID is active and no listed key may sign, the error of
   these two selectors still starts with `no active`, now followed by the reason the latest
   listed key was refused, wrapping `ErrKeyRevoked` when that key was revoked or marked
-  `keyCompromise`; v1.15.0 gave no reason and no sentinel.
+  `keyCompromise`; v1.15.0 gave no reason and no sentinel. On verifying by the default rule, the error of
+  a key revoked for a reason a verifier may name, and not expired too, names `WithAcceptRevokedKeys`;
   `digitalcredential` does not use this error: a key its DID resolver drops is reported as
   `ISSUER_KEY_NOT_FOUND`;
 - a presentation whose challenge or domain is not the expected one wraps
@@ -1253,12 +1258,14 @@ bytes. Inside a Go type that `jose.EncodeJSON` does not look into, such as a str
 
 "The option" is `vc.WithLegacyDocuments()` on a credential, and `vp.WithLegacyDocuments()` on a
 presentation and the credentials it carries. The table is for a document whose every `@context`
-is bundled or answered by your loader, which its issuer signed, and whose dates, status and
-audience pass. The option turns none of those checks off, but on a document whose proofs are
-all hex ones the [values they read may be unsigned](#legacy-documents-unsigned). A row is for
-a document that keeps the MUSTs of its data model, unless it names the one broken, and that
-has none of the variants [Read every member by exact key](#read-every-member-by-exact-key)
-lists: one that has is refused with the option too.
+is bundled or answered by your loader, which is signed, a credential by its issuer, with a key
+[not revoked since](#vcwithacceptkeyaccept--vpwithacceptkeyaccept),
+and whose dates, status and audience pass. The option turns none of those checks off, but on a
+document whose proofs are all hex ones the
+[values they read may be unsigned](#legacy-documents-unsigned). A row is for a document that
+keeps the MUSTs of its data model, unless it names the one broken, and that has none of the
+variants [Read every member by exact key](#read-every-member-by-exact-key) lists: one that
+has is refused with the option too.
 
 | Document | By default | With the option |
 |---|---|---|
@@ -1280,7 +1287,7 @@ lists: one that has is refused with the option too.
 | JSON presentation that embeds a credential of v1.8.0 to v1.10.0 whose contexts do not define the type of its proof: `JsonWebSignature2020` is in neither the 1.1 nor the 2.0 context, `DataIntegrityProof` not in the 1.1 one | refused, as by v1.15.1 | refused, unless the presentation's own proof is a hex one: have the credential issued again |
 | JSON presentation with a Data Integrity or hex proof that carries a JWT as a string | refused | refused: have the holder present the JWT again |
 | JSON presentation with a `JwtProof2020` proof that carries a JWT as a string | verifies under the 1.1 context, refused under the 2.0 one | verifies |
-| Status list with a `JsonWebSignature2020` proof (v1.8.0 to v1.15.1) | refused | refused: have it signed again |
+| Status list with a `JsonWebSignature2020` proof (v1.8.0 to v1.15.1) | refused | refused: have the list made again and signed |
 | Status list whose `encodedList` has no `u` prefix | refused | refused: pass `vc.WithLegacyStatusList()` |
 
 The old forms do not sign these values, so anyone holding the document can change them. They are
@@ -2249,6 +2256,72 @@ Each proof costs one DID resolution (shared by proofs from one DID) and one
 signature check; an `ecdsa-sd-2023` derived proof costs one signature check per
 non-mandatory revealed statement plus the base signature, so its cost grows with the credential, not with the count.
 
+#### **vc.WithAcceptKey(accept)** / **vp.WithAcceptKey(accept)**
+
+The verifier's own rule for the key that signed. `accept` decides over both the `revoked` and the
+`expires` of the key, in place of the default, which refuses it from either time on with, when it
+is revoked, `verificationmethod.ErrKeyRevoked`. End the rule with `didresolver.DefaultAcceptKey`
+to keep refusing an expired key:
+
+```go
+// The registry told us that it retired this key and still holds it, so it still
+// verifies: until its expires, or for good when it has none.
+rule := func(k didresolver.KeyInfo) bool {
+    if k.ID == "did:web:registry.example#key-2024" && k.RevocationReason == "" {
+        k.Revoked = time.Time{}
+    }
+    return didresolver.DefaultAcceptKey(k)
+}
+err := cred.Verify(vc.WithResolver(resolver), vc.WithAcceptKey(rule))
+```
+
+W3C CID 1.0 §2.2 says that a method "MUST NOT be used" from its `revoked` time on, and that systems
+"are expected to not verify any proofs associated with the verification method at or after the
+time of revocation". That is the default. §5.5, in a section that is guidance and not normative,
+lets verifiers "still choose to accept or reject any such proofs or signatures at their own
+discretion". That is this option. At `expires` a method "SHOULD cease to be used"
+(§2.2), with the same expectation on systems, and §5.3, guidance too, lets a verifier ignore it.
+
+- Name the method, not the DID: a document that gives no reason does not tell a retired key from a
+  leaked one.
+- `accept` sees the id of a method. The same public key under another id is asked about on its own,
+  so a rule that is to block a key must block every id the document lists it under.
+- The key also verifies what is signed after it was revoked. The SDK has no reliable time of
+  signing to compare: `proof.created` and `iat` are written by the signer (§5.5.1).
+- A verifier that does have one, such as an anchor on a chain or a time-stamp authority, cannot use
+  it here: `accept` sees the key and the time of verifying, not the signature.
+- `accept` is called from several goroutines when calls that share the option run at once.
+- Whatever `accept` says, the key must be listed for the proof's purpose in the document of a DID
+  that is not deactivated.
+- The rule holds for every format and for the status lists `WithCheckRevocation` reads. That of `vp`
+  holds for the credentials in the presentation too, unless `vp.WithVCValidation` is given another;
+  `vc.WithAcceptKey(didresolver.DefaultAcceptKey)` there keeps the default for them.
+- Of this option and the next one the later is used. Build, sign and attach calls refuse both with
+  `ErrOptionNotApplicable`.
+
+#### **vc.WithAcceptRevokedKeys(reasons...)** / **vp.WithAcceptRevokedKeys(reasons...)**
+
+The short form of `WithAcceptKey` for documents that give a `revocationReason`, a property NDA
+documents add; CID 1.0 and DID Core define none. A key revoked for one of `reasons` verifies until
+its `expires`, and for good when it has none.
+
+```go
+// Credentials signed before the issuer rotated its key still verify.
+err := cred.Verify(vc.WithResolver(resolver), vc.WithAcceptRevokedKeys("superseded"))
+
+// In a presentation, for the issuers' keys but not for the holder's.
+err = pres.Verify(vp.WithResolver(resolver),
+    vp.WithVCValidation(vc.WithAcceptRevokedKeys("superseded")))
+```
+
+Name only reasons that say the owner retired the key and still holds it. Reasons are compared as
+written, so `Superseded` is another reason, and repeated calls add reasons. An empty list, `""` and
+`keyCompromise` are refused with `jose.ErrInvalidArgument`; inside `vp.WithVCValidation`, when a
+carried credential is verified.
+
+For `digitalcredential` and `didkeys`, set `AcceptKey` to a rule like the one above, or to what
+`didresolver.AcceptRevokedKeys` returns (`digitalcredential` v0.2.2 and later).
+
 #### **vc.WithMaxStatusLists(n)**
 
 With `vc.WithCheckRevocation()`, refuses a credential whose `credentialStatus`
@@ -2338,7 +2411,7 @@ given to `vc.Init`, or the SDK's own. The resolver behind both is
   this is the reading `didresolver` takes.
 - A JWK's `x`, `y`, `n` and `e` are read as module jose reads them: a line
   break, padding or non-zero pad bits refuse the key.
-- A key past its `expires` time does not verify.
+- A key past its `expires` time does not verify, unless the rule of `WithAcceptKey` accepts it.
 
 ```go
 // Read DIDs from another resolver. The option holds for this call only.
@@ -3216,8 +3289,9 @@ standalone credential apply here — schema, revocation, and so on.
 What the verifier sets on the presentation to say who it is, where to read from and how
 much to accept holds for the credentials too: `WithResolver`, `WithBaseURL`,
 `WithContextLoader`, `WithLeeway`, `WithCheckExpiration`, `WithJSONLDLimits`,
-`WithMaxProofs`, `WithLegacyDocuments` and `WithExpectedDomain`. A `vc` option passed here
-overrides it for the credentials. With neither `WithResolver` nor `WithBaseURL`, their DIDs
+`WithMaxProofs`, `WithLegacyDocuments`, `WithAcceptKey`, `WithAcceptRevokedKeys` and
+`WithExpectedDomain`. A `vc` option passed here overrides it for the credentials; either option
+for keys replaces either one of the presentation. With neither `WithResolver` nor `WithBaseURL`, their DIDs
 are read from the URL given to `vp.Init`; `vc.Init` does not reach them. Every other option
 stays with the presentation:
 `WithKnownContexts` and the key-binding options need their `vc` counterpart here.
@@ -3963,6 +4037,8 @@ vc.WithSkipExpirationCheck()                // In vp.WithVCValidation: undo vp.W
 vc.WithKBJWT(audience, nonce)               // Require a KB-JWT: the presenter holds the key in cnf
 vc.WithKBJWTNotRequired()                   // Accept a credential with cnf from anyone who has a copy
 vc.WithIssuerMatchNotRequired()             // Accept a JSON credential signed by a DID other than its issuer
+vc.WithAcceptKey(accept)                    // Decide which revoked or expired keys still verify
+vc.WithAcceptRevokedKeys(reasons...)        // Accept a key revoked for one of reasons until it expires
 vc.WithMaxStatusLists(n)                    // With WithCheckRevocation: refuse more than n status lists
 vc.WithStatusListIssuers(iss, dids...)      // With WithCheckRevocation: also trust lists by dids for iss's credentials
 vc.WithStatusListHTTPClient(client)         // With WithCheckRevocation: fetch lists with client (cache, proxy)
@@ -3978,6 +4054,8 @@ vp.WithReplaceProof()                       // Allow signing to replace a signat
 vp.WithMaxProofs(n)                         // Refuse more than n proofs on the presentation, and on each credential in it
 vp.WithJSONLDLimits(limits)                 // Bound the JSON-LD work of the presentation and of each credential in it
 vp.WithCheckExpiration()                    // Check the validity period of the presentation and of each credential in it
+vp.WithAcceptKey(accept)                    // Decide which revoked or expired keys still verify, the holder's and the issuers'
+vp.WithAcceptRevokedKeys(reasons...)        // Accept a key revoked for one of reasons, the holder's and the issuers'
 vp.WithKBJWT(audience, nonce)               // Require a KB-JWT on the presentation
 vp.WithKBJWTNotRequired()                   // Accept a presentation with cnf from anyone who has a copy
 vp.WithRequireHolderMatch()                 // Require a JSON presentation to be signed by its holder

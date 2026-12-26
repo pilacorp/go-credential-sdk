@@ -188,6 +188,12 @@ var credentialRules = optrules.Table[*credentialOptions]{
 			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
 			Why:     "it approves contexts for Verify, and a build or a sign validates none (VC Data Integrity 1.0 §4.6 is the verifier's step); pass it to Verify or a Parse function",
 		},
+		{
+			Options: []string{"WithAcceptKey", "WithAcceptRevokedKeys"},
+			Set:     (*credentialOptions).setsKeyRule,
+			Entries: []optrules.Entry{optrules.Build, optrules.Sign, optrules.Attach},
+			Why:     "it says which revoked or expired keys Verify accepts and does not decide which key may sign; pass it to Verify or a Parse function",
+		},
 	},
 }
 
@@ -240,12 +246,17 @@ func (o *credentialOptions) expectsUncheckedPurpose() bool {
 
 func (o *credentialOptions) approvesContexts() bool { return len(o.knownContexts) > 0 }
 
+func (o *credentialOptions) setsKeyRule() bool { return o.keyRule.IsSet() }
+
 // checkOptions parses opts and refuses one that does not apply at this entry
 // and format. Every public entry calls it first, before any DID is resolved
 // or anything is signed.
 func checkOptions(opts []CredentialOpt, at optrules.Entry, f optrules.Format) (*credentialOptions, error) {
 	o := getOptions(opts...)
 	if err := credentialRules.Check(o, at, f); err != nil {
+		return nil, err
+	}
+	if err := o.keyRule.Err(); err != nil {
 		return nil, err
 	}
 	return o, nil

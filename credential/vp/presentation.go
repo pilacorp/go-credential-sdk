@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +16,9 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didsource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/keyrule"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -152,6 +155,8 @@ type presentationOptions struct {
 	verificationMethodKey   string
 	resolver                verificationmethod.ResolverProvider
 	proofVerificationMethod string
+	// keyRule is what WithAcceptKey and WithAcceptRevokedKeys say.
+	keyRule keyrule.Rule
 	// expectedProofPurpose overrides the authentication a VP verifier expects.
 	expectedProofPurpose string
 	// Signing: written into proof.challenge / proof.domain.
@@ -245,6 +250,30 @@ func WithMaxProofs(n int) PresentationOpt {
 	}
 }
 
+// WithAcceptKey makes accept decide, at Verify, over both the revoked and the
+// expires of each key that signed, as vc.WithAcceptKey does for a credential;
+// its godoc has an example that still refuses an expired key, and says what
+// accepting a revoked one gives up. It holds for the presentation, for every
+// credential verified in it and for their status lists. To give the credentials
+// another rule, or to set one for them alone, pass the vc option through
+// WithVCValidation; vc.WithAcceptKey(didresolver.DefaultAcceptKey) there keeps the
+// default for them, while nil leaves this rule in force. Of this option and
+// WithAcceptRevokedKeys the later one is used; nil changes nothing.
+func WithAcceptKey(accept didresolver.AcceptKeyFunc) PresentationOpt {
+	return func(p *presentationOptions) { p.keyRule.UseAcceptKey(accept) }
+}
+
+// WithAcceptRevokedKeys is the short form of WithAcceptKey that lets
+// Verify accept keys revoked for one of reasons, until the key expires, as
+// vc.WithAcceptRevokedKeys does for a credential, whose godoc says what
+// that gives up. It reaches what WithAcceptKey reaches; a vc option for keys
+// passed through WithVCValidation replaces it for the credentials. Repeated calls
+// add reasons.
+func WithAcceptRevokedKeys(reasons ...string) PresentationOpt {
+	reasons = slices.Clone(reasons)
+	return func(p *presentationOptions) { p.keyRule.AddReasons(reasons...) }
+}
+
 // ErrTooManyCredentials is returned when a presentation holds more credentials
 // than WithMaxCredentials allows. Use errors.Is to test.
 var ErrTooManyCredentials = errors.New("too many credentials in the presentation")
@@ -275,7 +304,8 @@ func WithMaxCredentials(n int) PresentationOpt {
 // These options of the presentation hold for the credentials too, so callers
 // repeat one only to give the credentials another value: WithResolver,
 // WithBaseURL, WithLeeway, WithCheckExpiration, WithJSONLDLimits,
-// WithMaxProofs, WithContextLoader, WithLegacyDocuments and, as their
+// WithMaxProofs, WithContextLoader, WithLegacyDocuments,
+// WithAcceptKey, WithAcceptRevokedKeys and, as their
 // vc.WithExpectedAudience, WithExpectedDomain. With neither WithResolver nor
 // WithBaseURL that is the URL given to vp.Init: vc.Init does not reach a
 // credential inside a presentation. For the status lists those credentials name

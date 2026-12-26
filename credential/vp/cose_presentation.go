@@ -305,7 +305,7 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := requireVerifier(options); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
-		if err := p.env.Verify(options.resolver); err != nil {
+		if err := p.env.Verify(options.resolver, options.keyRule.AcceptKey()); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
 		// exp and nbf of the CWT Claims header bound the signature, not

@@ -28,6 +28,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -407,12 +408,12 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // VerifyProof verifies the JSONMap's proof(s). Once a signature holds, it
 // judges the key at the time of verifying, as
 // verificationmethod.VerificationMethodEntry.RequireUsableToVerify does: it
-// rejects a proof whose VM is expired, or revoked at or before now for
-// keyCompromise or for no reason; a time the proof states (proof.created, a
-// JWT's iat) is not used. It also rejects a proof whose VM is missing from
-// the relationship array for the proof's purpose (proof.proofPurpose; for a
-// JwtProof2020 proof, assertionMethod on a credential and authentication on a
-// presentation, see WithDocumentKind).
+// rejects a proof whose VM is expired, or revoked at or before now, unless the
+// rule passed with WithAcceptKey says otherwise; a time the proof states
+// (proof.created, a JWT's iat) is not used. It also rejects a proof whose VM is
+// missing from the relationship array for the proof's purpose
+// (proof.proofPurpose; for a JwtProof2020 proof, assertionMethod on a credential
+// and authentication on a presentation, see WithDocumentKind).
 //
 // When targetVM is empty, every proof in the set must verify (W3C proof set,
 // AND semantics). When targetVM is a verification method URL, only the proof
@@ -538,12 +539,35 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve DID document for %q: %w", errtext.Clip(signerDID), err)
 	}
-	// Each suite then looks its key up in doc, so the document is tied to the
-	// DID the proof names here.
+	// The key is taken from doc, so the document is tied to the DID the proof
+	// names here.
 	if err := verificationmethod.RequireDocumentOf(doc, signerDID); err != nil {
 		return false, err
 	}
+	// Looked up once, for every suite: the key that checks the signature is the
+	// key judged below.
+	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	if err := verificationmethod.RequireController(doc, vm); err != nil {
+		return false, err
+	}
 
+	if ok, err := m.verifySignature(vm, proof, cache); err != nil || !ok {
+		return ok, err
+	}
+	// A good signature is not a licence.
+	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose, cfg.acceptKey); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// verifySignature checks proof's signature by its suite, with the key of vm.
+// Whether that key may still be used is left to verifyOneProof, for every suite
+// at once.
+func (m *JSONMap) verifySignature(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (bool, error) {
 	switch {
 	// One type, one verifier. A second branch used to sit here for an in-house
 	// shape that shared this type name but carried a hex proofValue, and it read
@@ -554,22 +578,22 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	// it moved onto this SDK; those documents are rejected now, deliberately,
 	// because a key taken from the proof cannot tell them apart from a forgery.
 	case proof.Type == EcdsaSecp256k1Signature2019:
-		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyEcdsaSecp256k1Proof(doc, proof, c) })
+		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyEcdsaSecp256k1Proof(vm, proof, c) })
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSARDFC2019:
 		// A hex proofValue has its own old form (proofVerifyConfig.lossyLegacyHex).
 		if !strings.HasPrefix(proof.ProofValue, MultibaseBase58BTCPrefix) {
-			return m.verifyDataIntegrityProof(doc, proof, cache)
+			return m.verifyDataIntegrityProof(vm, proof, cache)
 		}
-		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyDataIntegrityProof(doc, proof, c) })
+		return cache.orLegacyForm(func(c *digestCache) (bool, error) { return m.verifyDataIntegrityProof(vm, proof, c) })
 
 	case proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSASD2023:
-		return m.verifyECDSASDProof(doc, proof, cache)
+		return m.verifyECDSASDProof(vm, proof, cache)
 
 	case proof.Type == JsonWebSignature2020:
 		return cache.orLegacy(
-			func(c *digestCache) (bool, error) { return m.verifyJWSProof(doc, proof, c) },
-			func(c *digestCache) (bool, error) { return m.verifyLegacyJWSProof(doc, proof, c) })
+			func(c *digestCache) (bool, error) { return m.verifyJWSProof(vm, proof, c) },
+			func(c *digestCache) (bool, error) { return m.verifyLegacyJWSProof(vm, proof, c) })
 
 	default:
 		return false, fmt.Errorf("unsupported proof type: %q", errtext.Clip(proof.Type))
@@ -790,7 +814,7 @@ func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, p
 		return false, err
 	}
 
-	signed := signerkey.Signed{Format: JwtProof2020, Claims: tok.Claims, Registered: tok.Claims, Purpose: purpose, Kid: kid, Budget: keys}
+	signed := signerkey.Signed{Format: JwtProof2020, Claims: tok.Claims, Registered: tok.Claims, Purpose: purpose, Kid: kid, Budget: keys, AcceptKey: cfg.acceptKey}
 	// tok.Verify refuses a key that is not on secp256k1 (jose/jws.Verify
 	// matches the key's curve to ES256K), so the method's alg is not compared.
 	err = signerkey.Verify(context.Background(), resolver, signed, func(pub *ecdsa.PublicKey, _ string) error {
@@ -861,26 +885,12 @@ func jwtProofKid(tok jwtproof.Token, proofVM string) (string, error) {
 	return kid, nil
 }
 
-func (m *JSONMap) verifyDataIntegrityProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
-	if err != nil {
-		return false, fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return false, err
-	}
+func (m *JSONMap) verifyDataIntegrityProof(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (bool, error) {
 	pub, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
 		return false, err
 	}
-	ok, err := m.verifyECDSA(pub, proof, cache)
-	if err != nil || !ok {
-		return ok, err
-	}
-	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
-		return false, err
-	}
-	return true, nil
+	return m.verifyECDSA(pub, proof, cache)
 }
 
 // ===== Helpers (internal) =====
@@ -985,6 +995,8 @@ type proofVerifyConfig struct {
 	kind DocumentKind
 	// maxProofs caps the proofs a document may carry; 0 means no cap.
 	maxProofs int
+	// acceptKey is the rule for a key's revoked and expires; nil accepts neither.
+	acceptKey didresolver.AcceptKeyFunc
 	// jsonld is what canonicalizing the document takes from the caller, pinned
 	// for the one verification.
 	jsonld processor.JSONLDOptions
@@ -1044,6 +1056,12 @@ func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 		}
 		cfg.expectedPurpose = purpose
 	}
+}
+
+// WithAcceptKey sets the rule for the revoked and the expires of each key that
+// signed, as vc.WithAcceptKey says. nil is the default: neither.
+func WithAcceptKey(accept didresolver.AcceptKeyFunc) ProofVerifyOpt {
+	return func(cfg *proofVerifyConfig) { cfg.acceptKey = accept }
 }
 
 // DocumentKind is what the document VerifyProof checks is. Only a

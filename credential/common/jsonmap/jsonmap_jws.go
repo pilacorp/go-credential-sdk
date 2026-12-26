@@ -16,7 +16,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/rsajws"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -143,8 +142,8 @@ func validateJWSSigShape(alg string, n int) error {
 	return nil
 }
 
-func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, encHeader, alg, err := jws2020Method(doc, proof)
+func (m *JSONMap) verifyJWSProof(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (bool, error) {
+	encHeader, alg, err := jws2020Header(vm, proof)
 	if err != nil {
 		return false, err
 	}
@@ -173,9 +172,6 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, hashData), sig, crypto.VerifyRSAJWS); err != nil {
 		return false, err
 	}
-	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
-		return false, err
-	}
 	return true, nil
 }
 
@@ -185,8 +181,8 @@ func (m *JSONMap) verifyJWSProof(doc *verificationmethod.DIDDocument, proof *dto
 // view) and no proof options, with any algorithm those releases signed with
 // (RS256 was their default) and a PSS salt of any length. The proof options,
 // created and proofPurpose among them, are then not signed.
-func (m *JSONMap) verifyLegacyJWSProof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, encHeader, alg, err := jws2020Method(doc, proof)
+func (m *JSONMap) verifyLegacyJWSProof(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (bool, error) {
+	encHeader, alg, err := jws2020Header(vm, proof)
 	if err != nil {
 		return false, err
 	}
@@ -201,41 +197,31 @@ func (m *JSONMap) verifyLegacyJWSProof(doc *verificationmethod.DIDDocument, proo
 	if err := verifyJWS2020Signature(vm, alg, jwsSigningInput(encHeader, payload), sig, verifyRSAAnySalt); err != nil {
 		return false, err
 	}
-	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
-		return false, err
-	}
 	return true, nil
 }
 
-// jws2020Method resolves a JsonWebSignature2020 proof's verification method
-// and reads the header and algorithm of its detached JWS.
-func jws2020Method(doc *verificationmethod.DIDDocument, proof *dto.Proof) (*verificationmethod.VerificationMethodEntry, string, string, error) {
-	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return nil, "", "", err
-	}
+// jws2020Header holds vm to a JsonWebKey2020 key and returns the header of the
+// proof's detached JWS, as encoded, and its algorithm.
+func jws2020Header(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof) (encHeader, alg string, err error) {
 	if vm.Type != JsonWebKey2020 {
-		return nil, "", "", fmt.Errorf("expected %s VM, got %.64q", JsonWebKey2020, vm.Type)
+		return "", "", fmt.Errorf("expected %s VM, got %.64q", JsonWebKey2020, vm.Type)
 	}
 	if vm.PublicKeyJwk == nil {
-		return nil, "", "", fmt.Errorf("verification method %q has no publicKeyJwk", errtext.Clip(vm.ID))
+		return "", "", fmt.Errorf("verification method %q has no publicKeyJwk", errtext.Clip(vm.ID))
 	}
 	encHeader, _, ok := splitDetachedJWS(proof.JWS)
 	if !ok {
-		return nil, "", "", fmt.Errorf("malformed detached JWS")
+		return "", "", fmt.Errorf("malformed detached JWS")
 	}
-	alg, err := detachedJWSAlg(encHeader)
+	alg, err = detachedJWSAlg(encHeader)
 	if err != nil {
-		return nil, "", "", err
+		return "", "", err
 	}
-	return vm, encHeader, alg, nil
+	return encHeader, alg, nil
 }
 
 // jws2020Sig returns the signature segment of a detached JWS that
-// jws2020Method accepted.
+// jws2020Header accepted.
 func jws2020Sig(jws string) string {
 	_, encSig, _ := splitDetachedJWS(jws)
 	return encSig

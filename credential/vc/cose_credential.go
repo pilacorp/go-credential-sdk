@@ -262,7 +262,7 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 	}
 
 	if options.isVerifyProof {
-		if err := c.env.Verify(options.resolver); err != nil {
+		if err := c.env.Verify(options.resolver, options.keyRule.AcceptKey()); err != nil {
 			return fmt.Errorf("credential verification failed: verify proof: %w", err)
 		}
 		// exp and nbf of the CWT Claims header bound the signature, not

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
 const (
@@ -37,6 +38,7 @@ func TestRequireAllowedKey(t *testing.T) {
 		revoked         string
 		expires         string
 		reason          string
+		accept          didresolver.AcceptKeyFunc
 		proofPurpose    string
 		wantErr         string
 	}{
@@ -87,14 +89,31 @@ func TestRequireAllowedKey(t *testing.T) {
 			proofPurpose:    "assertionMethod",
 		},
 		{
-			// The case that matters most for the people already holding
-			// credentials: retiring a key must not invalidate what it signed
-			// while it was live.
+			// CID 1.0 §2.2 knows no reason that keeps a revoked key.
 			name:            "revoked as superseded",
 			assertionMethod: []string{"#key-1"},
 			revoked:         "2026-06-01T00:00:00Z",
 			reason:          verificationmethod.ReasonSuperseded,
 			proofPurpose:    "assertionMethod",
+			wantErr:         `was revoked at 2026-06-01T00:00:00Z as "superseded"`,
+		},
+		{
+			name:            "revoked, and the verifier's rule accepts it",
+			assertionMethod: []string{"#key-1"},
+			revoked:         "2026-06-01T00:00:00Z",
+			reason:          verificationmethod.ReasonSuperseded,
+			accept:          func(didresolver.KeyInfo) bool { return true },
+			proofPurpose:    "assertionMethod",
+		},
+		{
+			// Accepting a key is not granting it a purpose.
+			name:           "a login key the verifier's rule accepts",
+			authentication: []string{"#key-1"},
+			revoked:        "2026-06-01T00:00:00Z",
+			reason:         verificationmethod.ReasonSuperseded,
+			accept:         func(didresolver.KeyInfo) bool { return true },
+			proofPurpose:   "assertionMethod",
+			wantErr:        "is not granted purpose \"assertionMethod\"",
 		},
 		{
 			// CID 1.0 §2.2: a key revoked with no reason verifies no proof at
@@ -144,7 +163,7 @@ func TestRequireAllowedKey(t *testing.T) {
 				Authentication:     tc.authentication,
 			}
 
-			err := RequireAllowedKey(doc, &vm, tc.proofPurpose)
+			err := RequireAllowedKey(doc, &vm, tc.proofPurpose, tc.accept)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("a proof that should be accepted was refused: %v", err)
@@ -155,10 +174,8 @@ func TestRequireAllowedKey(t *testing.T) {
 			if err == nil {
 				t.Fatalf("accepted, want an error mentioning %q", tc.wantErr)
 			}
-			if tc.revoked != "" || tc.reason == verificationmethod.ReasonKeyCompromise {
-				if !errors.Is(err, verificationmethod.ErrKeyRevoked) {
-					t.Fatalf("err = %v, want one wrapping verificationmethod.ErrKeyRevoked", err)
-				}
+			if wantRevoked := strings.HasPrefix(tc.wantErr, "was revoked"); errors.Is(err, verificationmethod.ErrKeyRevoked) != wantRevoked {
+				t.Fatalf("err = %v, want it to wrap verificationmethod.ErrKeyRevoked: %v", err, wantRevoked)
 			}
 			// The error names the field and the value once (#199 review).
 			if n := strings.Count(err.Error(), tc.wantErr); n != 1 {

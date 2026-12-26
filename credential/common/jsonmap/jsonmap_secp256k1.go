@@ -14,7 +14,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -189,14 +188,7 @@ func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, v
 
 // verifyEcdsaSecp256k1Proof verifies an EcdsaSecp256k1Signature2019 proof,
 // rebuilding the signing input exactly as the signer did.
-func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error) {
-	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
-	if err != nil {
-		return false, fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return false, err
-	}
+func (m *JSONMap) verifyEcdsaSecp256k1Proof(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (bool, error) {
 	// The suite binds the signature to a secp256k1 key; a P-256 VM under this
 	// proof type means the issuer mixed suites, which is what this type exists
 	// to prevent.
@@ -254,10 +246,6 @@ func (m *JSONMap) verifyEcdsaSecp256k1Proof(doc *verificationmethod.DIDDocument,
 
 	if !crypto.VerifyECDSA(pub, digest[:], signature) {
 		return false, fmt.Errorf("%s signature verification failed", EcdsaSecp256k1Signature2019)
-	}
-
-	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose); err != nil {
-		return false, err
 	}
 	return true, nil
 }

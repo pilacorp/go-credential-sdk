@@ -61,8 +61,9 @@ func AddVerificationMethod(doc *did.DIDDocument, vm did.VerificationMethod, purp
 // zero) for reason, in every method that holds it
 // (did.DIDDocument.RevokeVerificationMethod). The attribute carries the
 // revocation, so chain and document agree. Verifiers of go-credential-sdk refuse
-// the key from that time only when reason is exactly keyCompromise; with any
-// other text it verifies until it expires.
+// the key from that time on, except those that chose to accept reason.
+// keyCompromise and an empty reason cannot be chosen that way; only a rule the
+// verifier writes itself (vc.WithAcceptKey) accepts them.
 //
 // Revoking the method does not stop a leaked DID key from sending updates under
 // a capability it already has. The issuer must revoke each of those capIds, or
@@ -94,7 +95,9 @@ func RemoveVerificationMethodPurposes(doc *did.DIDDocument, kid string, purposes
 
 // RotateVerificationMethod adds newVM with oldKid's purposes and revokes the
 // key of oldKid. At least two methods change, so the attribute is the "vm"
-// bundle.
+// bundle. From revokedAt on, what the old key signed verifies only for verifiers
+// that accept the reason, superseded by default
+// (did.DIDDocument.RotateVerificationMethod).
 func RotateVerificationMethod(
 	doc *did.DIDDocument, oldKid string, newVM did.VerificationMethod, reason string, revokedAt time.Time,
 ) (*Update, error) {

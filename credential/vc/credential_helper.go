@@ -495,6 +495,7 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 	clientOpts := []credentialstatus.Option{
 		credentialstatus.WithResolver(options.resolver),
 		credentialstatus.WithMaxProofs(options.maxProofs),
+		credentialstatus.WithAcceptKey(options.keyRule.AcceptKey()),
 		credentialstatus.WithJSONLDLimits(options.jsonldLimits),
 		credentialstatus.WithExpectedAudience(options.expectedAudience),
 		credentialstatus.WithKnownContexts(options.knownContexts...),

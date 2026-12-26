@@ -3,35 +3,49 @@ package jsonmap
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"strings"
 	"testing"
 	"time"
 
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
-// A good signature is not a licence: each suite whose proof names its key ends
-// on signerkey.RequireAllowedKey, whose own table is in that package. Here a key
-// signs, the signature is left as it is, and only the DID document changes.
-// EcdsaSecp256k1Signature2019 has its two tests in jsonmap_secp256k1_test.go.
+// A good signature is not a licence: every suite whose proof names its key ends
+// on signerkey.RequireAllowedKey, whose own table is in that package, with the
+// reasons the verifier accepts. Here a key signs, the signature is left as it
+// is, and only the DID document changes.
 func TestEverySuite_RefusesAKeyThatMayNotSign(t *testing.T) {
 	const did = "did:example:allowed"
 	sp, pub := p256Signer(t)
+	k1, k1VM := secp256k1Signer(t, did)
+	p256VM, err := verificationmethod.NewP256VM(did, "key-1", pub)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for name, suite := range map[string]struct {
-		sign   func(m *JSONMap) error
-		verify func(m *JSONMap, doc *verificationmethod.DIDDocument, proof *dto.Proof, cache *digestCache) (bool, error)
+		sign func(m *JSONMap) error
+		vm   verificationmethod.VerificationMethodEntry
+		opts []ProofVerifyOpt
 	}{
 		"ecdsa-rdfc-2019": {
-			func(m *JSONMap) error { return m.AddECDSAProof(sp, did+"#key-1", "assertionMethod") },
-			(*JSONMap).verifyDataIntegrityProof,
+			sign: func(m *JSONMap) error { return m.AddECDSAProof(sp, did+"#key-1", "assertionMethod") },
+			vm:   p256VM,
+		},
+		"ecdsa-rdfc-2019, hex of SDK v1.10.0 and earlier": {
+			sign: func(m *JSONMap) error { return addLegacyHexProof(m, k1, did+"#key-1", "assertionMethod") },
+			vm:   k1VM,
 		},
 		"ecdsa-sd-2023": {
-			func(m *JSONMap) error {
+			sign: func(m *JSONMap) error {
 				if err := m.AddECDSASDBaseProof(sp, did+"#key-1", "assertionMethod", []string{"/issuer"}); err != nil {
 					return err
 				}
@@ -39,15 +53,20 @@ func TestEverySuite_RefusesAKeyThatMayNotSign(t *testing.T) {
 				*m = derived
 				return err
 			},
-			(*JSONMap).verifyECDSASDProof,
+			vm: p256VM,
+		},
+		"EcdsaSecp256k1Signature2019": {
+			sign: func(m *JSONMap) error { return m.AddEcdsaSecp256k1Proof(k1, did+"#key-1", "assertionMethod") },
+			vm:   k1VM,
 		},
 		"JsonWebSignature2020": {
-			func(m *JSONMap) error { return m.AddJWSProof(sp, did+"#key-1", "assertionMethod") },
-			(*JSONMap).verifyJWSProof,
+			sign: func(m *JSONMap) error { return m.AddJWSProof(sp, did+"#key-1", "assertionMethod") },
+			vm:   p256VM,
 		},
 		"JsonWebSignature2020 of SDK v1.15.1 and earlier": {
-			func(m *JSONMap) error { return addLegacyJWSProof(m, sp, did+"#key-1") },
-			(*JSONMap).verifyLegacyJWSProof,
+			sign: func(m *JSONMap) error { return addLegacyJWSProof(m, sp, did+"#key-1") },
+			vm:   p256VM,
+			opts: []ProofVerifyOpt{func(c *proofVerifyConfig) { c.legacyForm = true }},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -55,40 +74,89 @@ func TestEverySuite_RefusesAKeyThatMayNotSign(t *testing.T) {
 			if err := suite.sign(&m); err != nil {
 				t.Fatal(err)
 			}
-			proofs, err := m.Proofs()
-			if err != nil || len(proofs) != 1 {
-				t.Fatalf("%d proofs, %v, want one", len(proofs), err)
-			}
-			vm, err := verificationmethod.NewP256VM(did, "key-1", pub)
-			if err != nil {
-				t.Fatal(err)
-			}
-			verify := func(change func(doc *verificationmethod.DIDDocument)) error {
-				doc := verificationmethod.NewDIDDocument(did, vm)
+			verify := func(change func(doc *verificationmethod.DIDDocument), opts ...ProofVerifyOpt) error {
+				doc := verificationmethod.NewDIDDocument(did, suite.vm)
 				change(doc)
-				ok, err := suite.verify(&m, doc, &proofs[0], new(digestCache))
+				opts = append(opts, suite.opts...)
+				ok, err := m.VerifyProof(verificationmethod.NewStaticResolver(doc), "", opts...)
 				if ok != (err == nil) {
 					t.Errorf("ok = %v with err = %v", ok, err)
 				}
 				return err
 			}
+			revokedFor := func(reason string) func(*verificationmethod.DIDDocument) {
+				return func(doc *verificationmethod.DIDDocument) {
+					revoked := time.Now().Add(-time.Hour)
+					doc.VerificationMethod[0].Revoked, doc.VerificationMethod[0].RevocationReason = &revoked, reason
+				}
+			}
+			accepts := WithAcceptKey(only(verificationmethod.ReasonSuperseded))
 
 			if err := verify(func(*verificationmethod.DIDDocument) {}); err != nil {
 				t.Fatalf("a listed key in use is refused, the test would prove nothing: %v", err)
 			}
 			if err := verify(func(doc *verificationmethod.DIDDocument) {
 				doc.Authentication, doc.AssertionMethod = doc.AssertionMethod, nil
-			}); !errors.Is(err, verificationmethod.ErrMethodNotFound) {
+			}, accepts); !errors.Is(err, verificationmethod.ErrMethodNotFound) {
 				t.Errorf("a key listed for authentication only: err = %v, want ErrMethodNotFound", err)
 			}
-			if err := verify(func(doc *verificationmethod.DIDDocument) {
-				revoked := time.Now().Add(-time.Hour)
-				doc.VerificationMethod[0].Revoked = &revoked
-			}); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
-				t.Errorf("a revoked key: err = %v, want ErrKeyRevoked", err)
+			for _, reason := range []string{"", verificationmethod.ReasonKeyCompromise, verificationmethod.ReasonSuperseded} {
+				if err := verify(revokedFor(reason)); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+					t.Errorf("a key revoked as %q: err = %v, want ErrKeyRevoked", reason, err)
+				}
+			}
+			if err := verify(revokedFor(verificationmethod.ReasonSuperseded), accepts); err != nil {
+				t.Errorf("a superseded key the verifier accepts: %v", err)
+			}
+			if err := verify(revokedFor(verificationmethod.ReasonKeyCompromise), accepts); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+				t.Errorf("a compromised key the verifier's rule refuses: err = %v, want ErrKeyRevoked", err)
+			}
+			if err := verify(revokedFor(verificationmethod.ReasonSuperseded), accepts, WithAcceptKey(nil)); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+				t.Errorf("nil after a rule: err = %v, want the default", err)
 			}
 		})
 	}
+}
+
+// only is a verifier's rule that accepts a key in force, or revoked for reason.
+func only(reason string) didresolver.AcceptKeyFunc {
+	return func(k didresolver.KeyInfo) bool { return k.Revoked.IsZero() || k.RevocationReason == reason }
+}
+
+// secp256k1Signer returns a signer and its method, did#key-1.
+func secp256k1Signer(t *testing.T, did string) (signer.SignerProvider, verificationmethod.VerificationMethodEntry) {
+	t.Helper()
+	priv, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := signer.NewDefaultProvider(hex.EncodeToString(ethcrypto.FromECDSA(priv)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sp, verificationmethod.NewSecp256k1VM(did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey)))
+}
+
+// addLegacyHexProof signs m as SDK v1.10.0 and earlier did: the body alone, in
+// hex. AddCustomProof refuses such a proof, so it is set on m directly.
+func addLegacyHexProof(m *JSONMap, sp signer.SignerProvider, vmURL, purpose string) error {
+	digest, err := m.LegacyHexCanonicalize()
+	if err != nil {
+		return err
+	}
+	sig, err := sp.Sign(digest)
+	if err != nil {
+		return err
+	}
+	(*m)["proof"] = map[string]interface{}{
+		"type":               DataIntegrityProof,
+		"cryptosuite":        ECDSARDFC2019,
+		"created":            "2024-01-01T00:00:00Z",
+		"verificationMethod": vmURL,
+		"proofPurpose":       purpose,
+		"proofValue":         hex.EncodeToString(sig),
+	}
+	return nil
 }
 
 // addLegacyJWSProof signs m as verifyLegacyJWSProof says the old SDK did.

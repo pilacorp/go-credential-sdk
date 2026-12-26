@@ -184,7 +184,8 @@ func TestRevoke_NeverWeakensAForm(t *testing.T) {
 			states = append(states, state{reason, when})
 		}
 	}
-	// The rule of the verifiers: digitalcredential/didresolver.DefaultAcceptKey.
+	// The rule of the most lenient verifier, one that accepts every reason
+	// digitalcredential/didresolver.AcceptRevokedKeys takes.
 	refusedAt := func(vm VerificationMethod, instant time.Time) bool {
 		return vm.Revoked != nil && !instant.Before(*vm.Revoked) &&
 			(vm.RevocationReason == "keyCompromise" || vm.RevocationReason == "")

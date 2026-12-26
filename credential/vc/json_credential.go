@@ -543,6 +543,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Credential),
 			jsonmap.WithMaxProofs(options.maxProofs),
+			jsonmap.WithAcceptKey(options.keyRule.AcceptKey()),
 			jsonmap.WithJSONLDOptions(jsonld),
 		}, legacyOpts...)
 		isValid, err := (*jsonmap.JSONMap)(&e.credentialData).VerifyProof(

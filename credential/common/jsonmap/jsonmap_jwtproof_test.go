@@ -17,6 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didjwtvc"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -284,10 +285,9 @@ func TestJwtProof2020_NoKidNoKeyVerifies(t *testing.T) {
 	}
 }
 
-// A key revoked for a reason other than compromise is judged at the time of
-// verifying (CID 1.0 §5.5.1): it still verifies, whatever iat the JWT carries
-// or without one. A key revoked with no reason is refused even when iat says
-// the JWT was signed before.
+// A revoked key is judged at the time of verifying (CID 1.0 §5.5.1), never by
+// iat: it is refused even when iat says the JWT was signed before, and a reason
+// the verifier accepts holds whatever iat says, or without one.
 func TestJwtProof2020_RevokedKeyJudgedAtNow(t *testing.T) {
 	priv := jwtKey(t)
 	revoked := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
@@ -298,12 +298,15 @@ func TestJwtProof2020_RevokedKeyJudgedAtNow(t *testing.T) {
 		name    string
 		reason  string
 		claims  map[string]interface{}
+		accept  didresolver.AcceptKeyFunc
 		revoked bool
 	}{
-		{"superseded, iat before", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": before}, false},
-		{"superseded, iat after", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": after}, false},
-		{"superseded, nbf only", verificationmethod.ReasonSuperseded, map[string]interface{}{"nbf": before}, false},
-		{"no reason, iat before", "", map[string]interface{}{"iat": before}, true},
+		{"superseded, iat before", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": before}, nil, true},
+		{"superseded and accepted, iat before", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": before}, only(verificationmethod.ReasonSuperseded), false},
+		{"superseded and accepted, iat after", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": after}, only(verificationmethod.ReasonSuperseded), false},
+		{"superseded and accepted, nbf only", verificationmethod.ReasonSuperseded, map[string]interface{}{"nbf": before}, only(verificationmethod.ReasonSuperseded), false},
+		{"superseded, another reason accepted", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": before}, only("cessationOfOperation"), true},
+		{"no reason, iat before", "", map[string]interface{}{"iat": before}, only(verificationmethod.ReasonSuperseded), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := secp256k1VM(jwtIssuer, "key-1", priv)
@@ -315,7 +318,7 @@ func TestJwtProof2020_RevokedKeyJudgedAtNow(t *testing.T) {
 				claims[k] = v
 			}
 			jwt := signJwtProofJWT(t, priv, es256kHeader(), claims)
-			ok, err := withJwtProof(vc, jwt, "").VerifyProof(counted(doc), "")
+			ok, err := withJwtProof(vc, jwt, "").VerifyProof(counted(doc), "", WithAcceptKey(tc.accept))
 			if tc.revoked {
 				if ok || !errors.Is(err, verificationmethod.ErrKeyRevoked) {
 					t.Fatalf("ok = %v, err = %v, want ErrKeyRevoked", ok, err)

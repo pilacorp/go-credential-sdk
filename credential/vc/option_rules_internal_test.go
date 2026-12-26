@@ -12,6 +12,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules/optrulestest"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
 // Every exported option either has rows in credentialRules or is listed here
@@ -40,6 +41,8 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithProofVerificationMethod": getOptions(WithProofVerificationMethod("did:example:issuer#key-1")),
 		"WithExpectedProofPurpose":    getOptions(WithExpectedProofPurpose("authentication")),
 		"WithLegacyDocuments":         getOptions(WithLegacyDocuments()),
+		"WithAcceptKey":               getOptions(WithAcceptKey(didresolver.DefaultAcceptKey)),
+		"WithAcceptRevokedKeys":       getOptions(WithAcceptRevokedKeys("superseded")),
 		"WithKnownContexts":           getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
 	}
 	const (
@@ -141,13 +144,15 @@ func TestCredentialOptionReach(t *testing.T) {
 		ownProof = "picks or judges the credential's own proof or key binding"
 	)
 	optrulestest.Reach(t, "CredentialOpt", map[string]string{
-		"WithResolver":         handedOn,
-		"WithBaseURL":          handedOn,
-		"WithContextLoader":    handedOn,
-		"WithKnownContexts":    handedOn,
-		"WithMaxProofs":        handedOn,
-		"WithJSONLDLimits":     handedOn,
-		"WithExpectedAudience": handedOn,
+		"WithResolver":          handedOn,
+		"WithBaseURL":           handedOn,
+		"WithContextLoader":     handedOn,
+		"WithKnownContexts":     handedOn,
+		"WithMaxProofs":         handedOn,
+		"WithJSONLDLimits":      handedOn,
+		"WithExpectedAudience":  handedOn,
+		"WithAcceptKey":         handedOn,
+		"WithAcceptRevokedKeys": handedOn,
 
 		"WithCheckRevocation":      fetching,
 		"WithLegacyStatusList":     fetching,

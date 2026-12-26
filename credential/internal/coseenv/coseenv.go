@@ -21,6 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 )
 
 // Profile is what differs between the credential and the presentation path.
@@ -263,9 +264,10 @@ func (m Message) Signed() bool { return len(m.raw) > 0 }
 // Verify checks the signature with the key the payload's signer binds under
 // the profile's purpose: the signer's DID document, the method the message's
 // kid names in it (cose.Message.Kid: protected, else unprotected), and what
-// that method must still allow (signerkey.Verify). A payload
-// whose type names the other kind, or both, is refused as on the JWT route.
-func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
+// that method must still allow (signerkey.Verify), accept being its
+// Signed.AcceptKey. A payload whose type names the other kind, or both, is
+// refused as on the JWT route.
+func (m Message) Verify(resolver verificationmethod.ResolverProvider, accept didresolver.AcceptKeyFunc) error {
 	if !m.Signed() {
 		return fmt.Errorf("%s is not signed", m.profile.Kind)
 	}
@@ -289,7 +291,7 @@ func (m Message) Verify(resolver verificationmethod.ResolverProvider) error {
 	if err != nil {
 		return err
 	}
-	signed := signerkey.Signed{Format: "COSE", Claims: body, Registered: m.registered, Purpose: purpose, Kid: kid}
+	signed := signerkey.Signed{Format: "COSE", Claims: body, Registered: m.registered, Purpose: purpose, Kid: kid, AcceptKey: accept}
 	return signerkey.Verify(context.Background(), resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
 		coseAlg, err := cose.COSEAlgForJOSE(alg)
 		if err != nil {

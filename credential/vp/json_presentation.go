@@ -456,6 +456,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Presentation),
 			jsonmap.WithMaxProofs(options.maxProofs),
+			jsonmap.WithAcceptKey(options.keyRule.AcceptKey()),
 			jsonmap.WithJSONLDOptions(jsonld),
 		}, legacyOpts...)
 		isValid, err := (*jsonmap.JSONMap)(&e.presentationData).VerifyProof(

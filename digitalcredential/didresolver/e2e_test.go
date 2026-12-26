@@ -182,15 +182,14 @@ func TestMultiReadsBothKindsOfIssuer(t *testing.T) {
 	}
 }
 
-// A key rotated out is revoked in the document with the reason superseded. By
-// default its tokens still verify and those of a compromise do not; an AcceptKey
-// that drops the reason keeps CID alone, and one that says no refuses even a
-// key in force.
+// A key rotated out is revoked in the document with the reason superseded. Its
+// tokens verify only for a verifier that accepts that reason, and those of a
+// compromise for none; an AcceptKey that says no refuses even a key in force.
 func TestVerifyWithAcceptKey(t *testing.T) {
 	revoked := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	cidOnly := func(k didresolver.KeyInfo) bool {
-		k.RevocationReason = ""
-		return didresolver.DefaultAcceptKey(k)
+	superseded, err := didresolver.AcceptRevokedKeys("superseded")
+	if err != nil {
+		t.Fatal(err)
 	}
 	no := func(didresolver.KeyInfo) bool { return false }
 	for name, tc := range map[string]struct {
@@ -199,10 +198,11 @@ func TestVerifyWithAcceptKey(t *testing.T) {
 		accept  didresolver.AcceptKeyFunc
 		want    dc.Code
 	}{
-		"rotated, default":            {true, "superseded", nil, ""},
-		"rotated, CID alone":          {true, "superseded", cidOnly, dc.CodeIssuerKeyNotFound},
-		"retired, default":            {true, "cessationOfOperation", nil, ""},
+		"rotated, default":            {true, "superseded", nil, dc.CodeIssuerKeyNotFound},
+		"rotated, accepted":           {true, "superseded", superseded, ""},
+		"retired, superseded alone":   {true, "cessationOfOperation", superseded, dc.CodeIssuerKeyNotFound},
 		"compromise, default":         {true, "keyCompromise", nil, dc.CodeIssuerKeyNotFound},
+		"compromise, superseded":      {true, "keyCompromise", superseded, dc.CodeIssuerKeyNotFound},
 		"no reason, default":          {true, "", nil, dc.CodeIssuerKeyNotFound},
 		"in force, default":           {false, "", nil, ""},
 		"in force, AcceptKey says no": {false, "", no, dc.CodeIssuerKeyNotFound},

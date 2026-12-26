@@ -371,8 +371,8 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //
 //   - kid empty (legacy tokens) → fall back to SelectLatestActiveVMForPurpose,
 //     which applies the signing rule: it skips a key that verifying could still
-//     accept (one revoked for a reason other than keyCompromise, or with a
-//     revoked time still ahead), and it passes over a JsonWebKey whose
+//     accept (one with a revoked time still ahead, or revoked for a reason the
+//     verifier accepts), and it passes over a JsonWebKey whose
 //     key another listed method that can sign publishes in another form. When
 //     no listed key may sign, its error wraps the reason the latest listed key
 //     was refused: ErrKeyRevoked when that key has a revoked time or the

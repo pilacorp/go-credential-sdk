@@ -416,14 +416,13 @@ if err != nil {
   `didresolver.CheckDocument` exports this rule.
 - `AcceptKey` decides which keys verify. It is called once for each method left after those checks, with a `KeyInfo`
   (`ID`, `Revoked`, `Expires`, `RevocationReason`, `At`). nil uses `DefaultAcceptKey`: a key verifies until its `revoked`
-  or `expires` time (CID §2.2), except that a key revoked with a `revocationReason` other than `keyCompromise`, such as
-  `superseded`, verifies until it expires. Its issuer retired it and did not lose it, and refusing it would end every
-  credential it signed.
-- That exception goes beyond CID, which defines no reason and expects no proof to verify at or after the `revoked` time.
-  `Keys` does not see when a token was signed, and no `iat` is compared with the `revoked` time: an issuer may conceal
-  it, and whoever holds the key can write any value. So such a key also verifies tokens signed after it was revoked. A
-  key revoked with `keyCompromise` or with no reason fails for every token, those signed before that time included (CID
-  §5.5.1: without a reliable time of signing, only the present moment counts). The reason is compared as written.
+  or `expires` time and nothing from then on, whatever `revocationReason` the document gives (CID §2.2). That member is
+  an NDA extension: CID and DID Core define none.
+- `Keys` does not see when a token was signed, and no `iat` is compared with the `revoked` time: an issuer may conceal
+  it, and whoever holds the key can write any value. So once a key is revoked every token it signed fails, those signed
+  before that time included (CID §5.5.1: without a reliable time of signing, only the present moment counts). A Status
+  List Token that `statuslist.Checker` has cached still answers until its `ttl`, for at most 24 hours. After an
+  issuer rotates its key, it issues its credentials again, or the verifier accepts the reason of the rotation as below.
 - The document's `id` must equal `iss` as a string (DID Resolution §4), case included.
 - Every DID the resolver answers for is accepted, as an empty trust list is. Pass the DIDs you accept to
   `WithAcceptedIssuers`.
@@ -442,20 +441,26 @@ if err != nil {
 - The default client refuses addresses that are not globally reachable. A DID resolver inside your network needs
   `HTTPClient`, which is trusted code as above.
 
-To apply CID with no exception, so that a key revoked for any reason stops at its `revoked` time:
+CID §5.5, guidance and not normative, leaves accepting a proof by a revoked key to the verifier. To keep accepting keys
+the issuer retired, name the reasons. A `didv2` rotation revokes the old key as `superseded`:
 
 ```go
+accept, err := didresolver.AcceptRevokedKeys("superseded")
+if err != nil {
+	return err
+}
 dids, err := didresolver.New(didresolver.Config{
-	URL: "https://resolver.example/1.0/identifiers/",
-	AcceptKey: func(k didresolver.KeyInfo) bool {
-		k.RevocationReason = ""
-		return didresolver.DefaultAcceptKey(k)
-	},
+	URL:       "https://resolver.example/1.0/identifiers/",
+	AcceptKey: accept,
 })
 if err != nil {
 	return err
 }
 ```
+
+Such a key verifies until its `expires`, and for good when it has none, tokens signed after it was revoked included: name
+only reasons that say the issuer still holds the key. The reason is compared as written. An empty list, `keyCompromise`
+and `""` are refused with `jose.ErrInvalidArgument`.
 
 To read both kinds of issuer, join the two resolvers with `Multi`. A Verifier that meets only one kind needs only that
 one.
