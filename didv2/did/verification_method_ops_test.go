@@ -493,6 +493,42 @@ func TestPublishedContextOrderIsKept(t *testing.T) {
 	}
 }
 
+// A document built without @context gets the one GenerateDIDDocument writes, the
+// DID context first, from the operations that add a context.
+func TestMissingContextStartsWithDIDContext(t *testing.T) {
+	want := []string{"https://www.w3.org/ns/did/v1", "https://w3id.org/security/v1", "https://www.w3.org/ns/cid/v1"}
+	for name, op := range map[string]func(doc *DIDDocument, vm VerificationMethod) error{
+		"add": func(doc *DIDDocument, vm VerificationMethod) error {
+			_, err := doc.AddVerificationMethod(vm, []VerificationPurpose{PurposeAuthentication})
+			return err
+		},
+		"revoke": func(doc *DIDDocument, _ VerificationMethod) error {
+			return doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{})
+		},
+		"rotate": func(doc *DIDDocument, vm VerificationMethod) error {
+			_, err := doc.RotateVerificationMethod("#key-1", vm, "superseded", time.Time{})
+			return err
+		},
+	} {
+		for form, empty := range map[string][]string{"nil": nil, "empty": {}} {
+			t.Run(name+"/"+form, func(t *testing.T) {
+				doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+				doc.Context = empty
+				vm, err := NewP256MultikeyVM(doc.Id, "", freshP256Pub(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := op(doc, vm); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(doc.Context, want) {
+					t.Errorf("@context = %q, want %q", doc.Context, want)
+				}
+			})
+		}
+	}
+}
+
 // TestRevokeVerificationMethod_PublishesCIDContext guards the same for the
 // revoked / revocationReason terms, which cidContext also defines.
 func TestRevokeVerificationMethod_PublishesCIDContext(t *testing.T) {

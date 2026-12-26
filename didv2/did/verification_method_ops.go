@@ -455,7 +455,14 @@ func checkPublished(vm VerificationMethod) error {
 // come from cidContext, and GenerateDIDDocument only sees the VMs present at
 // creation. On the publicKeyHex type revoked comes from security/v1. No context
 // a document declares defines revocationReason, a property of this platform.
+//
+// A document that declares none gets the context of a new one before ctx, so
+// that did/v1 comes first. What a document declares keeps its order: its hash
+// covers it.
 func (doc *DIDDocument) ensureContext(ctx string) {
+	if len(doc.Context) == 0 {
+		doc.Context = documentContext(doc.VerificationMethod)
+	}
 	if slices.Contains(doc.Context, ctx) {
 		return
 	}
