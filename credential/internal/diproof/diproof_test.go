@@ -2,6 +2,7 @@ package diproof
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -91,5 +92,28 @@ func TestCheckExpires(t *testing.T) {
 	}
 	if err := CheckExpires([]dto.Proof{di("tomorrow")}, 0); err == nil || !strings.Contains(err.Error(), "invalid proof.expires") {
 		t.Errorf("an unreadable expires: err = %v", err)
+	}
+}
+
+// A "" stays in Extra when a proof is read from a document, a null does not, and
+// WithoutEmptyMembers drops from a copy what a typed field would have lost.
+func TestFromDocument_EmptyMembers(t *testing.T) {
+	p := FromDocument(map[string]interface{}{"type": "DataIntegrityProof", "x": "", "domain": "", "challenge": "", "id": "", "jws": "", "nonce": nil, "expires": 7.0})
+	kept := map[string]interface{}{"x": "", "challenge": "", "id": "", "jws": "", "expires": 7.0}
+	if p.Type != "DataIntegrityProof" || !reflect.DeepEqual(p.Extra, kept) {
+		t.Fatalf("Type = %q, Extra = %v, want %v", p.Type, p.Extra, kept)
+	}
+	without, had := WithoutEmptyMembers(p)
+	if want := map[string]interface{}{"x": "", "expires": 7.0}; !had || !reflect.DeepEqual(without.Extra, want) {
+		t.Errorf("had = %v, Extra = %v, want %v", had, without.Extra, want)
+	}
+	if !reflect.DeepEqual(without.Domain, dto.StringOrStrings{""}) {
+		t.Errorf("Domain = %q", without.Domain)
+	}
+	if !reflect.DeepEqual(p.Extra, kept) {
+		t.Errorf("the proof it was called on now has Extra %v", p.Extra)
+	}
+	if _, had := WithoutEmptyMembers(without); had {
+		t.Error("a proof without such a member is reported as one that had it")
 	}
 }

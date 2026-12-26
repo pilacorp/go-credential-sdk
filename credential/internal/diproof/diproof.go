@@ -6,6 +6,7 @@ package diproof
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -26,19 +27,47 @@ import (
 // domain or previousProof changes, to the string, which signs the same.
 func Normalize(p dto.Proof) dto.Proof {
 	members := p.ToMap()
-	out := dto.ProofFromMap(members)
+	out := keepLost(dto.ProofFromMap(members), members, func(interface{}) bool { return true })
 	out.Signature = p.Signature
-	written := out.ToMap()
+	return out
+}
+
+// FromDocument reads a proof received in a document. A typed field cannot say
+// that a "" was there, so such a member stays in Extra: the signature covers the
+// whole proof without proofValue (VC DI ECDSA 1.0 §3.2.2 step 2, §3.5.9 step 1).
+// A null reads as absent, as it does in JSON-LD.
+func FromDocument(members map[string]interface{}) dto.Proof {
+	return keepLost(dto.ProofFromMap(members), members, func(value interface{}) bool { return value == "" })
+}
+
+// WithoutEmptyMembers returns p without each "" in Extra that a typed field would
+// have lost, and whether it had one.
+func WithoutEmptyMembers(p dto.Proof) (dto.Proof, bool) {
+	extra := maps.Clone(p.Extra)
+	maps.DeleteFunc(extra, func(name string, value interface{}) bool {
+		return value == "" && len(dto.ProofFromMap(map[string]interface{}{name: ""}).ToMap()) == 0
+	})
+	if len(extra) == len(p.Extra) {
+		return p, false
+	}
+	p.Extra = extra
+	return p, true
+}
+
+// keepLost puts into the Extra of p, read from members, the members that p does
+// not write out and keep accepts.
+func keepLost(p dto.Proof, members map[string]interface{}, keep func(value interface{}) bool) dto.Proof {
+	written := p.ToMap()
 	for name, value := range members {
-		if _, ok := written[name]; ok {
+		if _, ok := written[name]; ok || !keep(value) {
 			continue
 		}
-		if out.Extra == nil {
-			out.Extra = map[string]interface{}{}
+		if p.Extra == nil {
+			p.Extra = map[string]interface{}{}
 		}
-		out.Extra[name] = value
+		p.Extra[name] = value
 	}
-	return out
+	return p
 }
 
 // CheckDates refuses a proof whose created or expires is there and is not an

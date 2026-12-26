@@ -1,6 +1,7 @@
 package jsonmap
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/sdverify"
 )
 
@@ -172,18 +175,58 @@ func (m *JSONMap) DeriveECDSASD(selectivePointers []string, opts ...processor.JS
 	if err != nil {
 		return nil, err
 	}
-
-	revealDoc, derivedValue, err := ecdsasd.DeriveProof(docNoProof, baseProof.ProofValue, selectivePointers, opts...)
+	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("jsonmap: derive ecdsa-sd proof: %w", err)
 	}
 
-	derivedProof := baseProof
+	revealDoc, derivedValue, err := ecdsasd.DeriveProof(docNoProof, baseProof.ProofValue, selectivePointers, jsonld)
+	if err != nil {
+		return nil, fmt.Errorf("jsonmap: derive ecdsa-sd proof: %w", err)
+	}
+
+	derivedProof, err := m.derivableProof(baseProof, jsonld)
+	if err != nil {
+		return nil, fmt.Errorf("jsonmap: derive ecdsa-sd proof: %w", err)
+	}
 	derivedProof.ProofValue = derivedValue
 
 	result := JSONMap(revealDoc)
 	result.setSingleProof(derivedProof)
 	return result, nil
+}
+
+// derivableProof returns the proof that a derived one copies (VC DI ECDSA 1.0
+// §3.6.6): p without each member of "" that Verify refuses in any proof, signed
+// or not. Those are a date of "" and a member the canonical form cannot hold,
+// such as an id of "". A limit of the caller that the proof does not fit says
+// nothing about the member, so it is an error.
+func (m *JSONMap) derivableProof(p dto.Proof, jsonld processor.JSONLDOptions) (dto.Proof, error) {
+	kept, had := diproof.WithoutEmptyMembers(p)
+	if !had {
+		return p, nil
+	}
+	for name, value := range p.Extra {
+		if _, ok := kept.Extra[name]; ok {
+			continue
+		}
+		one, _ := diproof.WithoutEmptyMembers(p)
+		one.Extra[name] = value
+		config, err := m.ecdsaProofConfig(&one)
+		if err == nil {
+			err = diproof.CheckDates(p.Type, config)
+		}
+		if err == nil {
+			_, err = diproof.CanonicalConfig(config, jsonld)
+		}
+		if errors.Is(err, processor.ErrTooManyValues) || errors.Is(err, processor.ErrTooManyScopedContextUses) {
+			return dto.Proof{}, err
+		}
+		if err == nil {
+			kept.Extra[name] = value
+		}
+	}
+	return kept, nil
 }
 
 // verifyECDSASDProof verifies an ecdsa-sd-2023 derived proof. ecdsasd refuses

@@ -77,8 +77,10 @@ import (
 // length; its proof options (created, proofPurpose and the rest), what that
 // form drops and whether a value outside an @json term was a number are then
 // unsigned. One with a term, a type or a relative id no context defines stays
-// refused.
-// Neither check reaches a status list's own proof: WithCheckRevocation refuses
+// refused. A proof of any suite with a challenge, nonce, id, jws, cryptosuite or
+// proofValue of "" that nobody signed is checked again without it, as v1.15.1
+// and earlier read it.
+// None of these checks reaches a status list's own proof: WithCheckRevocation refuses
 // a list signed that way, so have the list made again and signed.
 //
 // The old forms (the hex path and the second check above) run

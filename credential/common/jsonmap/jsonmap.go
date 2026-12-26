@@ -580,7 +580,7 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return false, err
 	}
 
-	covers, err := m.verifySignature(vm, proof, cache)
+	covers, err := m.verifyAsReceived(vm, proof, cache)
 	if err != nil || covers == coversNothing {
 		return false, err
 	}
@@ -592,6 +592,27 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return false, ErrChallengeUnsigned
 	}
 	return true, nil
+}
+
+// verifyAsReceived checks proof's signature over every member the proof has. The
+// configuration to hash is the whole proof without proofValue (VC DI ECDSA 1.0
+// §3.2.2 step 2, §3.5.9 step 1), so a "" its signer wrote is signed, and one
+// that somebody added later is not.
+//
+// SDK v1.15.1 and earlier read such a "" as absent and accept the later one.
+// With legacyForm a proof that has one is therefore checked again without it.
+// No form of an older SDK holds a "", so the first check is over the standard
+// form alone.
+func (m *JSONMap) verifyAsReceived(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (coverage, error) {
+	without, had := diproof.WithoutEmptyMembers(*proof)
+	if !had || !cache.legacyForm {
+		return m.verifySignature(vm, proof, cache)
+	}
+	covers, err := cache.standardOnly(func() (coverage, error) { return m.verifySignature(vm, proof, cache) })
+	if err == nil && covers != coversNothing {
+		return covers, nil
+	}
+	return m.verifySignature(vm, &without, cache)
 }
 
 // coverage is what a proof's signature covers, once it holds.
@@ -738,9 +759,7 @@ func signatureField(proofType string) string {
 // proof options in §3.5.9 step 1 (ecdsa-sd-2023).
 // No property is filtered here — every option the signer put on the proof,
 // including ones this SDK does not model, is part of the hash; the document's
-// @context decides which terms are meaningful. dto.Proof does not carry an
-// empty string, so an option another implementation signed as "" is missing
-// here and its proof is refused.
+// @context decides which terms are meaningful.
 func (m *JSONMap) ecdsaProofConfig(proof *dto.Proof) (map[string]interface{}, error) {
 	if proof == nil {
 		return nil, fmt.Errorf("proof is nil")
@@ -1010,8 +1029,11 @@ func (m *JSONMap) appendProof(p dto.Proof) {
 }
 
 // ParseRawToProof converts a JSON proof object to a Proof struct. Properties
-// the struct has no field for are kept in Proof.Extra so the proof
-// configuration hashed at verification time matches what the signer hashed.
+// the struct has no field for, and a "" under the name of a string field, are
+// kept in Proof.Extra so the proof configuration hashed at verification time
+// matches what the signer hashed. Delete such a "" from Extra before you sign a
+// new proof from the result, or attach one whose signer did not sign it: it is
+// hashed and written out like any other member.
 func ParseRawToProof(proof interface{}) (dto.Proof, error) {
 	if proof == nil {
 		return dto.Proof{}, fmt.Errorf("JSONMap has no proof")
@@ -1020,7 +1042,7 @@ func ParseRawToProof(proof interface{}) (dto.Proof, error) {
 	if !ok {
 		return dto.Proof{}, fmt.Errorf("invalid proof format: expected map[string]interface{}, got %T", proof)
 	}
-	return dto.ProofFromMap(proofMap), nil
+	return diproof.FromDocument(proofMap), nil
 }
 
 // DIDFromField accepts either a plain string DID or an object form
@@ -1083,6 +1105,8 @@ type proofVerifyConfig struct {
 	// add, change or remove it. A JsonWebSignature2020 proof that does not verify
 	// is checked once more as v1.8.0 to v1.15.1 made it (the lossy form, no proof
 	// options, RS and PS algorithms, any PSS salt).
+	//
+	// It also accepts a proof member of "" that nobody signed (verifyAsReceived).
 	legacyForm bool
 }
 

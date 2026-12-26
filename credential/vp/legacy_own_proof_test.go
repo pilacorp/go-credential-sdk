@@ -342,3 +342,69 @@ func TestVP_LegacyDocumentsNilVCOptionIsRefused(t *testing.T) {
 		t.Fatalf("err = %v, want jose.ErrInvalidArgument", err)
 	}
 }
+
+// A proof member of "" that somebody added after signing is not signed, so the
+// proof is refused, on a credential and on a presentation. WithLegacyDocuments
+// accepts it, as v1.15.1 did.
+func TestLegacyDocuments_AcceptsAnUnsignedEmptyMember(t *testing.T) {
+	const did = "did:example:empty-member"
+	docs, prov := joseVPFixture(t, did)
+	pin := []vc.CredentialOpt{vc.WithVerificationMethodKey("key-1"), vc.WithResolver(docs)}
+	cred, err := vc.NewJSONCredential(joseVPCredentialContents(did))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(prov, pin...); err != nil {
+		t.Fatal(err)
+	}
+	contents := joseVPContents(did)
+	contents.VerifiableCredentials = []vc.Credential{cred}
+	pres, err := vp.NewJSONPresentation(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(prov, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(docs)); err != nil {
+		t.Fatal(err)
+	}
+	withEmptyMember := func(doc interface{ Serialize() (interface{}, error) }) []byte {
+		out, err := doc.Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["proof"].(map[string]any)["nonce"] = ""
+		if raw, err = json.Marshal(m); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	rawVC, rawVP := withEmptyMember(cred), withEmptyMember(pres)
+	parseVC := func(opts ...vc.CredentialOpt) error {
+		_, err := vc.ParseCredential(rawVC, append(opts, vc.WithVerifyProof(), vc.WithResolver(docs))...)
+		return err
+	}
+	parseVP := func(opts ...vp.PresentationOpt) error {
+		_, err := vp.ParsePresentation(rawVP, append(opts, vp.WithVerifyProof(), vp.WithResolver(docs))...)
+		return err
+	}
+	if err := parseVC(); err == nil {
+		t.Error("credential verified without WithLegacyDocuments")
+	}
+	if err := parseVC(vc.WithLegacyDocuments()); err != nil {
+		t.Errorf("credential with WithLegacyDocuments: %v", err)
+	}
+	if err := parseVP(); err == nil {
+		t.Error("presentation verified without WithLegacyDocuments")
+	}
+	if err := parseVP(vp.WithLegacyDocuments()); err != nil {
+		t.Errorf("presentation with WithLegacyDocuments: %v", err)
+	}
+}

@@ -63,6 +63,9 @@ import (
 // and approved ones as WithKnownContexts says, with the same two old
 // spellings counted as bundled.
 //
+// A proof member of "" that nobody signed, such as a challenge, is taken as
+// absent, as vc.WithLegacyDocuments does.
+//
 // It serves only documents of SDK v1.15.1 and earlier, and is removed in a
 // later minor release, together with what only it uses.
 func WithLegacyDocuments() PresentationOpt {
