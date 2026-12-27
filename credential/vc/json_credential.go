@@ -247,7 +247,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 	}
 	// Verify refuses a credential whose JSON is not in compacted form, so the
 	// SDK does not sign one.
-	if err := e.verifyCompactedForm(jsonld); err != nil {
+	if err := e.verifyCompactedForm(vcCompactedForm, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 
@@ -370,7 +370,7 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
 		return err
 	}
-	if err := e.verifyCompactedForm(jsonld); err != nil {
+	if err := e.verifyCompactedForm(vcCompactedForm, jsonld); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 
@@ -577,7 +577,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		// from what the keys say. A JwtProof2020 binds its body key by key, so
 		// under it the form is a matter of the data model alone: the
 		// conformance check below holds a 2.0 document to it.
-		signsCanonical, err := e.verifyReceivedForm(jsonld)
+		signsCanonical, err := e.verifyReceivedForm(options.compactedForm(), jsonld)
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it. Checking the form only in part would
 			// not help: one undefined type added to the document stops the
@@ -637,6 +637,17 @@ var vcCompactedForm = compactform.Rules{
 	NamedVCDMTerms: true,
 }
 
+// compactedForm returns the rules Verify holds the form of the credential to. An
+// entry without statusSize has one bit, so when the status is checked an entry must
+// hold by that name any size the credential states for it.
+func (o *credentialOptions) compactedForm() compactform.Rules {
+	rules := vcCompactedForm
+	if o.isCheckRevocation {
+		rules.Defaulted = map[string][]string{"credentialStatus": {"statusSize"}}
+	}
+	return rules
+}
+
 // ErrNotCompactedForm is returned, wrapped with the property path, when the
 // JSON of a JSON-LD document does not say what its signed meaning says for a
 // property the SDK reads by name. It is processor.ErrNotCompactedForm.
@@ -662,12 +673,12 @@ var ErrInvalidContextEntry = processor.ErrInvalidContextEntry
 // verifyReceivedForm reports whether the credential's proof is over its RDF
 // and, if so, holds it to its compacted form as received. Its @context has
 // passed contextgate.Check, so the names mean what the verifier approved.
-func (e *JSONCredential) verifyReceivedForm(jsonld processor.JSONLDOptions) (signsCanonical bool, err error) {
+func (e *JSONCredential) verifyReceivedForm(rules compactform.Rules, jsonld processor.JSONLDOptions) (signsCanonical bool, err error) {
 	m := (*jsonmap.JSONMap)(&e.credentialData)
 	if signsCanonical, err = proofset.SignsCanonicalForm(m); err != nil || !signsCanonical {
 		return signsCanonical, err
 	}
-	return true, e.verifyCompactedForm(jsonld)
+	return true, e.verifyCompactedForm(rules, jsonld)
 }
 
 // acceptOtherSigner ends the refusal of a credential another DID than its
@@ -685,13 +696,13 @@ func contextHint(err error) error {
 }
 
 // verifyCompactedForm refuses a credential whose JSON, for a property in
-// vcCompactedForm, does not say what its signed meaning says. The raw data is
+// rules, does not say what its signed meaning says. The raw data is
 // never mutated.
-func (e *JSONCredential) verifyCompactedForm(jsonld processor.JSONLDOptions) error {
+func (e *JSONCredential) verifyCompactedForm(rules compactform.Rules, jsonld processor.JSONLDOptions) error {
 	body, err := (*jsonmap.JSONMap)(&e.credentialData).ToMap()
 	if err != nil {
 		return fmt.Errorf("compact form check: serialize body: %w", err)
 	}
 	delete(body, "proof")
-	return compactform.Check(body, vcCompactedForm, jsonld)
+	return compactform.Check(body, rules, jsonld)
 }

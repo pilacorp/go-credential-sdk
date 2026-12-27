@@ -1182,6 +1182,14 @@ A list whose proof is a `JwtProof2020`, which signs a JWT, is not held to this.
   messages reads the entry itself. v1.15.1 never looked at the entry's purpose, so it refused one
   that pointed into a `revocation` list where the bit was set. Any other purpose is refused with
   `ErrUnsupported`, since the SDK cannot tell what its bit means.
+- A revocation or suspension entry with a `statusSize` above 1 is refused with `ErrUnsupported`;
+  v1.15.1 never looked at the size and read one bit. An entry without `statusSize` has a size of 1
+  (Bitstring Status List v1.0 §2.1). So in a JSON-LD credential under any proof but a
+  `JwtProof2020`, a `statusSize` stated in another object with the `id` of the entry, or in an entry
+  without that name under an IRI whose last part, after `#`, `/` or `:`, is `statusSize`, is refused
+  with `ErrNotCompactedForm`. A reference to that `id` passes. The SDK cannot know a size under an
+  IRI with another last part. Signing does not apply this rule: of these forms it refuses only
+  those that `Verify` refuses without the option.
 - The default HTTP client refuses an address that is not public and ignores the proxy settings of
   the environment. A verifier that reaches the list on a private address or through a proxy
   passes `vc.WithStatusListHTTPClient`.

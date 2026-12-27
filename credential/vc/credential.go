@@ -512,6 +512,12 @@ func WithLeeway(d time.Duration) CredentialOpt {
 // says a type that is not understood "MUST be ignored". There, a verifier that
 // requires a status checks the types itself.
 //
+// An entry has one bit when it states no statusSize (§2.1). A JSON-LD credential
+// under any proof but a JwtProof2020 is refused with ErrNotCompactedForm when it
+// states a statusSize for an entry in another object with the entry's id, or in
+// an entry without that name under an IRI whose last part, after "#", "/" or
+// ":", is statusSize.
+//
 // With WithLegacyDocuments, do not rely on this check for a JSON-LD credential:
 // values read under that option may be unsigned, the status among them, whatever
 // the suite of the proof and also when this release signed it. Rely on the status

@@ -263,3 +263,32 @@ func TestVerify_StatusEntryAsIRIs(t *testing.T) {
 		assert.NotErrorIs(t, err, fetched, name)
 	}
 }
+
+// The size of an entry is read from the entry. A credential that states it
+// elsewhere is refused when the status is checked, before a list is fetched, and
+// only then.
+func TestVerify_StatusSizeStatedOutsideTheEntry(t *testing.T) {
+	sp, opts := p256TestIssuer(t, entriesIssuer)
+	resolver := opts[1]
+	const id = "https://status.example/1#5"
+	raw, err := json.Marshal(map[string]interface{}{
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"},
+		"type":     []interface{}{"VerifiableCredential"}, "issuer": entriesIssuer,
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject", "about": map[string]interface{}{"id": id, "type": "BitstringStatusListEntry", "statusSize": 2}},
+		"credentialStatus": map[string]interface{}{
+			"id": id, "type": "BitstringStatusListEntry", "statusPurpose": "revocation", "statusListIndex": "5", "statusListCredential": "https://status.example/1",
+		},
+	})
+	require.NoError(t, err)
+	cred, err := ParseJSONCredential(raw)
+	require.NoError(t, err)
+	require.NoError(t, cred.AddProofByProvider(sp, resolver))
+	assert.NoError(t, cred.Verify(resolver))
+
+	fetched := errors.New("the list was fetched")
+	noFetch := WithStatusListHTTPClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, fetched })})
+	err = cred.Verify(resolver, WithCheckRevocation(), noFetch)
+	assert.ErrorIs(t, err, ErrNotCompactedForm)
+	assert.ErrorContains(t, err, "statusSize")
+	assert.NotErrorIs(t, err, fetched)
+}
