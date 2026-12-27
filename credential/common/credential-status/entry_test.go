@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 )
 
 // TestParseEntry_Section21 checks the Bitstring Status List v1.0 §2.1 rules on
@@ -45,5 +47,23 @@ func TestParseEntry_Section21(t *testing.T) {
 		_, err := ParseEntry(m)
 		assert.ErrorContains(t, err, c.want, name)
 		assert.ErrorIs(t, err, ErrMalformedValue, name)
+	}
+}
+
+// A list or a subject typed as in StatusList2021 is refused, each on its own and
+// also when legacy lists are accepted: its bit order is not known.
+func TestCheckListFields_StatusList2021TypesRefused(t *testing.T) {
+	for name, types := range map[string][2]string{
+		"list":    {"StatusList2021Credential", "BitstringStatusList"},
+		"subject": {"BitstringStatusListCredential", "StatusList2021"},
+	} {
+		list := jsonmap.JSONMap{
+			"type":              []interface{}{"VerifiableCredential", types[0]},
+			"issuer":            "did:example:issuer",
+			"credentialSubject": map[string]interface{}{"type": types[1], "statusPurpose": "revocation", "encodedList": "H4sIAAAA"},
+		}
+		_, err := NewClient(WithLegacyStatusList()).checkListFields(list, "revocation", "did:example:issuer")
+		assert.ErrorIs(t, err, ErrMalformedValue, name)
+		assert.ErrorContains(t, err, "ype must include BitstringStatusList", name)
 	}
 }

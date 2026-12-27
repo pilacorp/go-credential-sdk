@@ -77,9 +77,9 @@ type CredentialSchemaLoader = ldproc.CredentialSchemaLoader
 var ErrBlankNodeWork = ldproc.ErrBlankNodeWork
 
 // ErrNotCompactedForm signals that a verified document's JSON does not say, for
-// a property the SDK reads by name, what its signed JSON-LD meaning says. A
-// holder rewrote it into an equivalent form (an alias, a full IRI, @nest) that
-// the proof still accepts but that hides or changes the property.
+// a property the SDK reads by name, what its signed JSON-LD meaning says: it is
+// written in an equivalent form (an alias, a full IRI, @nest) that the proof
+// accepts but that hides or changes the property for a reader.
 var ErrNotCompactedForm = ldproc.ErrNotCompactedForm
 
 // Failures of a @context load. ErrContextLoad is every context that did not

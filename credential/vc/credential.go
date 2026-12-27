@@ -420,11 +420,20 @@ var ErrSchemaMismatch = credschema.ErrMismatch
 // without $schema is read as draft-07, which ignores the keywords of later
 // drafts; VC JSON Schema §4 says that such a schema MUST NOT be processed, so
 // refuse it in the loader to follow that. format is checked under every draft.
-// A document nested deeper than 64 levels is refused. The option needs WithSchemaLoader: the SDK
-// fetches no schema (ErrNoSchemaLoader). With WithVerifyProof, and in Verify,
-// it runs once the proof holds. A credential that does not conform is
-// ErrSchemaMismatch; the error names the members that do not match
-// and the keyword, never their values.
+// A document nested deeper than 64 levels is refused. An entry is read as a JSON
+// Schema whatever its type, except in a vc+jwt, vc+sd-jwt or vc+cose credential,
+// where one of a type other than JsonSchema and JsonSchemaValidator2018 passes
+// unread (VC-JOSE-COSE §5.4: a type that is not understood "MUST be ignored");
+// there, a verifier that requires a schema checks the types itself.
+//
+// On a JSON-LD credential, list in required every claim a schema constrains: a
+// rule holds only for a member that is there by its name, and the proof does not
+// fix the name of a claim no bundled context defines.
+//
+// The option needs WithSchemaLoader: the SDK fetches no schema
+// (ErrNoSchemaLoader). With WithVerifyProof, and in Verify, it runs once the
+// proof holds. A credential that does not conform is ErrSchemaMismatch; the
+// error names the members that do not match and the keyword, never their values.
 func WithSchemaValidation() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isValidateSchema = true
@@ -446,15 +455,22 @@ func WithVerifyProof() CredentialOpt {
 // (VCDM 2.0 §4.9) and issuanceDate/expirationDate (VCDM 1.1 §4.6, §4.8), each
 // when present and whatever @context says. A date member that is there but is
 // not a date-time string, empty included, is an error; one without a time
-// zone is read as UTC. A JWT's or CWT's nbf and exp (RFC 7519 §4.1.4,
-// §4.1.5), the JWT of a JwtProof2020 proof included, are checked on every
-// Verify, with or without this option. On a parse without a proof check this
-// option reads them only on a VC 1.1 JWT and a JwtProof2020 proof, where exp
-// is the document's expirationDate (VCDM 1.1 §6.3.1); on vc+jwt, vc+sd-jwt
-// and vc+cose they bound the signature, not the document (VC-JOSE-COSE
-// §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
-// Verify reads them. A Data Integrity proof's expires bounds the proof too and
-// is read by Verify alone.
+// zone is read as UTC.
+//
+// Verify, and a Parse function with WithVerifyProof, refuses with
+// ErrNotCompactedForm a JSON-LD credential under any proof but a JwtProof2020
+// that states an issuanceDate or expirationDate of its own in another object
+// with its id, or, without that name at the root, under an IRI whose last part,
+// after "#", "/" or ":", is the name.
+//
+// A JWT's or CWT's nbf and exp (RFC 7519 §4.1.4, §4.1.5), the JWT of a
+// JwtProof2020 proof included, are checked on every Verify, with or without
+// this option. On a parse without a proof check this option reads them only on
+// a VC 1.1 JWT and a JwtProof2020 proof, where exp is the document's
+// expirationDate (VCDM 1.1 §6.3.1); on vc+jwt, vc+sd-jwt and vc+cose they
+// bound the signature, not the document (VC-JOSE-COSE §3.3.3; §3.1.3, which is
+// non-normative, says the same of JOSE), and only Verify reads them. A Data
+// Integrity proof's expires bounds the proof too and is read by Verify alone.
 func WithCheckExpiration() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckExpiration = true
@@ -491,15 +507,34 @@ func WithLeeway(d time.Duration) CredentialOpt {
 }
 
 // WithCheckRevocation makes Verify read each BitstringStatusListEntry and
-// refuse the credential when its revocation or suspension bit is set. One
-// status list is fetched and verified once, also when it serves several
-// statusPurpose values (Bitstring Status List v1.0 §2.2, §3.2 step 5). A refresh
-// entry's list is not read, since §2.1 says a refresh status "does not
-// invalidate the verifiable credential". Any other purpose, message included,
-// is refused: a message status carries an issuer-defined message this SDK
-// does not read. An entry of another type, such as StatusList2021Entry, is
-// skipped (VC-JOSE-COSE §5.4), so a credential with no BitstringStatusListEntry
-// passes; a verifier that requires one checks for it.
+// StatusList2021Entry of credentialStatus and refuse the credential when its
+// revocation or suspension bit is set. One status list is fetched and verified
+// once, also when it serves several statusPurpose values (Bitstring Status List
+// v1.0 §2.2, §3.2 step 5).
+//
+// The list of a refresh or a message entry is not read: §2.1 says a refresh
+// status "does not invalidate the verifiable credential", and a message status
+// carries the issuer's own message, such as "rejected", which this SDK does not
+// read: a verifier that acts on messages reads the entry itself. Any other
+// purpose is refused with credentialstatus.ErrUnsupported, since the SDK cannot
+// tell what its bit means.
+//
+// An entry of any other type is read as a BitstringStatusListEntry, and refused
+// with credentialstatus.ErrMalformedValue when it is not one. In a vc+jwt,
+// vc+sd-jwt or vc+cose credential it passes unread instead: VC-JOSE-COSE §5.4
+// says a type that is not understood "MUST be ignored". There, a verifier that
+// requires a status checks the types itself.
+//
+// An entry has one bit when it states no statusSize (§2.1). A JSON-LD credential
+// under any proof but a JwtProof2020 is refused with ErrNotCompactedForm when it
+// states a statusSize for an entry in another object with the entry's id, or in
+// an entry without that name under an IRI whose last part, after "#", "/" or
+// ":", is statusSize.
+//
+// With WithLegacyDocuments, do not rely on this check for a JSON-LD credential:
+// values read under that option may be unsigned, the status among them, whatever
+// the suite of the proof and also when this release signed it. Rely on the status
+// only when Verify passes without that option.
 //
 // A set bit wraps credentialstatus.ErrStatusSet. The other errors of that
 // package mean the status could not be read.
@@ -513,11 +548,19 @@ func WithCheckRevocation() CredentialOpt {
 	}
 }
 
-// WithLegacyStatusList lets WithCheckRevocation read authen-service's legacy
-// status lists: an encodedList with no multibase prefix, least significant bit
-// first. Without it such a list is refused, because Bitstring Status List v1.0
-// requires the multibase base64url form. Pass it only while the issuer still
-// serves legacy lists.
+// WithLegacyStatusList lets WithCheckRevocation read status lists in the form
+// releases up to v1.15.1 read: an encodedList with no multibase prefix, least
+// significant bit first. Without it such a list is refused, because Bitstring
+// Status List v1.0 requires the multibase base64url form. The type, the proof, the
+// issuer and the validity period of the list are checked either way: one typed
+// StatusList2021Credential stays refused, since the first text of StatusList2021
+// states no bit order and the later one puts index 0 leftmost, so the list does
+// not say how to read it.
+//
+// Pass it only while the issuer still serves such lists, and only when they count
+// from the least significant bit: a list looks the same in either order, and one
+// that puts index 0 leftmost, as the first W3C working drafts of Bitstring Status
+// List do, is misread, so that a revoked credential can pass.
 func WithLegacyStatusList() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.acceptLegacyStatusList = true
@@ -626,7 +669,7 @@ func WithAcceptRevokedKeys(reasons ...string) CredentialOpt {
 // credentialStatus names more than n status lists, before any list is
 // fetched; the error wraps ErrTooManyStatusLists. Lists are counted by URL:
 // entries on one list share one fetch, whatever statusPurpose each names. A
-// refresh entry is not counted, since its list is not read.
+// refresh or message entry is not counted, since its list is not read.
 // Each list costs a fetch of up to 16 MiB and a proof check, so a verifier
 // that serves untrusted callers sets the most lists its credentials name.
 // n <= 0 leaves the number unbounded, which is the default.

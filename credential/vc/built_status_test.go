@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -137,8 +138,13 @@ func TestVerify_RSAStatusListOfAnAcceptedIssuer(t *testing.T) {
 			defer server.Close()
 
 			c := builtCredential(t, keys, CredentialContents{CredentialStatus: statusAt(server.URL, tc.index)})
-			if err := c.Verify(append(tc.opts, WithResolver(keys), WithCheckRevocation())...); !errors.Is(err, tc.want) {
+			err = c.Verify(append(tc.opts, WithResolver(keys), WithCheckRevocation())...)
+			if !errors.Is(err, tc.want) {
 				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+			// The caller of this package is told the option of this package.
+			if tc.want == credentialstatus.ErrStatusVerification && !strings.Contains(fmt.Sprint(err), "vc.WithStatusListIssuers") {
+				t.Errorf("err = %v, want it to name vc.WithStatusListIssuers", err)
 			}
 		})
 	}

@@ -91,7 +91,7 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 		return err
 	}
 	// The derived credential would be refused for it at Verify.
-	if err := e.base.verifyCompactedForm(jsonld); err != nil {
+	if err := e.base.verifyCompactedForm(vcCompactedForm, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 	vm, vmURL, err := e.base.resolveSigningVMEntry(opts...)

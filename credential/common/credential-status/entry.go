@@ -11,10 +11,9 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/urlx"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
-// Entry is a BitstringStatusListEntry whose fields passed the checks
+// Entry is a status list entry of a credential whose fields passed the checks
 // Bitstring Status List v1.0 §2.1 puts on them.
 type Entry struct {
 	Purpose string // statusPurpose
@@ -23,9 +22,11 @@ type Entry struct {
 	Size    int64  // statusSize; 1 when absent
 }
 
-// ParseEntry checks every field of a BitstringStatusListEntry that §2.1
-// constrains, whatever its statusPurpose, so a malformed entry is refused
-// whether or not its list is read. An optional field set to null counts as
+// ParseEntry checks every field of a status list entry that §2.1 constrains
+// but its type, whatever its statusPurpose, so a malformed entry is refused
+// whether or not its list is read. The caller decides which types it reads:
+// StatusList2021Entry states its purpose, list and index in the same members
+// as BitstringStatusListEntry. An optional field set to null counts as
 // absent. Values echoed in errors are clipped. ListURL is the URL's WHATWG
 // serialization without its fragment, so the list fetched and counted is the
 // one checked here. Every error wraps ErrMalformedValue.
@@ -39,11 +40,6 @@ func ParseEntry(m map[string]interface{}) (Entry, error) {
 
 func parseEntry(m map[string]interface{}) (Entry, error) {
 	var e Entry
-
-	// §2.1: type MUST be BitstringStatusListEntry.
-	if !vcdm.HasType(m["type"], "BitstringStatusListEntry") {
-		return e, fmt.Errorf("credentialStatus.type must be BitstringStatusListEntry")
-	}
 
 	e.Purpose, _ = m["statusPurpose"].(string)
 	if e.Purpose == "" {
@@ -126,9 +122,13 @@ func parseEntry(m map[string]interface{}) (Entry, error) {
 	return e, nil
 }
 
-// IsRefresh reports a refresh entry. §2.1 says a refresh status "does not
-// invalidate the verifiable credential", so a verifier need not read its list.
-func (e Entry) IsRefresh() bool { return e.Purpose == "refresh" }
+// IsInformational reports a refresh or a message entry, whose list vc.Verify
+// does not read. §2.1 says refresh "does not invalidate the verifiable
+// credential". A message is arbitrary and may say that the credential was
+// rejected; §2.1 leaves the rules for status messages to implementers, and this
+// SDK passes the entry unread, although §3.2 step 13 reports any status other
+// than 0 as not valid.
+func (e Entry) IsInformational() bool { return e.Purpose == "refresh" || e.Purpose == "message" }
 
 // Position returns the bit position of an entry this reader reads: purpose
 // revocation or suspension, statusSize 1 (§1.3 lets a processor support only

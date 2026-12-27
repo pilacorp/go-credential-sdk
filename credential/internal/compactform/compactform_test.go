@@ -177,6 +177,7 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 
 	literal := object{"id": "urn:example:1", "validUntil": "x", "@included": "x", "@reverse": "x"}
 	for name, d := range map[string]object{
+		"another credential with its date":     doc(object{"credentialSubject": object{"id": "did:example:subject", "about": dated("urn:example:2")}}),
 		"a subject that is the credential":     doc(object{"credentialSubject": object{"id": "urn:example:1", "degree": "BSc"}}),
 		"an issuer that is the subject":        doc(object{"issuer": object{"id": "did:example:subject", "degree": "MSc"}}),
 		"two status entries":                   doc(object{"credentialStatus": []interface{}{entry, object{"id": status + "0", "type": "BitstringStatusListEntry"}}}),
@@ -185,6 +186,136 @@ func TestCheck_AStatementMovedToAnotherNodeObject(t *testing.T) {
 	} {
 		if err := Check(d, rules, processor.JSONLDOptions{}); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A member in Defaulted counts for a node only by its name where the property holds
+// the node. Stated of it in any other way it is refused.
+func TestCheck_DefaultedMemberPassedOver(t *testing.T) {
+	const id = "https://example.org/list#1"
+	entry := func(with object) object {
+		e := object{"id": id, "type": "BitstringStatusListEntry", "statusPurpose": "revocation", "statusListIndex": "1", "statusListCredential": "https://example.org/list"}
+		for k, v := range with {
+			e[k] = v
+		}
+		return e
+	}
+	sized := object{"id": id, "type": "BitstringStatusListEntry", "statusSize": 2.0}
+	doc := func(status interface{}, with object) object {
+		d := object{
+			"@context": []interface{}{vcdmV2, object{
+				"about": object{"@id": "https://example.org/about", "@type": "@id"}, "size": "https://example.org/v#statusSize",
+				"data": object{"@id": "https://example.org/data", "@type": "@json"}}},
+			"type": "VerifiableCredential", "issuer": "did:example:issuer", "credentialSubject": object{"id": "did:example:subject"}, "credentialStatus": status,
+		}
+		for k, v := range with {
+			d[k] = v
+		}
+		return d
+	}
+	subject := func(about interface{}) object {
+		return object{"credentialSubject": object{"id": "did:example:subject", "about": about}}
+	}
+	other := object{"id": id + "0", "type": "BitstringStatusListEntry"}
+	// An entry of a type the bundled contexts do not define, with or without the
+	// issuer's own term for its size.
+	old := func(with object, term bool) object {
+		e := object{"id": id, "type": "https://example.org/v#Entry"}
+		for k, v := range with {
+			if e[k] = v; v == nil {
+				delete(e, k)
+			}
+		}
+		d := doc(e, nil)
+		if term {
+			d["@context"] = []interface{}{vcdmV2, object{"statusSize": "https://example.org/v#statusSize"}}
+		}
+		return d
+	}
+	for name, tc := range map[string]struct {
+		doc  object
+		path string // empty: accepted
+	}{
+		"no entry":                       {doc: doc(nil, nil)},
+		"in the entry":                   {doc: doc(entry(object{"statusSize": 2.0}), nil)},
+		"a reference":                    {doc: doc(entry(nil), subject(id))},
+		"a reference with a type":        {doc: doc(entry(nil), subject(object{"id": id, "type": "BitstringStatusListEntry"}))},
+		"of another node":                {doc: doc(entry(nil), subject(object{"id": "urn:example:2", "type": "BitstringStatusListEntry", "statusSize": 2.0}))},
+		"in a JSON literal":              {doc: doc(entry(nil), object{"credentialSubject": object{"id": "did:example:subject", "data": sized}})},
+		"by name, defined by the issuer": {doc: old(object{"statusSize": 2.0}, true)},
+		"under its IRI":                  {doc: old(object{"https://example.org/w#statusSize": 2.0}, false), path: "credentialStatus[0].https://example.org/w#statusSize"},
+		"under its IRI, by path":         {doc: old(object{"https://example.org/w/statusSize": 2.0}, false), path: "credentialStatus[0].https://example.org/w/statusSize"},
+		"under a URN":                    {doc: old(object{"urn:example:statusSize": 2.0}, false), path: "credentialStatus[0].urn:example:statusSize"},
+		"under its IRI, name empty":      {doc: old(object{"statusSize": []interface{}{}, "https://example.org/w#statusSize": 2.0}, false), path: "credentialStatus[0].https://example.org/w#statusSize"},
+		"in the second entry":            {doc: doc([]interface{}{other, entry(object{"statusSize": 2.0})}, nil)},
+		"under its IRI, no id":           {doc: old(object{"id": nil, "https://example.org/w#statusSize": 2.0}, false), path: "credentialStatus[0].https://example.org/w#statusSize"},
+		"under its IRI, no size":         {doc: old(object{"https://example.org/w#statusSize": []interface{}{}}, false)},
+		"in the subject":                 {doc: doc(entry(nil), subject(sized)), path: "credentialSubject.https://example.org/about.statusSize"},
+		"in both":                        {doc: doc(entry(object{"statusSize": 2.0}), subject(sized)), path: "credentialSubject.https://example.org/about.statusSize"},
+		"under another IRI":              {doc: doc(entry(nil), subject(object{"id": id, "size": 2.0})), path: "credentialSubject.https://example.org/about.https://example.org/v#statusSize"},
+		"at the root":                    {doc: doc(entry(nil), object{"id": id, "size": 2.0}), path: "https://example.org/v#statusSize"},
+		"of the second entry":            {doc: doc([]interface{}{other, entry(nil)}, subject([]interface{}{"urn:example:2", sized})), path: "credentialSubject.https://example.org/about[1].statusSize"},
+		"in another entry":               {doc: doc([]interface{}{entry(nil), object{"id": id + "0", "type": "BitstringStatusListEntry", "about": sized}}, nil), path: "credentialStatus[1].https://example.org/about.statusSize"},
+		"in the entry, a level down":     {doc: doc(entry(object{"about": sized}), nil), path: "credentialStatus[0].https://example.org/about.statusSize"},
+	} {
+		rules := Rules{Single: []string{"issuer"}, Nodes: []string{"credentialSubject", "credentialStatus"}, Read: []string{"credentialStatus"}, NamedVCDMTerms: true}
+		if err := Check(tc.doc, rules, processor.JSONLDOptions{}); err != nil {
+			t.Errorf("%s, without Defaulted: %v", name, err)
+		}
+		rules.Defaulted = map[string][]string{"credentialStatus": {"statusSize"}}
+		err := Check(tc.doc, rules, processor.JSONLDOptions{})
+		if tc.path == "" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), `"`+tc.path+`"`) {
+			t.Errorf("%s: err = %v, want ErrNotCompactedForm at %s", name, err, tc.path)
+		}
+	}
+}
+
+// The document itself is a node whose members can be in Defaulted.
+func TestCheck_DefaultedMemberOfTheDocument(t *testing.T) {
+	const past, iri = "2020-01-01T00:00:00Z", "https://example.org/w#expirationDate"
+	rules := Rules{Single: []string{"issuer", "expirationDate"}, Nodes: []string{"credentialSubject"}, NamedVCDMTerms: true}
+	for name, tc := range map[string]struct {
+		context interface{}
+		with    object
+		path    string // empty: accepted
+	}{
+		"no date":                  {vcdmV2, nil, ""},
+		"by name":                  {"https://www.w3.org/ns/credentials/undefined-terms/v2", object{"expirationDate": past}, ""},
+		"a date of the subject":    {vcdmV2, object{"credentialSubject": object{"id": "did:example:subject", iri: past}}, ""},
+		"under its IRI":            {vcdmV2, object{iri: past}, iri},
+		"under its IRI, no id":     {vcdmV2, object{"id": nil, iri: past}, iri},
+		"in an object with the id": {vcdmV2, object{"credentialSubject": object{"id": "urn:example:1", iri: past}}, "credentialSubject." + iri},
+	} {
+		d := object{
+			"@context": []interface{}{vcdmV2, tc.context}, "id": "urn:example:1", "type": "VerifiableCredential",
+			"issuer": "did:example:issuer", "credentialSubject": object{"id": "did:example:subject"},
+		}
+		for k, v := range tc.with {
+			if d[k] = v; v == nil {
+				delete(d, k)
+			}
+		}
+		rules.Defaulted = nil
+		if err := Check(d, rules, processor.JSONLDOptions{}); err != nil {
+			t.Errorf("%s, without Defaulted: %v", name, err)
+		}
+		rules.Defaulted = map[string][]string{"": {"expirationDate"}}
+		err := Check(d, rules, processor.JSONLDOptions{})
+		if tc.path == "" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), `"`+tc.path+`"`) {
+			t.Errorf("%s: err = %v, want ErrNotCompactedForm at %s", name, err, tc.path)
 		}
 	}
 }

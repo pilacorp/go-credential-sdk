@@ -33,16 +33,19 @@ var (
 	// §3.2 step 9 requires (STATUS_LIST_LENGTH_ERROR).
 	ErrStatusListLength = errors.New("STATUS_LIST_LENGTH_ERROR")
 	// ErrMalformedValue: an entry or list property breaks a MUST of §2 (§3,
-	// MALFORMED_VALUE_ERROR).
+	// MALFORMED_VALUE_ERROR), or an entry is of another status mechanism, which
+	// vc.Verify reads as a BitstringStatusListEntry in every form but vc+jwt,
+	// vc+sd-jwt and vc+cose.
 	ErrMalformedValue = errors.New("MALFORMED_VALUE_ERROR")
 	// ErrRange: the entry's index is outside the bitstring (§3.2 step 10,
 	// RANGE_ERROR).
 	ErrRange = errors.New("RANGE_ERROR")
 
 	// ErrUnsupported: a conforming entry this reader does not check: a
-	// statusPurpose other than revocation and suspension, or statusSize
-	// other than 1 (§1.3 lets a processor support only size 1). Not a
-	// Bitstring Status List error type.
+	// statusPurpose other than revocation and suspension (vc.Verify passes over
+	// refresh and message without asking this reader), or statusSize other than
+	// 1 (§1.3 lets a processor support only size 1). Not a Bitstring Status List
+	// error type.
 	ErrUnsupported = errors.New("unsupported status entry")
 	// ErrStatusListTooLarge: the response or the decompressed bitstring is
 	// over this SDK's 16 MiB limit. Bitstring Status List sets no maximum, so

@@ -1,6 +1,9 @@
 package vc
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // requireProofBeforeStatus refuses WithCheckRevocation without WithVerifyProof.
 func (o *credentialOptions) requireProofBeforeStatus() error {
@@ -18,6 +21,21 @@ type afterProof struct {
 	// tokenTimes checks the exp and nbf of the JWT that secures the credential.
 	// Nil on a form that leaves them to its proof step.
 	tokenTimes func() error
+	// jose is set on the forms VC-JOSE-COSE secures (vc+jwt, vc+sd-jwt, vc+cose).
+	jose bool
+}
+
+// ignoresType reports whether a check passes over an entry of the credential,
+// such as one of credentialStatus or credentialSchema, because the SDK does not
+// know its type t.
+//
+// Only the forms VC-JOSE-COSE secures do. Its §5.4 says "If the extension
+// mechanism type is not understood, this property MUST be ignored." That speaks of
+// a type that is there, so an entry without a well-formed one is checked. No
+// standard asks it of any other form, and there a type the SDK does not know does
+// not switch off a check the caller asked for.
+func (f afterProof) ignoresType(t interface{}, known []string) bool {
+	return f.jose && wellFormedType(t) && !slices.ContainsFunc(known, func(k string) bool { return hasType(t, k) })
 }
 
 // checkAfterProof runs the checks a caller asks for beside the proof, on every
@@ -32,12 +50,12 @@ type afterProof struct {
 // (WithContextLoader says so to the caller).
 func checkAfterProof(doc CredentialData, options *credentialOptions, form afterProof) error {
 	if options.isValidateSchema {
-		if err := validateCredential(doc, options); err != nil {
+		if err := validateCredential(doc, options, form); err != nil {
 			return fmt.Errorf("credential verification failed: validate credential: %w", err)
 		}
 	}
 	if options.isCheckRevocation {
-		if err := checkRevocation(doc, options, form.issuer); err != nil {
+		if err := checkRevocation(doc, options, form); err != nil {
 			return fmt.Errorf("credential verification failed: check revocation: %w", err)
 		}
 	}

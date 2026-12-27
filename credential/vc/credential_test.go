@@ -462,39 +462,6 @@ func TestCheckRevocation_NoStatusFieldJSONCredential(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestCheckRevocation_UnknownStatusType_Ignored(t *testing.T) {
-	// A credentialStatus with a type other than BitstringStatusListEntry
-	// should be silently ignored per PR #213 / issue #99 item 9.
-	credentialJSON := []byte(`{
-	  "id": "did:nda:testnet:test-unknown-type",
-	  "type": "VerifiableCredential",
-	  "issuer": "did:pila:testnet:0xedf82c5366eeffcbef566b2edffab102d140f212",
-	  "@context": [
-	    "https://www.w3.org/ns/credentials/v2"
-	  ],
-	  "validFrom": "2025-09-25T07:57:04Z",
-	  "validUntil": "2026-09-25T07:57:04Z",
-	  "credentialStatus": {
-	    "type": "StatusList2021Entry",
-	    "statusListCredential": "https://example.com/status/0",
-	    "statusListIndex": "5",
-	    "statusPurpose": "revocation"
-	  },
-	  "credentialSubject": {
-	    "id": "did:pila:testnet:0xedf82c5366eeffcbef566b2edffab102d140f212"
-	  }
-	}`)
-
-	// Even with WithCheckRevocation + WithVerifyProof, the unknown type is
-	// silently skipped — no fetch, no error.
-	_, err := ParseCredential(credentialJSON, WithCheckRevocation(), WithLegacyStatusList(), WithVerifyProof(), WithBaseURL("https://auth-dev.pila.vn/api/v1/did"))
-	// The proof verify step fails (unsigned), but the revocation check
-	// for the unknown type should be skipped. We expect a proof error.
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "proof")
-	assert.NotContains(t, err.Error(), "revocation")
-}
-
 func TestCheckRevocation_MissingStatusPurpose_Refused(t *testing.T) {
 	// A BitstringStatusListEntry without statusPurpose must be refused.
 	// We test via checkRevocation directly (unexported but same package test)
@@ -507,7 +474,7 @@ func TestCheckRevocation_MissingStatusPurpose_Refused(t *testing.T) {
 			// no statusPurpose
 		},
 	}
-	err := checkRevocation(data, &credentialOptions{})
+	err := checkRevocation(data, &credentialOptions{}, afterProof{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "statusPurpose is required")
 }
@@ -523,7 +490,7 @@ func TestCheckRevocation_UnsupportedStatusSize_Refused(t *testing.T) {
 			"statusMessage":        []interface{}{map[string]interface{}{"status": "0x0", "message": "a"}, map[string]interface{}{"status": "0x1", "message": "b"}, map[string]interface{}{"status": "0x2", "message": "c"}, map[string]interface{}{"status": "0x3", "message": "d"}},
 		},
 	}
-	err := checkRevocation(data, &credentialOptions{})
+	err := checkRevocation(data, &credentialOptions{}, afterProof{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "statusSize")
 	assert.Contains(t, err.Error(), "not supported")
@@ -1765,7 +1732,7 @@ func TestValidateCredential_WithCustomSchemaLoader_Succeeds(t *testing.T) {
 		}),
 	)
 
-	err := validateCredential(cred, opts)
+	err := validateCredential(cred, opts, afterProof{})
 	require.NoError(t, err)
 }
 
@@ -1790,7 +1757,7 @@ func TestValidateCredential_WithCustomSchemaLoader_EmptySchemaFails(t *testing.T
 		}),
 	)
 
-	err := validateCredential(cred, opts)
+	err := validateCredential(cred, opts, afterProof{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "schema is empty")
 }
@@ -2234,7 +2201,7 @@ func TestCheckRevocation_ArrayTypedEntryIsRead(t *testing.T) {
 			"statusListIndex":      "5",
 		},
 	}
-	err := checkRevocation(data, &credentialOptions{})
+	err := checkRevocation(data, &credentialOptions{}, afterProof{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "statusPurpose is required")
 }
@@ -2253,20 +2220,20 @@ func TestCheckRevocation_StatusArray(t *testing.T) {
 		}
 		return e
 	}
-	unknown := map[string]interface{}{"type": "StatusList2021Entry", "statusListIndex": "5"}
+	unknown := map[string]interface{}{"type": "ExampleStatusEntry", "id": "https://example.com/status/1"}
 
 	// The second entry is refused before any fetch, so the error proves it was read.
-	err := checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, bitstringEntry("")}}, &credentialOptions{})
+	err := checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, bitstringEntry("")}}, &credentialOptions{}, afterProof{jose: true})
 	assert.ErrorContains(t, err, "credentialStatus[1]")
 	assert.ErrorContains(t, err, "statusPurpose is required")
 
-	// Entries of types the SDK does not read are ignored, as for a single entry.
-	assert.NoError(t, checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, unknown}}, &credentialOptions{}))
+	// Entries of types the SDK does not know are ignored in vc+jwt, as for a single entry.
+	assert.NoError(t, checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, unknown}}, &credentialOptions{}, afterProof{jose: true}))
 
 	// An empty set is not "one or more objects".
-	assert.ErrorContains(t, checkRevocation(CredentialData{"credentialStatus": []interface{}{}}, &credentialOptions{}), "empty array")
+	assert.ErrorContains(t, checkRevocation(CredentialData{"credentialStatus": []interface{}{}}, &credentialOptions{}, afterProof{jose: true}), "empty array")
 
 	// An entry that is not an object is refused.
-	err = checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, "x"}}, &credentialOptions{})
+	err = checkRevocation(CredentialData{"credentialStatus": []interface{}{unknown, "x"}}, &credentialOptions{}, afterProof{jose: true})
 	assert.ErrorContains(t, err, "credentialStatus[1] must be an object")
 }

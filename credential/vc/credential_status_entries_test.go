@@ -97,8 +97,8 @@ func TestCheckRevocation_ListContextApprovedWithTheCredential(t *testing.T) {
 	url, resolver, _, signed := serveListUnder(t, []interface{}{"https://www.w3.org/ns/credentials/v2",
 		map[string]interface{}{"listNote": "https://issuer.example/listNote"}}, 1, 9)
 	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "9")}
-	assert.ErrorIs(t, checkRevocation(data, &credentialOptions{resolver: resolver}), ErrUnknownContext)
-	err := checkRevocation(data, getOptions(WithResolver(resolver), WithKnownContexts(signed)))
+	assert.ErrorIs(t, checkRevocation(data, &credentialOptions{resolver: resolver}, afterProof{}), ErrUnknownContext)
+	err := checkRevocation(data, getOptions(WithResolver(resolver), WithKnownContexts(signed)), afterProof{})
 	assert.ErrorContains(t, err, "credential status is set")
 }
 
@@ -120,12 +120,12 @@ func TestCheckRevocation_StatusArray_EveryEntryRead(t *testing.T) {
 		"issuer":           entriesIssuer,
 		"credentialStatus": []interface{}{revocationEntry(url, "3"), revocationEntry(url, "9")},
 	}
-	err := checkRevocation(data, &credentialOptions{resolver: resolver})
+	err := checkRevocation(data, &credentialOptions{resolver: resolver}, afterProof{})
 	assert.ErrorContains(t, err, "credentialStatus[1]")
 	assert.ErrorContains(t, err, "credential status is set")
 
 	data["credentialStatus"] = []interface{}{revocationEntry(url, "3"), revocationEntry(url, "4")}
-	assert.NoError(t, checkRevocation(data, &credentialOptions{resolver: resolver}))
+	assert.NoError(t, checkRevocation(data, &credentialOptions{resolver: resolver}, afterProof{}))
 }
 
 // TestCheckRevocation_StatusArray_ListFetchedOnce checks that entries sharing a
@@ -136,7 +136,7 @@ func TestCheckRevocation_StatusArray_ListFetchedOnce(t *testing.T) {
 	for i := range entries {
 		entries[i] = revocationEntry(url, "5")
 	}
-	require.NoError(t, checkRevocation(CredentialData{"issuer": entriesIssuer, "credentialStatus": entries}, &credentialOptions{resolver: resolver}))
+	require.NoError(t, checkRevocation(CredentialData{"issuer": entriesIssuer, "credentialStatus": entries}, &credentialOptions{resolver: resolver}, afterProof{}))
 	assert.Equal(t, int32(1), hits.Load(), "status list fetches")
 }
 
@@ -145,8 +145,8 @@ func TestCheckRevocation_StatusArray_ListFetchedOnce(t *testing.T) {
 func TestCheckRevocation_StatusListProofCap(t *testing.T) {
 	url, resolver, _ := serveStatusList(t, 2)
 	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "3")}
-	assert.ErrorIs(t, checkRevocation(data, &credentialOptions{resolver: resolver, maxProofs: 1}), jsonmap.ErrTooManyProofs)
-	assert.NoError(t, checkRevocation(data, &credentialOptions{resolver: resolver, maxProofs: 2}))
+	assert.ErrorIs(t, checkRevocation(data, &credentialOptions{resolver: resolver, maxProofs: 1}, afterProof{}), jsonmap.ErrTooManyProofs)
+	assert.NoError(t, checkRevocation(data, &credentialOptions{resolver: resolver, maxProofs: 2}, afterProof{}))
 }
 
 // The JSON-LD limits of the credential bound the work of each status list it
@@ -156,7 +156,7 @@ func TestCheckRevocation_StatusListJSONLDLimits(t *testing.T) {
 	url, resolver, _ := serveSignedStatusList(t)
 	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "3")}
 	check := func(r verificationmethod.ResolverProvider, limits processor.JSONLDLimits) error {
-		return checkRevocation(data, getOptions(WithResolver(r), WithJSONLDLimits(limits)))
+		return checkRevocation(data, getOptions(WithResolver(r), WithJSONLDLimits(limits)), afterProof{})
 	}
 	assert.NoError(t, check(resolver, processor.JSONLDLimits{MaxValues: 100, MaxScopedContextUses: 100}))
 	noDID := verificationmethod.NewStaticResolver()
@@ -171,11 +171,11 @@ func TestCheckRevocation_MaxStatusLists(t *testing.T) {
 	urlA, resolver, hitsA := serveSignedStatusList(t)
 	urlB, _, hitsB := serveSignedStatusList(t)
 	two := CredentialData{"issuer": entriesIssuer, "credentialStatus": []interface{}{revocationEntry(urlA, "3"), revocationEntry(urlB, "3")}}
-	assert.ErrorIs(t, checkRevocation(two, &credentialOptions{resolver: resolver, maxStatusLists: 1}), ErrTooManyStatusLists)
+	assert.ErrorIs(t, checkRevocation(two, &credentialOptions{resolver: resolver, maxStatusLists: 1}, afterProof{}), ErrTooManyStatusLists)
 	assert.Zero(t, hitsA.Load()+hitsB.Load(), "status list fetches")
 
 	one := CredentialData{"issuer": entriesIssuer, "credentialStatus": []interface{}{revocationEntry(urlA, "3"), revocationEntry(urlA, "4")}}
-	assert.NoError(t, checkRevocation(one, &credentialOptions{resolver: resolver, maxStatusLists: 1}))
+	assert.NoError(t, checkRevocation(one, &credentialOptions{resolver: resolver, maxStatusLists: 1}, afterProof{}))
 }
 
 // TestStatusLists_ListDroppedAfterLastEntry checks that a verified list is
@@ -285,10 +285,10 @@ func TestCheckRevocation_ListSignedByARevokedKey(t *testing.T) {
 	resolver = verificationmethod.NewStaticResolver(doc)
 
 	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "3")}
-	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver))), verificationmethod.ErrKeyRevoked)
-	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded))))
-	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(k didresolver.KeyInfo) bool { return k.ID == doc.VerificationMethod[0].ID }))))
-	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(didresolver.KeyInfo) bool { return false }))), verificationmethod.ErrKeyRevoked)
+	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver)), afterProof{}), verificationmethod.ErrKeyRevoked)
+	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded)), afterProof{}))
+	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(k didresolver.KeyInfo) bool { return k.ID == doc.VerificationMethod[0].ID })), afterProof{}))
+	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(didresolver.KeyInfo) bool { return false })), afterProof{}), verificationmethod.ErrKeyRevoked)
 	data["credentialStatus"] = revocationEntry(url, "9")
-	assert.ErrorContains(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded))), "credential status is set")
+	assert.ErrorContains(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded)), afterProof{}), "credential status is set")
 }

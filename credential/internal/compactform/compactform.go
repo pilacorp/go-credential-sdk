@@ -35,7 +35,9 @@
 //
 // RDF has no tree: what is said of a node can be written in any node object
 // with its id, at the same proof. So no node object below the root may hold,
-// under the root's id, a member the SDK reads at the root (see restated).
+// under the root's id, a member the SDK reads at the root, and what
+// Rules.Defaulted names must stand by name where the SDK looks for it (see
+// restated and passedOver).
 //
 // A member a bundled context does not define comes out of the known form as a
 // full or compact IRI and is checked only against the own form (with
@@ -59,6 +61,7 @@ package compactform
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -83,8 +86,15 @@ type Rules struct {
 	Nodes     []string // nodes that must be objects or ids under their names
 	// Read are the Nodes whose members the SDK reads, beyond the id. Check
 	// compares the whole document; CheckSigned only these.
-	Read   []string
-	Counts []string // compared by number of values only (embedded credentials)
+	Read []string
+	// Defaulted are, by Read property or "" for the document, the members the
+	// SDK takes a default for when the node does not hold them by name. Such a
+	// member is known by the last part of its IRI, after "#", "/" or ":". It is
+	// refused in the node when the name is absent there, and in another object
+	// with the id of the node, so that a statement is not passed over for the
+	// default. Check only.
+	Defaulted map[string][]string
+	Counts    []string // compared by number of values only (embedded credentials)
 	// Members are the other root members the data model defines. One the known
 	// form holds must be there by that name, with as many values (CheckSigned;
 	// Check compares every member).
@@ -149,6 +159,11 @@ func Check(body map[string]interface{}, rules Rules, jsonld processor.JSONLDOpti
 	}
 	if path, ok := restated(top, rules); ok {
 		return notCompacted(path)
+	}
+	for _, k := range slices.Sorted(maps.Keys(rules.Defaulted)) {
+		if path, ok := passedOver(body, top, k, rules.Defaulted[k]); ok {
+			return notCompacted(path)
+		}
 	}
 	return nil
 }
@@ -231,31 +246,97 @@ func restated(known map[string]interface{}, rules Rules) (string, bool) {
 		read[k] = true
 	}
 	for _, k := range sortedKeys(known) {
-		if path, ok := restatesRoot(known[k], k, root, read); ok {
+		if path, ok := findStatement(known[k], k, func(id interface{}, member string) bool {
+			return id == root && (read[member] || namesVCDMTerm(member))
+		}); ok {
 			return path, true
 		}
 	}
 	return "", false
 }
 
-// restatesRoot walks v, a value below the root, for restated.
-func restatesRoot(v interface{}, path, root string, read map[string]bool) (string, bool) {
+// passedOver returns the path of a member in names (Rules.Defaulted) that the
+// document states of a value of property, or of itself when property is "", and
+// that a reader of that node does not find by its name: in another node object with
+// its id, the root included, or in the node under an IRI.
+func passedOver(body, known map[string]interface{}, property string, names []string) (string, bool) {
+	named := func(member string) string { // the name in names member stands for, if any
+		local := member[strings.LastIndexAny(member, "#/:")+1:]
+		if slices.Contains(names, local) {
+			return local
+		}
+		return ""
+	}
+	ids := map[string]bool{}
+	var others []interface{} // the values of property without the members a reader finds
+	written, nodes := values(body[property]), values(known[property])
+	path := func(i int, member string) string { return fmt.Sprintf("%s[%d].%s", property, i, member) }
+	if property == "" {
+		written, nodes = []interface{}{body}, []interface{}{known}
+		path = func(_ int, member string) string { return member }
+	}
+	if len(nodes) == 0 {
+		return "", false // no node, no default
+	}
+	for i, v := range nodes {
+		if id, isString := single(v).(string); isString {
+			ids[id] = true
+		}
+		if node, isObject := v.(map[string]interface{}); isObject {
+			var own map[string]interface{} // boundMembers has paired the two lists
+			if i < len(written) {
+				own, _ = written[i].(map[string]interface{})
+			}
+			node = maps.Clone(node)
+			for _, member := range sortedKeys(node) {
+				name := named(member)
+				if name == "" || noValue(node[member]) {
+					continue
+				}
+				if noValue(own[name]) {
+					return path(i, member), true
+				}
+				delete(node, member)
+			}
+			v = node
+		}
+		others = append(others, v)
+	}
+	rest := others[0]
+	if property != "" {
+		root := maps.Clone(known)
+		root[property] = others
+		rest = root
+	}
+	return findStatement(rest, "", func(id interface{}, member string) bool {
+		s, isString := id.(string)
+		return isString && ids[s] && named(member) != ""
+	})
+}
+
+// findStatement walks v and returns the path of the first member of a node object
+// that states, given the id of the object and the name of the member, accepts.
+func findStatement(v interface{}, path string, states func(id interface{}, member string) bool) (string, bool) {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		if isJSONLiteral(t) {
 			return "", false // data, not nodes
 		}
 		for _, k := range sortedKeys(t) {
-			if t["id"] == root && (read[k] || namesVCDMTerm(k)) && !noValue(t[k]) {
-				return path + "." + k, true
+			sub := k
+			if path != "" {
+				sub = path + "." + k
 			}
-			if p, ok := restatesRoot(t[k], path+"."+k, root, read); ok {
+			if states(t["id"], k) && !noValue(t[k]) {
+				return sub, true
+			}
+			if p, ok := findStatement(t[k], sub, states); ok {
 				return p, true
 			}
 		}
 	case []interface{}:
 		for i, e := range t {
-			if p, ok := restatesRoot(e, fmt.Sprintf("%s[%d]", path, i), root, read); ok {
+			if p, ok := findStatement(e, fmt.Sprintf("%s[%d]", path, i), states); ok {
 				return p, true
 			}
 		}
