@@ -207,9 +207,15 @@ resolver is not asked. Any other `iss` reaches the resolver as written, whatever
 mechanism other than https (§2.5). The host of an http or https `iss` is the resolver's to check (RFC 9110 §4.2.1,
 §4.2.2): `issuermeta` refuses one without a host with `ErrIssuerNotSupported` (§4).
 
-`Verify` keeps no state: accepting each nonce once is the caller's (§7.3 step 5f). It does not check that the issuer may
-issue the credential's type (draft 19 §7.7), nor the claims a protocol adds to the KB-JWT, such as OpenID4VP 1.0
-`transaction_data_hashes`: read them from `Result.KeyBindingClaims`. A claim the Issuer concealed and the Holder
+Take the issuer from `Result.Issuer`, the `iss` whose key verified the credential, empty when it has none, and read
+`Result.Claims` and `Result.KeyBindingClaims` by exact key. Names are compared exactly (RFC 7519 §7.3), so a claim or header
+parameter `Iss` is not `iss`: `Verify` does not refuse the credential for it, and `Result.Claims` keeps the claim.
+`encoding/json` fills a struct field from a member in any letter case, so a struct decoded from the claims or from the
+header can show an issuer that did not sign.
+
+`Verify` keeps no state: accepting each nonce once is the caller's (RFC 9901 §7.3 step 5f). It does not check that the
+issuer may issue the credential's type (draft 19 §7.7), nor the claims a protocol adds to the KB-JWT, such as OpenID4VP
+1.0 `transaction_data_hashes`: read them from `Result.KeyBindingClaims`. A claim the Issuer concealed and the Holder
 withheld is absent, so a withheld `cnf` reads as no `cnf`; use `KeyBindingRequired` when your use case always needs Key
 Binding.
 

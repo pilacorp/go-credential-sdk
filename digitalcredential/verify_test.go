@@ -1141,6 +1141,32 @@ func TestVerifyRegisteredClaims(t *testing.T) {
 	}
 }
 
+// RFC 7519 §7.3 compares names exactly, so Iss is not iss. A claim or a header
+// parameter that is not understood is ignored (RFC 7519 §4, RFC 7515 §4): the
+// issuer is the one that signed, and the claim stays for the caller.
+func TestVerifyReadsTheIssuerByItsExactName(t *testing.T) {
+	const signs, other = "https://issuer.example", "https://other.example"
+	key := testKey(t)
+	s := setting{issuers: keysOf{signs: {{KID: key.KID, Public: key.Public}}}, now: time.Unix(1700000500, 0)}
+
+	cred, err := Issue(t.Context(), IssueRequest{Issuer: signs, VCT: "urn:example:pid", Claims: map[string]any{"Iss": other}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.verify(t.Context(), cred.Serialize()); err != nil || res.Issuer != signs || res.Claims["iss"] != signs || res.Claims["Iss"] != other {
+		t.Errorf("a claim Iss: %+v, %v; want the credential of %s, with the claim in Claims", res, err, signs)
+	}
+
+	header := jws.Header{"typ": typDCSDJWT, "Iss": other, "Kid": "issuer-key-2"}
+	jwt, err := jws.Sign(t.Context(), key.Signer, key.Public, header, []byte(`{"iss":"`+signs+`","Iss":"`+other+`","vct":"urn:example:pid"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.verify(t.Context(), jwt+"~"); err != nil || res.Issuer != signs {
+		t.Errorf("Iss and Kid in the header: %+v, %v; want the credential of %s", res, err, signs)
+	}
+}
+
 // RFC 9901 §4.3 leaves the form of the Key Binding JWT's aud to the protocol, and
 // OpenID4VP 1.0 §5.9.3 uses client identifiers that are no URI.
 func TestVerifyKeyBindingAudienceNeedNotBeAURI(t *testing.T) {

@@ -78,7 +78,10 @@ type StatusChecker interface {
 type Result struct {
 	// Claims is the processed payload (RFC 9901 §7.1): the Issuer-signed JWT
 	// claims with the disclosed ones in place and _sd, _sd_alg and digests
-	// removed, numbers as json.Number. It must not be modified.
+	// removed, numbers as json.Number. It must not be modified. Read it by
+	// exact key, and the issuer from Issuer: Verify leaves a claim such as Iss
+	// in place, while encoding/json fills a struct field from a member in any
+	// letter case.
 	Claims map[string]any
 	// Issuer is the iss the issuer key was resolved for, "" when the
 	// credential has none. That this issuer may issue this type
@@ -94,7 +97,8 @@ type Result struct {
 	// numbers as json.Number; nil when KeyBound is false. Verify checks iat,
 	// aud, nonce, sd_hash, exp and nbf (RFC 9901 §7.3 step 5) and no other:
 	// the claims a protocol adds, such as transaction_data_hashes of
-	// OpenID4VP 1.0 Appendix B.3.3.1, are the caller's to check.
+	// OpenID4VP 1.0 Appendix B.3.3.1, are the caller's to check. Read them by
+	// exact key too.
 	KeyBindingClaims map[string]any
 	// Status is the status value checked, nil when the credential has no
 	// status or WithoutStatusCheck skipped it.
