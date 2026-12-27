@@ -422,6 +422,52 @@ func TestVerify_PurposeNotStated_RefusedBeforeResolving(t *testing.T) {
 	}
 }
 
+// Only a presentation may leave its signer to the kid (VCDM 2.0 §4.13), and only
+// to one the signature covers: issuer is required of a credential (§4.7), and
+// a kid outside Header can be rewritten by whoever holds the message.
+func TestVerify_SignerFromKid(t *testing.T) {
+	const did = "did:example:kid-signer"
+	key, err := ethcrypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := verificationmethod.NewDIDDocument(did, verificationmethod.NewSecp256k1VM(did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&key.PublicKey))))
+	inHeader := map[string]interface{}{"kid": did + "#key-1"}
+	for _, tc := range []struct {
+		name    string
+		purpose Purpose
+		header  map[string]interface{}
+		claims  map[string]interface{}
+		ok      bool
+	}{
+		{"presentation, signed kid", Authentication, inHeader, map[string]interface{}{"id": "urn:uuid:1"}, true},
+		{"presentation, unsigned kid", Authentication, nil, map[string]interface{}{"id": "urn:uuid:1"}, false},
+		{"credential, signed kid", AssertionMethod, inHeader, map[string]interface{}{"id": "urn:uuid:1"}, false},
+		{"presentation, holder beside vp", Authentication, inHeader, map[string]interface{}{"holder": did, "vp": map[string]interface{}{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &countingResolver{inner: verificationmethod.NewStaticResolver(doc)}
+			claims := tc.claims
+			err := Verify(context.Background(), resolver, Signed{Format: "JWT", Claims: claims, Registered: claims, Header: tc.header, Purpose: tc.purpose, Kid: did + "#key-1"},
+				func(pub *ecdsa.PublicKey, _ string) error {
+					if !key.PublicKey.Equal(pub) {
+						t.Errorf("checked with a key that is not the one of kid")
+					}
+					return nil
+				})
+			if tc.ok {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNoSigner) || !errors.Is(err, jose.ErrMalformed) || resolver.calls != 0 {
+				t.Fatalf("err = %v after %d resolutions, want ErrNoSigner and jose.ErrMalformed after none", err, resolver.calls)
+			}
+		})
+	}
+}
+
 // Accept folds the signature on the key's curve, so a key without a curve or
 // point is refused before it is read.
 func TestAccept_KeyWithoutCurveOrPoint(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
+	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
@@ -37,6 +40,38 @@ func extractFieldFromMap(m PresentationData, path string) interface{} {
 		current = val
 	}
 	return current
+}
+
+// requireHolderOrKeyURL is checked before a signing key is looked up. holder is
+// optional (VCDM 2.0 §4.13), but without it only a key written as a full DID URL
+// says whose key signs.
+func requireHolderOrKeyURL(holder, key string) error {
+	if holder != "" {
+		return nil
+	}
+	if _, err := verificationmethod.DIDFromVerificationMethodURL(key); err == nil {
+		return nil
+	}
+	return errors.New("holder is missing: set it, or pass WithVerificationMethodKey with the full DID URL of the signing key")
+}
+
+// namesNoHolder reports whether a token names neither holder nor iss, so that
+// only its kid says who signed. iss stands for holder in a VC 1.1 JWT (VCDM 1.1
+// §6.3.1); reading it so in the other formats is this SDK's rule. The arguments
+// are those of signerkey.Signed.
+func namesNoHolder(claims, registered map[string]interface{}) bool {
+	_, err := signerkey.SignerOf("presentation", claims, registered, signerkey.Authentication)
+	return errors.Is(err, signerkey.ErrNoSigner)
+}
+
+// checkTokenHolder applies WithRequireHolderMatch to a token whose signature
+// holds. One that names a holder, or an iss, is signed by it, or
+// signerkey.Verify would have refused it.
+func checkTokenHolder(claims, registered map[string]interface{}, options *presentationOptions) error {
+	if options.requireHolderMatch && namesNoHolder(claims, registered) {
+		return fmt.Errorf("%w: it names no holder, only the signing key", ErrSignerNotHolder)
+	}
+	return nil
 }
 
 // checkExpiration checks the validity period the presentation states (vcdm.CheckValidity),

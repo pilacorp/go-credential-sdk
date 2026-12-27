@@ -443,7 +443,9 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 //
 // It does not compare the DID of a proof's verificationMethod with the
 // document's issuer or holder, except for a JwtProof2020 proof: vc Verify
-// compares the issuer, and vp Verify the holder under WithRequireHolderMatch.
+// compares the issuer, and vp Verify the holder under WithRequireHolderMatch. A
+// JwtProof2020 presentation that names no holder passes with the key of the DID
+// in its JWT's kid.
 //
 // A member that differs only by letter case from proof, or in a checked proof
 // from verificationMethod or the jwt of a JwtProof2020 proof, is refused with
@@ -550,7 +552,8 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return false, err
 	}
 	// A JwtProof2020 proof names its signer in its signed JWT (iss, or the
-	// vc.issuer or vp.holder when there is no iss), not in verificationMethod,
+	// vc.issuer or vp.holder when there is no iss, or the kid of a presentation
+	// that has neither), not in verificationMethod,
 	// and is checked by the rules every JWT route shares. proof.created is not
 	// read: no standard defines it for JwtProof2020. cfg.signedChallenge asks
 	// nothing more of it: the JWT signs its nonce and aud.
@@ -866,11 +869,12 @@ func (m *JSONMap) verifyECDSASpecConformant(pub *ecdsa.PublicKey, proof *dto.Pro
 // verifyJWTProof verifies a JwtProof2020 proof from its signed JWT alone: the
 // purpose from the document's kind, whose claim the JWT must carry (jwtbind.Bind),
 // the signer from iss (or the signed vc.issuer or vp.holder when there is no
-// iss), the key from the kid (or each key of the signer for the purpose when
-// the JWT names none, as did-jwt-vc writes it), through signerkey, the rules
-// every JWT route shares. Everything that needs no DID document runs first: the header, the
-// purpose, the body binding and proof.verificationMethod. proof.created is not
-// read: no standard defines it for JwtProof2020.
+// iss, or the JWT's kid when a presentation has neither), the key from the kid
+// (or each key of the signer for the purpose when the JWT names none, as
+// did-jwt-vc writes it), through signerkey, the rules every JWT route shares.
+// Everything that needs no DID document runs first: the header, the purpose, the
+// body binding and proof.verificationMethod. proof.created is not read: no
+// standard defines it for JwtProof2020.
 func (m *JSONMap) verifyJWTProof(resolver verificationmethod.ResolverProvider, proof *dto.Proof, cfg proofVerifyConfig, keys *signerkey.KeyBudget) (bool, error) {
 	// Extract the JWT from THIS proof, not from the document, so proof sets
 	// verify each proof against its own JWT.
@@ -941,11 +945,8 @@ func (m *JSONMap) jwtProofPurpose(cfg proofVerifyConfig) (signerkey.Purpose, err
 // names a key.
 func jwtProofKid(tok jwtproof.Token, proofVM string) (string, error) {
 	kid := tok.Kid()
-	switch {
-	case proofVM == "":
+	if proofVM == "" {
 		return kid, nil
-	case kid == "":
-		return proofVM, nil
 	}
 	signedKey, err := signerkey.ResolveKid(kid, tok.Claims)
 	if err != nil {
@@ -953,7 +954,11 @@ func jwtProofKid(tok jwtproof.Token, proofVM string) (string, error) {
 	}
 	namedKey, err := signerkey.ResolveKid(proofVM, tok.Claims)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("proof.verificationMethod %q is relative and the JWT has no iss: make it the full DID URL of the key (did:...#key) or leave it out: %w",
+			errtext.Clip(proofVM), jose.ErrMalformed)
+	}
+	if kid == "" {
+		return proofVM, nil
 	}
 	if signedKey != namedKey {
 		return "", fmt.Errorf("JWT kid %q does not match proof.verificationMethod %q: %w",

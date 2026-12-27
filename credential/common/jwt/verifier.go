@@ -57,7 +57,11 @@ func NewJWTVerifier(
 // rejection, and a header size bound.
 //
 // It checks the signature and the signer only: aud, exp and nbf (RFC 7519
-// §4.1.3-§4.1.5) are left to the caller. vc and vp Verify check them.
+// §4.1.3-§4.1.5) are left to the caller. vc and vp Verify check them. A
+// presentation that names neither holder nor iss is checked with the key of the
+// DID in its kid, so a caller that needs to know who signed reads that itself.
+// The disclosures of a vp+sd-jwt are not seen here: one that conceals its holder
+// passes as one without a holder. vp Verify refuses it.
 func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	if v == nil {
 		return fmt.Errorf("%w: jwt verifier is nil", jose.ErrInvalidArgument)
@@ -96,7 +100,8 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 
 	// The payload is decoded once, here, and read by the purpose helpers.
 	// The DID to resolve is the body's signer for this proof purpose, not
-	// the kid prefix: a kid naming another DID must not pick the key.
+	// the kid prefix: a kid naming another DID must not pick the key. Only a
+	// presentation whose body names no signer is left to the kid.
 	// UnverifiedHeader has already refused a token that is not three parts.
 	parts := strings.SplitN(tokenString, ".", 3)
 	body, err := decodePayload(parts[1])

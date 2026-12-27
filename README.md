@@ -264,11 +264,14 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
 `proof.created`, the key's revocation or which DID signed.
 
 - The key must belong to the DID in `iss` or, when the JWT has no `iss`, to the DID the
-  signed `vc.issuer` or `vp.holder` names. A `kid` or `proof.verificationMethod` naming
-  another DID's key is refused. With no `kid`, as did-jwt-vc writes it, each key the DID
-  lists for the purpose is tried, so a did-jwt-vc credential or presentation now
-  verifies. Verifying one credential or presentation tries at most 16 keys this way,
-  across all of its proofs; a proof without `kid` past that is refused with
+  signed `vc.issuer` or `vp.holder` names. A presentation that names no holder at all is signed
+  by the DID of the JWT's `kid`; one whose only `holder` stands beside `vp`, where the data model
+  does not put it, is refused. A `kid` or `proof.verificationMethod` naming another DID's key is
+  refused. Each of the two that is there must be the full DID URL of the key, or `#key` when the JWT
+  has `iss`; v1.15.1 read only `proof.verificationMethod`, as a full DID URL. With neither, as
+  did-jwt-vc writes it, each key the DID lists for the purpose is tried, so a did-jwt-vc credential
+  or presentation now verifies. Verifying one credential or presentation tries at most 16 keys this
+  way, across all of its proofs; one more such proof past that is refused with
   `jsonmap.ErrTooManyKeyTries`. The key that verified one such proof is tried first for
   the next proof of the same DID, in the same document or in another credential of the
   same presentation, so copies and credentials of one issuer cost one check each after
@@ -292,8 +295,8 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   (see [Upgrading from piprate/json-gold](#upgrading-from-pipratejson-gold)).
 - The body must say what the JWT signs, read either by the VC Data Model 1.1 §6.3.1
   mapping or as did-jwt-vc decodes it; a member that differs is refused with
-  `crypto.ErrJwtProofBinding`. A credential body must have `issuer`, a presentation body
-  `holder`, whose id is `iss` when the JWT has one. An `iat` that is not a number is
+  `crypto.ErrJwtProofBinding`. A credential body must have `issuer`, and a presentation body
+  `holder` when the JWT names one, whose id is `iss` when the JWT has one. An `iat` that is not a number is
   refused.
   An object did-jwt-vc returns is refused when its top level hides or contradicts
   something the JWT signs under `vc` or `vp` or in a registered claim, for example:
@@ -578,8 +581,24 @@ another party may add its proof beside the issuer's: if you sign with a key of a
 `issuer`, every verifier on this release needs that option. An `issuer` that is not a DID, such as an `https`
 URL, never matches, since only a DID can sign here: pass the option for those too. A credential
 changes in neither its bytes nor its `Hash()`. A JSON presentation is compared with its
-`holder` only when it has a `JwtProof2020` proof or you pass `vp.WithRequireHolderMatch()`,
-which is new.
+`holder`, when it names one, only when it has a `JwtProof2020` proof or you pass
+`vp.WithRequireHolderMatch()`, which is new.
+
+**A presentation without a holder verifies in every format.** `holder` is optional (VC Data Model
+2.0 §4.13). A `vp+jwt` or VC 1.1 JWT presentation that names neither `holder` nor `iss` was refused
+and now verifies, signed by the DID of its `kid`, which must be a full DID URL; `vp+sd-jwt` and
+`vp+cose` follow the same rule. A JSON one already verified, but with a `JwtProof2020` proof it is
+now refused unless the JWT itself has such a `kid`: `proof.verificationMethod`, which nothing signs,
+is not enough. A VC 1.1 JWT or `JwtProof2020` whose only `holder` stands beside `vp` is refused.
+Two of these refusals are the SDK's own rules: without `holder` and `iss` the `kid` must be a full
+DID URL, since nothing else says whose key it is; and a `holder` beside `vp` alone is refused, since
+it is the only name given and nothing compares it with the key.
+
+A verifier that needs to know who presented refuses a presentation whose `holder` is empty, and on a
+JSON presentation also passes `vp.WithRequireHolderMatch()`: do not read `holder` without checking
+it, since a nil error does not say that it is there.
+[`vp.WithRequireHolderMatch()`](#vpwithrequireholdermatch) refuses a presentation that names nobody,
+but accepts a token whose `iss` alone names the signer.
 
 **Breaking change.** `Verify` refuses a document with a member whose name differs only in
 letter case from one that says who signed it, whether or not the exact name is there too:
@@ -1254,11 +1273,14 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   wrapped;
 - a proof under another purpose than `WithExpectedProofPurpose` names wraps
   `jsonmap.ErrProofPurposeMismatch`;
-- an `iss` that is not the document's `issuer` or `holder`, a token that names neither, and
-  a member whose name differs only by case from `verifiableCredential`, from an envelope's
-  `id`, or from one listed under
+- an `iss` that is not the document's `issuer` or `holder`, a token that names neither (on a
+  presentation, one whose signed `kid` is no full DID URL either, or whose only `holder` stands
+  beside `vp`; a `vp+sd-jwt` that may be withholding one of them is refused without this error), a
+  relative `kid` or `JwtProof2020` `proof.verificationMethod` without `iss`, and a member whose name differs only by case from
+  `verifiableCredential`, from an envelope's `id`, or from one listed under
   [Read every member by exact key](#read-every-member-by-exact-key) wrap `jose.ErrMalformed`
-  (a token whose header has `Kid` and no `kid` is refused for the missing `kid`, without it);
+  (a token or COSE message without a `kid`, or a token with `Kid` instead, is refused for the
+  missing `kid`, without it);
   on a `JwtProof2020` proof a JWT that differs from the body wraps
   `crypto.ErrJwtProofBinding`;
 - a document whose `type` names both a credential and a presentation, or neither, where
@@ -1479,7 +1501,10 @@ What clients change:
 - A `vc+sd-jwt` or `vp+sd-jwt` that leaves a top-level digest undisclosed is refused by
   `Verify` when it lacks a claim the checks about to run read, since the digest may hide
   that claim (RFC 9901 §9.7): `exp`, `nbf` and `aud`, and under `WithCheckExpiration`
-  each of `validFrom`, `validUntil`, `issuanceDate` and `expirationDate`. A `vc+sd-jwt`
+  each of `validFrom`, `validUntil`, `issuanceDate` and `expirationDate`. A `vp+sd-jwt` is also
+  held to `holder` and `iss` when it has neither, and to `holder` under
+  `vp.WithRequireHolderMatch`; §9.7 leaves it to the verifier which claims it needs and lists `iss`,
+  and that the SDK also counts `holder` is its own rule. A `vc+sd-jwt`
   is also held to `credentialStatus` under `vc.WithCheckRevocation` and to
   `credentialSchema` under `vc.WithSchemaValidation`, and a `vp+sd-jwt` to
   `verifiableCredential` unless `vp.WithSkipVCValidation` is passed (on a parse, only
@@ -1511,7 +1536,10 @@ What clients change:
   its identity, or leaves the option out when it means to name no verifier.
 - `credential/common/jwt.JWTVerifier.VerifyJWT` checks the signature and the signer only,
   as before: it checks neither `aud` nor `exp` and `nbf`. A caller of it checks those
-  claims itself.
+  claims itself. A presentation that names neither `holder` nor `iss` now passes with the key of
+  the DID in its `kid`, so a caller that needs the signer named checks that too. It does not see the
+  disclosures of a `vp+sd-jwt`, so one that conceals its `holder` passes as one without a holder;
+  `vp` `Verify` refuses it.
 - `vp.ErrAudienceUnbound` now reads `the presentation's audience cannot be checked: pass
   WithExpectedDomain with this verifier's identity` (it read `WithRequireAudience needs
   WithExpectedDomain`). Match it with `errors.Is`, not its text.
@@ -1550,7 +1578,8 @@ that also wraps `credentialstatus.ErrStatusVerification`.
 A few more are refused where a check reads them, but do not count on that for any other
 member. In a VC 1.1 JWT, a top-level `issuer` beside `vc`, or `holder` beside `vp`, is a
 private claim, not the issuer or holder, and is left in place; so is `iss` in the payload of a
-COSE message, whose `iss` is in the CWT Claims header. did-jwt-vc
+COSE message, whose `iss` is in the CWT Claims header. Only a presentation that has neither
+`vp.holder` nor `iss` is refused when it carries a `holder` beside `vp`. did-jwt-vc
 5.0.2 builds its decoded credential or presentation from a copy of the whole payload, so take
 the issuer from `vc.issuer` and the holder from `vp.holder`, or when that is absent from the
 `iss` beside the `vc` or `vp` object. `GetContents` and `ExtractField` read inside that object and
@@ -2083,9 +2112,13 @@ signer is that party. A VC 1.1 JWT without `vc.issuer`, and a presentation token
 without `holder`, is signed by the DID in its `iss`. In a `vp+jwt` or `vp+sd-jwt` that is the `iss`
 at the root of the payload, which `GetContents` returns. In a 1.1 JWT it is the `iss` beside `vc`
 or `vp`, and in a `vp+cose` the one in the CWT Claims header; no accessor returns these two. An
-`iss` in the payload of a `vp+cose` is not the signer, so refuse a `vp+cose` without `holder` when
-you need to know who signed. An `iss` in a JSON presentation names no signer either, with or without
-`holder`. Every other proof on a JSON document is checked with the key its own
+`iss` in the payload of a `vp+cose`, or inside `vp`, is not the signer, though `ExtractField`
+returns it. A presentation token, COSE message or `JwtProof2020` with
+neither `holder` nor that `iss` is signed by the DID of the `kid` in its signed header, which must
+be a full DID URL; no accessor returns it. So when you need to know who signed one of these, refuse
+it when its `holder` is empty. For a JSON presentation with another proof that is not enough: also
+pass `vp.WithRequireHolderMatch()`. An `iss` in a JSON presentation names no signer either, with
+or without `holder`. Every other proof on a JSON document is checked with the key its own
 `verificationMethod` names. `Verify` then requires one of the proofs on a credential to be by
 its `issuer`, and refuses with `vc.ErrSignerNotIssuer` when none is; proofs of other DIDs may
 stand beside it, and each must verify. With `vc.WithProofVerificationMethod` the selected
@@ -3108,7 +3141,8 @@ What these routes enforce:
   (or `authentication`) there.
 - The `kid`, a byte string, is read from the protected header, or from the unprotected
   header when the protected one has none (RFC 9052 §3.1 allows either). An unprotected
-  `kid` is only a hint: the key it names must still pass the lookup above.
+  `kid` is only a hint: the key it names must still pass the lookup above, and it does not name
+  the signer of a `vp+cose` that has neither `holder` nor `iss`.
 - `alg` must be in the protected header, so the signature covers it: a message without
   it there, or with `alg` in the unprotected header, is refused (RFC 9052 §3.1).
 - A header label this SDK does not read, integer or text, is ignored
@@ -3511,9 +3545,12 @@ err := presentation.AddCustomProof(proof, vp.WithVerifyProof(), vp.WithResolver(
 Requires a JSON presentation to carry a proof by its `holder`, and refuses with
 `vp.ErrSignerNotHolder` when none is or when it names no `holder`, which VCDM 2.0 §4.13 allows
 it to leave out. Proofs of other DIDs may stand beside it, and each must verify. It enables
-proof verification. It does not compare `holder` with the subject of a credential. On the
-token formats and a `JwtProof2020` proof it changes nothing: they are always held to `holder`,
-or to `iss` when the token names no `holder`. Under `vp.WithLegacyDocuments` a hex proof by
+proof verification. It does not compare `holder` with the subject of a credential. The
+token formats and a `JwtProof2020` proof are always held to `holder`, or to `iss` when the token
+names no `holder`. One that names neither is signed by the DID of its `kid`: `Verify` accepts it,
+and this option refuses it. A token whose `iss` alone names the signer passes, so still check that
+`holder` is not empty before you read it. A `vp+sd-jwt` that may be withholding its `holder` is
+refused. Under `vp.WithLegacyDocuments` a hex proof by
 `holder` does not show that `holder` made the presentation (see
 [there](#legacy-documents-unsigned)): pass `vp.WithExpectedChallenge` too, as below, without
 `vp.WithAcceptUnsignedChallenge`.
@@ -3534,7 +3571,7 @@ err = presentation.Verify(vp.WithBaseURL("https://did-resolver.prod.company.com/
 
 #### **vp.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the holder's DID and picks a method listed for `authentication`, by the rules under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey).
+Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the holder's DID and picks a method listed for `authentication`, by the rules under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey). A presentation without a `holder` needs the full DID URL of the key (e.g. `"did:example:123#key-2"`), in every format.
 
 For JSON presentations pass it when signing (`AddProofByProvider`); `NewJSONPresentation` / `ParseJSONPresentation` ignore it. For JWT presentations pass it to `NewJWTPresentation`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 
@@ -4168,7 +4205,7 @@ vp.WithAcceptRevokedKeys(reasons...)        // Accept a key revoked for one of r
 vp.WithAcceptUnsignedChallenge()            // Accept a proof that does not sign the challenge and domain expected of it
 vp.WithKBJWT(audience, nonce)               // Require a KB-JWT on the presentation
 vp.WithKBJWTNotRequired()                   // Accept a presentation with cnf from anyone who has a copy
-vp.WithRequireHolderMatch()                 // Require a JSON presentation to be signed by its holder
+vp.WithRequireHolderMatch()                 // Require a presentation signed by its holder, or on a token by the iss it names
 ```
 
 ---

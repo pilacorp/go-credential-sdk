@@ -254,12 +254,14 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 // kid > SelectDefaultSigningVM for authentication) and returns the entry so the caller
 // can read its key type and choose the cryptosuite.
 func (e *JSONPresentation) resolveSigningVMEntry(opts ...PresentationOpt) (*verificationmethod.VerificationMethodEntry, string, error) {
-	holder, ok := jsonmap.DIDFromField(e.presentationData["holder"])
-	if !ok {
-		return nil, "", fmt.Errorf("holder is missing or invalid")
-	}
-
 	options := getOptions(opts...)
+	holder, ok := jsonmap.DIDFromField(e.presentationData["holder"])
+	if _, named := e.presentationData["holder"]; named && !ok {
+		return nil, "", fmt.Errorf("holder is invalid: it must be a non-empty string or an object whose id is one")
+	}
+	if err := requireHolderOrKeyURL(holder, options.verificationMethodKey); err != nil {
+		return nil, "", err
+	}
 
 	return verificationmethod.ResolveSigningVM(context.Background(), holder, "authentication", options.verificationMethodKey, options.resolver)
 }

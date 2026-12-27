@@ -472,7 +472,7 @@ func (t Token) RequireNotWithheld(kind string, claims map[string]interface{}, re
 	if n := r.Issued().HiddenFields; n > 0 {
 		return fmt.Errorf("the %s lacks %s while %d top-level claim(s) are concealed and not disclosed; "+
 			"any of them may be one of those, so the checks that read them cannot run: "+
-			"present the %s with its top-level disclosures",
+			"present the %s with its top-level disclosures, or sign one that states them in the clear",
 			kind, strings.Join(missing, ", "), n, kind)
 	}
 	return nil

@@ -56,7 +56,8 @@ func RequireProofFor(m *jsonmap.JSONMap, targetVM string) error {
 //
 // proofs are those VerifiedProofs gives, once VerifyProof has accepted them and
 // the document's members are held to what was signed. A JwtProof2020 proof is
-// the party's by then: VerifyProof looks its key up in the party's DID document.
+// the party's by then, when the document names one: VerifyProof looks its key up
+// in the party's DID document.
 //
 // The caller refuses a member that differs from field, or its id, only by case
 // (vcdm.RefusePartyVariant). The error wraps refusal when the party signed
@@ -64,9 +65,13 @@ func RequireProofFor(m *jsonmap.JSONMap, targetVM string) error {
 // option ends the refusal of another DID, and only that one: it names what
 // accepts such a signer, or is empty.
 func RequireSigner(doc map[string]interface{}, proofs []dto.Proof, field string, refusal error, option string) error {
+	value, present := doc[field]
 	signers := make([]string, len(proofs))
 	for i := range proofs {
 		if proofs[i].Type == jsonmap.JwtProof2020 {
+			if !present {
+				return fmt.Errorf("%w: it names no %s, only the signing key", refusal, field)
+			}
 			return nil
 		}
 		var err error
@@ -74,7 +79,6 @@ func RequireSigner(doc map[string]interface{}, proofs []dto.Proof, field string,
 			return err
 		}
 	}
-	value, present := doc[field]
 	if !present {
 		return fmt.Errorf("%w: it names no %s, and its signer is %q", refusal, field, errtext.Clip(signers[0]))
 	}

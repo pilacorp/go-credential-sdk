@@ -118,6 +118,9 @@ func NewCOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*CO
 		return nil, fmt.Errorf("the SDK cannot parse back this presentation: %w", err)
 	}
 
+	if err := requireHolderOrKeyURL(vpc.Holder, options.verificationMethodKey); err != nil {
+		return nil, err
+	}
 	signingKey, err := jwt.ResolveJOSESigningKey(context.Background(), vpc.Holder,
 		presentationCOSE.Purpose.String(), options.verificationMethodKey, options.resolver)
 	if err != nil {
@@ -305,7 +308,9 @@ func (p *COSEPresentation) GetType() string {
 }
 
 // ExtractField returns a copy of the payload value at path: changing it
-// changes neither GetContents nor what Verify decides.
+// changes neither GetContents nor what Verify decides. An iss in the payload
+// does not name the signer and is compared with nothing; the one that counts is
+// in the CWT Claims header.
 func (p *COSEPresentation) ExtractField(path string) any {
 	return p.env.Field(path)
 }
@@ -325,6 +330,9 @@ func (p *COSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 		if err := p.env.Verify(options.resolver, options.keyRule.AcceptKey()); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
+		}
+		if err := checkTokenHolder(doc, p.env.Registered(), options); err != nil {
+			return fmt.Errorf("presentation verification failed: %w", err)
 		}
 		// exp and nbf of the CWT Claims header bound the signature, not
 		// the presentation, so they belong to this check and not to the

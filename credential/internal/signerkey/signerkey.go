@@ -65,8 +65,8 @@ type Signed struct {
 	// route, the protected CWT Claims header (RFC 9597) on the COSE route,
 	// whose payload is the document alone.
 	Registered map[string]interface{}
-	// Header is the JOSE header the signature covers; nil on the COSE route,
-	// whose header parameters the SDK reads by number.
+	// Header is the JOSE header the signature covers. The COSE route, whose
+	// header parameters the SDK reads by number, gives the protected kid alone.
 	Header map[string]interface{}
 	// MatchHeaderIss holds the iss in Header to the signer: set for a vc+jwt or
 	// vc+sd-jwt, since VC-JOSE-COSE §4.1.2 states the match for the issuer only.
@@ -94,8 +94,9 @@ type Check func(publicKey *ecdsa.PublicKey, alg string) error
 // Verify runs the vc-jose-cose key rules. The signer is the claims' issuer
 // (AssertionMethod) or holder (Authentication), checked against iss in the
 // claims and, with MatchHeaderIss, in Header (§4.1.2); the kid may be relative
-// to iss in the claims. The signer's DID document must be the one
-// asked for, and the key is looked up under the purpose. check runs the
+// to iss in the claims. A presentation that names neither holder nor iss is
+// signed by the DID of its kid (signerOfKid). The signer's DID document must be
+// the one asked for, and the key is looked up under the purpose. check runs the
 // format's own signature check; the revocation and purpose checks run only
 // after it succeeds. A Signed whose Purpose is neither AssertionMethod nor
 // Authentication is refused first.
@@ -109,27 +110,10 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return fmt.Errorf("document resolver is not configured")
 	}
 
-	signer, err := SignerOf(s.Format, s.Claims, s.Registered, s.Purpose)
+	signer, err := s.signer()
 	if err != nil {
 		return err
 	}
-
-	// A reader of the header takes the signer from iss or kid, in any case.
-	for _, name := range []string{"iss", "kid"} {
-		if err := vcdm.RefuseCaseVariant("the "+s.Format+" header", s.Header, name); err != nil {
-			return err
-		}
-	}
-	if s.MatchHeaderIss {
-		headerIss, err := jwtutil.Iss(s.Header)
-		if err != nil {
-			return fmt.Errorf("%s header %w", s.Format, err)
-		}
-		if headerIss != "" && headerIss != signer {
-			return fmt.Errorf("%s header iss %q does not match signer %q: %w", s.Format, errtext.Clip(headerIss), errtext.Clip(signer), jose.ErrMalformed)
-		}
-	}
-
 	kid, err := ResolveKid(s.Kid, s.Registered)
 	if err != nil {
 		return err
@@ -164,6 +148,39 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 		return err
 	}
 	return allowed(vm)
+}
+
+// signer returns the DID whose key must have signed: the one the claims name
+// (SignerOf), or for a presentation that names none, the one of its kid. With
+// MatchHeaderIss, an iss in the header must name the same one.
+func (s Signed) signer() (string, error) {
+	signer, err := SignerOf(s.Format, s.Claims, s.Registered, s.Purpose)
+	onlyKid := s.Purpose == Authentication && errors.Is(err, ErrNoSigner)
+	if err != nil && !onlyKid {
+		return "", err
+	}
+
+	// A reader of the header takes the signer from iss or kid, in any case.
+	for _, name := range []string{"iss", "kid"} {
+		if err := vcdm.RefuseCaseVariant("the "+s.Format+" header", s.Header, name); err != nil {
+			return "", err
+		}
+	}
+	if onlyKid {
+		if signer, err = signerOfKid(s); err != nil {
+			return "", err
+		}
+	}
+	if s.MatchHeaderIss {
+		headerIss, err := jwtutil.Iss(s.Header)
+		if err != nil {
+			return "", fmt.Errorf("%s header %w", s.Format, err)
+		}
+		if headerIss != "" && headerIss != signer {
+			return "", fmt.Errorf("%s header iss %q does not match signer %q: %w", s.Format, errtext.Clip(headerIss), errtext.Clip(signer), jose.ErrMalformed)
+		}
+	}
+	return signer, nil
 }
 
 // keyFor checks the signature with the key the document lists under kid for
@@ -514,7 +531,37 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 	case claimed != "":
 		return claimed, nil
 	}
-	return "", fmt.Errorf("%s names no signer: both iss and %s are absent: %w", format, field, jose.ErrMalformed)
+	return "", fmt.Errorf("%s %w: both iss and %s are absent: %w", format, ErrNoSigner, field, jose.ErrMalformed)
+}
+
+// ErrNoSigner is wrapped by the error of SignerOf when the document has neither
+// iss nor the property that names the signer.
+var ErrNoSigner = errors.New("names no signer")
+
+// signerOfKid returns the signer of a presentation that has neither holder nor
+// iss: the DID of its kid. VCDM 2.0 §4.13 makes holder optional and leaves the
+// holder of a presentation without one to the securing mechanism. The kid must
+// be absolute, as VC-JOSE-COSE §4.2 has it for a holder when iss is absent.
+//
+// The kid is then all that says who signed, so only one the signature covers
+// is read (Signed.Header; RFC 7515 §6). Whoever holds the message can rewrite
+// any other, and name another DID that lists the same public key.
+//
+// A holder beside vp is not read by SignerOf, but did-jwt-vc puts it in the
+// object it decodes, which a JwtProof2020 body may be (jwtbind.Bind). The
+// document then names a holder, and only iss would be compared with it.
+func signerOfKid(s Signed) (string, error) {
+	if _, named := s.Claims["holder"]; named {
+		return "", fmt.Errorf("%s %w: iss and vp.holder are absent, and the holder beside vp is not compared with the key that signed: name the holder in iss, and in vp.holder too: %w",
+			s.Format, ErrNoSigner, jose.ErrMalformed)
+	}
+	kid, _ := s.Header["kid"].(string)
+	did, err := verificationmethod.DIDFromVerificationMethodURL(kid)
+	if err != nil {
+		return "", fmt.Errorf("%s %w: both iss and holder are absent, and its signed header has no kid that is a full DID URL (did:...#key): %w",
+			s.Format, ErrNoSigner, jose.ErrMalformed)
+	}
+	return did, nil
 }
 
 // ResolveKid resolves a relative kid ("#fragment") against iss, a DID with no
@@ -529,7 +576,7 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 	}
 	iss, _ := registered["iss"].(string)
 	if iss == "" {
-		return "", fmt.Errorf("relative kid %q requires an iss claim", errtext.Clip(kid))
+		return "", fmt.Errorf("relative kid %q requires an iss claim; without one the kid must be a full DID URL (did:...#key): %w", errtext.Clip(kid), jose.ErrMalformed)
 	}
 	return iss + kid, nil
 }
