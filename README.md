@@ -1233,9 +1233,10 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
   its kind is read from `type`, wraps `jose.ErrMalformed`, and so does a `JwtProof2020`
   document whose `type` names both, or the other kind than the caller reads it as.
 
-With schema validation, a `credentialSchema` entry whose `type` is a well-formed value
-other than `JsonSchema` or `JsonSchemaValidator2018` is skipped; v1.15.0 validated every
-entry as a JSON Schema. A credential whose entries are all skipped passes schema
+With schema validation, a `vc+jwt`, `vc+sd-jwt` or `vc+cose` credential passes over a
+`credentialSchema` entry whose `type` is a well-formed value other than `JsonSchema` or
+`JsonSchemaValidator2018` (VC-JOSE-COSE §5.4); v1.15.1 validated every entry as a JSON Schema, and
+every other form still does. A credential whose entries are all passed over passes schema
 validation, so a verifier that requires a schema checks the type itself.
 
 A presentation whose `verifiableCredential` is present but null or empty is refused (VC
@@ -1987,13 +1988,19 @@ The VC package provides several options to customize behavior:
 
 #### **vc.WithSchemaValidation()**
 
-Enables schema validation during credential creation and parsing. Entries of
-type `JsonSchema` or `JsonSchemaValidator2018` are validated; an entry of
-another type is skipped, so a credential whose every entry has such a type
-passes: VC-JOSE-COSE §5.4 requires that for JOSE and COSE, and the other
-formats follow. An entry with no type, an empty one (which v1.15.1 and earlier
-wrote when `vc.Schema.Type` was empty; every builder now refuses it) or one that is not a
-string or array of strings is validated as a JSON Schema, as before.
+Validates the credential against the JSON Schemas its `credentialSchema` names, at creation, parsing
+and `Verify`. In a `vc+jwt`, `vc+sd-jwt` or `vc+cose` credential an entry of a type other than
+`JsonSchema` and `JsonSchemaValidator2018` is skipped, as VC-JOSE-COSE §5.4 requires, so one whose
+every entry has such a type passes. In every other form an entry is validated as a JSON Schema
+whatever its type: to accept a JSON-LD or VC 1.1 JWT credential with another kind of schema, such as
+`JsonSchemaCredential`, leave the option out and check every entry of its `credentialSchema`
+yourself. An entry with no type,
+an empty one (which v1.15.1 and earlier wrote when `vc.Schema.Type` was empty; every builder now
+refuses it) or one that is not a string or array of strings is validated in every form.
+
+For a JSON-LD credential, a schema lists in `required` every claim it constrains. A rule such as
+`minimum` holds only for a member that is there by its name, and the proof does not fix the name of a
+claim no bundled context defines.
 
 It needs `vc.WithSchemaLoader`: the credential names the schema, so the SDK does not fetch it, and
 refuses the credential with `vc.ErrNoSchemaLoader` when there is no loader. At `Verify` the loader is

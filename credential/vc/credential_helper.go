@@ -333,23 +333,19 @@ func wellFormedType(t interface{}) bool {
 	return false
 }
 
-// knownSchemaType reports whether the SDK implements a credentialSchema type.
-func knownSchemaType(t interface{}) bool {
-	return hasType(t, "JsonSchema") || hasType(t, "JsonSchemaValidator2018")
+// knownSchemaTypes are the credentialSchema types the SDK implements, by name and
+// by the IRI the VC Data Model contexts give them.
+var knownSchemaTypes = []string{
+	"JsonSchema", "https://www.w3.org/2018/credentials#JsonSchema",
+	"JsonSchemaValidator2018", "https://www.w3.org/2018/credentials#JsonSchemaValidator2018",
 }
 
-// validateCredential validates the Credential against its schema.
-// Only schema entries with a type the SDK implements (JsonSchema,
-// JsonSchemaValidator2018) are validated; an entry of another type is
-// skipped. VC-JOSE-COSE §5.4 requires that for a JOSE- or COSE-secured
-// credential: "If the extension mechanism type is not understood, this
-// property MUST be ignored." VC Data Model 2.0 §4.11 does not say what a
-// verifier of a Data Integrity credential does with such a type, and the SDK
-// skips it the same way.
-// If every entry has such a type, validation succeeds. An entry without a type,
-// or with an empty one, is validated: v1.15.1 and earlier wrote an empty type
-// when Schema.Type was empty, which every builder now refuses.
-func validateCredential(m CredentialData, opts *credentialOptions) error {
+// validateCredential validates the Credential against its schema: every
+// credentialSchema entry but one form.ignoresType leaves out. If it leaves out
+// every entry, validation succeeds. An entry without a type, or with an empty
+// one, is validated: v1.15.1 and earlier wrote an empty type when Schema.Type was
+// empty, which every builder now refuses.
+func validateCredential(m CredentialData, opts *credentialOptions, form afterProof) error {
 	copyMap := util.ShallowCopyObj(m)
 
 	// credentialSchema is optional per VC Data Model 2.0 §4.11, but this path
@@ -381,15 +377,7 @@ func validateCredential(m CredentialData, opts *credentialOptions) error {
 			return fmt.Errorf("failed to unmarshal schema: %w", err)
 		}
 
-		// VC-JOSE-COSE §5.4 has a verifier ignore a type it does not
-		// understand; type may be a string or an array. An entry with no
-		// type, an empty one or one of another JSON kind (VCDM 2.0 §4.11
-		// requires one) is not a type the verifier failed to understand, so
-		// it is validated as a JSON Schema, as every entry was before
-		// unknown types were skipped: credentials signed with "type": "",
-		// which this SDK writes for an empty vc.Schema.Type as earlier versions
-		// did, keep the check they had.
-		if wellFormedType(schemaMap["type"]) && !knownSchemaType(schemaMap["type"]) {
+		if form.ignoresType(schemaMap["type"], knownSchemaTypes) {
 			continue
 		}
 
@@ -529,13 +517,13 @@ func checkRevocation(c CredentialData, options *credentialOptions, form afterPro
 	return nil
 }
 
-// knownStatusType reports whether an entry's type is one WithCheckRevocation
-// knows, by name or by the IRI its context gives it (for BitstringStatusListEntry
-// only WithLegacyDocuments lets the IRI get this far). StatusList2021Entry states
-// its purpose, list and index in the same members as BitstringStatusListEntry.
-func knownStatusType(t interface{}) bool {
-	return hasType(t, "BitstringStatusListEntry") || hasType(t, "https://www.w3.org/ns/credentials/status#BitstringStatusListEntry") ||
-		hasType(t, "StatusList2021Entry") || hasType(t, "https://w3id.org/vc/status-list#StatusList2021Entry")
+// knownStatusTypes are the credentialStatus types the SDK implements, by name
+// and by the IRI their contexts give them (for BitstringStatusListEntry only
+// WithLegacyDocuments lets the IRI get this far). StatusList2021Entry states its
+// purpose, list and index in the same members as BitstringStatusListEntry.
+var knownStatusTypes = []string{
+	"BitstringStatusListEntry", "https://www.w3.org/ns/credentials/status#BitstringStatusListEntry",
+	"StatusList2021Entry", "https://w3id.org/vc/status-list#StatusList2021Entry",
 }
 
 // readEntry is a credentialStatus entry whose list will be read.
@@ -549,14 +537,8 @@ type readEntry struct {
 // ones whose list is read. An empty object is skipped, and so is an
 // informational entry once its fields are checked.
 //
-// An entry of a type nobody knows is skipped only in a credential secured with
-// vc+jwt, vc+sd-jwt or vc+cose, where VC-JOSE-COSE §5.4 says "If the extension
-// mechanism type is not understood, this property MUST be ignored." That speaks
-// of a type that is there, so an entry without one is read there too. Elsewhere
-// no standard asks to skip it, and it is read as a BitstringStatusListEntry, as
-// releases up to v1.15.1 read every entry: a proof over RDF still holds once a
-// holder has written the entry's type and members as IRIs, so passing what the
-// SDK does not recognise would let the holder hide a revoked entry.
+// An entry form.ignoresType leaves out is skipped. Every other one is read as a
+// BitstringStatusListEntry, as releases up to v1.15.1 read every entry.
 func readStatusEntries(entries []interface{}, form afterProof) ([]readEntry, error) {
 	var reads []readEntry
 	for i, raw := range entries {
@@ -567,7 +549,7 @@ func readStatusEntries(entries []interface{}, form afterProof) ([]readEntry, err
 		if len(statusMap) == 0 {
 			continue
 		}
-		if form.jose && wellFormedType(statusMap["type"]) && !knownStatusType(statusMap["type"]) {
+		if form.ignoresType(statusMap["type"], knownStatusTypes) {
 			continue
 		}
 		entry, err := credentialstatus.ParseEntry(statusMap)

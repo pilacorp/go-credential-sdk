@@ -414,11 +414,20 @@ var ErrSchemaMismatch = credschema.ErrMismatch
 // without $schema is read as draft-07, which ignores the keywords of later
 // drafts; VC JSON Schema §4 says that such a schema MUST NOT be processed, so
 // refuse it in the loader to follow that. format is checked under every draft.
-// A document nested deeper than 64 levels is refused. The option needs WithSchemaLoader: the SDK
-// fetches no schema (ErrNoSchemaLoader). With WithVerifyProof, and in Verify,
-// it runs once the proof holds. A credential that does not conform is
-// ErrSchemaMismatch; the error names the members that do not match
-// and the keyword, never their values.
+// A document nested deeper than 64 levels is refused. An entry is read as a JSON
+// Schema whatever its type, except in a vc+jwt, vc+sd-jwt or vc+cose credential,
+// where one of a type other than JsonSchema and JsonSchemaValidator2018 passes
+// unread (VC-JOSE-COSE §5.4: a type that is not understood "MUST be ignored");
+// there, a verifier that requires a schema checks the types itself.
+//
+// On a JSON-LD credential, list in required every claim a schema constrains: a
+// rule holds only for a member that is there by its name, and the proof does not
+// fix the name of a claim no bundled context defines.
+//
+// The option needs WithSchemaLoader: the SDK fetches no schema
+// (ErrNoSchemaLoader). With WithVerifyProof, and in Verify, it runs once the
+// proof holds. A credential that does not conform is ErrSchemaMismatch; the
+// error names the members that do not match and the keyword, never their values.
 func WithSchemaValidation() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isValidateSchema = true

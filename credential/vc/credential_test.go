@@ -1732,7 +1732,7 @@ func TestValidateCredential_WithCustomSchemaLoader_Succeeds(t *testing.T) {
 		}),
 	)
 
-	err := validateCredential(cred, opts)
+	err := validateCredential(cred, opts, afterProof{})
 	require.NoError(t, err)
 }
 
@@ -1757,7 +1757,7 @@ func TestValidateCredential_WithCustomSchemaLoader_EmptySchemaFails(t *testing.T
 		}),
 	)
 
-	err := validateCredential(cred, opts)
+	err := validateCredential(cred, opts, afterProof{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "schema is empty")
 }
