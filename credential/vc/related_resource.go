@@ -10,7 +10,10 @@ import (
 // relatedResource of the credential, or of the status list for the contexts of
 // that list (VC Data Model 2.0 §5.3). It is also the error when a digest is
 // malformed, and when none of those stated is of an algorithm this SDK
-// computes.
+// computes. A renderer and RenderMethod.Dereference wrap it too, for a template or
+// render method whose bytes do not match a digest stated for its URL in any
+// object of the credential; the digestMultibase a renderer reads on the template
+// or the method itself keeps an error of its own.
 var ErrRelatedResourceMismatch = relatedresource.ErrMismatch
 
 // relatedDigests returns the digests the credential states for what Verify uses.

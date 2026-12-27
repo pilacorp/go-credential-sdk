@@ -89,8 +89,9 @@ type StaticOutput struct {
 }
 
 // ResolveStatic resolves a static render method without interpreting its bytes.
-// Fetched bytes are checked against digestMultibase only when the template has
-// one.
+// Fetched bytes are checked against the digestMultibase of the template and the
+// other digests ParseRenderMethods read for it; without any, they are returned as
+// the Fetcher gave them.
 func (m RenderMethod) ResolveStatic(ctx context.Context, credential CredentialData, opts RenderOptions) (*StaticOutput, error) {
 	if m.RenderSuite != "static" {
 		return nil, fmt.Errorf("render method suite must be static")

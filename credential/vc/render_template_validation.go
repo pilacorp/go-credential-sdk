@@ -20,8 +20,11 @@ import (
 // refuses some URLs the URL Standard accepts, such as a "%" that starts no
 // escape, and Fetch then fails. The implementation owns the scheme and
 // address policy, the read limit, the timeout, and the comparison with
-// ref.MediaType. The credential signature does not cover bytes fetched with an
-// empty ref.DigestMultibase: refuse them here unless the issuer is trusted.
+// ref.MediaType. ref.DigestMultibase is the digest the template or the render
+// method has itself. When it is empty, the credential signature covers the bytes
+// only if the credential states another digest, a digestSRI there or one
+// elsewhere, which the SDK checks afterwards (ParseRenderMethods): refuse them
+// here unless the issuer is trusted.
 type Fetcher interface {
 	Fetch(context.Context, TemplateReference) ([]byte, error)
 }

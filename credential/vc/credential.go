@@ -101,8 +101,10 @@ type CredentialData jsonmap.JSONMap
 // CredentialContents represents the structured contents of a Credential.
 //
 // RenderMethods is signed with the rest of the credential. With ecdsa-sd-2023,
-// pass "/renderMethod" as a mandatory pointer, or the holder can drop or trim
-// methods and the derived proof still verifies.
+// pass "/renderMethod" as a mandatory pointer, and any other object that has the
+// digest of a template or render method, or the holder can drop or trim them and
+// the derived proof still verifies. In a vc+sd-jwt, make none of these
+// selectively disclosable.
 //
 // Context is kept in the order given. When some term is defined by no context,
 // VCDM 2.0 §5.2 requires undefined-terms/v2 as the last entry: put it last, and

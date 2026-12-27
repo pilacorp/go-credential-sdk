@@ -1,7 +1,8 @@
 // Package relatedresource holds what a verifier uses to the digests a
 // credential states for it in relatedResource (VC Data Model 2.0 §5.3). vc
 // applies it to the credential it verifies, and the status list client to a
-// status list, which is a credential of its own.
+// status list, which is a credential of its own. For what vc renders with, the
+// digests of any object that names the resource count (Add).
 package relatedresource
 
 import (
@@ -24,13 +25,15 @@ import (
 )
 
 // ErrMismatch is vc.ErrRelatedResourceMismatch.
-var ErrMismatch = errors.New("a resource does not match the relatedResource digest stated for it")
+var ErrMismatch = errors.New("a resource does not match a digest stated for it")
 
-// Digests holds the relatedResource entries of one document by the resource
-// they name (key). A nil Digests names nothing.
+// Digests holds the digests one document states, by the resource they name (key):
+// those of its relatedResource (Of), or those of any object (Add). A nil Digests
+// names nothing.
 type Digests map[string][]entry
 
-// entry is one relatedResource object. A digest member that is absent is nil.
+// entry is one relatedResource object, or all that Add took for one resource. A
+// digest member that is absent is nil.
 type entry struct {
 	id             string
 	sri, multibase []string
@@ -55,6 +58,24 @@ func Of(doc map[string]interface{}) Digests {
 		d[k] = append(d[k], entry{id: id, sri: digests(m, "digestSRI"), multibase: digests(m, "digestMultibase")})
 	}
 	return d
+}
+
+// Add adds digests the document states for the resource at url in any object with
+// that id. That such an object counts is a rule of this SDK; §5.3 speaks of
+// relatedResource. Those added for one resource count together, wherever they
+// stand, in a carried credential too: a digestMultibase of an algorithm this SDK
+// cannot compute is passed over when another digest matched. digestSRI has no
+// such case.
+func (d Digests) Add(url string, sri, multibase []string) {
+	if len(sri)+len(multibase) == 0 {
+		return
+	}
+	k := key(url)
+	if len(d[k]) == 0 {
+		d[k] = []entry{{id: url}}
+	}
+	e := &d[k][0]
+	e.sri, e.multibase = append(e.sri, sri...), append(e.multibase, multibase...)
 }
 
 // Check holds data, the bytes read from url, to every digest the document
@@ -100,8 +121,12 @@ func (d Digests) CheckContexts(jsonld processor.JSONLDOptions) error {
 // of it takes the URL past the bound of urlx.Parse. What is no URL, or is still
 // too long, is its own key.
 func key(url string) string {
-	url, _, _ = strings.Cut(url, "#")
-	u, err := urlx.Parse(url, "id")
+	url, _, fragment := strings.Cut(url, "#")
+	parsed := url
+	if fragment && url != "" && url[len(url)-1] <= ' ' {
+		parsed += "#" // the URL Standard drops a space at the end of a URL, not one before "#"
+	}
+	u, err := urlx.Parse(parsed, "id")
 	if err != nil {
 		return url
 	}
