@@ -34,7 +34,7 @@ func platformDocument(t *testing.T) *did.DIDDocument {
 		t.Fatalf("generator: %v", err)
 	}
 
-	res, err := g.GenerateDID(t.Context(), did.DIDTypePeople, "", nil, didv2.WithP256VerificationMethod())
+	res, err := g.GenerateDID(t.Context(), did.DIDTypePeople, "", nil, didv2.WithP256Multikey())
 	if err != nil {
 		t.Fatalf("GenerateDID: %v", err)
 	}

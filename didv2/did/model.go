@@ -193,7 +193,7 @@ func (doc *DIDDocument) Validate() error {
 		// several methods with one id are undefined (CID 1.0 §3.4).
 		id := canonicalVMID(doc.Id, vm.Id)
 		if _, dup := seen[id]; dup {
-			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1, #key-2 and #key-3 are reserved by GenerateDID)", errtext.Quote(id))
+			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1 is reserved by GenerateDID)", errtext.Quote(id))
 		}
 		seen[id] = struct{}{}
 		// A revoked method is not held to checkMethodID and checkPublished:

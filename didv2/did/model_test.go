@@ -37,7 +37,7 @@ func TestDIDDocument_Validate(t *testing.T) {
 			"verificationMethod[0]: id is empty"},
 		{"duplicate vm id",
 			&DIDDocument{Id: testDID, Controller: testDID, VerificationMethod: []VerificationMethod{vm("#key-1"), vm("#key-1")}},
-			`duplicate id "` + testDID + `#key-1" (#key-1, #key-2 and #key-3 are reserved by GenerateDID)`},
+			`duplicate id "` + testDID + `#key-1" (#key-1 is reserved by GenerateDID)`},
 		{"relationships use relative fragment references",
 			&DIDDocument{
 				Id: testDID, Controller: testDID,

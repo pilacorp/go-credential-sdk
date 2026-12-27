@@ -36,40 +36,46 @@ func TestWithVerificationMethods_Appends(t *testing.T) {
 	}
 }
 
-// The P-256 VM is opt-in: a default config stays at one verification method.
-func TestEnableP256VM_OptIn(t *testing.T) {
-	var cfg DIDConfig
-	if cfg.EnableP256VM {
-		t.Fatal("EnableP256VM must default to false")
-	}
+// The P-256 VM is opt-in, under the current name of the option and the released
+// one, and WithDIDConfig carries the flag.
+func TestP256Multikey_OptIn(t *testing.T) {
+	for name, option := range map[string]func() DIDOption{
+		"WithP256Multikey":           WithP256Multikey,
+		"WithP256VerificationMethod": WithP256VerificationMethod,
+	} {
+		var cfg DIDConfig
+		if cfg.EnableP256VM {
+			t.Fatal("EnableP256VM must default to false")
+		}
 
-	WithP256VerificationMethod()(&cfg)
-	if !cfg.EnableP256VM {
-		t.Fatal("WithP256VerificationMethod did not set the flag")
-	}
+		option()(&cfg)
+		if !cfg.EnableP256VM {
+			t.Fatalf("%s did not set the flag", name)
+		}
 
-	var dst DIDConfig
-	WithDIDConfig(&cfg)(&dst)
-	if !dst.EnableP256VM {
-		t.Fatal("EnableP256VM dropped by WithDIDConfig")
+		var dst DIDConfig
+		WithDIDConfig(&cfg)(&dst)
+		if !dst.EnableP256VM {
+			t.Fatal("EnableP256VM dropped by WithDIDConfig")
+		}
 	}
 }
 
 // The JsonWebKey VM is opt-in, and WithDIDConfig carries the flag.
-func TestEnableSecp256k1JsonWebKeyVM_OptIn(t *testing.T) {
+func TestSecp256k1JWK_OptIn(t *testing.T) {
 	var cfg DIDConfig
-	if cfg.EnableSecp256k1JsonWebKeyVM {
-		t.Fatal("EnableSecp256k1JsonWebKeyVM must default to false")
+	if cfg.EnableSecp256k1JWK {
+		t.Fatal("EnableSecp256k1JWK must default to false")
 	}
 
-	WithSecp256k1JsonWebKeyVerificationMethod()(&cfg)
-	if !cfg.EnableSecp256k1JsonWebKeyVM {
-		t.Fatal("WithSecp256k1JsonWebKeyVerificationMethod did not set the flag")
+	WithSecp256k1JWK()(&cfg)
+	if !cfg.EnableSecp256k1JWK {
+		t.Fatal("WithSecp256k1JWK did not set the flag")
 	}
 
 	var dst DIDConfig
 	WithDIDConfig(&cfg)(&dst)
-	if !dst.EnableSecp256k1JsonWebKeyVM {
-		t.Fatal("EnableSecp256k1JsonWebKeyVM dropped by WithDIDConfig")
+	if !dst.EnableSecp256k1JWK {
+		t.Fatal("EnableSecp256k1JWK dropped by WithDIDConfig")
 	}
 }
