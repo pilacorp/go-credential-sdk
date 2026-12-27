@@ -12,6 +12,7 @@ package issuer
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -155,6 +156,10 @@ func SignPayload(
 	payload []byte,
 	issuerSigner signer.SignerProvider,
 ) (*Signature, error) {
+	if issuerSigner == nil {
+		return nil, errors.New("issuer signer is required")
+	}
+
 	sigBytes, err := issuerSigner.Sign(payload)
 	if err != nil {
 		return nil, err

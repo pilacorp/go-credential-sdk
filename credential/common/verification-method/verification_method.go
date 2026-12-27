@@ -17,6 +17,10 @@ import (
 	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
 
+// errNilMethod is what the checks of a nil *VerificationMethodEntry answer: a
+// key nobody named is not one that is still valid.
+var errNilMethod = fmt.Errorf("%w: verification method is nil", jose.ErrInvalidArgument)
+
 // JWK represents a JSON Web Key. It supports EC (secp256k1, P-256, P-384) and
 // RSA keys.
 type JWK struct {
@@ -211,6 +215,9 @@ func (vm *VerificationMethodEntry) ExpiredAt(t time.Time) bool {
 // RequireNotExpiredAt returns an error naming the method and its expires when
 // ExpiredAt(t) holds. The id comes from a resolved document, so it is clipped.
 func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
+	if vm == nil {
+		return errNilMethod
+	}
 	if !vm.ExpiredAt(t) {
 		return nil
 	}

@@ -4,12 +4,14 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
 // customProofPresentation builds the document these tests attach a proof to.
@@ -146,5 +148,50 @@ func TestVPAddCustomProof_VerifyProof_RefusesASwappedDomain(t *testing.T) {
 	}
 	if pres.ExtractField("proof") != nil {
 		t.Errorf("the refused call left a proof: %v", pres.ExtractField("proof"))
+	}
+}
+
+// The proof attached is judged the same way whether its members were given in
+// the typed fields of dto.Proof or in Extra.
+func TestVPAddCustomProof_MembersInExtra(t *testing.T) {
+	did, priv, resolver := customProofHolder(t)
+	pres := customProofPresentation(t, did)
+	proof := externalVPProofFor(t, pres, priv, did+"#key-1", "nonce-123", "verifier.example")
+
+	hexProof := *proof
+	hexProof.ProofValue = strings.Repeat("ab", 64)
+	for where, p := range map[string]*dto.Proof{"typed": &hexProof, "in Extra": {Extra: hexProof.ToMap()}} {
+		if err := pres.AddCustomProof(p); err == nil || !strings.Contains(err.Error(), "multibase") {
+			t.Errorf("hex proofValue, %s: %v, want a refusal", where, err)
+		}
+	}
+
+	expired := *proof
+	expired.Expires = "2026-01-02T00:00:00Z"
+	docHash, err := pres.GetSigningInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := pres.CreateProofSigning(docHash, &expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, s, err := ecdsa.Sign(rand.Reader, priv, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired.ProofValue = vmpkg.EncodeMultibaseKey(append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...))
+	for where, p := range map[string]*dto.Proof{"typed": &expired, "in Extra": {Extra: expired.ToMap()}} {
+		if err := pres.AddCustomProof(p, vp.WithVerifyProof(), vp.WithResolver(resolver)); !errors.Is(err, jwt.ErrExpired) {
+			t.Errorf("expired, %s: %v, want jwt.ErrExpired", where, err)
+		}
+	}
+
+	if err := pres.AddCustomProof(&dto.Proof{Extra: proof.ToMap()}, vp.WithVerifyProof(), vp.WithResolver(resolver)); err != nil {
+		t.Fatalf("a valid external proof was refused: %v", err)
+	}
+	if err := pres.Verify(vp.WithResolver(resolver),
+		vp.WithExpectedChallenge("nonce-123"), vp.WithExpectedDomain("verifier.example")); err != nil {
+		t.Fatalf("the attached proof does not verify: %v", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // StaticResolver is an in-memory ResolverProvider backed by a fixed set of DID
@@ -48,6 +49,9 @@ func (r *StaticResolver) Add(doc *DIDDocument) {
 // wrapping ErrDIDNotFound if none: the set is fixed, so a DID missing from it
 // does not exist for this resolver, as a 404 says for HTTPResolver.
 func (r *StaticResolver) ResolveDocument(_ context.Context, did string) (*DIDDocument, error) {
+	if r == nil {
+		return nil, fmt.Errorf("%w: the DID resolver is nil", jose.ErrInvalidArgument)
+	}
 	r.mu.RLock()
 	doc, ok := r.docs[did]
 	r.mu.RUnlock()

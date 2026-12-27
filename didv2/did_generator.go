@@ -66,8 +66,8 @@ func NewDIDGenerator(options ...DIDOption) (*DIDGenerator, error) {
 		Method:     DefaultMethod,
 	}
 
-	for _, opt := range options {
-		opt(&cfg)
+	if err := applyOptions(&cfg, options); err != nil {
+		return nil, err
 	}
 
 	didContract, err := didcontract.NewContract(contractConfig(cfg.RPC, &cfg))
@@ -104,7 +104,10 @@ func (d *DIDGenerator) GenerateDID(
 	metadata map[string]any,
 	options ...DIDOption,
 ) (*DIDTxResult, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. Generate key pair: one scalar, published as secp256k1 and P-256.
 	keyPair, err := did.GenerateDualCurveKeyPair()
@@ -178,7 +181,12 @@ func (d *DIDGenerator) GenerateDIDTX(
 	metadata map[string]any,
 	options ...DIDOption,
 ) (*DIDTxResult, error) {
-	return d.generateDIDTX(ctx, d.resolveConfig(options...), didType, didPublicKeyHex, hash, metadata)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
+
+	return d.generateDIDTX(ctx, cfg, didType, didPublicKeyHex, hash, metadata)
 }
 
 // generateDIDTX is GenerateDIDTX for a resolved cfg, which it may change.
@@ -311,7 +319,10 @@ func (d *DIDGenerator) GenerateIssuerSignature(
 	didAddr, issuerAddr string,
 	options ...DIDOption,
 ) (*issuer.Signature, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
 	}
@@ -399,7 +410,10 @@ func (d *DIDGenerator) GenerateDIDCreateTransaction(
 	issuerSig *issuer.Signature,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 	if err := requireDIDSigner(cfg, didAddr); err != nil {
 		return nil, err
 	}
@@ -457,7 +471,10 @@ func (d *DIDGenerator) GenerateSetDocumentHashTransaction(
 	issuerSig *issuer.Signature,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 
 	if cfg.DIDSigner == nil {
 		return nil, fmt.Errorf("did signer is required")
@@ -508,7 +525,10 @@ func (d *DIDGenerator) GenerateSetDocumentHashByIssuerTransaction(
 	docHash, didAddr string,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
@@ -572,7 +592,10 @@ func (d *DIDGenerator) updateCapability(
 	didAddr string,
 	options ...DIDOption,
 ) (*UpdateCapability, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
@@ -655,7 +678,10 @@ func (d *DIDGenerator) setAttributeTx(
 	capability *UpdateCapability,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 
 	if cfg.DIDSigner == nil {
 		return nil, fmt.Errorf("did signer is required")
@@ -739,7 +765,10 @@ func (d *DIDGenerator) setAttributeByIssuerTx(
 	value []byte,
 	options ...DIDOption,
 ) (*didcontract.Transaction, error) {
-	cfg := d.resolveConfig(options...)
+	cfg, err := d.resolveConfig(options...)
+	if err != nil {
+		return nil, err
+	}
 
 	if cfg.IssuerSigner == nil {
 		return nil, fmt.Errorf("issuer signer is required")
@@ -773,15 +802,31 @@ func (d *DIDGenerator) setAttributeByIssuerTx(
 // resolveConfig applies the options of one call to a copy of the base config.
 // The copy has its own ExtraVMs, so a call may append to it. CapID stays empty
 // when nobody set it: see ensureCapID and requireCapID.
-func (d *DIDGenerator) resolveConfig(options ...DIDOption) *DIDConfig {
+func (d *DIDGenerator) resolveConfig(options ...DIDOption) (*DIDConfig, error) {
+	if d == nil || d.baseConfig == nil {
+		return nil, errors.New("didv2: the DID generator is not initialized: make it with NewDIDGenerator")
+	}
+
 	cfg := *d.baseConfig
 	cfg.ExtraVMs = slices.Clone(d.baseConfig.ExtraVMs)
 
-	for _, opt := range options {
-		opt(&cfg)
+	if err := applyOptions(&cfg, options); err != nil {
+		return nil, err
 	}
 
-	return &cfg
+	return &cfg, nil
+}
+
+// applyOptions applies options to cfg and refuses a nil one.
+func applyOptions(cfg *DIDConfig, options []DIDOption) error {
+	for _, opt := range options {
+		if opt == nil {
+			return errors.New("didv2: a nil DIDOption was passed: pass an option, or leave it out")
+		}
+		opt(cfg)
+	}
+
+	return nil
 }
 
 // ensureCapID makes a CapID when none is set. It is for a call that both signs

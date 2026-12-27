@@ -337,6 +337,9 @@ func (v *CredentialRegistry) Close() {
 // keeps roots in storage. Use VerifyVCHashByTx, which reads the anchoring out of
 // the transaction's logs and works against both.
 func (v *CredentialRegistry) VerifyVCHashOnChain(ctx context.Context, req *VerifyRequest) (bool, error) {
+	if v == nil {
+		return false, errNotInitialized
+	}
 	if v.contract == nil {
 		return false, fmt.Errorf("%w: verifyVC is a call on the contract that keeps roots in storage, so its address must be passed to NewCredentialRegistry", ErrNoContractAddress)
 	}
@@ -421,6 +424,9 @@ func (v *CredentialRegistry) view(ctx context.Context, method string, args ...an
 //
 // req.TreeIndex is accepted but not used: the contract no longer records one.
 func (v *CredentialRegistry) VerifyVCHashByTx(ctx context.Context, req *VerifyByTxRequest) (bool, error) {
+	if v == nil {
+		return false, errNotInitialized
+	}
 	if err := req.Validate(); err != nil {
 		return false, err
 	}
@@ -499,6 +505,9 @@ func (v *CredentialRegistry) rootAnchoredForRequest(ctx context.Context, req *Ve
 // when the transaction failed, and ErrRootNotAnchored when it succeeded but
 // recorded no root for this issuer and tree index.
 func (v *CredentialRegistry) GetAnchoredRoot(ctx context.Context, txHash common.Hash, issuer common.Address, treeIndex uint64) ([32]byte, error) {
+	if v == nil {
+		return [32]byte{}, errNotInitialized
+	}
 	var root [32]byte
 
 	receipt, err := v.successfulReceipt(ctx, txHash)
@@ -609,6 +618,9 @@ func (v *CredentialRegistry) successfulReceipt(ctx context.Context, txHash commo
 // ErrTxReverted when the transaction failed. A transaction that simply does not
 // carry the root is (false, nil): a verdict, not a failure to check.
 func (v *CredentialRegistry) IsRootAnchored(ctx context.Context, txHash common.Hash, issuer common.Address, root [32]byte) (bool, error) {
+	if v == nil {
+		return false, errNotInitialized
+	}
 	return v.rootAnchored(ctx, txHash, issuer, root, nil)
 }
 
@@ -619,6 +631,9 @@ func (v *CredentialRegistry) IsRootAnchored(ctx context.Context, txHash common.H
 // input, so honouring an unknown one would let a caller nominate any contract at
 // all and undo the emitter check entirely.
 func (v *CredentialRegistry) IsRootAnchoredAtContract(ctx context.Context, txHash common.Hash, issuer common.Address, root [32]byte, contractAddress common.Address) (bool, error) {
+	if v == nil {
+		return false, errNotInitialized
+	}
 	if !v.trusts(contractAddress) {
 		return false, fmt.Errorf("%w: %s", ErrUntrustedContract, contractAddress.Hex())
 	}
@@ -808,6 +823,9 @@ func containsRoot(roots [][32]byte, root [32]byte) bool {
 // anchoring is identified by (issuer, root) now, so ask IsRootAnchored whether a
 // root you already hold was anchored.
 func (v *CredentialRegistry) GetTreeRoot(ctx context.Context, issuerAddress string, treeIndex uint64) ([32]byte, error) {
+	if v == nil {
+		return [32]byte{}, errNotInitialized
+	}
 	if v.contract == nil {
 		return [32]byte{}, fmt.Errorf("%w: getTreeRoot is a call on the contract that keeps roots in storage, so its address must be passed to NewCredentialRegistry", ErrNoContractAddress)
 	}
@@ -838,6 +856,9 @@ func (v *CredentialRegistry) GetTreeRoot(ctx context.Context, issuerAddress stri
 // it this can only fail. An anchoring is evidenced by its transaction now, not by
 // contract state — see IsRootAnchored.
 func (v *CredentialRegistry) HasTree(ctx context.Context, issuerAddress string, treeIndex uint64) (bool, error) {
+	if v == nil {
+		return false, errNotInitialized
+	}
 	if v.contract == nil {
 		return false, fmt.Errorf("%w: treeExists is a call on the contract that keeps roots in storage, so its address must be passed to NewCredentialRegistry", ErrNoContractAddress)
 	}

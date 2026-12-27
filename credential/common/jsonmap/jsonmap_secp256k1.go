@@ -88,7 +88,7 @@ func SigningSuiteForKey(kind verificationmethod.KeyKind) (string, error) {
 // The signer must hold a secp256k1 key. go-ethereum's signer returns 65 bytes
 // (r||s||v); JOSE wants the bare 64-byte r||s, so the recovery byte is dropped.
 func (m *JSONMap) AddEcdsaSecp256k1Proof(signerProvider signer.SignerProvider, verificationMethod, proofPurpose string, opts ...ProofOpt) (err error) {
-	if m == nil {
+	if m == nil || *m == nil {
 		return fmt.Errorf("jsonmap: JSONMap is nil")
 	}
 	if signerProvider == nil {

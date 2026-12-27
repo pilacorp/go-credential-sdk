@@ -8,6 +8,7 @@ import (
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -19,6 +20,8 @@ import (
 type JWTVerifier struct {
 	docResolver verificationmethod.ResolverProvider
 	acceptKey   didresolver.AcceptKeyFunc
+	// err is a nil option NewJWTVerifier was given; VerifyJWT returns it.
+	err error
 }
 
 // VerifierOption mutates JWTVerifier construction.
@@ -30,12 +33,17 @@ func WithAcceptKey(accept didresolver.AcceptKeyFunc) VerifierOption {
 	return func(v *JWTVerifier) { v.acceptKey = accept }
 }
 
+// NewJWTVerifier returns a verifier that resolves signers with docResolver. A
+// nil option makes every VerifyJWT fail with jose.ErrInvalidArgument.
 func NewJWTVerifier(
 	docResolver verificationmethod.ResolverProvider,
 	opts ...VerifierOption,
 ) *JWTVerifier {
 	v := &JWTVerifier{
 		docResolver: docResolver,
+	}
+	if v.err = optrules.RefuseNil(opts); v.err != nil {
+		return v
 	}
 	for _, opt := range opts {
 		opt(v)
@@ -51,6 +59,12 @@ func NewJWTVerifier(
 // It checks the signature and the signer only: aud, exp and nbf (RFC 7519
 // §4.1.3-§4.1.5) are left to the caller. vc and vp Verify check them.
 func (v *JWTVerifier) VerifyJWT(tokenString string) error {
+	if v == nil {
+		return fmt.Errorf("%w: jwt verifier is nil", jose.ErrInvalidArgument)
+	}
+	if v.err != nil {
+		return fmt.Errorf("jwt verifier: %w", v.err)
+	}
 	// Read the header before the crypto check to get kid and determine
 	// purpose and signer. jws.UnverifiedHeader applies the same structural
 	// checks jws.Verify does, so a token that passes here will not fail

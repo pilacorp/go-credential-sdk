@@ -10,10 +10,25 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ErrNotApplicable is wrapped by every refusal a Table returns.
 var ErrNotApplicable = errors.New("option does not apply here")
+
+// RefuseNil refuses a nil option, wrapping jose.ErrInvalidArgument. An option is
+// a function, so applying a nil one panics, and skipping it drops a check the
+// caller may believe it asked for. Every reader of options in credential calls
+// it before it applies one.
+func RefuseNil[O ~func(T), T any](opts []O) error {
+	for _, opt := range opts {
+		if opt == nil {
+			return fmt.Errorf("%w: a nil %T was passed: pass an option, or leave it out", jose.ErrInvalidArgument, opt)
+		}
+	}
+	return nil
+}
 
 // Entry is the kind of call an option reaches.
 type Entry uint8

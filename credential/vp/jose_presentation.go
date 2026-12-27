@@ -335,6 +335,9 @@ func (j *JOSEPresentation) AddProof(priv string, opts ...PresentationOpt) error 
 }
 
 func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvider, opts ...PresentationOpt) error {
+	if j == nil {
+		return errNilPresentation
+	}
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -383,6 +386,9 @@ func (j *JOSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 // A high-S signature is attached as its low-S twin (s replaced by n-s): both
 // verify, and the SDK writes one form.
 func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
+	if j == nil {
+		return errNilPresentation
+	}
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
@@ -414,10 +420,16 @@ func (j *JOSEPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 // where the key cannot leave an HSM or a wallet. Not deprecated — this is the
 // only path for a key the process never holds.
 func (j *JOSEPresentation) GetSigningInput() ([]byte, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	return []byte(j.tok.SigningInput), nil
 }
 
 func (j *JOSEPresentation) Verify(opts ...PresentationOpt) error {
+	if j == nil {
+		return errNilPresentation
+	}
 	if err := checkVerifyOptions(opts, optrules.JOSE); err != nil {
 		return err
 	}
@@ -426,12 +438,18 @@ func (j *JOSEPresentation) Verify(opts ...PresentationOpt) error {
 }
 
 func (j *JOSEPresentation) Serialize() (any, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	return j.tok.String(), nil
 }
 
 // DecodedDisclosures reports which fields this token still discloses, decoded
 // from the salted arrays that travel after the signature.
 func (j *JOSEPresentation) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	return sdjwt.DecodeDisclosures(j.tok.Disclosures)
 }
 
@@ -442,6 +460,9 @@ func (j *JOSEPresentation) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, erro
 // is a *ParentDisclosureError, whose Missing field lists what to add. A
 // presentation that already carries a KB-JWT is refused, as in vc's Present.
 func (j *JOSEPresentation) Present(selectedDisclosures []string) (*JOSEPresentation, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	tok, err := j.tok.Present(presentationProfile.Kind, selectedDisclosures)
 	if err != nil {
 		return nil, err
@@ -463,10 +484,16 @@ type ParentDisclosureError = sdjwt.ParentDisclosureError
 // then the final "~". Adding a KB-JWT leaves it unchanged; presenting fewer
 // disclosures, or the same ones in another order, changes it.
 func (j *JOSEPresentation) Hash() (string, error) {
+	if j == nil {
+		return "", errNilPresentation
+	}
 	return j.tok.Hash(presentationProfile.Kind)
 }
 
 func (j *JOSEPresentation) GetContents() ([]byte, error) {
+	if j == nil {
+		return nil, errNilPresentation
+	}
 	return (*jsonmap.JSONMap)(&j.payloadData).ToJSON()
 }
 

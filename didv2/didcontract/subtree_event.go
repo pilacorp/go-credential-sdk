@@ -95,6 +95,10 @@ func decodeWriterLog(contractABI abi.ABI, log *types.Log) ([]WriterAnchor, error
 // HasRole reports whether account holds role at registry. Without a deadline of
 // ctx the read ends after at most 30 seconds.
 func HasRole(ctx context.Context, caller ethereum.ContractCaller, registry common.Address, role common.Hash, account common.Address) (bool, error) {
+	if caller == nil {
+		return false, errors.New("didcontract: contract caller is required")
+	}
+
 	contractABI, err := loadABI()
 	if err != nil {
 		return false, err

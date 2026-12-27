@@ -2,6 +2,7 @@ package did
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -14,6 +15,8 @@ import (
 // DIDChain represents the configuration for interacting with the Ethereum DID Registry
 type DIDGenerator struct {
 	config config.Config
+	// err is a nil option NewDIDGenerator was given; every method returns it.
+	err error
 }
 type Option func(*DIDGenerator)
 
@@ -24,7 +27,8 @@ func WithConfig(c config.Config) Option {
 	}
 }
 
-// NewDIDChain initializes a new DIDChain instance
+// NewDIDGenerator returns a generator with the options applied. A nil option
+// makes every call on it fail.
 func NewDIDGenerator(options ...Option) *DIDGenerator {
 	g := &DIDGenerator{
 		config: *config.New(config.Config{}), // The zero-value or a "default"
@@ -32,6 +36,10 @@ func NewDIDGenerator(options ...Option) *DIDGenerator {
 
 	// 2. Loop over all provided options and apply them
 	for _, opt := range options {
+		if opt == nil {
+			g.err = errors.New("did: a nil Option was passed to NewDIDGenerator: pass an option, or leave it out")
+			return g
+		}
 		opt(g)
 	}
 
@@ -39,7 +47,18 @@ func NewDIDGenerator(options ...Option) *DIDGenerator {
 	return g
 }
 
+// usable refuses a generator that no call can be made on.
+func (d *DIDGenerator) usable() error {
+	if d == nil {
+		return errors.New("did: the DID generator is nil")
+	}
+	return d.err
+}
+
 func (d *DIDGenerator) GenerateDID(ctx context.Context, newDID CreateDID) (*DID, error) {
+	if err := d.usable(); err != nil {
+		return nil, err
+	}
 	// Generate a new private key
 	did, err := generateECDSADID(d.config.Method)
 	if err != nil {
@@ -76,6 +95,9 @@ func (d *DIDGenerator) GenerateDID(ctx context.Context, newDID CreateDID) (*DID,
 }
 
 func (d *DIDGenerator) ReGenerateDIDTX(ctx context.Context, privKey string, didMetadata map[string]interface{}) (*blockchain.SubmitDIDTX, error) {
+	if err := d.usable(); err != nil {
+		return nil, err
+	}
 
 	privHexString := strings.TrimPrefix(privKey, "0x")
 	privateKey, err := crypto.HexToECDSA(privHexString)

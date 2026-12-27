@@ -188,6 +188,9 @@ func (e *JSONPresentation) AddProof(priv string, opts ...PresentationOpt) error 
 // A resolver is REQUIRED at signing time: the SDK reads the VM's key type from
 // the resolved DID document.
 func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, opts ...PresentationOpt) error {
+	if e == nil {
+		return errNilPresentation
+	}
 	if provider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -269,6 +272,9 @@ func (e *JSONPresentation) resolveSigningVMEntry(opts ...PresentationOpt) (*veri
 // after the external signer has signed. A presentation NewJSONPresentation
 // built conforms already, less its compacted form; one that was parsed may not.
 func (e *JSONPresentation) GetSigningInput() ([]byte, error) {
+	if e == nil {
+		return nil, errNilPresentation
+	}
 	if err := checkCarriedCredentials(e.presentationData); err != nil {
 		return nil, err
 	}
@@ -278,6 +284,9 @@ func (e *JSONPresentation) GetSigningInput() ([]byte, error) {
 // CreateProofSigning returns the 32-byte digest the external signer signs:
 // SHA-256 of the section 3.2.4 hashData built from docHash and the proof options.
 func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) ([]byte, error) {
+	if e == nil {
+		return nil, errNilPresentation
+	}
 	hashData, err := (*jsonmap.JSONMap)(&e.presentationData).ProofHashData(docHash, proof, e.jsonld())
 	if err != nil {
 		return nil, err
@@ -289,10 +298,12 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 // AddCustomProof attaches a proof signed outside the SDK, the last step of
 // GetSigningInput → CreateProofSigning → sign → AddCustomProof.
 //
-// The proof is attached as given, apart from two things: this release issues
-// base58btc ("z") ecdsa-rdfc-2019 values only, and the legacy hex form is
-// refused; and a high-S ECDSA signature is attached as its low-S twin (s
-// replaced by n-s), since both verify and the SDK writes one form.
+// The proof is attached as given, members of proof.Extra included, apart from
+// three things: this release issues base58btc ("z") ecdsa-rdfc-2019 values only,
+// and the legacy hex form is refused; a high-S ECDSA signature is attached as its
+// low-S twin (s replaced by n-s), since both verify and the SDK writes one form;
+// and a list of one domain or previousProof is written as the string, which signs
+// the same. A proof without a type is refused.
 //
 // Pass WithVerifyProof to have the proof checked before it is attached: the DID
 // in proof.verificationMethod is resolved and the signature checked against
@@ -312,6 +323,9 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 //
 // A failed check leaves the presentation exactly as it was.
 func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
+	if e == nil {
+		return errNilPresentation
+	}
 	if proof == nil {
 		return fmt.Errorf("proof cannot be nil")
 	}
@@ -324,8 +338,9 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 		return err
 	}
 
-	if proof.Type == jsonmap.DataIntegrityProof && proof.Cryptosuite == jsonmap.ECDSARDFC2019 &&
-		!strings.HasPrefix(proof.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
+	given := diproof.Normalize(*proof)
+	if given.Type == jsonmap.DataIntegrityProof && given.Cryptosuite == jsonmap.ECDSARDFC2019 &&
+		!strings.HasPrefix(given.ProofValue, jsonmap.MultibaseBase58BTCPrefix) {
 		return fmt.Errorf("proofValue must be multibase base58btc (%q prefix); hex proofs are no longer issued", jsonmap.MultibaseBase58BTCPrefix)
 	}
 	if err := requireConformingToSign(e.presentationData, jsonld); err != nil {
@@ -340,7 +355,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 		if err := m.VerifyDetachedProof(options.resolver, proof, jsonmap.WithExpectedProofPurpose(options.diProofPurpose()), jsonmap.WithJSONLDOptions(jsonld)); err != nil {
 			return err
 		}
-		if err := diproof.CheckExpires([]dto.Proof{*proof}, options.leeway); err != nil {
+		if err := diproof.CheckExpires([]dto.Proof{given}, options.leeway); err != nil {
 			return err
 		}
 	}
@@ -356,6 +371,9 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 }
 
 func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
+	if e == nil {
+		return errNilPresentation
+	}
 	if err := checkVerifyOptions(opts, optrules.JSONLD); err != nil {
 		return err
 	}
@@ -365,6 +383,9 @@ func (e *JSONPresentation) Verify(opts ...PresentationOpt) error {
 }
 
 func (e *JSONPresentation) Serialize() (interface{}, error) {
+	if e == nil {
+		return nil, errNilPresentation
+	}
 	// Check if presentation has proof
 	if e.presentationData["proof"] == nil {
 		return nil, fmt.Errorf("presentation must have proof before serialization")
@@ -375,6 +396,9 @@ func (e *JSONPresentation) Serialize() (interface{}, error) {
 }
 
 func (e *JSONPresentation) GetContents() ([]byte, error) {
+	if e == nil {
+		return nil, errNilPresentation
+	}
 	return (*jsonmap.JSONMap)(&e.presentationData).ToJSON()
 }
 

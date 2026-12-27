@@ -63,6 +63,9 @@ func loadABI() (abi.ABI, error) {
 	return parsedABI, errParseABI
 }
 
+// errNotInitialized is what a Contract not made by NewContract answers.
+var errNotInitialized = errors.New("didcontract: contract client is not initialized: make it with NewContract")
+
 // Contract is a client for interacting with the DID Registry smart contract.
 //
 // It provides methods for:
@@ -162,6 +165,9 @@ func (e *Contract) Close() {
 // Returns a Transaction containing the raw transaction hex and transaction hash,
 // or an error if transaction creation fails.
 func (e *Contract) CreateDIDTx(ctx context.Context, req *CreateDIDRequest, txSigner signer.SignerProvider) (*Transaction, error) {
+	if e == nil || e.cfg == nil {
+		return nil, errNotInitialized
+	}
 	if txSigner == nil {
 		return nil, fmt.Errorf("tx signer is required")
 	}
@@ -225,6 +231,9 @@ func (e *Contract) CreateDIDTx(ctx context.Context, req *CreateDIDRequest, txSig
 // because it carries no attribute to rebuild the document from. Use
 // SetAttributeByIssuerTx, or, for an update the DID signs itself, SetAttributeTx.
 func (e *Contract) SetDocumentHashTx(ctx context.Context, req *SetDocumentHashRequest, txSigner signer.SignerProvider) (*Transaction, error) {
+	if e == nil || e.cfg == nil {
+		return nil, errNotInitialized
+	}
 	if txSigner == nil {
 		return nil, fmt.Errorf("tx signer is required")
 	}
@@ -278,6 +287,9 @@ func (e *Contract) SetDocumentHashTx(ctx context.Context, req *SetDocumentHashRe
 // update, because it carries no attribute to rebuild the document from. Use
 // SetAttributeByIssuerTx.
 func (e *Contract) SetDocumentHashByIssuerTx(ctx context.Context, req *SetDocumentHashByIssuerRequest, txSigner signer.SignerProvider) (*Transaction, error) {
+	if e == nil || e.cfg == nil {
+		return nil, errNotInitialized
+	}
 	if txSigner == nil {
 		return nil, fmt.Errorf("tx signer is required")
 	}
@@ -319,6 +331,9 @@ func (e *Contract) SetDocumentHashByIssuerTx(ctx context.Context, req *SetDocume
 // req.CapabilitySig) is a CAP_UPDATE signed by req.IssuerAddress; see
 // issuer.GenerateUpdateCapabilitySignature.
 func (e *Contract) SetAttributeTx(ctx context.Context, req *SetAttributeRequest, txSigner signer.SignerProvider) (*Transaction, error) {
+	if e == nil || e.cfg == nil {
+		return nil, errNotInitialized
+	}
 	if txSigner == nil {
 		return nil, fmt.Errorf("tx signer is required")
 	}
@@ -372,6 +387,9 @@ func (e *Contract) SetAttributeTx(ctx context.Context, req *SetAttributeRequest,
 //
 // signed by the DID's issuer (txSigner).
 func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttributeByIssuerRequest, txSigner signer.SignerProvider) (*Transaction, error) {
+	if e == nil || e.cfg == nil {
+		return nil, errNotInitialized
+	}
 	if txSigner == nil {
 		return nil, fmt.Errorf("tx signer is required")
 	}
@@ -421,6 +439,9 @@ func (e *Contract) SetAttributeByIssuerTx(ctx context.Context, req *SetAttribute
 //
 // Requires a valid RPC client. Returns the current epoch or an error if the query fails.
 func (e *Contract) GetCapabilityEpoch(ctx context.Context, signerAddr string) (uint64, error) {
+	if e == nil || e.cfg == nil {
+		return 0, errNotInitialized
+	}
 	if !common.IsHexAddress(signerAddr) {
 		return 0, fmt.Errorf("invalid signer address: %s", errtext.Quote(signerAddr))
 	}
@@ -460,6 +481,9 @@ func (e *Contract) GetCapabilityEpoch(ctx context.Context, signerAddr string) (u
 //
 // Requires a valid RPC client. Returns the current nonce or an error if the query fails.
 func (e *Contract) GetNonce(ctx context.Context, address common.Address) (uint64, error) {
+	if e == nil || e.cfg == nil {
+		return 0, errNotInitialized
+	}
 	if e.rpcClient == nil {
 		return 0, fmt.Errorf("failed to get nonce: RPC client is not available: %w", e.dialErr)
 	}

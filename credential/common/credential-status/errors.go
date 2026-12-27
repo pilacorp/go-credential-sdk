@@ -3,14 +3,16 @@ package credentialstatus
 import (
 	"errors"
 	"fmt"
+
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // The error types of Bitstring Status List v1.0: MALFORMED_VALUE_ERROR (§3),
 // RANGE_ERROR (§3.2 step 10) and the three of §3.5. Every error this package
 // returns for a status list or entry wraps one of them, or one of the SDK's
-// own kinds below, except a caller bug: a missing resolver or ForPurpose on a
-// nil list. A bit
-// that is set is not an error kind: the list verified and the status holds.
+// own kinds below, except a caller bug: a missing resolver, a nil option, or a
+// call on a nil client or list. A bit that is set is not an error kind: the list
+// verified and the status holds.
 //
 // The list's fields are checked before its proof, so that a list refused for
 // a cheap reason costs no DID resolution or canonicalization; the kind names
@@ -54,6 +56,11 @@ var (
 // is not a Bitstring Status List error type: §3.2 returns the status as a
 // result, and this SDK's checks refuse the credential on it.
 var ErrStatusSet = errors.New("credential status is set")
+
+var (
+	errNilClient     = fmt.Errorf("%w: status list client is nil or was not made by NewClient", jose.ErrInvalidArgument)
+	errNilStatusList = fmt.Errorf("%w: status list is nil", jose.ErrInvalidArgument)
+)
 
 var errorKinds = []error{ErrStatusRetrieval, ErrStatusVerification, ErrStatusListLength, ErrMalformedValue, ErrRange, ErrUnsupported, ErrStatusListTooLarge}
 

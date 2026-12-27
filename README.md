@@ -406,6 +406,22 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   parsing, `map[string]interface{}` and `[]interface{}`, not `vc.CredentialData`. A path into
   them, such as `credentialSubject.name`, now returns the value, and `WithCheckRevocation`
   works before the credential is parsed again.
+- `jsonmap.AddECDSASDBaseProof` writes what `WithChallenge` and `WithDomain` set into the base
+  proof; v1.15.1 dropped both. They are signed, and every derived proof shows them. Leave the
+  options out if you do not want that. `vc` passes neither.
+- `AddCustomProof` on a JSON credential or presentation reads a member given in `dto.Proof.Extra`
+  as it reads the typed field, so a hex `proofValue` is refused there too. It refuses a proof
+  without a `type`, which v1.15.1 attached; one that set only `Signature` became `{}`.
+- **Breaking change.** `Verify` reads a proof member of `""`, such as `"challenge": ""`, as part of
+  what the proof signs (VC DI ECDSA 1.0 §3.2.2 step 2 takes the whole proof without `proofValue`),
+  and `Derive` keeps it, but leaves out one that `Verify` refuses even when it is signed, such as an
+  `expires` or an `id` of `""`. v1.15.1 read it as absent, except in `domain` and `previousProof`. So a proof that another implementation signed
+  with such a member now verifies, and one to which somebody added it after signing is refused.
+  Remove the added member, or pass `WithLegacyDocuments`, which accepts it in the members
+  v1.15.1 read as absent; `created` and `expires` of `""` stay refused. The option does not reach a
+  status list: remove the member from the list. A hex or a `JwtProof2020` proof signs no such
+  member and verifies as before. This SDK adds no such member itself. `jsonmap.ParseRawToProof`
+  keeps the member in `Extra`: delete it there before you sign a new proof from the result.
 - **Breaking change.** An empty path (`""`) among the paths of an `ecdsa-sd-2023` credential is
   refused by `AddProofByProvider` and by `Derive`, wrapping `jose.ErrInvalidArgument`. v1.15.1
   dropped it, so an issuer who passed only that got a credential with nothing mandatory. Remove
@@ -1285,6 +1301,7 @@ has is refused with the option too. So is a presentation with a hex or an old
 | JSON-LD credential with a hex proof beside any other | verifies, unless it has a `JsonWebSignature2020` proof or holds a value from the lists below | verifies, but one with such a value can stay refused: have it issued again |
 | `ecdsa-sd-2023` derived credential | verifies, unless it holds a value from the lists below, or one its [upgrade entry](#upgrading-from-pipratejson-gold) names | refused where it is refused by default: derive one that reveals only its mandatory statements again from the base proof; have any other issued again |
 | JSON-LD credential under the VC 1.1 context without `issuanceDate`, any suite | refused | verifies, by the row of its suite |
+| JSON-LD credential to whose proof a member of `""`, such as `"challenge": ""`, was added after signing; not `created`, `expires`, `domain`, `previousProof` or a member the SDK does not know | refused, unless the proof is a hex or a `JwtProof2020` one | verifies, by the row of its suite; the member is not signed |
 | JSON-LD, `vc+jwt` or `vc+sd-jwt` credential that breaks another MUST of its data model, such as an `id` that is no URL, a `credentialStatus` without an `id` under the 1.1 context, or a `credentialSchema` or `evidence` without a `type` | refused | verifies, by the row of its suite or format; a JSON-LD one with `"type": ""`, which v1.15.1 wrote for an empty `vc.Schema.Type`, stays refused: have it issued again |
 | JSON-LD credential not in compacted form, or with a `type` that lacks `VerifiableCredential` | refused | verifies only when every proof is a hex one |
 | VC 1.1 JWT, credential or presentation, under the 2.0 context | refused | verifies |
@@ -2190,7 +2207,10 @@ proof options, with any of ES256, RS256/384/512 and PS256/384/512 and a PSS salt
 `vp.WithLegacyDocuments` a presentation's own proof gets the same second check, so an old
 `JsonWebSignature2020` presentation proof does not sign its `challenge` or `domain` either and is
 refused as a hex one is when the verifier expects them. An
-`ecdsa-sd-2023` proof gets no second check. The old forms (the hex path above and the second
+`ecdsa-sd-2023` proof gets no check over an old form. A proof of any suite with a `challenge`,
+`nonce`, `id`, `jws`, `cryptosuite` or `proofValue` of `""` that nobody signed is checked again
+without it, as v1.15.1 read it: with the option, take such a member as absent, not as the signer's
+word. The old forms (the hex path above and the second
 check) also do not keep a carried credential in its own graph, so anyone holding a presentation
 signed over one can move a member between the presentation and a credential it carries, or between
 two carried credentials (under `@included`, for example), and its proof still verifies: `holder`

@@ -3,13 +3,12 @@ package vc
 import (
 	"context"
 	"fmt"
-	"io"
-	"math"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 )
 
 // HTTPFetcher fetches external resources with limits on response size,
@@ -24,7 +23,8 @@ type HTTPFetcher struct {
 	// MaxRedirects is the number of redirects followed: 0 refuses every
 	// redirect, and a negative value keeps the policy of Client.
 	MaxRedirects int
-	// Timeout bounds the whole request; zero or less sets no timeout.
+	// Timeout bounds the whole request; zero or less sets no timeout. The
+	// Timeout of Client counts too, when it is shorter.
 	Timeout time.Duration
 }
 
@@ -37,15 +37,14 @@ func (f HTTPFetcher) Fetch(ctx context.Context, ref TemplateReference) ([]byte, 
 	if limit <= 0 {
 		return nil, fmt.Errorf("max response size must be positive")
 	}
-	requestCtx := ctx
-	var cancel context.CancelFunc
-	if f.Timeout > 0 {
-		requestCtx, cancel = context.WithTimeout(ctx, f.Timeout)
-		defer cancel()
-	}
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, ref.ID, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref.ID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create template request: %w", boundedError{err})
+	}
+	if f.Timeout > 0 {
+		bound, cancel := context.WithTimeout(req.Context(), f.Timeout)
+		defer cancel()
+		req = req.WithContext(bound)
 	}
 	clientCopy := *client
 	if f.MaxRedirects >= 0 {
@@ -57,6 +56,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, ref TemplateReference) ([]byte, 
 			return nil
 		}
 	}
+	deadline := safehttp.Deadline(client)
 	resp, err := clientCopy.Do(req)
 	if err != nil {
 		// The error carries the request URL or a redirect Location, both chosen
@@ -75,13 +75,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, ref TemplateReference) ([]byte, 
 			return nil, fmt.Errorf("template media type %.64q does not match expected %.64q", contentType, ref.MediaType)
 		}
 	}
-	// One byte past the limit tells a body at the limit from a longer one.
-	// At the largest int64 there is no longer body to tell apart.
-	readLimit := limit
-	if readLimit < math.MaxInt64 {
-		readLimit++
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, readLimit))
+	data, err := safehttp.ReadBody(req.Context(), deadline, resp.Body, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read template response: %w", boundedError{err})
 	}

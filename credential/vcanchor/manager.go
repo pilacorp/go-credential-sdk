@@ -19,7 +19,7 @@ func NewManager(store Store) *Manager {
 }
 
 func (m *Manager) CreateBatch(ctx context.Context, input BatchInput) (*Batch, error) {
-	if m.store == nil {
+	if m == nil || m.store == nil {
 		return nil, fmt.Errorf("store is required")
 	}
 
@@ -74,7 +74,7 @@ func (m *Manager) getBatch(ctx context.Context, issuerDID, externalTreeID string
 // each; a batch keeps one, so keep the others in the application and set
 // Receipt.TxHash for a verifier of that chain.
 func (m *Manager) MarkAnchored(ctx context.Context, issuerDID, externalTreeID, txHash string) error {
-	if m.store == nil {
+	if m == nil || m.store == nil {
 		return fmt.Errorf("store is required")
 	}
 	txHash, err := normalizeTxHash(txHash)
@@ -102,7 +102,7 @@ func (m *Manager) MarkAnchored(ctx context.Context, issuerDID, externalTreeID, t
 }
 
 func (m *Manager) GenerateReceipt(ctx context.Context, issuerDID, externalTreeID, vcHash string) (*Receipt, error) {
-	if m.store == nil {
+	if m == nil || m.store == nil {
 		return nil, fmt.Errorf("store is required")
 	}
 
@@ -135,7 +135,7 @@ func (m *Manager) GenerateReceipt(ctx context.Context, issuerDID, externalTreeID
 // leaf count, scheme and digest, and that the stored transaction, if there is one,
 // is a hash: GenerateReceipt refuses any other. It does not ask the chain.
 func (m *Manager) ValidateStoredBatch(ctx context.Context, issuerDID, externalTreeID string) error {
-	if m.store == nil {
+	if m == nil || m.store == nil {
 		return fmt.Errorf("store is required")
 	}
 

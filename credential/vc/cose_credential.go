@@ -155,6 +155,9 @@ func (c *COSECredential) AddProof(priv string, opts ...CredentialOpt) error {
 // signer provider. The signer receives a SHA-256 digest (of the COSE
 // Sig_structure) and returns 64- or 65-byte r||s.
 func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider, opts ...CredentialOpt) error {
+	if c == nil {
+		return errNilCredential
+	}
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -189,6 +192,9 @@ func (c *COSECredential) AddProofByProvider(signerProvider signer.SignerProvider
 // input to hand out (see GetSigningInput). Sign with AddProofByProvider, whose
 // SignerProvider can delegate to an HSM.
 func (c *COSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt) error {
+	if c == nil {
+		return errNilCredential
+	}
 	if _, err := checkOptions(opts, optrules.Attach, optrules.COSE); err != nil {
 		return err
 	}
@@ -200,6 +206,9 @@ func (c *COSECredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 // can attach one (AddCustomProof is not supported). Sign with
 // AddProofByProvider, whose SignerProvider can delegate to an HSM.
 func (c *COSECredential) GetSigningInput() ([]byte, error) {
+	if c == nil {
+		return nil, errNilCredential
+	}
 	return nil, fmt.Errorf("%w: a COSE credential has no signing input to sign outside the SDK; sign it with AddProofByProvider", errors.ErrUnsupported)
 }
 
@@ -207,7 +216,7 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 	// Before executeOptions: it checks the proof on another goroutine, where a
 	// nil dereference would end the process instead of the caller's call.
 	if c == nil {
-		return fmt.Errorf("credential is nil")
+		return errNilCredential
 	}
 	if err := checkVerifyOptions(opts, optrules.COSE); err != nil {
 		return err
@@ -221,6 +230,9 @@ func (c *COSECredential) Verify(opts ...CredentialOpt) error {
 // Serialize returns a copy of the full COSE_Sign1 bytes, so changing it does
 // not change what Hash and Verify read.
 func (c *COSECredential) Serialize() (any, error) {
+	if c == nil {
+		return nil, errNilCredential
+	}
 	if !c.env.Signed() {
 		return nil, fmt.Errorf("credential must be signed before serializing")
 	}
@@ -229,6 +241,9 @@ func (c *COSECredential) Serialize() (any, error) {
 
 // Hash returns SHA-256 of the full COSE_Sign1 bytes, hex-encoded.
 func (c *COSECredential) Hash() (string, error) {
+	if c == nil {
+		return "", errNilCredential
+	}
 	if !c.env.Signed() {
 		return "", fmt.Errorf("credential must be signed before hashing")
 	}
@@ -239,6 +254,9 @@ func (c *COSECredential) Hash() (string, error) {
 // GetContents returns a copy of the payload as signed, or as it will be
 // signed before AddProofByProvider.
 func (c *COSECredential) GetContents() ([]byte, error) {
+	if c == nil {
+		return nil, errNilCredential
+	}
 	return bytes.Clone(c.env.Payload()), nil
 }
 

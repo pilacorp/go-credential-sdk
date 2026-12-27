@@ -84,13 +84,12 @@ func (c *credentialOptions) pinToSign() processor.JSONLDOptions {
 }
 
 // readOptions applies opts alone. getOptions also builds the resolver, which a
-// caller that reads one field has no use for.
+// caller that reads one field has no use for. checkOptions of vc or vp has
+// refused a nil one before.
 func readOptions(opts []CredentialOpt) credentialOptions {
 	var c credentialOptions
 	for _, opt := range opts {
-		if opt != nil {
-			opt(&c)
-		}
+		opt(&c)
 	}
 	return c
 }

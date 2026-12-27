@@ -26,6 +26,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/legacyctx"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
@@ -88,6 +89,9 @@ func (m *JSONMap) ToMap() (map[string]interface{}, error) {
 // Undefined terms are an error: they were never signed. opts carries the loader
 // of the contexts this SDK does not bundle.
 func (m *JSONMap) LegacyHexCanonicalize(opts ...processor.JSONLDOptions) ([]byte, error) {
+	if m == nil {
+		return nil, fmt.Errorf("jsonmap: JSONMap is nil")
+	}
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return nil, err
@@ -176,7 +180,8 @@ func (m *JSONMap) CanonicalizeFull(opts ...processor.JSONLDOptions) ([]byte, err
 	return processor.ComputeDigest(canonicalDoc)
 }
 
-// ProofOpt configures proof creation.
+// ProofOpt configures proof creation. A nil option is refused with
+// jose.ErrInvalidArgument.
 type ProofOpt func(*proofOptions)
 
 type proofOptions struct {
@@ -230,6 +235,9 @@ func domainValue(domain string) dto.StringOrStrings {
 // its curve and point, so one without them is refused here, before the
 // document is touched or anything is signed.
 func newProofOptions(opts ...ProofOpt) (*proofOptions, error) {
+	if err := optrules.RefuseNil(opts); err != nil {
+		return nil, fmt.Errorf("jsonmap: %w", err)
+	}
 	o := &proofOptions{}
 	for _, opt := range opts {
 		opt(o)
@@ -244,7 +252,7 @@ func newProofOptions(opts ...ProofOpt) (*proofOptions, error) {
 // AddECDSAProof adds an ECDSA proof to the JSONMap. verificationMethod must
 // be a full DID URL (caller's responsibility to resolve/normalize).
 func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificationMethod, proofPurpose string, opts ...ProofOpt) (err error) {
-	if m == nil {
+	if m == nil || *m == nil {
 		return fmt.Errorf("jsonmap: JSONMap is nil")
 	}
 	if signerProvider == nil {
@@ -330,15 +338,20 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 }
 
 // AddCustomProof attaches a proof signed outside the SDK, with a high-S ECDSA
-// signature folded to low-S (lowSProof).
+// signature folded to low-S (lowSProof). A member given in proof.Extra under the
+// name of a typed field is read as that field. A proof without a type is refused.
 func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
-	if m == nil {
+	if m == nil || *m == nil {
 		return fmt.Errorf("JSONMap is nil")
 	}
 	if proof == nil {
 		return fmt.Errorf("proof is nil")
 	}
-	m.appendProof(lowSProof(*proof))
+	given := diproof.Normalize(*proof)
+	if t := given.Extra["type"]; given.Type == "" && (t == nil || t == "") {
+		return fmt.Errorf("proof has no type: set Type and the members it needs; Signature is for a JWT only")
+	}
+	m.appendProof(lowSProof(given))
 
 	return nil
 }
@@ -377,6 +390,12 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	if resolver == nil {
 		return fmt.Errorf("jsonmap: document resolver is required")
 	}
+	cfg, err := proofVerifyConfigFrom(opts)
+	if err != nil {
+		return err
+	}
+	given := diproof.Normalize(*proof)
+	proof = &given
 	if err := checkRawProof(proof.Type, proof.ToMap()); err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
@@ -391,7 +410,6 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 			errtext.Clip(suite), DataIntegrityProof, ECDSARDFC2019)
 	}
 
-	cfg := proofVerifyConfigFrom(opts)
 	ok, err := m.verifyOneProof(resolver, proof, cfg, &digestCache{jsonld: cfg.jsonld, lossyLegacyHex: cfg.lossyLegacyHex, legacyForm: cfg.legacyForm}, nil)
 	if err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
@@ -450,7 +468,10 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 	if resolver == nil {
 		return false, fmt.Errorf("document resolver is required")
 	}
-	cfg := proofVerifyConfigFrom(opts)
+	cfg, err := proofVerifyConfigFrom(opts)
+	if err != nil {
+		return false, err
+	}
 	if err := m.CheckProofCount(cfg.maxProofs); err != nil {
 		return false, err
 	}
@@ -559,7 +580,7 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return false, err
 	}
 
-	covers, err := m.verifySignature(vm, proof, cache)
+	covers, err := m.verifyAsReceived(vm, proof, cache)
 	if err != nil || covers == coversNothing {
 		return false, err
 	}
@@ -571,6 +592,27 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 		return false, ErrChallengeUnsigned
 	}
 	return true, nil
+}
+
+// verifyAsReceived checks proof's signature over every member the proof has. The
+// configuration to hash is the whole proof without proofValue (VC DI ECDSA 1.0
+// §3.2.2 step 2, §3.5.9 step 1), so a "" its signer wrote is signed, and one
+// that somebody added later is not.
+//
+// SDK v1.15.1 and earlier read such a "" as absent and accept the later one.
+// With legacyForm a proof that has one is therefore checked again without it.
+// No form of an older SDK holds a "", so the first check is over the standard
+// form alone.
+func (m *JSONMap) verifyAsReceived(vm *verificationmethod.VerificationMethodEntry, proof *dto.Proof, cache *digestCache) (coverage, error) {
+	without, had := diproof.WithoutEmptyMembers(*proof)
+	if !had || !cache.legacyForm {
+		return m.verifySignature(vm, proof, cache)
+	}
+	covers, err := cache.standardOnly(func() (coverage, error) { return m.verifySignature(vm, proof, cache) })
+	if err == nil && covers != coversNothing {
+		return covers, nil
+	}
+	return m.verifySignature(vm, &without, cache)
 }
 
 // coverage is what a proof's signature covers, once it holds.
@@ -717,9 +759,7 @@ func signatureField(proofType string) string {
 // proof options in §3.5.9 step 1 (ecdsa-sd-2023).
 // No property is filtered here — every option the signer put on the proof,
 // including ones this SDK does not model, is part of the hash; the document's
-// @context decides which terms are meaningful. dto.Proof does not carry an
-// empty string, so an option another implementation signed as "" is missing
-// here and its proof is refused.
+// @context decides which terms are meaningful.
 func (m *JSONMap) ecdsaProofConfig(proof *dto.Proof) (map[string]interface{}, error) {
 	if proof == nil {
 		return nil, fmt.Errorf("proof is nil")
@@ -989,8 +1029,11 @@ func (m *JSONMap) appendProof(p dto.Proof) {
 }
 
 // ParseRawToProof converts a JSON proof object to a Proof struct. Properties
-// the struct has no field for are kept in Proof.Extra so the proof
-// configuration hashed at verification time matches what the signer hashed.
+// the struct has no field for, and a "" under the name of a string field, are
+// kept in Proof.Extra so the proof configuration hashed at verification time
+// matches what the signer hashed. Delete such a "" from Extra before you sign a
+// new proof from the result, or attach one whose signer did not sign it: it is
+// hashed and written out like any other member.
 func ParseRawToProof(proof interface{}) (dto.Proof, error) {
 	if proof == nil {
 		return dto.Proof{}, fmt.Errorf("JSONMap has no proof")
@@ -999,7 +1042,7 @@ func ParseRawToProof(proof interface{}) (dto.Proof, error) {
 	if !ok {
 		return dto.Proof{}, fmt.Errorf("invalid proof format: expected map[string]interface{}, got %T", proof)
 	}
-	return dto.ProofFromMap(proofMap), nil
+	return diproof.FromDocument(proofMap), nil
 }
 
 // DIDFromField accepts either a plain string DID or an object form
@@ -1020,7 +1063,8 @@ func DIDFromField(v interface{}) (string, bool) {
 	return "", false
 }
 
-// ProofVerifyOpt configures VerifyProof and VerifyDetachedProof.
+// ProofVerifyOpt configures VerifyProof and VerifyDetachedProof. A nil option is
+// refused with jose.ErrInvalidArgument.
 type ProofVerifyOpt func(*proofVerifyConfig)
 
 type proofVerifyConfig struct {
@@ -1061,6 +1105,8 @@ type proofVerifyConfig struct {
 	// add, change or remove it. A JsonWebSignature2020 proof that does not verify
 	// is checked once more as v1.8.0 to v1.15.1 made it (the lossy form, no proof
 	// options, RS and PS algorithms, any PSS salt).
+	//
+	// It also accepts a proof member of "" that nobody signed (verifyAsReceived).
 	legacyForm bool
 }
 
@@ -1072,15 +1118,16 @@ func init() {
 	}
 }
 
-func proofVerifyConfigFrom(opts []ProofVerifyOpt) proofVerifyConfig {
+func proofVerifyConfigFrom(opts []ProofVerifyOpt) (proofVerifyConfig, error) {
 	var cfg proofVerifyConfig
+	if err := optrules.RefuseNil(opts); err != nil {
+		return cfg, fmt.Errorf("jsonmap: %w", err)
+	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
+		opt(&cfg)
 	}
 	cfg.jsonld = cfg.jsonld.Pinned()
-	return cfg
+	return cfg, nil
 }
 
 // WithExpectedProofPurpose is the expectedProofPurpose of Data Integrity 1.0
@@ -1274,6 +1321,9 @@ func (m *JSONMap) DocumentDigest(opts ...processor.JSONLDOptions) ([]byte, error
 // The signer must sign SHA-256(hashData), not hashData itself. opts carries the
 // loader of the contexts this SDK does not bundle.
 func (m *JSONMap) ProofHashData(docHash []byte, proof *dto.Proof, opts ...processor.JSONLDOptions) ([]byte, error) {
+	if m == nil {
+		return nil, fmt.Errorf("jsonmap: JSONMap is nil")
+	}
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return nil, err

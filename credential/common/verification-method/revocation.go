@@ -108,6 +108,9 @@ func (vm *VerificationMethodEntry) revokedError(now time.Time, byDefault bool) e
 // embedded-proof, the JWT and the COSE verifiers all call it, so they hold a key
 // to one rule. The error wraps ErrKeyRevoked when vm is revoked by now.
 func (vm *VerificationMethodEntry) RequireUsableToVerify(accept didresolver.AcceptKeyFunc) error {
+	if vm == nil {
+		return errNilMethod
+	}
 	return vm.usableToVerifyAt(time.Now(), accept)
 }
 

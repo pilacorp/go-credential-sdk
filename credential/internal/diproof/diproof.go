@@ -6,6 +6,7 @@ package diproof
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -14,6 +15,60 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
+
+// Normalize returns p as its JSON object reads: a member the caller put in Extra
+// under the name of a typed field moves to that field. dto.Proof.ToMap writes
+// both out alike, so a check that read only the typed fields would let through
+// in Extra what it refuses in them. Every entry that takes a caller's Data
+// Integrity proof calls it first.
+//
+// No member is lost: one a typed field cannot hold, such as a "" or a null, which
+// another signer may have signed, stays in Extra. Only the form of a list of one
+// domain or previousProof changes, to the string, which signs the same.
+func Normalize(p dto.Proof) dto.Proof {
+	members := p.ToMap()
+	out := keepLost(dto.ProofFromMap(members), members, func(interface{}) bool { return true })
+	out.Signature = p.Signature
+	return out
+}
+
+// FromDocument reads a proof received in a document. A typed field cannot say
+// that a "" was there, so such a member stays in Extra: the signature covers the
+// whole proof without proofValue (VC DI ECDSA 1.0 §3.2.2 step 2, §3.5.9 step 1).
+// A null reads as absent, as it does in JSON-LD.
+func FromDocument(members map[string]interface{}) dto.Proof {
+	return keepLost(dto.ProofFromMap(members), members, func(value interface{}) bool { return value == "" })
+}
+
+// WithoutEmptyMembers returns p without each "" in Extra that a typed field would
+// have lost, and whether it had one.
+func WithoutEmptyMembers(p dto.Proof) (dto.Proof, bool) {
+	extra := maps.Clone(p.Extra)
+	maps.DeleteFunc(extra, func(name string, value interface{}) bool {
+		return value == "" && len(dto.ProofFromMap(map[string]interface{}{name: ""}).ToMap()) == 0
+	})
+	if len(extra) == len(p.Extra) {
+		return p, false
+	}
+	p.Extra = extra
+	return p, true
+}
+
+// keepLost puts into the Extra of p, read from members, the members that p does
+// not write out and keep accepts.
+func keepLost(p dto.Proof, members map[string]interface{}, keep func(value interface{}) bool) dto.Proof {
+	written := p.ToMap()
+	for name, value := range members {
+		if _, ok := written[name]; ok || !keep(value) {
+			continue
+		}
+		if p.Extra == nil {
+			p.Extra = map[string]interface{}{}
+		}
+		p.Extra[name] = value
+	}
+	return p
+}
 
 // CheckDates refuses a proof whose created or expires is there and is not an
 // XML Schema dateTimeStamp, as §2.1 requires of both, null and "" included.
@@ -42,14 +97,11 @@ func CheckDates(proofType string, raw map[string]interface{}) error {
 // its expires, at the current time less leeway: §2.1, expires "specifies when
 // the proof expires". It bounds the proof, not the document, so it is for a
 // document whose proofs verified. A created in the future is not refused, as
-// a JWT's iat is not. A proof the caller built may hold expires in Extra, which
-// dto.Proof.ToMap writes out as proof.expires, so it is read there too.
+// a JWT's iat is not. It reads the typed field: a proof the caller built goes
+// through Normalize first.
 func CheckExpires(proofs []dto.Proof, leeway time.Duration) error {
 	for i := range proofs {
 		stated := proofs[i].Expires
-		if stated == "" {
-			stated, _ = proofs[i].Extra["expires"].(string)
-		}
 		if proofs[i].Type == jwtproof.ProofType || stated == "" {
 			continue
 		}

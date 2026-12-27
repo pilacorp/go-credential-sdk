@@ -252,6 +252,9 @@ func (o *credentialOptions) setsKeyRule() bool { return o.keyRule.IsSet() }
 // and format. Every public entry calls it first, before any DID is resolved
 // or anything is signed.
 func checkOptions(opts []CredentialOpt, at optrules.Entry, f optrules.Format) (*credentialOptions, error) {
+	if err := optrules.RefuseNil(opts); err != nil {
+		return nil, err
+	}
 	o := getOptions(opts...)
 	if err := credentialRules.Check(o, at, f); err != nil {
 		return nil, err

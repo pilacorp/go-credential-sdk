@@ -16,8 +16,9 @@ import (
 
 // externalProofFor runs the external signing flow against cred and returns the
 // proof it produces: GetSigningInput → CreateProofSigning → sign →
-// EncodeMultibaseKey. This is the proof shape AddCustomProof exists for.
-func externalProofFor(t *testing.T, cred *vc.JSONCredential, priv *ecdsa.PrivateKey, vmURL string) *dto.Proof {
+// EncodeMultibaseKey. This is the proof shape AddCustomProof exists for. edits
+// change the proof before it is signed.
+func externalProofFor(t *testing.T, cred *vc.JSONCredential, priv *ecdsa.PrivateKey, vmURL string, edits ...func(*dto.Proof)) *dto.Proof {
 	t.Helper()
 
 	proof := &dto.Proof{
@@ -26,6 +27,9 @@ func externalProofFor(t *testing.T, cred *vc.JSONCredential, priv *ecdsa.Private
 		Created:            "2026-01-01T00:00:00Z",
 		VerificationMethod: vmURL,
 		ProofPurpose:       "assertionMethod",
+	}
+	for _, edit := range edits {
+		edit(proof)
 	}
 
 	docHash, err := cred.GetSigningInput()
@@ -262,5 +266,48 @@ func TestVC_LegacyDocumentsKeepsTheBadSignatureError(t *testing.T) {
 	}
 	if plain.Error() != legacy.Error() {
 		t.Errorf("WithLegacyDocuments changed the error:\n got %v\nwant %v", legacy, plain)
+	}
+}
+
+// moveToExtra returns the proof with every member in Extra, as a caller holds
+// one who filled dto.Proof from a map.
+func moveToExtra(p *dto.Proof) *dto.Proof { return &dto.Proof{Extra: p.ToMap()} }
+
+// dto.Proof writes Extra out as proof members, so the proof attached is the
+// same one, and is judged the same way, wherever its members were given.
+func TestAddCustomProof_MembersInExtra(t *testing.T) {
+	did, priv, resolver := customProofDIDs(t)
+
+	cred := customProofCredential(t, did)
+	proof := moveToExtra(externalProofFor(t, cred, priv, did+"#key-1"))
+	if err := cred.AddCustomProof(proof, vc.WithVerifyProof(), vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("a valid external proof was refused: %v", err)
+	}
+	if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
+		t.Fatalf("the attached proof does not verify: %v", err)
+	}
+
+	cred = customProofCredential(t, did)
+	// A multibase proofValue starts with its base: "z" or "u" (Data Integrity §2.4).
+	hexProof := externalProofFor(t, cred, priv, did+"#key-1")
+	hexProof.ProofValue = strings.Repeat("ab", 64)
+	expired := externalProofFor(t, cred, priv, did+"#key-1", func(p *dto.Proof) { p.Expires = "2026-01-02T00:00:00Z" })
+	for name, tt := range map[string]struct {
+		proof *dto.Proof
+		opts  []vc.CredentialOpt
+		want  string
+	}{
+		"hex proofValue": {proof: hexProof, want: "multibase"},
+		"expired":        {proof: expired, opts: []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithResolver(resolver)}, want: "expired"},
+	} {
+		for where, p := range map[string]*dto.Proof{"typed": tt.proof, "in Extra": moveToExtra(tt.proof)} {
+			err := cred.AddCustomProof(p, tt.opts...)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("%s, %s: %v, want %q", name, where, err, tt.want)
+			}
+		}
+	}
+	if proofOnDocument(t, cred) != nil {
+		t.Error("a refused proof was attached")
 	}
 }

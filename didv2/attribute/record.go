@@ -56,6 +56,8 @@ const (
 var ErrJsonWebKeyNotAccepted = errors.New("did-registrar does not accept JsonWebKey methods yet; " +
 	"publish a secp256k1 key as publicKeyHex or a P-256 key as publicKeyMultibase")
 
+var errNilRecord = errors.New("attribute record is nil")
+
 // Record is the JSON value of a key/N attribute.
 type Record struct {
 	// PublicKey is the key: hex as in publicKeyHex for secp256k1, multibase for a
@@ -124,6 +126,9 @@ type VMRecord struct {
 //
 // It does not check that the key text is a key.
 func (r *Record) Validate() error {
+	if r == nil {
+		return errNilRecord
+	}
 	if r.PublicKey == "" || strings.TrimSpace(r.PublicKey) != r.PublicKey {
 		return fmt.Errorf("record.k (public key) is empty or padded with space: %s", errtext.Quote(r.PublicKey))
 	}

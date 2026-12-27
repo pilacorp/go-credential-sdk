@@ -1,6 +1,8 @@
 package vp
 
 import (
+	"fmt"
+
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 )
@@ -245,7 +247,13 @@ func (o *presentationOptions) setsKeyRule() bool { return o.keyRule.IsSet() }
 // and format. Every public entry calls it first, before any DID is resolved
 // or anything is signed.
 func checkOptions(opts []PresentationOpt, at optrules.Entry, f optrules.Format) (*presentationOptions, error) {
+	if err := optrules.RefuseNil(opts); err != nil {
+		return nil, err
+	}
 	o := getOptions(opts...)
+	if err := optrules.RefuseNil(o.vcOpts); err != nil {
+		return nil, fmt.Errorf("WithVCValidation: %w", err)
+	}
 	if err := presentationRules.Check(o, at, f); err != nil {
 		return nil, err
 	}

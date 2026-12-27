@@ -174,6 +174,9 @@ func (p *COSEPresentation) AddProof(priv string, opts ...PresentationOpt) error 
 }
 
 func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvider, opts ...PresentationOpt) error {
+	if p == nil {
+		return errNilPresentation
+	}
 	if signerProvider == nil {
 		return fmt.Errorf("signer provider cannot be nil")
 	}
@@ -230,6 +233,9 @@ func (p *COSEPresentation) AddProofByProvider(signerProvider signer.SignerProvid
 // input to hand out (see GetSigningInput). Sign with AddProofByProvider, whose
 // SignerProvider can delegate to an HSM.
 func (p *COSEPresentation) AddCustomProof(proof *dto.Proof, opts ...PresentationOpt) error {
+	if p == nil {
+		return errNilPresentation
+	}
 	if _, err := checkOptions(opts, optrules.Attach, optrules.COSE); err != nil {
 		return err
 	}
@@ -241,13 +247,16 @@ func (p *COSEPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 // can attach one (AddCustomProof is not supported). Sign with
 // AddProofByProvider, whose SignerProvider can delegate to an HSM.
 func (p *COSEPresentation) GetSigningInput() ([]byte, error) {
+	if p == nil {
+		return nil, errNilPresentation
+	}
 	return nil, fmt.Errorf("%w: a COSE presentation has no signing input to sign outside the SDK; sign it with AddProofByProvider", errors.ErrUnsupported)
 }
 
 func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 	// As on COSECredential: a nil presentation is an error, not a panic.
 	if p == nil {
-		return fmt.Errorf("presentation is nil")
+		return errNilPresentation
 	}
 	if err := checkVerifyOptions(opts, optrules.COSE); err != nil {
 		return err
@@ -262,6 +271,9 @@ func (p *COSEPresentation) Verify(opts ...PresentationOpt) error {
 // Serialize returns a copy of the full COSE_Sign1 bytes, so changing it does
 // not change what Hash and Verify read.
 func (p *COSEPresentation) Serialize() (any, error) {
+	if p == nil {
+		return nil, errNilPresentation
+	}
 	if !p.env.Signed() {
 		return nil, fmt.Errorf("presentation must be signed before serializing")
 	}
@@ -269,6 +281,9 @@ func (p *COSEPresentation) Serialize() (any, error) {
 }
 
 func (p *COSEPresentation) Hash() (string, error) {
+	if p == nil {
+		return "", errNilPresentation
+	}
 	if !p.env.Signed() {
 		return "", fmt.Errorf("presentation must be signed before hashing")
 	}
@@ -279,6 +294,9 @@ func (p *COSEPresentation) Hash() (string, error) {
 // GetContents returns a copy of the payload as signed, or as it will be
 // signed before AddProofByProvider.
 func (p *COSEPresentation) GetContents() ([]byte, error) {
+	if p == nil {
+		return nil, errNilPresentation
+	}
 	return bytes.Clone(p.env.Payload()), nil
 }
 

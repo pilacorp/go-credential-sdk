@@ -164,6 +164,15 @@ func (c *digestCache) legacyView() *digestCache {
 	return c.legacy
 }
 
+// standardOnly runs check with the older SDK forms off. What check canonicalizes
+// stays in c.
+func (c *digestCache) standardOnly(check func() (coverage, error)) (coverage, error) {
+	legacyForm, lossyLegacyHex := c.legacyForm, c.lossyLegacyHex
+	c.legacyForm, c.lossyLegacyHex = false, false
+	defer func() { c.legacyForm, c.lossyLegacyHex = legacyForm, lossyLegacyHex }()
+	return check()
+}
+
 // orLegacyForm runs verify on c and, when legacyForm is on and
 // that did not verify, once more on legacyView. Only a success of the second
 // run changes the answer; otherwise the error names both causes, the standard

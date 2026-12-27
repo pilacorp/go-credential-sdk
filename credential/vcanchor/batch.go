@@ -59,6 +59,9 @@ func BuildBatch(input BatchInput) (*Batch, error) {
 // transaction that anchored the root, 32 bytes of hex, or empty while there is
 // none yet; Receipt writes it into the receipt and does not look it up.
 func (b *Batch) Receipt(vcHash, txHash string) (*Receipt, error) {
+	if b == nil {
+		return nil, fmt.Errorf("batch is nil")
+	}
 	normalized, raw, err := normalizeHash32(vcHash)
 	if err != nil {
 		return nil, err

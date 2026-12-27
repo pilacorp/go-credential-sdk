@@ -15,6 +15,7 @@ import (
 	whatwgurl "github.com/nlnwa/whatwg-url/url"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/urlx"
 )
 
@@ -121,6 +122,9 @@ func renderMethodError(err error) error {
 // Of opts only WithContextLoader is read: it supplies the contexts that
 // expansion needs and the SDK does not bundle.
 func ParseRenderMethods(data CredentialData, opts ...CredentialOpt) ([]RenderMethod, error) {
+	if err := optrules.RefuseNil(opts); err != nil {
+		return nil, err
+	}
 	raw, ok := data["renderMethod"]
 	if !ok || raw == nil {
 		return nil, nil

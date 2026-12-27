@@ -47,7 +47,7 @@ import (
 // removed together with WithLegacyDocuments in a later minor release.
 func LegacyHash(c Credential, limits ...processor.JSONLDLimits) (string, error) {
 	if c == nil || reflect.ValueOf(c).Kind() == reflect.Pointer && reflect.ValueOf(c).IsNil() {
-		return "", fmt.Errorf("credential is nil")
+		return "", errNilCredential
 	}
 	switch v := c.(type) {
 	case *ECDSASDCredential:

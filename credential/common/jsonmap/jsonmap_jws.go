@@ -38,7 +38,7 @@ const (
 // this SDK implements from the suite's table (§3.1): ES256 or PS256. The signer
 // signs the SHA-256 digest of the JWS signing input.
 func (m *JSONMap) AddJWSProof(signerProvider signer.SignerProvider, verificationMethod, proofPurpose string, opts ...ProofOpt) (err error) {
-	if m == nil {
+	if m == nil || *m == nil {
 		return fmt.Errorf("jsonmap: JSONMap is nil")
 	}
 	if signerProvider == nil {

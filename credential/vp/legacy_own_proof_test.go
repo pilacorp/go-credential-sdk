@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Presentations an older SDK signed with its own proof, all with test keys.
@@ -330,22 +330,81 @@ func TestVP_LegacyDocumentsGateRefusalWithNothingToApproveGetsNoHint(t *testing.
 	}
 }
 
-// vp.WithVCValidation(nil) under WithLegacyDocuments is refused or ignored
-// like any nil option, not a panic.
-func TestVP_LegacyDocumentsNilVCOptionDoesNotPanic(t *testing.T) {
-	raw := legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder})
-	pres, err := vp.ParsePresentation(raw)
+// vp.WithVCValidation(nil) under WithLegacyDocuments is refused, though the
+// presentation carries no credential that would take the option.
+func TestVP_LegacyDocumentsNilVCOptionIsRefused(t *testing.T) {
+	pres, err := vp.ParsePresentation(legacyHexVPWith(t, "holder", map[string]any{"id": legacyOwnProofHolder}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("panic: %v", r)
+	err = pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation(nil))
+	if !errors.Is(err, jose.ErrInvalidArgument) {
+		t.Fatalf("err = %v, want jose.ErrInvalidArgument", err)
+	}
+}
+
+// A proof member of "" that somebody added after signing is not signed, so the
+// proof is refused, on a credential and on a presentation. WithLegacyDocuments
+// accepts it, as v1.15.1 did.
+func TestLegacyDocuments_AcceptsAnUnsignedEmptyMember(t *testing.T) {
+	const did = "did:example:empty-member"
+	docs, prov := joseVPFixture(t, did)
+	pin := []vc.CredentialOpt{vc.WithVerificationMethodKey("key-1"), vc.WithResolver(docs)}
+	cred, err := vc.NewJSONCredential(joseVPCredentialContents(did))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(prov, pin...); err != nil {
+		t.Fatal(err)
+	}
+	contents := joseVPContents(did)
+	contents.VerifiableCredentials = []vc.Credential{cred}
+	pres, err := vp.NewJSONPresentation(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(prov, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(docs)); err != nil {
+		t.Fatal(err)
+	}
+	withEmptyMember := func(doc interface{ Serialize() (interface{}, error) }) []byte {
+		out, err := doc.Serialize()
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	got := pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation(nil))
-	want := pres.Verify(vp.WithResolver(legacyOwnProofResolver(t)), vp.WithLegacyDocuments(), vp.WithVCValidation())
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("with a nil option: err = %v, want as without it: %v", got, want)
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["proof"].(map[string]any)["nonce"] = ""
+		if raw, err = json.Marshal(m); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	rawVC, rawVP := withEmptyMember(cred), withEmptyMember(pres)
+	parseVC := func(opts ...vc.CredentialOpt) error {
+		_, err := vc.ParseCredential(rawVC, append(opts, vc.WithVerifyProof(), vc.WithResolver(docs))...)
+		return err
+	}
+	parseVP := func(opts ...vp.PresentationOpt) error {
+		_, err := vp.ParsePresentation(rawVP, append(opts, vp.WithVerifyProof(), vp.WithResolver(docs))...)
+		return err
+	}
+	if err := parseVC(); err == nil {
+		t.Error("credential verified without WithLegacyDocuments")
+	}
+	if err := parseVC(vc.WithLegacyDocuments()); err != nil {
+		t.Errorf("credential with WithLegacyDocuments: %v", err)
+	}
+	if err := parseVP(); err == nil {
+		t.Error("presentation verified without WithLegacyDocuments")
+	}
+	if err := parseVP(vp.WithLegacyDocuments()); err != nil {
+		t.Errorf("presentation with WithLegacyDocuments: %v", err)
 	}
 }

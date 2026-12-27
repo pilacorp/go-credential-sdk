@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -34,6 +35,10 @@ type HardhatArtifact struct {
 	SourceName   string          `json:"sourceName"`
 	ABI          json.RawMessage `json:"abi"`
 }
+
+// errNotInitialized is what an EthereumDIDRegistry not made by
+// NewEthereumDIDRegistry answers.
+var errNotInitialized = errors.New("the DID registry is not initialized: make it with NewEthereumDIDRegistry")
 
 type EthereumDIDRegistry struct {
 	contract  *bind.BoundContract
@@ -80,6 +85,9 @@ func NewEthereumDIDRegistry(rpcURL string, didAddress string, chainID int64) (*E
 // GenerateSetAttributeTx generates a raw, unsigned transaction for setting an attribute.
 // This function retains the optimizations (accepts *ecdsa.PrivateKey and *big.Int validity).
 func (e *EthereumDIDRegistry) GenerateSetAttributeTx(ctx context.Context, privKey, address, value string) (*SubmitDIDTX, error) {
+	if e == nil || e.contract == nil {
+		return nil, errNotInitialized
+	}
 
 	result := SubmitDIDTX{}
 	privateKey, err := ParsePrivateKey(privKey)
@@ -164,17 +172,20 @@ func (e *EthereumDIDRegistry) newDefaultTransactionOpts(ctx context.Context, pri
 // GenerateSetAttributeTx generates a raw, unsigned transaction for setting an attribute.
 // This function retains the optimizations (accepts *ecdsa.PrivateKey and *big.Int validity).
 func (e *EthereumDIDRegistry) ReGenerateSetAttributeTx(ctx context.Context, privKey, value string) (*SubmitDIDTX, error) {
+	if e == nil || e.contract == nil {
+		return nil, errNotInitialized
+	}
 
 	result := SubmitDIDTX{}
 	privateKey, err := ParsePrivateKey(privKey)
+	if err != nil {
+		return &result, err
+	}
 	publicKeyECDSA, ok := privateKey.Public().(*ecdsa.PublicKey)
 	if !ok {
 		return nil, fmt.Errorf("-----error casting public key to ECDSA")
 	}
 	address := strings.ToLower(crypto.PubkeyToAddress(*publicKeyECDSA).Hex())
-	if err != nil {
-		return &result, err
-	}
 
 	// Prepare inputs
 	didAddress, nameBytes, valueBytes, validity, err := PrepareAttributeInputs(address, AttributeName, value)
