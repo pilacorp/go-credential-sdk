@@ -340,9 +340,11 @@ func (e *JSONCredential) CreateProofSigning(docHash []byte, proof *dto.Proof) ([
 // in proof.verificationMethod is resolved and the signature checked against
 // that key, so a proof signed over the wrong digest or by the wrong key fails
 // here rather than at whoever receives the credential. A proof at or past its
-// expires is refused with jwt.ErrExpired, as Verify refuses it. It costs one DID
-// resolution; without the option the proof is not checked, as before. The
-// credential is held to its data model either way (ErrNonConformingDocument).
+// expires is refused with jwt.ErrExpired, as Verify refuses it. A created without
+// a time zone passes, as it does there; whoever writes the proof MUST state the
+// zone (VC Data Integrity 1.0 §2.1). It costs one DID resolution; without the
+// option the proof is not checked, as before. The credential is held to its data
+// model either way (ErrNonConformingDocument).
 // Only ecdsa-rdfc-2019 can be checked this way — see
 // jsonmap.JSONMap.VerifyDetachedProof.
 //

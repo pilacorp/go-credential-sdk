@@ -287,28 +287,47 @@ func TestVerifyProof_RefusesNonStringCreated(t *testing.T) {
 	}
 }
 
-// VC Data Integrity 1.0 §2.1: created and expires, when present, MUST be a
-// dateTimeStamp. A caller attaching a proof with WithVerifyProof learns it there.
-func TestVerifyDetachedProof_RefusesADateThatIsNoDateTimeStamp(t *testing.T) {
+// VC Data Integrity 1.0 §2.1 lets a processor consume a date without a time zone.
+// The SDK does for created and not for expires. A caller attaching a proof with
+// WithVerifyProof gets the same answer.
+func TestProofDatesWithoutATimeZone(t *testing.T) {
 	sp, pub := testKeyPair(t)
-	m := testCredential()
-	proof := &dto.Proof{
-		Type:               DataIntegrityProof,
-		Created:            "2026-01-01T00:00:00", // no time zone
-		VerificationMethod: "did:example:issuer#key-1",
-		ProofPurpose:       "assertionMethod",
-		Cryptosuite:        ECDSARDFC2019,
-	}
-	attachSignedECDSAProof(t, &m, sp, proof)
-	delete(m, "proof")
-	if err := (&m).VerifyDetachedProof(issuerResolver(t, pub), proof); err == nil || !strings.Contains(err.Error(), "invalid proof.created") {
-		t.Errorf("err = %v, want proof.created refused", err)
+	for name, tc := range map[string]struct{ created, expires, refused string }{
+		"created": {created: "2026-01-01T00:00:00"},
+		"expires": {created: "2026-01-01T00:00:00Z", expires: "2999-01-01T00:00:00", refused: "invalid proof.expires"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := testCredential()
+			proof := &dto.Proof{
+				Type:               DataIntegrityProof,
+				Created:            tc.created,
+				Expires:            tc.expires,
+				VerificationMethod: "did:example:issuer#key-1",
+				ProofPurpose:       "assertionMethod",
+				Cryptosuite:        ECDSARDFC2019,
+			}
+			attachSignedECDSAProof(t, &m, sp, proof)
+			check := func(entry string, err error) {
+				if tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+					t.Errorf("%s: err = %v, want %q", entry, err, tc.refused)
+				}
+			}
+			for _, targetVM := range []string{"", "did:example:issuer#key-1"} {
+				ok, err := m.VerifyProof(issuerResolver(t, pub), targetVM)
+				if ok != (err == nil) {
+					t.Errorf("ok = %v with err = %v", ok, err)
+				}
+				check("VerifyProof", err)
+			}
+			delete(m, "proof")
+			check("VerifyDetachedProof", m.VerifyDetachedProof(issuerResolver(t, pub), proof))
+		})
 	}
 }
 
 // The decoder drops null and "", so a proof signed without the member would
 // verify with it added.
-func TestVerifyProof_RefusesAProofDateThatIsNoDateTimeStamp(t *testing.T) {
+func TestVerifyProof_RefusesAProofDateThatIsNoDateTime(t *testing.T) {
 	sp, pub := testKeyPair(t)
 	resolver := &countingResolver{inner: issuerResolver(t, pub)}
 	for _, name := range []string{"created", "expires"} {

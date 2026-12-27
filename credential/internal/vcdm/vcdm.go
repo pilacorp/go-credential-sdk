@@ -199,17 +199,19 @@ var (
 	zoneGroup = dateTimePattern.SubexpIndex("zone")
 )
 
-// ParseDateTimeStamp reads a date-time with a time zone, as a Data Integrity
-// proof's created (DI 1.0 §2.1, a dateTimeStamp). DI 1.0 lets a processor
-// consume a value serialized without an offset; this reader refuses it.
-// T24:00:00 is the start of the next day.
+// ParseDateTimeStamp reads a date-time with a time zone: a Data Integrity
+// proof's expires (DI 1.0 §2.1, a dateTimeStamp), and validFrom and validUntil
+// when they are signed (VC Data Model 2.0 §4.9). DI 1.0 lets a processor consume
+// a value serialized without an offset; this reader refuses it. T24:00:00 is the
+// start of the next day.
 func ParseDateTimeStamp(s string) (time.Time, error) {
 	return parseDateTime(s, true)
 }
 
 // ParseDateTime reads a date-time whose time zone may be left out, and reads
 // such a value as UTC. VC Data Model 2.0 §5.8 requires that for validFrom and
-// validUntil (§4.9, dateTimeStamp values serialized without an offset). For
+// validUntil (§4.9, dateTimeStamp values serialized without an offset), and
+// Data Integrity 1.0 §2.1 of a proof's created that a processor consumes. For
 // VCDM 1.1 issuanceDate (§4.6) and expirationDate (§4.8), XML Schema dateTime
 // values, it is this SDK's choice: XML Schema leaves the order against a zoned
 // value partial (§3.3.7.1), and one instant keeps every verifier in step.
