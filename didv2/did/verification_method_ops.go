@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/vmid"
 )
 
 // ErrAlreadyRevoked is wrapped by RevokeVerificationMethod when every method
@@ -58,7 +58,7 @@ func (doc *DIDDocument) indexOfMethod(idOrFragment string) int {
 }
 
 // AddVerificationMethod appends a new VM and grants it the listed purposes.
-// If vm.Id is empty, it assigns the next sequential "did...#key-N" id; a
+// If vm.Id is empty, it assigns "did...#key-N", one above the highest N there; a
 // fragment id ("#key-3") is canonicalised to the full URL form.
 //
 // An empty vm.Controller becomes the document's id. It must be a DID (DID Core 1.0
@@ -264,8 +264,8 @@ func (doc *DIDDocument) RotateVerificationMethod(oldKid string, newVM Verificati
 // each of them, with the time and reason read from the document.
 //
 // Keys on two curves are two keys even when they share a private key, as
-// #key-1 and #key-2 of GenerateDID do. When that private key leaks, revoke
-// both.
+// #key-1 and the P-256 method of GenerateDID do. When that private key leaks,
+// revoke both.
 //
 // A private key that a document published stays public. Revoke the method that
 // shows it and also every method that holds its public key, all with the reason
@@ -618,23 +618,12 @@ func (doc *DIDDocument) purposesListing(ids map[string]struct{}) []VerificationP
 	return out
 }
 
-// nextSequentialKid returns the next sequential "#key-N" id based on the
-// highest N found in the document's verification methods.
+// nextSequentialKid returns the "#key-N" id of a method added without one.
 func (doc *DIDDocument) nextSequentialKid() string {
-	maxN := 0
-	for _, vm := range doc.VerificationMethod {
-		frag := strings.TrimPrefix(vm.Id, doc.Id)
-		if !strings.HasPrefix(frag, "#key-") {
-			continue
-		}
-		n, err := strconv.Atoi(strings.TrimPrefix(frag, "#key-"))
-		if err != nil {
-			continue
-		}
-		if n > maxN {
-			maxN = n
-		}
+	ids := make([]string, len(doc.VerificationMethod))
+	for i, vm := range doc.VerificationMethod {
+		ids[i] = vm.Id
 	}
 
-	return doc.Id + fmt.Sprintf("#key-%d", maxN+1)
+	return vmid.NextKey(doc.Id, ids)
 }

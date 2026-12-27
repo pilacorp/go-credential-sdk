@@ -67,11 +67,11 @@ type DIDConfig struct {
 	// ExtraVMs are verification methods published alongside the DID's secp256k1
 	// key at #key-1.
 	ExtraVMs []did.VerificationMethodSpec
-	// EnableP256VM publishes the P-256 key at #key-2. Off by default. Only
+	// EnableP256VM publishes the P-256 key as well. Off by default. Only
 	// GenerateDID reads it: see WithP256VerificationMethod.
 	EnableP256VM bool
-	// EnableSecp256k1JsonWebKeyVM publishes the secp256k1 key of #key-1 again
-	// at #key-3, as a JsonWebKey. Off by default.
+	// EnableSecp256k1JsonWebKeyVM publishes the secp256k1 key of #key-1 again, as
+	// a JsonWebKey. Off by default: see WithSecp256k1JsonWebKeyVerificationMethod.
 	EnableSecp256k1JsonWebKeyVM bool
 }
 
@@ -183,27 +183,37 @@ func WithCapID(capID string) DIDOption {
 // WithVerificationMethods publishes extra verification methods in the DID document.
 // Each must have its Controller set, normally to the DID being created: an empty one
 // is refused, not filled in.
+//
+// The ids are kept as given and must differ from each other and from #key-1, the
+// DID key. A method that another option adds takes the lowest #key-N free beside
+// them, so #key-2 here moves the P-256 key to #key-3.
 func WithVerificationMethods(specs ...did.VerificationMethodSpec) DIDOption {
 	return func(c *DIDConfig) { c.ExtraVMs = append(c.ExtraVMs, specs...) }
 }
 
-// WithP256VerificationMethod publishes the DID's P-256 key at #key-2, so the
-// document then carries two verification methods (two attribute records).
+// WithP256VerificationMethod publishes the DID's P-256 key as a Multikey, so the
+// document then carries one more verification method (one more attribute record).
+// Its id is the lowest #key-N that no method of WithVerificationMethods has:
+// #key-2 when none has that one.
 //
 // Only GenerateDID does this. GenerateDIDTX has no P-256 key, so the option has
 // no effect there: pass the method with WithVerificationMethods.
 //
-// #key-2 has the private key of #key-1 and is not linked to it: when that key
+// The method has the private key of #key-1 and is not linked to it: when that key
 // leaks, revoke both.
 func WithP256VerificationMethod() DIDOption {
 	return func(c *DIDConfig) { c.EnableP256VM = true }
 }
 
 // WithSecp256k1JsonWebKeyVerificationMethod publishes the DID's secp256k1 key a
-// second time, at #key-3, as a JsonWebKey method with the key in publicKeyJwk:
-// the form VC-JOSE-COSE §4.2 requires when the key comes from a controlled
-// identifier document, such as a DID document. #key-1 keeps the key as
-// publicKeyHex. It works in GenerateDID and GenerateDIDTX.
+// second time, as a JsonWebKey method with the key in publicKeyJwk: the form
+// VC-JOSE-COSE §4.2 requires when the key comes from a controlled identifier
+// document, such as a DID document. #key-1 keeps the key as publicKeyHex. It works
+// in GenerateDID and GenerateDIDTX.
+//
+// Its id is the lowest #key-N free after the methods of WithVerificationMethods and
+// the P-256 key, whatever the order of the options: #key-2 alone, #key-3 beside the
+// P-256 key.
 //
 // The two methods share one state: revoking either revokes both. To retire one
 // form only, remove its purposes with RemoveVerificationMethodPurposes, once

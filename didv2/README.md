@@ -695,8 +695,8 @@ that is not revoked:
 
 If a published document already shows a private key, revoke the method that shows
 it and every method that holds its public key: they are different keys to this
-package. `#key-1` and `#key-2` of a DID made by `GenerateDID` share one private
-key. Call `doc.RevokeVerificationMethod` for each with the reason `keyCompromise`,
+package. `#key-1` and the P-256 method of a DID made by `GenerateDID` share one
+private key. Call `doc.RevokeVerificationMethod` for each with the reason `keyCompromise`,
 then publish the document once. Another reason, such as the `superseded` that a
 rotation writes by default, lets a verifier that accepts that reason keep the key.
 
@@ -748,15 +748,15 @@ An HTTP API can write a list that the document leaves out as `[]`. Set it to nil
 
 `RevokeVerificationMethod` and `RotateVerificationMethod` act on the key, not on
 one method. When a document publishes a key in several forms, such as
-`publicKeyHex` at `#key-1` and `publicKeyJwk` at `#key-3`, all of them get the
-same `revoked` time and reason:
+`publicKeyHex` at `#key-1` and `publicKeyJwk` in a `JsonWebKey` method, all of
+them get the same `revoked` time and reason:
 
-- Revoking `#key-3` also revokes `#key-1`. To retire one form only, remove its
-  purposes with `RemoveVerificationMethodPurposes`, once another method is listed
-  for each of them.
-- `#key-2` of a DID made by `GenerateDID` is another key, on P-256, and is not
-  revoked with `#key-1`. It comes from the same private key, so when that private
-  key leaks, revoke `#key-2` as well.
+- Revoking the `JsonWebKey` method also revokes `#key-1`. To retire one form only,
+  remove its purposes with `RemoveVerificationMethodPurposes`, once another method
+  is listed for each of them.
+- The `Multikey` method that `GenerateDID` adds is another key, on P-256, and is
+  not revoked with `#key-1`. It comes from the same private key, so when that
+  private key leaks, revoke that method as well.
 - One call can change several methods. The update you send to the registrar must
   carry every method whose value changed, with the time and reason read from the
   document after the call: they can differ from the arguments when a form was
@@ -984,12 +984,27 @@ curves, so a single secret backs both the chain identity and W3C credentials:
 | Verification method | Curve | Type | Used for |
 |---|---|---|---|
 | `#key-1` | secp256k1 | `EcdsaSecp256k1VerificationKey2019` (`publicKeyHex`) | DID transactions, JWT VCs (`ES256K`) |
-| `#key-2` (opt-in, `WithP256VerificationMethod()`) | P-256 | `Multikey` (`publicKeyMultibase`) | W3C Data Integrity VCs (`ecdsa-rdfc-2019`, `ecdsa-sd-2023`), JWT VCs (`ES256`) |
-| `#key-3` (opt-in, `WithSecp256k1JsonWebKeyVerificationMethod()`) | secp256k1, the key of `#key-1` | `JsonWebKey` (`publicKeyJwk`) | VC JOSE (`vc+jwt`, `ES256K`), in the form VC-JOSE-COSE §4.2 requires |
+| `WithP256VerificationMethod()` (opt-in) | P-256 | `Multikey` (`publicKeyMultibase`) | W3C Data Integrity VCs (`ecdsa-rdfc-2019`, `ecdsa-sd-2023`), JWT VCs (`ES256`) |
+| `WithSecp256k1JsonWebKeyVerificationMethod()` (opt-in) | secp256k1, the key of `#key-1` | `JsonWebKey` (`publicKeyJwk`) | VC JOSE (`vc+jwt`, `ES256K`), in the form VC-JOSE-COSE §4.2 requires |
 
 `res.Secret.PrivateKeyHex` is that scalar. Feed it to the P-256 signer of the
-`credential` module and pin `#key-2` when issuing. The three fragments are
-reserved by the generator, so extra verification methods must use other names.
+`credential` module and pin the P-256 method when issuing.
+
+`#key-1` is always the DID key. Each opt-in method takes the lowest `#key-N` still
+free, the P-256 key first and the `JsonWebKey` after it, whatever the order of the
+options:
+
+| Options | P-256 | `JsonWebKey` |
+|---|---|---|
+| P-256 | `#key-2` | |
+| `JsonWebKey` | | `#key-2` |
+| both | `#key-2` | `#key-3` |
+| both, and `WithVerificationMethods` with `#key-3` | `#key-2` | `#key-4` |
+
+The methods you pass with `WithVerificationMethods` keep their ids; `#key-1` there
+is refused. When you pass a `#key-N` yourself, take the id of an opt-in method from
+`res.Document`: the last method of that `type`, since they come after yours. The
+attribute record of a method is named after its id (`#key-3` is `key/3`).
 
 ```go
 import (
@@ -1028,10 +1043,11 @@ paths.
 
 For a JWT VC, **always pin the verification method to the signer's curve**.
 When no key is pinned the SDK picks the highest `#key-N` in `assertionMethod`
-that can sign. On a DID that publishes `#key-2` that is the P-256 key, and
-signing with the secp256k1 `NewDefaultProvider` fails. On a DID with `#key-1`
-alone it is `#key-1`. On a DID that also publishes a `JsonWebKey`, the choice
-depends on the format: see `vc.WithVerificationMethodKey` in the SDK README.
+that can sign. On a DID that publishes the P-256 key, and no method of yours with
+a higher number, it picks the P-256 key, and signing with the secp256k1
+`NewDefaultProvider` fails. On a DID with `#key-1` alone it is `#key-1`. On a DID
+that also publishes a `JsonWebKey`, the choice depends on the format: see
+`vc.WithVerificationMethodKey` in the SDK README.
 
 ```go
 // secp256k1 → #key-1, ES256K
@@ -1063,7 +1079,7 @@ When the key comes from a controlled identifier document, such as a DID
 document, VC-JOSE-COSE §4.2 requires a `JsonWebKey` method with the key in
 `publicKeyJwk`. `#key-1` (`publicKeyHex`) and `#key-2` (`Multikey`) are not in
 that form. `WithSecp256k1JsonWebKeyVerificationMethod()` publishes the secp256k1
-key once more, at `#key-3`, in that form:
+key once more in that form, here at `#key-3`, after the P-256 key:
 
 ```go
 res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
@@ -1072,17 +1088,19 @@ res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
 ```
 
 The registrar refuses the attribute record of a `JsonWebKey` method for now. A
-new DID with `#key-3`, or an update that adds it, cannot go through it yet, and
+new DID with such a method, or an update that adds one, cannot go through it yet, and
 `attribute` returns `attribute.ErrJsonWebKeyNotAccepted` for the record.
 
-For an existing DID, add the same method and anchor the updated document:
+For an existing DID, add the same method and anchor the updated document. Without
+an id it gets the one above the highest `#key-N` of the document, which
+`AddVerificationMethod` returns:
 
 ```go
-key3, err := did.NewSecp256k1JsonWebKeyVM(doc.Id, "#key-3", publicKeyHexOfKey1)
+jwk, err := did.NewSecp256k1JsonWebKeyVM(doc.Id, "", publicKeyHexOfKey1)
 if err != nil {
     return err
 }
-_, err = doc.AddVerificationMethod(key3,
+kid, err := doc.AddVerificationMethod(jwk,
     []did.VerificationPurpose{did.PurposeAuthentication, did.PurposeAssertionMethod})
 ```
 
@@ -1095,7 +1113,7 @@ include the `kid` that CID 1.0 §2.2.3 recommends. That shape, one `JsonWebKey`
 method per key and one revocation per key are rules of this platform, not of the
 standard.
 
-Sign VC JOSE with `#key-3` pinned and the secp256k1 signer (`ES256K`).
+Sign VC JOSE with that method pinned and the secp256k1 signer (`ES256K`).
 
 See the root [README](../README.md) for the credential API.
 
@@ -1386,6 +1404,7 @@ What calls that worked in `didv2/v1.10.0` do differently; the release notes list
 - `DIDDocument.Context` is a `did.ContextList`, not a `[]string`. A `[]string` can still be assigned to it and it to a `[]string`; a struct of your own that you convert to or from `DIDDocument` needs a `did.ContextList` field to compile, and a type assertion or `reflect.DeepEqual` against `[]string` fails. An `@context` that is one string, or a list that holds objects, was an error and is read now. The entry of an object is its canonical JSON text: copied into a `[]string` it is written as a string, which makes another document. A service that stores or serves `@context` as strings, or whose readers accept only strings there, has to refuse an entry that starts with `{` before it stores or anchors the document. A string that starts with `{` is refused.
 - Every operation on the methods or purposes of a document without `@context` gives it the `@context` of a new one, also when nothing else changes: `https://www.w3.org/ns/did/v1`, then `https://w3id.org/security/v1`, then `https://www.w3.org/ns/cid/v1` when the document holds a Multikey or JsonWebKey, or after `RevokeVerificationMethod` and `RotateVerificationMethod`. Before, `AddVerificationMethod` with a Multikey, `RevokeVerificationMethod` and `RotateVerificationMethod` wrote the last one alone, and `AddVerificationMethod` with a `publicKeyHex`, `AddVerificationMethodPurposes` and `RemoveVerificationMethodPurposes` left the document without one. The document hash changes with it. A service that compares the `@context` of an update with the stored one has to accept these.
 - On a document that declares an `@context` without `https://w3id.org/security/v1`, an operation that writes `revoked` on a `publicKeyHex` method appends that context, which defines it: `RevokeVerificationMethod` and `RotateVerificationMethod` when they revoke such a method, and `AddVerificationMethod` when the method it is given has a `revoked` time. Adding a `publicKeyHex` method without one leaves the `@context` as it is. `https://www.w3.org/ns/cid/v1` is appended as before when a Multikey is added and by every `RevokeVerificationMethod` and `RotateVerificationMethod`, and also when a `JsonWebKey` is added. So the new `@context` is the old one, its entries in the same order and bytes, followed by neither, one or both of the two, in either order. The document hash changes with it. A service that compares the `@context` of an update with the stored one has to accept that. A document that `GenerateDID` or `GenerateDIDTX` made declares `https://w3id.org/security/v1` already and gets no other `@context` than before.
+- `GenerateDID` with the P-256 option and a method of your own with the id `#key-2` wrote two methods with that id. The P-256 key now takes the next free number, `#key-3`: read its id from `res.Document`. Without a `#key-2` of yours it stays at `#key-2`.
 - The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.
 - A signature with a high s, or a DID signer's v of 27 or 28, is normalised, so the bytes differ for such a signer. `GenerateDIDCreateTransaction`, `GenerateSetDocumentHashTransaction` and `didcontract` `CreateDIDTx` refuse an issuer signature whose v is not 27 or 28 or whose s is high.
 - A connect or a read of the chain without a deadline ends after at most 30 seconds, also in `didcontract` `HasRole` and `subdid` `VerifySubDID`; before, a node that accepts and stays silent held the caller for good. `NewDIDGenerator` on such a ws or wss node now returns after that time with no error, and every read at its own RPC, contract and chain fails from then on, as after any failed dial: make a new one. A ws reconnect without a deadline ends after 30 seconds too, not 10.

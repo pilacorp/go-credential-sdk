@@ -31,6 +31,20 @@ func TestAddVerificationMethod_AssignsSequentialID(t *testing.T) {
 	}
 }
 
+// A number below the highest may have named a key the document held before, so a
+// key added without an id does not get it.
+func TestAddVerificationMethod_LeavesAGapInTheNumbers(t *testing.T) {
+	doc := docWith(hexVM("#key-1", kHex), hexVM("#key-9", otherHex))
+
+	kid, err := doc.AddVerificationMethod(VerificationMethod{PublicKeyMultibase: pMultikey}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := keysDID + "#key-10"; kid != want {
+		t.Errorf("id %q, want %q", kid, want)
+	}
+}
+
 func TestAddVerificationMethodPurposes_RejectUnknownKid(t *testing.T) {
 	doc := GenerateDIDDocument("0x02", "did:nda:0x0000000000000000000000000000000000000001", "", "did:nda:0xissuer", DIDTypePeople, nil)
 

@@ -45,7 +45,8 @@ func fixedKey(t *testing.T, b string) (publicKeyHex string, s signer.SignerProvi
 }
 
 // The documents, signatures and transactions of valid calls keep their bytes.
-// The digests were taken at af5f884b, before the checks of this file existed.
+// The digests were taken at af5f884b, before the checks of this file existed; those
+// of GenerateDIDTX from the same code with the JsonWebKey passed in at #key-2.
 func TestIssuingKeepsItsBytes(t *testing.T) {
 	ctx := t.Context()
 	didKey, didSigner := fixedKey(t, "22")
@@ -91,10 +92,10 @@ func TestIssuingKeepsItsBytes(t *testing.T) {
 		name, digest string
 		got          any
 	}{
-		{"GenerateDIDTX, people", "acfd656b57a8acbe", full(did.DIDTypePeople)},
-		{"GenerateDIDTX, item", "c2f465250b3a1e3c", full(did.DIDTypeItem)},
-		{"GenerateDIDTX, location", "c81a3f232266e80d", full(did.DIDTypeLocation)},
-		{"GenerateDIDTX, activity", "f4c6b62555aea3ee", full(did.DIDTypeActivity)},
+		{"GenerateDIDTX, people", "bc302e20989a655a", full(did.DIDTypePeople)},
+		{"GenerateDIDTX, item", "8e5701f369bfc8cf", full(did.DIDTypeItem)},
+		{"GenerateDIDTX, location", "050ca776921f6d84", full(did.DIDTypeLocation)},
+		{"GenerateDIDTX, activity", "dca58b6503a5b24e", full(did.DIDTypeActivity)},
 		{"GenerateIssuerSignature", "759095563a3abce0", issuerSig},
 		{"GenerateDIDCreateTransaction", "1f69978db2e9c15e",
 			must(g.GenerateDIDCreateTransaction(ctx, did.DIDTypeItem, testDocHash, didAddr, issuerAddr, issuerSig))},
@@ -135,7 +136,8 @@ func TestGenerateDIDLeavesTheOptionsAlone(t *testing.T) {
 	}
 }
 
-// The methods stand in the document as #key-1, the caller's, #key-2, #key-3.
+// The methods stand in the document as #key-1, the caller's, the P-256 key, the
+// JsonWebKey.
 func TestGenerateDIDOrdersTheMethods(t *testing.T) {
 	extraKey, _ := fixedKey(t, "33")
 	extra := did.NewSecp256k1VM("did:nda:0xabc", "#key-9", extraKey)
