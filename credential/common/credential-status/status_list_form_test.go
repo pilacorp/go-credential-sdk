@@ -107,6 +107,30 @@ func TestVerifyAndCheckStatus_RefusesAListWhoseNamesAreNotWhatIsSigned(t *testin
 	})
 }
 
+// VC Data Model 2.0 does not define expirationDate, so the proof of a list does not
+// fix its name. A list that states one is held to it, or refused.
+func TestVerifyAndCheckStatus_ExpirationDateOfAList(t *testing.T) {
+	const past = "2020-01-01T00:00:00Z"
+	priv, resolver := testKeyPair(t)
+	sp, err := signer.NewP256Provider(priv)
+	require.NoError(t, err)
+	check := func(contexts []interface{}, member string) error {
+		list := jsonmap.JSONMap(signStatusListCredential(t, priv, testIssuerDID, "revocation", buildW3CEncodedList(t, nil)))
+		delete(list, "proof")
+		list["@context"], list[member] = contexts, past
+		require.NoError(t, list.AddECDSAProof(sp, testVMID, "assertionMethod"))
+		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver))
+		return client.VerifyAndCheckStatus(serveStatusList(t, list).URL, 5, "revocation", testIssuerDID)
+	}
+	const v2 = "https://www.w3.org/ns/credentials/v2"
+	err = check([]interface{}{v2, "https://www.w3.org/ns/credentials/undefined-terms/v2"}, "expirationDate")
+	assert.ErrorIs(t, err, ErrStatusVerification)
+	assert.ErrorContains(t, err, "expired")
+	err = check([]interface{}{v2}, "https://www.w3.org/ns/credentials/undefined-term#expirationDate")
+	assert.ErrorIs(t, err, ErrStatusVerification)
+	assert.ErrorIs(t, err, processor.ErrNotCompactedForm)
+}
+
 // The list's signer is read by exact names, and a consumer of the same JSON may
 // read another case of them. The rule holds whatever key signs the list, and for
 // a list issuer the verifier accepts beside the credential's.

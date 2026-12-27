@@ -687,6 +687,14 @@ never in the JSON of an `EnvelopedVerifiableCredential` entry (vc reads the toke
 - a `credentialSubject`, or another node the SDK reads, written as a `@list`, `@set` or
   `@graph`.
 
+`Verify` with `vc.WithCheckExpiration()` also refuses, with the same error, a credential under any
+proof but a `JwtProof2020` that states an `issuanceDate` or `expirationDate` of its own in another
+object with its `id`, or, without that name at the root, under an IRI whose last part, after `#`,
+`/` or `:`, is the name. VC Data Model 2.0 defines neither term, so a 2.0 credential should
+state `validFrom` and `validUntil`. A status list is held to the same rule whenever it is read.
+Signing does not apply this rule: of these forms it refuses only those that `Verify` refuses without
+the option.
+
 A date that an approved `@context` of a presentation gives any other IRI can still be hidden
 under another name, and so can one under `undefined-terms/v2`. Use a challenge and a domain to
 keep a presentation from being used again.
@@ -4155,7 +4163,7 @@ vc.WithSDDisclosures(disclosures)           // Issue SD-JWT: disclosures you bui
 vc.WithReplaceProof()                       // Allow signing to replace a signature already present
 vc.WithMaxProofs(n)                         // Refuse more than n proofs on the credential and its status lists
 vc.WithJSONLDLimits(limits)                 // Bound the JSON-LD work of the credential and of each status list
-vc.WithCheckExpiration()                    // Check validFrom and validUntil
+vc.WithCheckExpiration()                    // Check validFrom, validUntil, issuanceDate and expirationDate
 vc.WithSkipExpirationCheck()                // In vp.WithVCValidation: undo vp.WithCheckExpiration for the credentials
 vc.WithKBJWT(audience, nonce)               // Require a KB-JWT: the presenter holds the key in cnf
 vc.WithKBJWTNotRequired()                   // Accept a credential with cnf from anyone who has a copy

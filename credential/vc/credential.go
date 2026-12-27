@@ -449,15 +449,22 @@ func WithVerifyProof() CredentialOpt {
 // (VCDM 2.0 §4.9) and issuanceDate/expirationDate (VCDM 1.1 §4.6, §4.8), each
 // when present and whatever @context says. A date member that is there but is
 // not a date-time string, empty included, is an error; one without a time
-// zone is read as UTC. A JWT's or CWT's nbf and exp (RFC 7519 §4.1.4,
-// §4.1.5), the JWT of a JwtProof2020 proof included, are checked on every
-// Verify, with or without this option. On a parse without a proof check this
-// option reads them only on a VC 1.1 JWT and a JwtProof2020 proof, where exp
-// is the document's expirationDate (VCDM 1.1 §6.3.1); on vc+jwt, vc+sd-jwt
-// and vc+cose they bound the signature, not the document (VC-JOSE-COSE
-// §3.3.3; §3.1.3, which is non-normative, says the same of JOSE), and only
-// Verify reads them. A Data Integrity proof's expires bounds the proof too and
-// is read by Verify alone.
+// zone is read as UTC.
+//
+// Verify, and a Parse function with WithVerifyProof, refuses with
+// ErrNotCompactedForm a JSON-LD credential under any proof but a JwtProof2020
+// that states an issuanceDate or expirationDate of its own in another object
+// with its id, or, without that name at the root, under an IRI whose last part,
+// after "#", "/" or ":", is the name.
+//
+// A JWT's or CWT's nbf and exp (RFC 7519 §4.1.4, §4.1.5), the JWT of a
+// JwtProof2020 proof included, are checked on every Verify, with or without
+// this option. On a parse without a proof check this option reads them only on
+// a VC 1.1 JWT and a JwtProof2020 proof, where exp is the document's
+// expirationDate (VCDM 1.1 §6.3.1); on vc+jwt, vc+sd-jwt and vc+cose they
+// bound the signature, not the document (VC-JOSE-COSE §3.3.3; §3.1.3, which is
+// non-normative, says the same of JOSE), and only Verify reads them. A Data
+// Integrity proof's expires bounds the proof too and is read by Verify alone.
 func WithCheckExpiration() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isCheckExpiration = true

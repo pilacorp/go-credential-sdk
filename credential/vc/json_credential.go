@@ -639,11 +639,18 @@ var vcCompactedForm = compactform.Rules{
 
 // compactedForm returns the rules Verify holds the form of the credential to. An
 // entry without statusSize has one bit, so when the status is checked an entry must
-// hold by that name any size the credential states for it.
+// hold by that name any size the credential states for it. A credential without a
+// date has no limit on that side, so when the dates are checked it must hold by its
+// name any it states. validFrom and validUntil need no such rule: v1 and v2 define
+// both, and NamedVCDMTerms holds them to those names.
 func (o *credentialOptions) compactedForm() compactform.Rules {
 	rules := vcCompactedForm
+	rules.Defaulted = map[string][]string{}
 	if o.isCheckRevocation {
-		rules.Defaulted = map[string][]string{"credentialStatus": {"statusSize"}}
+		rules.Defaulted["credentialStatus"] = []string{"statusSize"}
+	}
+	if o.isCheckExpiration {
+		rules.Defaulted[""] = []string{vcdm.IssuanceDate, vcdm.ExpirationDate}
 	}
 	return rules
 }

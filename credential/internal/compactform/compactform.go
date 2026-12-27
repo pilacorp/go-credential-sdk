@@ -87,7 +87,7 @@ type Rules struct {
 	// Read are the Nodes whose members the SDK reads, beyond the id. Check
 	// compares the whole document; CheckSigned only these.
 	Read []string
-	// Defaulted are, by Read property, the members the
+	// Defaulted are, by Read property or "" for the document, the members the
 	// SDK takes a default for when the node does not hold them by name. Such a
 	// member is known by the last part of its IRI, after "#", "/" or ":". It is
 	// refused in the node when the name is absent there, and in another object
@@ -256,9 +256,9 @@ func restated(known map[string]interface{}, rules Rules) (string, bool) {
 }
 
 // passedOver returns the path of a member in names (Rules.Defaulted) that the
-// document states of a value of property and that a reader of that value does not
-// find by its name: in another node object with its id, the root included, or in
-// the value under an IRI.
+// document states of a value of property, or of itself when property is "", and
+// that a reader of that node does not find by its name: in another node object with
+// its id, the root included, or in the node under an IRI.
 func passedOver(body, known map[string]interface{}, property string, names []string) (string, bool) {
 	named := func(member string) string { // the name in names member stands for, if any
 		local := member[strings.LastIndexAny(member, "#/:")+1:]
@@ -269,8 +269,16 @@ func passedOver(body, known map[string]interface{}, property string, names []str
 	}
 	ids := map[string]bool{}
 	var others []interface{} // the values of property without the members a reader finds
-	written := values(body[property])
-	for i, v := range values(known[property]) {
+	written, nodes := values(body[property]), values(known[property])
+	path := func(i int, member string) string { return fmt.Sprintf("%s[%d].%s", property, i, member) }
+	if property == "" {
+		written, nodes = []interface{}{body}, []interface{}{known}
+		path = func(_ int, member string) string { return member }
+	}
+	if len(nodes) == 0 {
+		return "", false // no node, no default
+	}
+	for i, v := range nodes {
 		if id, isString := single(v).(string); isString {
 			ids[id] = true
 		}
@@ -286,7 +294,7 @@ func passedOver(body, known map[string]interface{}, property string, names []str
 					continue
 				}
 				if noValue(own[name]) {
-					return fmt.Sprintf("%s[%d].%s", property, i, member), true
+					return path(i, member), true
 				}
 				delete(node, member)
 			}
@@ -294,8 +302,12 @@ func passedOver(body, known map[string]interface{}, property string, names []str
 		}
 		others = append(others, v)
 	}
-	rest := maps.Clone(known)
-	rest[property] = others
+	rest := others[0]
+	if property != "" {
+		root := maps.Clone(known)
+		root[property] = others
+		rest = root
+	}
 	return findStatement(rest, "", func(id interface{}, member string) bool {
 		s, isString := id.(string)
 		return isString && ids[s] && named(member) != ""

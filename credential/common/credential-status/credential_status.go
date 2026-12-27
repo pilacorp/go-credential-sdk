@@ -627,6 +627,8 @@ var listForm = compactform.Rules{
 	Nodes:          []string{"issuer", "credentialSubject"},
 	Members:        []string{"relatedResource"},
 	NamedVCDMTerms: true,
+	// v2 defines neither, and a list without one has no limit on that side.
+	Defaulted: map[string][]string{"": {vcdm.IssuanceDate, vcdm.ExpirationDate}},
 }
 
 // checkListContext refuses a list that names, anywhere in it, a @context

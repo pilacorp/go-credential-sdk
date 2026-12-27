@@ -237,6 +237,7 @@ func TestCheck_DefaultedMemberPassedOver(t *testing.T) {
 		doc  object
 		path string // empty: accepted
 	}{
+		"no entry":                       {doc: doc(nil, nil)},
 		"in the entry":                   {doc: doc(entry(object{"statusSize": 2.0}), nil)},
 		"a reference":                    {doc: doc(entry(nil), subject(id))},
 		"a reference with a type":        {doc: doc(entry(nil), subject(object{"id": id, "type": "BitstringStatusListEntry"}))},
@@ -264,6 +265,49 @@ func TestCheck_DefaultedMemberPassedOver(t *testing.T) {
 		}
 		rules.Defaulted = map[string][]string{"credentialStatus": {"statusSize"}}
 		err := Check(tc.doc, rules, processor.JSONLDOptions{})
+		if tc.path == "" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, processor.ErrNotCompactedForm) || !strings.Contains(err.Error(), `"`+tc.path+`"`) {
+			t.Errorf("%s: err = %v, want ErrNotCompactedForm at %s", name, err, tc.path)
+		}
+	}
+}
+
+// The document itself is a node whose members can be in Defaulted.
+func TestCheck_DefaultedMemberOfTheDocument(t *testing.T) {
+	const past, iri = "2020-01-01T00:00:00Z", "https://example.org/w#expirationDate"
+	rules := Rules{Single: []string{"issuer", "expirationDate"}, Nodes: []string{"credentialSubject"}, NamedVCDMTerms: true}
+	for name, tc := range map[string]struct {
+		context interface{}
+		with    object
+		path    string // empty: accepted
+	}{
+		"no date":                  {vcdmV2, nil, ""},
+		"by name":                  {"https://www.w3.org/ns/credentials/undefined-terms/v2", object{"expirationDate": past}, ""},
+		"a date of the subject":    {vcdmV2, object{"credentialSubject": object{"id": "did:example:subject", iri: past}}, ""},
+		"under its IRI":            {vcdmV2, object{iri: past}, iri},
+		"under its IRI, no id":     {vcdmV2, object{"id": nil, iri: past}, iri},
+		"in an object with the id": {vcdmV2, object{"credentialSubject": object{"id": "urn:example:1", iri: past}}, "credentialSubject." + iri},
+	} {
+		d := object{
+			"@context": []interface{}{vcdmV2, tc.context}, "id": "urn:example:1", "type": "VerifiableCredential",
+			"issuer": "did:example:issuer", "credentialSubject": object{"id": "did:example:subject"},
+		}
+		for k, v := range tc.with {
+			if d[k] = v; v == nil {
+				delete(d, k)
+			}
+		}
+		rules.Defaulted = nil
+		if err := Check(d, rules, processor.JSONLDOptions{}); err != nil {
+			t.Errorf("%s, without Defaulted: %v", name, err)
+		}
+		rules.Defaulted = map[string][]string{"": {"expirationDate"}}
+		err := Check(d, rules, processor.JSONLDOptions{})
 		if tc.path == "" {
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
