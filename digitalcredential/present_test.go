@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,191 @@ func TestPresentA1(t *testing.T) {
 			t.Errorf("%s: Present = %v, %v; want jose.ErrInvalidArgument only", name, c, err)
 		}
 	}
+}
+
+// RFC 9901 §7.2 leaves the disclosures to the Holder: a named claim goes out
+// without what is concealed inside it, and with it when RevealNested is set.
+// The expected claims are what a Verifier recreates from the presentation.
+func TestPresentRevealNested(t *testing.T) {
+	req := testRequest(t)
+	delete(req.Claims, "nationalities")
+	req.Claims["address"] = map[string]any{
+		"country": "VN",
+		"region":  "Hanoi",
+		"geo":     map[string]any{"lat": "21", "lon": "105"},
+	}
+	// Only given is concealed, inside two objects that are not.
+	req.Claims["name"] = map[string]any{"legal": map[string]any{"given": "An", "family": "Le"}}
+	req.Claims["degrees"] = []any{map[string]any{"type": "BSc", "year": "2001"}, "BA", map[string]any{"type": "MSc", "year": "2003"}}
+	req.Claims["email"] = "an@example.com"
+	req.Disclose = []sdjwt.Path{
+		{"address"}, {"address", "region"}, {"address", "geo"}, {"address", "geo", "lat"},
+		{"name", "legal", "given"},
+		{"degrees"}, {"degrees", 0}, {"degrees", 0, "year"}, {"degrees", 1}, {"degrees", 2}, {"degrees", 2, "year"},
+		{"email"},
+	}
+	req.MinDigests = 6 // decoys: digests with no disclosure, never an error
+	cred, err := Issue(t.Context(), req, testKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	present := func(t *testing.T, c *Credential, nested bool, reveal ...sdjwt.Path) *Credential {
+		t.Helper()
+		got, err := c.Present(t.Context(), PresentRequest{Reveal: reveal, RevealNested: nested})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for name, tc := range map[string]struct {
+		reveal        []sdjwt.Path
+		plain, nested string // address, degrees, email and name as the Verifier reads them
+	}{
+		"nothing named": {nil,
+			`{"name":{"legal":{"family":"Le"}}}`,
+			`{"name":{"legal":{"family":"Le"}}}`},
+		"a concealed object": {[]sdjwt.Path{{"address"}},
+			`{"address":{"country":"VN"},"name":{"legal":{"family":"Le"}}}`,
+			`{"address":{"country":"VN","geo":{"lat":"21","lon":"105"},"region":"Hanoi"},"name":{"legal":{"family":"Le"}}}`},
+		"an object inside it": {[]sdjwt.Path{{"address", "geo"}},
+			`{"address":{"country":"VN","geo":{"lon":"105"}},"name":{"legal":{"family":"Le"}}}`,
+			`{"address":{"country":"VN","geo":{"lat":"21","lon":"105"}},"name":{"legal":{"family":"Le"}}}`},
+		"a claim with nothing inside": {[]sdjwt.Path{{"address", "region"}},
+			`{"address":{"country":"VN","region":"Hanoi"},"name":{"legal":{"family":"Le"}}}`,
+			`{"address":{"country":"VN","region":"Hanoi"},"name":{"legal":{"family":"Le"}}}`},
+		"an object that is not concealed": {[]sdjwt.Path{{"name"}},
+			`{"name":{"legal":{"family":"Le"}}}`,
+			`{"name":{"legal":{"family":"Le","given":"An"}}}`},
+		"a concealed array": {[]sdjwt.Path{{"degrees"}},
+			`{"degrees":[],"name":{"legal":{"family":"Le"}}}`,
+			`{"degrees":[{"type":"BSc","year":"2001"},"BA",{"type":"MSc","year":"2003"}],"name":{"legal":{"family":"Le"}}}`},
+		"every element": {[]sdjwt.Path{{"degrees", nil}},
+			`{"degrees":[{"type":"BSc"},"BA",{"type":"MSc"}],"name":{"legal":{"family":"Le"}}}`,
+			`{"degrees":[{"type":"BSc","year":"2001"},"BA",{"type":"MSc","year":"2003"}],"name":{"legal":{"family":"Le"}}}`},
+		"one element": {[]sdjwt.Path{{"degrees", 0}},
+			`{"degrees":[{"type":"BSc"}],"name":{"legal":{"family":"Le"}}}`,
+			`{"degrees":[{"type":"BSc","year":"2001"}],"name":{"legal":{"family":"Le"}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := shownClaims(t, present(t, cred, false, tc.reveal...)); got != tc.plain {
+				t.Errorf("default:\n got %s\nwant %s", got, tc.plain)
+			}
+			if got := shownClaims(t, present(t, cred, true, tc.reveal...)); got != tc.nested {
+				t.Errorf("RevealNested:\n got %s\nwant %s", got, tc.nested)
+			}
+		})
+	}
+	// A Holder that was not given every disclosure sends those it has, and an
+	// index counts the elements it can see.
+	for _, tc := range []struct {
+		has, reveal sdjwt.Path
+		want        string
+	}{
+		{sdjwt.Path{"address", "geo"}, sdjwt.Path{"address"}, `{"address":{"country":"VN","geo":{"lon":"105"}},"name":{"legal":{"family":"Le"}}}`},
+		{sdjwt.Path{"degrees", 1}, sdjwt.Path{"degrees"}, `{"degrees":["BA"],"name":{"legal":{"family":"Le"}}}`},
+		{sdjwt.Path{"degrees", 1}, sdjwt.Path{"degrees", 0}, `{"degrees":["BA"],"name":{"legal":{"family":"Le"}}}`},
+		{sdjwt.Path{"degrees", 2, "year"}, sdjwt.Path{"degrees", 0}, `{"degrees":[{"type":"MSc","year":"2003"}],"name":{"legal":{"family":"Le"}}}`},
+		{sdjwt.Path{"degrees", 2, "year"}, sdjwt.Path{"degrees", nil}, `{"degrees":[{"type":"MSc","year":"2003"}],"name":{"legal":{"family":"Le"}}}`},
+	} {
+		held := present(t, cred, false, tc.has)
+		if got := shownClaims(t, present(t, held, true, tc.reveal)); got != tc.want {
+			t.Errorf("holding %v, naming %v:\n got %s\nwant %s", tc.has, tc.reveal, got, tc.want)
+		}
+	}
+	// Naming a claim and one inside it, in either order, sends the same.
+	for _, reveal := range [][]sdjwt.Path{{{"address"}, {"address", "geo"}}, {{"address", "geo"}, {"address"}}} {
+		if got, want := shownClaims(t, present(t, cred, true, reveal...)),
+			`{"address":{"country":"VN","geo":{"lat":"21","lon":"105"},"region":"Hanoi"},"name":{"legal":{"family":"Le"}}}`; got != want {
+			t.Errorf("%v:\n got %s\nwant %s", reveal, got, want)
+		}
+	}
+	// Siblings four names deep, each with a path of its own.
+	deep := testRequest(t)
+	deep.Claims = map[string]any{"address": map[string]any{"x": map[string]any{"y": map[string]any{"d": "1", "e": "2", "f": "3"}}}}
+	deep.Disclose = []sdjwt.Path{{"address", "x", "y", "d"}, {"address", "x", "y", "e"}, {"address", "x", "y", "f"}}
+	cred, err = Issue(t.Context(), deep, testKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shownClaims(t, present(t, cred, true, sdjwt.Path{"address"})),
+		`{"address":{"x":{"y":{"d":"1","e":"2","f":"3"}}}}`; got != want {
+		t.Errorf("siblings four names deep:\n got %s\nwant %s", got, want)
+	}
+}
+
+// A Verifier's request can hold thousands of paths into one array of a 1 MiB
+// credential: Present filters the array once and walks each claim once, however
+// many paths name it. Measured in bytes allocated, which do not depend on the
+// speed of the machine.
+func TestPresentDoesTheWorkOnce(t *testing.T) {
+	list := make([]any, 2000)
+	for i := range list {
+		list[i] = map[string]any{"n": map[string]any{}}
+	}
+	req := testRequest(t)
+	req.Claims = map[string]any{"list": list}
+	req.Disclose = []sdjwt.Path{{"list", 0}}
+	cred, err := Issue(t.Context(), req, testKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without its disclosure element 0 is hidden, so the array needs filtering.
+	if cred, err = cred.Present(t.Context(), PresentRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		path   sdjwt.Path
+		nested bool
+	}{
+		"an array filtered": {sdjwt.Path{"list", 1}, false},
+		"a claim walked":    {sdjwt.Path{"list"}, true},
+	} {
+		allocated := func(paths int) uint64 {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			if _, err := cred.Present(t.Context(), PresentRequest{Reveal: slices.Repeat([]sdjwt.Path{tc.path}, paths), RevealNested: tc.nested}); err != nil {
+				t.Fatal(err)
+			}
+			runtime.ReadMemStats(&after)
+			return after.TotalAlloc - before.TotalAlloc
+		}
+		if one, many := allocated(1), allocated(500); many > 2*one {
+			t.Errorf("%s: 500 paths allocate %d bytes, one path %d; want the work done once", name, many, one)
+		}
+	}
+}
+
+// shownClaims returns, as JSON, those of the claims address, degrees, email
+// and name that a Verifier recreates from c.
+func shownClaims(t *testing.T, c *Credential) string {
+	t.Helper()
+	issuerJWT, encoded, _, err := sdjwt.Split(c.Serialize())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := jws.UnverifiedPayload(issuerJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := jose.DecodeJSONObject(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := make([]sdjwt.Disclosure, len(encoded))
+	for i, e := range encoded {
+		ds[i].Encoded = e
+	}
+	r, err := sdjwt.Recreate(payload, ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := map[string]any{}
+	for _, name := range []string{"address", "degrees", "email", "name"} {
+		if v, ok := r.Claims[name]; ok {
+			shown[name] = v
+		}
+	}
+	return encodeJSON(t, shown)
 }
 
 // TC-17 (REQ-26): null over an array whose elements are concealed sends the

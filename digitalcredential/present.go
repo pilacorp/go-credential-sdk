@@ -24,6 +24,29 @@ type PresentRequest struct {
 	// sends no disclosure. A pointer decoded from JSON holds float64 indices
 	// (encoding/json) or json.Number (UseNumber); convert them to int.
 	Reveal []sdjwt.Path
+	// RevealNested also discloses what is concealed inside each claim Reveal
+	// selects, at every level, as far as the credential holds the
+	// disclosures. When false, a claim named in Reveal goes out without the
+	// claims concealed inside it, and Present reports no error: a concealed
+	// address whose members are concealed too reaches the Verifier as {}.
+	// Name those claims in Reveal as well, or set RevealNested to send them
+	// all. RFC 9901 §7.2 leaves the choice to the Holder.
+	//
+	// To show the user which claims of the credential go out, call Present
+	// first with the same Reveal and RevealNested and no KeyBinding, and read
+	// Result.Claims of your own Verify of what it returns. Pass
+	// WithKeyBinding(KeyBindingNotRequired) and WithoutStatusCheck(), and
+	// WithCredentialAudience with a value of its aud when it has one. Verify
+	// gives no claims for a credential it refuses, such as an expired one. What
+	// you put in KeyBinding.Claims goes out too and is not among these claims.
+	//
+	// OpenID4VP 1.0 does not settle whether a query for an object or an array
+	// also selects what is concealed inside it. Its example (§7.3) reads
+	// ["address"] as the claim with its sub-claims; §6.4 forbids sending
+	// selectively disclosable claims that were not selected. How to read such
+	// a query is the application's choice: to send the whole claim, set
+	// RevealNested.
+	RevealNested bool
 	// KeyBinding asks for a Key Binding JWT (RFC 9901 §4.3); nil sends none.
 	KeyBinding *KeyBinding
 }
@@ -64,12 +87,13 @@ type KeyBinding struct {
 // object, a nil or an index meeting one that is not an array, or an empty
 // final selection is an error. Each selected element then sends the
 // disclosure of that claim, if it is concealed, and those of its concealed
-// ancestors (§4.2.6), never a descendant's. An ancestor's disclosure shows
-// its whole value except what is concealed inside it, so naming a claim can
-// reveal more than that claim. Disclosures go out each once, in the order of
-// the credential; §4 sets no order. The work grows with len(req.Reveal)
-// times the elements each path selects, so a Holder taking Reveal from a
-// Verifier's request bounds the number of paths.
+// ancestors (§4.2.6), and a descendant's only with req.RevealNested. An
+// ancestor's disclosure shows its whole value except what is concealed inside
+// it, so naming a claim can reveal more than that claim. Disclosures go out
+// each once, in the order of the credential; §4 sets no order. The work grows
+// with len(req.Reveal) times the elements each path selects, so a Holder
+// taking Reveal from a Verifier's request bounds the number of paths;
+// req.RevealNested adds at most one walk of the whole credential.
 //
 // With req.KeyBinding nil there is no Key Binding JWT, even when the
 // credential has cnf: whether one is required is the Verifier's decision
@@ -141,15 +165,22 @@ func (c *Credential) Present(ctx context.Context, req PresentRequest) (*Credenti
 	// Keyed by digest: many paths can name one large ancestor, and keying by
 	// Encoded would hash all of it once per path.
 	keep := map[string]string{}
+	vis := visible{}
+	walked := map[*sdjwt.Node]bool{} // so that RevealNested walks no claim twice
 	for i, p := range req.Reveal {
-		claims, err := selectClaims(r.Claims, p)
+		claims, err := selectClaims(r.Issued(), p, vis)
 		if err != nil {
 			return nil, fmt.Errorf("%w: dc: Reveal[%d] %v", jose.ErrInvalidArgument, i, err)
 		}
-		for _, cp := range claims {
-			ds, ok := r.Disclosures(cp)
+		if req.RevealNested {
+			for _, s := range claims {
+				claims = appendConcealed(claims, s, vis, walked)
+			}
+		}
+		for _, s := range claims {
+			ds, ok := r.Disclosures(s.path)
 			if !ok {
-				return nil, fmt.Errorf("%w: dc: Reveal[%d] selects %s, which is not a claim of the credential", jose.ErrInvalidArgument, i, cp)
+				return nil, fmt.Errorf("%w: dc: Reveal[%d] selects %s, which is not a claim of the credential", jose.ErrInvalidArgument, i, s.path)
 			}
 			for _, d := range ds {
 				keep[d.Digest] = d.Encoded
@@ -199,40 +230,38 @@ func (c *Credential) Present(ctx context.Context, req PresentRequest) (*Credenti
 // selected is one element of a claims path selection and the concrete path
 // that reaches it.
 type selected struct {
-	value any
-	path  sdjwt.Path
+	node *sdjwt.Node
+	path sdjwt.Path
 }
 
-// selectClaims resolves the claims path pointer p over claims as OpenID4VP
-// 1.0 §7.1.1 says and returns the concrete path of every selected element,
-// each holding only strings and ints. The error text names the component at
-// fault, never a claim value.
-func selectClaims(claims map[string]any, p sdjwt.Path) ([]sdjwt.Path, error) {
+// selectClaims resolves the claims path pointer p over claims, the top-level
+// object, as OpenID4VP 1.0 §7.1.1 says and returns every selected element
+// with its concrete path, which holds only strings and ints. The error text
+// names the component at fault, never a claim value.
+func selectClaims(claims *sdjwt.Node, p sdjwt.Path, vis visible) ([]selected, error) {
 	if len(p) == 0 {
 		return nil, errors.New("is empty; a claims path pointer has at least one component")
 	}
-	sel := []selected{{value: claims, path: sdjwt.Path{}}}
+	sel := []selected{{node: claims, path: sdjwt.Path{}}}
 	for i, comp := range p {
 		var next []selected
 		switch k := comp.(type) {
 		case string:
 			for _, s := range sel {
-				obj, ok := s.value.(map[string]any)
-				if !ok {
+				if s.node.Fields == nil {
 					return nil, fmt.Errorf("component %d is a key, and %s is not an object", i, where(s.path))
 				}
-				if v, ok := obj[k]; ok {
-					next = append(next, selected{v, appendPath(s.path, k)})
+				if n, ok := s.node.Fields[k]; ok {
+					next = append(next, selected{n, appendPath(s.path, k)})
 				}
 			}
 		case nil:
 			for _, s := range sel {
-				arr, ok := s.value.([]any)
-				if !ok {
+				if s.node.Elems == nil {
 					return nil, fmt.Errorf("component %d is null, and %s is not an array", i, where(s.path))
 				}
-				for j, v := range arr {
-					next = append(next, selected{v, appendPath(s.path, j)})
+				for j, n := range vis.elements(s.node) {
+					next = append(next, selected{n, appendPath(s.path, j)})
 				}
 			}
 		case int:
@@ -240,12 +269,11 @@ func selectClaims(claims map[string]any, p sdjwt.Path) ([]sdjwt.Path, error) {
 				return nil, fmt.Errorf("component %d is a negative index", i)
 			}
 			for _, s := range sel {
-				arr, ok := s.value.([]any)
-				if !ok {
+				if s.node.Elems == nil {
 					return nil, fmt.Errorf("component %d is an index, and %s is not an array", i, where(s.path))
 				}
-				if k < len(arr) {
-					next = append(next, selected{arr[k], appendPath(s.path, k)})
+				if els := vis.elements(s.node); k < len(els) {
+					next = append(next, selected{els[k], appendPath(s.path, k)})
 				}
 			}
 		default:
@@ -256,11 +284,58 @@ func selectClaims(claims map[string]any, p sdjwt.Path) ([]sdjwt.Path, error) {
 	if len(sel) == 0 {
 		return nil, fmt.Errorf("%s selects no claim of the credential", p)
 	}
-	paths := make([]sdjwt.Path, len(sel))
-	for i, s := range sel {
-		paths[i] = s.path
+	return sel, nil
+}
+
+// visible holds, for each array with hidden elements (sdjwt.Node.Hidden), the
+// others, so that one call filters an array once however many paths enter it.
+type visible map[*sdjwt.Node][]*sdjwt.Node
+
+// elements returns the elements of the array n by their index in the
+// recreated array, where a hidden one has none.
+func (v visible) elements(n *sdjwt.Node) []*sdjwt.Node {
+	if recreated, _ := n.Value.([]any); len(recreated) == len(n.Elems) {
+		return n.Elems // none is hidden
 	}
-	return paths, nil
+	els, ok := v[n]
+	if !ok {
+		for _, el := range n.Elems {
+			if !el.Hidden {
+				els = append(els, el)
+			}
+		}
+		v[n] = els
+	}
+	return els
+}
+
+// appendConcealed appends to sel every claim inside s, at every level, that
+// came in a disclosure. It skips a claim in walked, whose inside an earlier
+// call appended, and adds those it walks. Only the claims appended are looked
+// up again by path: a lookup hashes every name on it, and there are at most as
+// many as disclosures.
+func appendConcealed(sel []selected, s selected, vis visible, walked map[*sdjwt.Node]bool) []selected {
+	if walked[s.node] {
+		return sel
+	}
+	walked[s.node] = true
+	visit := func(n *sdjwt.Node, el any) {
+		if !n.Disclosed && n.Fields == nil && n.Elems == nil {
+			return // a plain value: nothing concealed here
+		}
+		c := selected{n, appendPath(s.path, el)}
+		if n.Disclosed {
+			sel = append(sel, c)
+		}
+		sel = appendConcealed(sel, c, vis, walked)
+	}
+	for name, n := range s.node.Fields {
+		visit(n, name)
+	}
+	for i, n := range vis.elements(s.node) {
+		visit(n, i)
+	}
+	return sel
 }
 
 // appendPath returns p with e added, never sharing p's backing array, since

@@ -26,7 +26,7 @@ import dc "github.com/pilacorp/go-credential-sdk/digitalcredential"
 |---|---|
 | Builds the payload, conceals the claims in `Disclose` (RFC 9901 §4.2), keeps the claims draft 19 §2.2.2.3 forbids concealing in the Issuer-signed JWT | Chooses the claims, `vct`, the paths to conceal and the number of decoys |
 | Signs through `jws.Signer` and checks the signature with `SigningKey.Public` before returning (`jose`) | Holds the private key: a `jws.Signer` over a key in memory, or `jws.DigestSigner` over a remote signing service |
-| Selects the disclosures of the claims in `Reveal` by OpenID4VP 1.0 §7.1.1 claims path pointers, with their concealed ancestors (RFC 9901 §4.2.6) | Asks the user which claims to present; RFC 9901 §7.2 leaves consent out of scope |
+| Selects the disclosures of the claims in `Reveal` by OpenID4VP 1.0 §7.1.1 claims path pointers, with their concealed ancestors (RFC 9901 §4.2.6) | Asks the user which claims to present; RFC 9901 §7.2 leaves consent out of scope. Decides whether what is concealed inside a named claim goes too (`RevealNested`) |
 | Writes the Key Binding JWT with `sd_hash` over exactly the SD-JWT sent (RFC 9901 §4.3.1), signed by the key of `cnf.jwk` | Sets `KeyBinding` when the Verifier requires Key Binding, with the Verifier's `aud` and `nonce` |
 | Retrieves JWT VC Issuer Metadata with the bounds of draft 19 §3 and refuses addresses that are not globally reachable (§7.1) | Lists the issuers it trusts (`Config.TrustedIssuerOrigins`, §2.5), blocks hosts of its own network with its egress policy |
 | Reads the keys of an `iss` that is a DID from its DID document (W3C DID Resolution v1.0, W3C Controlled Identifiers v1.0) | Names the DID resolver it trusts (`didresolver.Config.URL`), or brings one of its own (`Config.Resolver`) |
@@ -111,6 +111,28 @@ with `ES256K` (see Algorithms in the `jose` README).
 a string selects a key, a non-negative int an index, `nil` every element of an array. Naming a claim inside a
 concealed object sends that object's disclosure too, which shows its other plain members. `Present` does not verify
 the Issuer's signature: check the credential when you receive it. It refuses an SD-JWT+KB.
+
+By default, naming a claim does not send what is concealed inside it, and `Present` reports no error (RFC 9901 §7.2
+leaves the choice to the Holder). For a concealed `address` whose `locality` and `region` are concealed too:
+
+| `Reveal` | `RevealNested` | The Verifier reads |
+|---|---|---|
+| `{"address"}` | `false`, the default | `"address": {}` |
+| `{"address"}`, `{"address", "locality"}` | `false` | `"address": {"locality": "Anytown"}` |
+| `{"address"}` | `true` | `"address": {"locality": "Anytown", "region": "Anystate"}` |
+
+`RevealNested` sends every claim the credential holds inside each one named, at every level.
+
+To show the user which claims of the credential go out, call `Present` first with the same `Reveal` and `RevealNested`
+and no `KeyBinding`, and read `Result.Claims` of your own `Verify` of what it returns. Pass
+`WithKeyBinding(KeyBindingNotRequired)` and `WithoutStatusCheck()`, and `WithCredentialAudience` with a value of its
+`aud` when it has one. `Verify` gives no claims for a credential it refuses, such as an expired one. What you put in
+`KeyBinding.Claims` goes out too and is not among these claims.
+
+OpenID4VP 1.0 does not settle whether a query for an object or an array also selects what is concealed inside it. Its
+example (§7.3) reads `["address"]` as the claim with its sub-claims; §6.4 forbids sending selectively disclosable claims
+that were not selected. How to read such a query is the application's choice: to send the whole claim, set
+`RevealNested`.
 
 ```go
 held, err := dc.Parse(issued)
