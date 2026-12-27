@@ -5,7 +5,9 @@
 package processor
 
 import (
-	"github.com/pilacorp/json-gold/ld"
+	"errors"
+
+	"github.com/piprate/json-gold/ld"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 )
@@ -87,11 +89,27 @@ var ErrNotCompactedForm = ldproc.ErrNotCompactedForm
 // a refusal made before any loader is asked. ErrContextOverflow is a bound of
 // this package used up, and also marks json-gold's own limit on the remote
 // contexts one @context value processes.
+//
+// ErrContextLoad and ErrContextOverflow are *ld.JsonLdError values of
+// github.com/piprate/json-gold. errors.As finds every JSON-LD error a call
+// returns in that type. For either of these two its Code is
+// ld.LoadingRemoteContextFailed, or ld.InvalidRemoteContext when the URL
+// answered without a context, and its Details is the whole error; errors.Is
+// tells the two apart. For a fault of the document Details is mostly a string.
 var (
 	ErrContextLoad     = ldproc.ErrContextLoad
 	ErrNoContextLoader = ldproc.ErrNoContextLoader
 	ErrContextScheme   = ldproc.ErrContextScheme
 	ErrContextOverflow = ldproc.ErrContextOverflow
+)
+
+// Refusals of the HTTP client that fetched contexts up to v1.15.1.
+//
+// Deprecated: no call returns them, since this SDK fetches no context. They
+// will be removed. ErrContextLoad is every context that did not load.
+var (
+	ErrContextAddress  = errors.New("context address is not public")
+	ErrContextRequests = errors.New("context fetch made too many requests")
 )
 
 // ErrUnknownContext signals that a document whose proof is over its RDF names
@@ -159,7 +177,11 @@ func CanonicalizeNQuads(doc map[string]interface{}, options ...JSONLDOptions) ([
 }
 
 // CanonicalizeNQuadsWithIdMap canonicalizes an N-Quads dataset (the form used
-// by the selective-disclosure label-replacement step), as ToRDFNQuads writes it.
+// by the selective-disclosure label-replacement step), as ToRDFNQuads writes it:
+// one statement per line, single spaces, each line ending in "\n". Other spacing,
+// blank lines and a last line without "\n", which v1.15.1 read, are refused.
+// v1.15.1 returned a *ld.JsonLdError for a line it could not read; this error is
+// of another type.
 func CanonicalizeNQuadsWithIdMap(lines []string) ([]string, map[string]string, error) {
 	return ldproc.CanonicalizeNQuadsWithIdMap(lines)
 }

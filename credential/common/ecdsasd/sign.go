@@ -10,14 +10,16 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 )
 
 // createBaseProof produces an ecdsa-sd-2023 base proof value for document.
-// issuerSigner signs the base signature with the issuer's key: a P-256 key
-// (standard, 64-byte R||S) or, as a non-standard extension, a secp256k1 key
-// (65-byte R||S||V). The per-statement ephemeral keys are always P-256. The
-// document body is left unchanged (no skolemization is persisted). Ports the
-// ecdsa-sd-2023 createSignData + createBaseProofValue steps.
+// issuerSigner signs the base signature with the issuer's key: a P-256 key or,
+// as a non-standard extension, a secp256k1 key. It returns R||S, 64 bytes, with
+// or without a recovery byte, which does not go into the proof. The
+// per-statement ephemeral keys are always P-256. The document body is left
+// unchanged (no skolemization is persisted). Ports the ecdsa-sd-2023
+// createSignData + createBaseProofValue steps.
 // issuerPub, when non-nil, is the key the verification method publishes; the
 // base signature is checked against it.
 func createBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub *ecdsa.PublicKey, jsonld processor.JSONLDOptions) (string, error) {
@@ -75,6 +77,9 @@ func createBaseProof(document map[string]interface{}, proofConfig map[string]int
 	if err != nil {
 		return "", fmt.Errorf("ecdsasd: base signature: %w", err)
 	}
+	// A signer may append a recovery byte, as v1.15.1 allowed on any curve.
+	// Nothing signs it, and crypto.VerifyECDSA refuses it on P-256.
+	baseSig = jwtutil.TrimRecoveryByte(baseSig)
 	// Fold with the issuer key's own curve. DI-ECDSA defines ecdsa-sd-2023 on
 	// P-256 and P-384 only, but this SDK still signs and verifies base proofs
 	// on secp256k1 that earlier releases issued, and folding one with the P-256

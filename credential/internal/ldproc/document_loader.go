@@ -37,8 +37,8 @@ const (
 // contextOverflowError reports a limit as ErrContextOverflow with a text of its
 // own: json-gold's on the remote contexts one @context value processes (JSON-LD
 // 1.1 Processing Algorithms and API §4.1.2 step 5.2.3), and scopedContexts'. The
-// cause comes first on the chain, so errors.As finds json-gold's error, whose
-// text names the context.
+// cause comes first on the chain; errors.As with the fork's type finds
+// json-gold's error there, whose text names the context.
 type contextOverflowError struct{ cause error }
 
 func (e *contextOverflowError) Error() string   { return e.cause.Error() }

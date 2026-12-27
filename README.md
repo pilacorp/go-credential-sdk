@@ -54,6 +54,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - Dependencies:
   - `github.com/santhosh-tekuri/jsonschema/v6`
   - `github.com/pilacorp/json-gold/ld` (a fork of `piprate/json-gold` that follows JSON-LD 1.1)
+  - `github.com/piprate/json-gold/ld` (the types `processor` exports, and documents of earlier releases)
   - `crypto/ecdsa` (standard library)
   - `crypto/elliptic` (standard library)
   - `crypto/rand` (standard library)
@@ -71,6 +72,7 @@ Ensure dependencies are installed:
 ```bash
 go get github.com/santhosh-tekuri/jsonschema/v6
 go get github.com/pilacorp/json-gold/ld
+go get github.com/piprate/json-gold/ld@v0.7.0
 ```
 
 ## Upgrading from piprate/json-gold
@@ -78,11 +80,16 @@ go get github.com/pilacorp/json-gold/ld
 This release needs Go 1.27: update Docker images, CI, and golangci-lint (built with Go 1.27
 or later) before bumping the SDK.
 
-JSON-LD errors now come from `github.com/pilacorp/json-gold/ld`: every `*ld.JsonLdError` in
-an error the SDK returns, `processor.ErrContextLoad` and `processor.ErrContextOverflow`
-included, is the fork's type, and the deprecated `processor.WithDocumentLoader` takes the
-fork's `DocumentLoader`. Code that calls `errors.As` with the `piprate/json-gold` type no
-longer matches; use `errors.Is` with the SDK's errors, or the fork's type.
+`errors.As` with the `*ld.JsonLdError` of `piprate/json-gold` still finds the JSON-LD errors the
+SDK returns, and `processor.ErrContextLoad` and `processor.ErrContextOverflow` still have that
+type. A context that could not be loaded has the code `loading remote context failed`; one whose
+URL answers without a context, `invalid remote context`. Some codes differ from v1.15.1: an
+invalid context inside a term definition, for one, is `invalid scoped context`. The deprecated
+`processor.WithDocumentLoader` takes that library's `DocumentLoader` and has no effect, as before.
+
+`processor.CanonicalizeNQuadsWithIdMap` reads the N-Quads `ToRDFNQuads` writes, and refuses other
+spacing, blank lines and a last line without a line break, which v1.15.1 read. Its error for a line
+it cannot read is no `*ld.JsonLdError` now.
 
 Canonicalization now follows JSON-LD 1.1 and RDFC-1.0, so the canonical N-Quads, and with
 them signatures and `Hash()`, change for documents that hold the values listed below.
@@ -430,6 +437,10 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
   it, and checked every claim. A holder that checks a credential on receipt derives one that
   reveals each of its top-level members except `proof`, and verifies that. `Verify` checks only
   the claims a derived credential reveals.
+- **Breaking change.** An `ecdsa-sd-2023` proof whose P-256 base signature has 65 bytes is refused.
+  v1.15.1 wrote the recovery byte some signers append into the proof, and accepted it. Signing
+  drops that byte now. The issuer signs a credential issued with it again, and the holder derives
+  from the new one.
 - **Breaking change.** A `vc+sd-jwt` that ends neither in `~` nor in a KB-JWT is refused when
   parsed, wrapping `jose.ErrMalformed` (RFC 9901 §4); v1.15.1 read it. Its issuer
   or holder adds the `~`.
@@ -737,8 +748,8 @@ address the document named, since v1.14.1 only a public one, and signed or accep
   serves a build and signing. `Verify` needs another, that answers only the URLs you trust,
   since every URL it answers is approved. `credentialstatus.NewPublicOnlyHTTPClient()` returns a
   client that refuses addresses that are not public. `processor.ErrContextAddress` and
-  `ErrContextRequests` are removed too; `ErrContextLoad` covers every context that could not be
-  had.
+  `ErrContextRequests` are deprecated: no function returns them now. `ErrContextLoad` covers
+  every context that could not be had.
 - A URL the loader answers is approved at `Verify`, so `WithKnownContexts` is needed only for an
   inline context.
 - Bundled now, so not asked of the loader: `https://w3id.org/security/multikey/v1`,
@@ -748,12 +759,30 @@ address the document named, since v1.14.1 only a public one, and signed or accep
   `processor.JSONLDOptions{ContextLoader: load}`. Three take it another way: the signing calls of
   `jsonmap` with `jsonmap.WithContextLoader(load)`, its `VerifyProof` and `VerifyDetachedProof`
   with `jsonmap.WithJSONLDOptions(...)` over those options, and the status list client with
-  `credentialstatus.WithContextLoader(load)`. `ecdsasd.CreateBaseProof` takes the issuer's
-  public key as a plain parameter, before those options.
-- Those functions, `vc.ParseCredentialWithValidation`, `vc.ParseRenderMethods` and
-  `vp.ParsePresentationWithValidation` take options at the end now. A call compiles as before, but
-  for `ecdsasd.CreateBaseProof` without the issuer's public key, which is now required; code that
-  keeps one as a function value of the old type wraps it in a closure.
+  `credentialstatus.WithContextLoader(load)`. `ecdsasd.CreateBaseProof` keeps its signature;
+  `ecdsasd.CreateBaseProofWithOptions` is the one that takes those options, after the issuer's
+  public key.
+- Those functions but for `ecdsasd.CreateBaseProof`, and `vc.ParseCredentialWithValidation`,
+  `vc.ParseRenderMethods` and `vp.ParsePresentationWithValidation`, take options at the end now.
+  A call compiles as before; code that keeps one as a function value of the old type wraps it in
+  a closure, and an interface that lists such a method of `jsonmap.JSONMap` lists the new type.
+
+**Breaking change.** `JWK`, `VerificationMethodEntry` and `DIDDocument` of `verificationmethod` have
+JSON methods of their own:
+
+- A struct that embeds `JWK` or `DIDDocument` no longer writes or reads its own fields in JSON, and
+  one that embeds `VerificationMethodEntry` no longer reads them, without an error. One that embeds
+  a nil `*JWK` or `*DIDDocument` panics when written, and reading a JSON object into one that embeds
+  a nil pointer to any of the three is an error; v1.15.1 wrote and read all of them. Hold the value
+  in a named field before you upgrade a program that stores such a struct. Unless the embedded
+  field has a JSON name, this changes the stored form: convert the records written before, or the
+  value is read as empty from them, without an error.
+- A JSON object read into one of the three that already holds values replaces all of it; v1.15.1
+  kept what the JSON does not name. Decode into a new value.
+- A `JWK` read from JSON keeps members such as `kid` and `alg` and writes them out again, and a
+  private key is written with an empty `d` in place of its private members; v1.15.1 dropped them
+  all. So it is no longer `==` to a key built in Go with the same coordinates, nor the same map key:
+  compare the fields.
 
 **Breaking change, security fix.** `Verify` holds what it uses to the digest a VC 2.0 credential
 states for it in `relatedResource` (VC Data Model 2.0 §5.3, "MUST compute the digest"): every
@@ -1329,7 +1358,7 @@ has is refused with the option too. So is a presentation with a hex or an old
 | JSON-LD credential, `JsonWebSignature2020` (v1.8.0 to v1.15.1) | refused | verifies, but stays refused with a term, a type or a relative `id` no context defines: have it issued again. The values from the first list below and the proof options are not signed |
 | JSON-LD credential, `EcdsaSecp256k1Signature2019` or multibase `ecdsa-rdfc-2019` (v1.11.0 to v1.15.1) | verifies, unless it holds a value from the lists below | verifies; a value from the first list is not signed |
 | JSON-LD credential with a hex proof beside any other | verifies, unless it has a `JsonWebSignature2020` proof or holds a value from the lists below | verifies, but one with such a value can stay refused: have it issued again |
-| `ecdsa-sd-2023` derived credential | verifies, unless it holds a value from the lists below, or one its [upgrade entry](#upgrading-from-pipratejson-gold) names | refused where it is refused by default: derive one that reveals only its mandatory statements again from the base proof; have any other issued again |
+| `ecdsa-sd-2023` derived credential | verifies, unless it holds a value from the lists below, or one its [upgrade entry](#upgrading-from-pipratejson-gold) names, or its P-256 base signature has 65 bytes | refused where it is refused by default: when the only reason is that it reveals only its mandatory statements, derive it again from the base proof; have any other issued again |
 | JSON-LD credential under the VC 1.1 context without `issuanceDate`, any suite | refused | verifies, by the row of its suite |
 | JSON-LD credential to whose proof a member of `""`, such as `"challenge": ""`, was added after signing; not `created`, `expires`, `domain`, `previousProof` or a member the SDK does not know | refused, unless the proof is a hex or a `JwtProof2020` one | verifies, by the row of its suite; the member is not signed |
 | JSON-LD, `vc+jwt` or `vc+sd-jwt` credential that breaks another MUST of its data model, such as an `id` that is no URL, a `credentialStatus` without an `id` under the 1.1 context, or a `credentialSchema` or `evidence` without a `type` | refused | verifies, by the row of its suite or format; a JSON-LD one with `"type": ""`, which v1.15.1 wrote for an empty `vc.Schema.Type`, stays refused: have it issued again |

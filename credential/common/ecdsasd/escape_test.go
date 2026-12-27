@@ -42,7 +42,7 @@ func TestDerivedProof_ValueWithEscapedText(t *testing.T) {
 			cred["description"] = value
 			config := w3cProofConfig(exp, cred["@context"])
 
-			baseProof, err := CreateBaseProof(cred, config, []string{"/issuer"}, issuerSigner, nil, w3cJSONLD)
+			baseProof, err := CreateBaseProofWithOptions(cred, config, []string{"/issuer"}, issuerSigner, nil, w3cJSONLD)
 			if err != nil {
 				t.Fatalf("CreateBaseProof: %v", err)
 			}
@@ -62,7 +62,7 @@ func TestDerivedProof_ValueWithEscapedText(t *testing.T) {
 	t.Run("IRI with a backslash", func(t *testing.T) {
 		cred := w3cCred(t)
 		cred["credentialSubject"].(map[string]interface{})["id"] = `urn:s:a\nb`
-		if _, err := CreateBaseProof(cred, w3cProofConfig(exp, cred["@context"]), []string{"/issuer"}, issuerSigner, nil, w3cJSONLD); err == nil {
+		if _, err := CreateBaseProofWithOptions(cred, w3cProofConfig(exp, cred["@context"]), []string{"/issuer"}, issuerSigner, nil, w3cJSONLD); err == nil {
 			t.Fatal("CreateBaseProof signed an id that is not an IRI")
 		}
 	})

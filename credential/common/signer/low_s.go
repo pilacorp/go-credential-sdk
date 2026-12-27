@@ -10,10 +10,11 @@ import (
 // signature and its high-S twin both verify; the SDK writes the low one, which
 // verifiers that refuse high S accept too. The credential module
 // calls it wherever it attaches a signature it did not make: from a
-// SignerProvider (Vault, KMS) or from AddCustomProof. Two paths do not: the
-// deprecated jwt.JWTSigner, which does not know the key's curve, and module
-// jose, which signs as asked. Any other length, or a nil curve, is returned
-// unchanged for the caller to refuse.
+// SignerProvider (Vault, KMS) or from AddCustomProof. Three paths do not: the
+// deprecated jwt.JWTSigner and an ecdsa-sd-2023 base signature made without the
+// issuer's public key or attached by AddCustomProof, where the key's curve is
+// not known, and module jose, which signs as asked. Any other length, or a nil
+// curve, is returned unchanged for the caller to refuse.
 func LowSSignature(curve elliptic.Curve, sig []byte) []byte {
 	if curve == nil {
 		return sig

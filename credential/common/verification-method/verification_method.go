@@ -23,6 +23,16 @@ var errNilMethod = fmt.Errorf("%w: verification method is nil", jose.ErrInvalidA
 
 // JWK represents a JSON Web Key. It supports EC (secp256k1, P-256, P-384) and
 // RSA keys.
+//
+// Hold a JWK in a named field of a Go struct, do not embed it. A struct that
+// embeds one takes over its MarshalJSON and UnmarshalJSON: encoding/json does
+// not write or read the struct's own fields, and returns no error. One that
+// embeds a nil *JWK panics when written and is an error when read. One that
+// embeds a VerificationMethodEntry or a DIDDocument beside it takes over neither
+// UnmarshalJSON, and the key is read without its checks.
+//
+// Compare two keys by their fields, not with ==, which also compares the other
+// members a decoded JWK carried.
 type JWK struct {
 	Kty string `json:"kty"`           // "EC" or "RSA"
 	Crv string `json:"crv,omitempty"` // EC curve ("secp256k1")
@@ -49,6 +59,10 @@ type JWK struct {
 // the one the field holds or one it dropped, and is not kept apart.
 var typedMembers = jsonNames(reflect.TypeOf(JWK{}))
 
+// isNull reports whether data is the JSON null, which by encoding/json's
+// convention leaves the value it is read into as it is.
+func isNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "null" }
+
 // MarshalJSON encodes the typed members followed by the others the decoded
 // JWK carried.
 func (j JWK) MarshalJSON() ([]byte, error) {
@@ -65,6 +79,12 @@ func (j JWK) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON decodes a JWK, keeping its other members and dropping the
 // values of its private ones.
 func (j *JWK) UnmarshalJSON(b []byte) error {
+	if isNull(b) {
+		return nil
+	}
+	if j == nil {
+		return fmt.Errorf("%w: JSON read into a nil *JWK", jose.ErrInvalidArgument)
+	}
 	type plain JWK
 	var typed plain
 	if err := json.Unmarshal(b, &typed); err != nil {
@@ -154,6 +174,13 @@ func marshalUnescaped(v any) ([]byte, error) {
 // that is not an XML Schema dateTimeStamp (CID 1.0 §2.2), null included, or a
 // controller that is not a string. HTTPResolver also holds the document to
 // didresolver.CheckDocument.
+//
+// Hold an entry in a named field of a Go struct, do not embed it. A struct that
+// embeds one takes over its UnmarshalJSON: encoding/json does not read the
+// struct's own fields, and returns no error. One that embeds a nil
+// *VerificationMethodEntry is an error when read. One that embeds a JWK or a
+// DIDDocument beside it takes over neither UnmarshalJSON, and the entry is read
+// without its checks.
 type VerificationMethodEntry struct {
 	ID                 string     `json:"id"`
 	Type               string     `json:"type"`
@@ -170,6 +197,12 @@ type VerificationMethodEntry struct {
 // expires value that is not a dateTimeStamp string, null included: CID 1.0
 // §2.2 says each "MUST be an [XMLSCHEMA11-2] dateTimeStamp string".
 func (vm *VerificationMethodEntry) UnmarshalJSON(b []byte) error {
+	if isNull(b) {
+		return nil
+	}
+	if vm == nil {
+		return fmt.Errorf("%w: JSON read into a nil *VerificationMethodEntry", jose.ErrInvalidArgument)
+	}
 	type plain VerificationMethodEntry
 	var aux struct {
 		plain
@@ -244,6 +277,13 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 // absolute, whether the document was decoded from JSON or built in Go. A
 // document built in Go may list one id both ways ("#k1" and did#k1); the entry
 // written in full is the one read for did#k1.
+//
+// Hold a document in a named field of a Go struct, do not embed it. A struct
+// that embeds one takes over its MarshalJSON and UnmarshalJSON: encoding/json
+// does not write or read the struct's own fields, and returns no error. One that
+// embeds a nil *DIDDocument panics when written and is an error when read. One
+// that embeds a JWK or a VerificationMethodEntry beside it takes over neither
+// UnmarshalJSON, and the document is read without its checks.
 type DIDDocument struct {
 	// Context holds the strings of @context. A single string is written back as
 	// a list of one, and whatever is not a string is left out; an @context that
@@ -331,9 +371,11 @@ func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, 
 // Go code is not checked here; didkeys writes it out, so didresolver checks it
 // on that path.
 func (d *DIDDocument) UnmarshalJSON(data []byte) error {
-	// encoding/json's convention: null leaves the value as it is.
-	if string(bytes.TrimSpace(data)) == "null" {
+	if isNull(data) {
 		return nil
+	}
+	if d == nil {
+		return fmt.Errorf("%w: JSON read into a nil *DIDDocument", jose.ErrInvalidArgument)
 	}
 	obj, err := jose.DecodeJSONObject(data)
 	if err != nil {

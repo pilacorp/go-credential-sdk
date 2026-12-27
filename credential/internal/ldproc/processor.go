@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/json-gold/ld"
+	legacyld "github.com/piprate/json-gold/ld"
 )
 
 // ProcessorOpt is documented at processor.ProcessorOpt, its public name.
@@ -15,14 +15,14 @@ type ProcessorOpt func(*ProcessorOptions)
 
 // ProcessorOptions is documented at processor.ProcessorOptions, its public name.
 type ProcessorOptions struct {
-	documentLoader   ld.DocumentLoader
+	documentLoader   legacyld.DocumentLoader // the type released callers pass; nothing reads it
 	algorithm        string
 	removeInvalidRDF bool
 	SchemaLoader     *CredentialSchemaLoader
 }
 
 // WithDocumentLoader is documented at processor.WithDocumentLoader, its public name.
-func WithDocumentLoader(loader ld.DocumentLoader) ProcessorOpt {
+func WithDocumentLoader(loader legacyld.DocumentLoader) ProcessorOpt {
 	return func(p *ProcessorOptions) {
 		p.documentLoader = loader
 	}
@@ -136,7 +136,7 @@ var wellKnownContexts = map[string][]byte{
 // operation. A context that did not load is reported by its own error: what
 // json-gold wraps around it repeats the URL as the sender wrote it. Its other
 // errors repeat a term definition or an IRI of the sender's context raw, so the
-// text is held to one line.
+// text is held to one line. errors.As finds the error in piprate's type too.
 func finishJSONLD(err *error, op string) {
 	var ctxErr *contextError
 	if r := recover(); r != nil {
@@ -146,7 +146,7 @@ func finishJSONLD(err *error, op string) {
 	} else {
 		*err = markScopedContextOverflow(markContextOverflow(*err))
 	}
-	*err = errtext.OneLine(*err)
+	*err = asReleased(*err)
 }
 
 // CanonicalizeDocument is documented at processor.CanonicalizeDocument, its public name.
