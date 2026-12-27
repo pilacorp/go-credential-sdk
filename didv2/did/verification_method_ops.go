@@ -89,6 +89,19 @@ func (doc *DIDDocument) indexOfMethod(idOrFragment string) int {
 //
 // A revoked time in vm is written in UTC with the fraction of a second dropped.
 //
+// A document that has no @context gets the one of a new document, here and in the
+// other operations on its methods and purposes. When the document declares an
+// @context, an operation appends the context that defines what it writes, when it is
+// missing: https://www.w3.org/ns/cid/v1 for a Multikey or JsonWebKey,
+// https://w3id.org/security/v1 for revoked on a publicKeyHex method. A publicKeyHex
+// method without revoked appends nothing: neither context defines its type or
+// publicKeyHex. RevokeVerificationMethod and RotateVerificationMethod append
+// https://www.w3.org/ns/cid/v1 for every type of method, also to an @context they
+// just filled in. The entries the document declares keep their order and bytes. A
+// term that one of them defines, and an appended context defines differently, can take
+// the meaning of the appended one; when the entry protects that term, a JSON-LD
+// processor can refuse the document (JSON-LD 1.1 §4.1.11).
+//
 // Returns the assigned VM id.
 func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []VerificationPurpose) (string, error) {
 	if doc == nil {
@@ -147,10 +160,9 @@ func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []
 		return "", fmt.Errorf("verification method %s: %w", errtext.Quote(vm.Id), err)
 	}
 
-	doc.VerificationMethod = append(doc.VerificationMethod, ownMethod(vm))
-	if needsCIDContext(vm.Type) {
-		doc.ensureContext(cidContext)
-	}
+	// Clip: a copy of the document can share the list.
+	doc.VerificationMethod = append(slices.Clip(doc.VerificationMethod), ownMethod(vm))
+	doc.ensureContext(methodContext(&vm))
 
 	for _, p := range purposes {
 		if err := doc.addPurpose(p, vm.Id); err != nil {
@@ -315,7 +327,8 @@ func (doc *DIDDocument) RevokeVerificationMethod(kid string, reason string, revo
 }
 
 // AddVerificationMethodPurposes grants the given purposes to a VM by adding
-// it to each relationship array. Idempotent: existing refs are not duplicated.
+// it to each relationship array. Idempotent: existing refs are not duplicated. A
+// document that has no @context gets one, also when it already lists the VM.
 // A VM whose key is revoked, in any form the document publishes it in, cannot be
 // granted new purposes.
 func (doc *DIDDocument) AddVerificationMethodPurposes(kid string, purposes []VerificationPurpose) error {
@@ -347,13 +360,15 @@ func (doc *DIDDocument) AddVerificationMethodPurposes(kid string, purposes []Ver
 			return err
 		}
 	}
+	doc.fillContext()
 
 	return nil
 }
 
 // RemoveVerificationMethodPurposes revokes the given purposes from a VM by
 // removing it from each relationship array. Idempotent: missing refs are
-// silently ignored.
+// silently ignored. A document that has no @context gets one, also when no list
+// names the VM.
 //
 // It refuses to take the last method out of a purpose, revoked or not, and then
 // changes nothing: CID 1.0 §2.3.1 and §2.3.2 ask for one or more methods. To
@@ -391,6 +406,7 @@ func (doc *DIDDocument) RemoveVerificationMethodPurposes(kid string, purposes []
 			return err
 		}
 	}
+	doc.fillContext()
 
 	return nil
 }
@@ -449,25 +465,26 @@ func checkPublished(vm VerificationMethod) error {
 	return nil
 }
 
-// ensureContext appends ctx to @context unless it is already there. Terms a
-// document uses must be defined by a context it declares: Multikey,
-// publicKeyMultibase, JsonWebKey, publicKeyJwk and, on those two types, revoked
-// come from cidContext, and GenerateDIDDocument only sees the VMs present at
-// creation. On the publicKeyHex type revoked comes from security/v1. No context
-// a document declares defines revocationReason, a property of this platform.
-//
-// A document that declares none gets the context of a new one before ctx, so
-// that did/v1 comes first. What a document declares keeps its order: its hash
-// covers it.
-func (doc *DIDDocument) ensureContext(ctx string) {
+// fillContext gives a document that declares no context the context of a new one.
+// DIDDocument always writes @context, and DID Core 1.0 §6.3.1 has a producer of
+// JSON-LD include it, with did/v1 first. What a document declares keeps its order
+// and bytes: its hash covers it.
+func (doc *DIDDocument) fillContext() {
 	if len(doc.Context) == 0 {
 		doc.Context = documentContext(doc.VerificationMethod)
 	}
-	if slices.Contains(doc.Context, ctx) {
+}
+
+// ensureContext appends ctx to @context unless it is empty or already there, since a
+// document should define the terms it uses (DID Core 1.0 §6.3.1) and
+// GenerateDIDDocument only sees the VMs present at creation.
+func (doc *DIDDocument) ensureContext(ctx string) {
+	doc.fillContext()
+	if ctx == "" || slices.Contains(doc.Context, ctx) {
 		return
 	}
 
-	doc.Context = append(doc.Context, ctx)
+	doc.Context = append(slices.Clip(doc.Context), ctx)
 }
 
 // methodsAt returns the methods at the given indexes.

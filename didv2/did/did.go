@@ -25,9 +25,13 @@ const (
 	secp256k1VMType = "EcdsaSecp256k1VerificationKey2019"
 	multikeyVMType  = "Multikey"
 
-	// cidContext defines Multikey, publicKeyMultibase, JsonWebKey,
-	// publicKeyJwk and revoked.
+	// cidContext defines Multikey, publicKeyMultibase, JsonWebKey, publicKeyJwk
+	// and, on those two types, revoked.
 	cidContext = "https://www.w3.org/ns/cid/v1"
+
+	// securityContext defines revoked on a publicKeyHex method. It defines neither
+	// publicKeyHex nor the type of that method.
+	securityContext = "https://w3id.org/security/v1"
 )
 
 // GenerateECDSAKeyPair generates a new ECDSA key pair for DID creation.
@@ -222,11 +226,11 @@ func NewVerificationMethods(
 func documentContext(vms []VerificationMethod) []string {
 	ctx := []string{
 		"https://www.w3.org/ns/did/v1",
-		"https://w3id.org/security/v1",
+		securityContext,
 	}
 
 	for i := range vms {
-		if needsCIDContext(vms[i].Type) {
+		if methodContext(&vms[i]) == cidContext {
 			return append(ctx, cidContext)
 		}
 	}
@@ -234,10 +238,19 @@ func documentContext(vms []VerificationMethod) []string {
 	return ctx
 }
 
-// needsCIDContext reports whether a VM type is defined by the CID context
-// rather than the security context.
-func needsCIDContext(vmType string) bool {
-	return vmType == multikeyVMType || vmType == jsonWebKeyVMType
+// methodContext returns the context that defines the terms of vm beyond those of
+// did/v1: the type, the key and revoked of a Multikey or JsonWebKey, and revoked on
+// a publicKeyHex method. It is empty for a publicKeyHex method without revoked:
+// neither cidContext nor securityContext defines the rest of it.
+func methodContext(vm *VerificationMethod) string {
+	switch {
+	case vm.Type == multikeyVMType || vm.Type == jsonWebKeyVMType:
+		return cidContext
+	case vm.Revoked != nil:
+		return securityContext
+	default:
+		return ""
+	}
 }
 
 // NewSecp256k1VM builds a complete secp256k1 VM from a "#name" fragment.

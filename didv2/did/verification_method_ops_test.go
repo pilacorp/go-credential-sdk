@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"reflect"
@@ -452,6 +453,10 @@ func TestPublishedContextOrderIsKept(t *testing.T) {
 	for name, op := range map[string]func(doc *DIDDocument) error{
 		"none": func(*DIDDocument) error { return nil },
 		"add":  func(doc *DIDDocument) error { _, err := add(doc); return err },
+		"add hex": func(doc *DIDDocument) error {
+			_, err := doc.AddVerificationMethod(VerificationMethod{PublicKeyHex: otherHex}, nil)
+			return err
+		},
 		"revoke": func(doc *DIDDocument) error {
 			return doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{})
 		},
@@ -483,7 +488,7 @@ func TestPublishedContextOrderIsKept(t *testing.T) {
 				t.Errorf("Validate: %v", err)
 			}
 			want := []string{security, didV1}
-			if name != "none" {
+			if name != "none" && name != "add hex" {
 				want = append(want, cidContext)
 			}
 			if !slices.Equal(doc.Context, want) {
@@ -493,44 +498,188 @@ func TestPublishedContextOrderIsKept(t *testing.T) {
 	}
 }
 
-// A document built without @context gets the one GenerateDIDDocument writes, the
-// DID context first, from the operations that add a context.
-func TestMissingContextStartsWithDIDContext(t *testing.T) {
-	want := []string{"https://www.w3.org/ns/did/v1", "https://w3id.org/security/v1", "https://www.w3.org/ns/cid/v1"}
-	for name, op := range map[string]func(doc *DIDDocument, vm VerificationMethod) error{
-		"add": func(doc *DIDDocument, vm VerificationMethod) error {
-			_, err := doc.AddVerificationMethod(vm, []VerificationPurpose{PurposeAuthentication})
+// An operation appends the context that defines the terms it writes when the document
+// does not declare it, and leaves what it declares alone. The JSON of the document
+// gives the context in each form it can have.
+func TestMethodContextIsAppended(t *testing.T) {
+	const didV1, security, cid = `"https://www.w3.org/ns/did/v1"`, `"https://w3id.org/security/v1"`, `"https://www.w3.org/ns/cid/v1"`
+	const object = `{"ex":"https://ex.org/"}`
+	add := func(vm VerificationMethod) func(*DIDDocument) error {
+		return func(doc *DIDDocument) error {
+			_, err := doc.AddVerificationMethod(vm, nil)
 			return err
-		},
-		"revoke": func(doc *DIDDocument, _ VerificationMethod) error {
-			return doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{})
-		},
-		"rotate": func(doc *DIDDocument, vm VerificationMethod) error {
+		}
+	}
+	rotate := func(kid string, vm VerificationMethod) func(*DIDDocument) error {
+		return func(doc *DIDDocument) error {
+			_, err := doc.RotateVerificationMethod(kid, vm, "superseded", time.Time{})
+			return err
+		}
+	}
+	revoke := func(kid string) func(*DIDDocument) error {
+		return func(doc *DIDDocument) error {
+			return doc.RevokeVerificationMethod(kid, "keyCompromise", time.Time{})
+		}
+	}
+	hexKey, multikey := VerificationMethod{PublicKeyHex: otherHex}, VerificationMethod{PublicKeyMultibase: pMultikey}
+	revokedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	revokedHex := VerificationMethod{PublicKeyHex: otherHex, Revoked: &revokedAt}
+	authentication := []VerificationPurpose{PurposeAuthentication}
+
+	// #key-1 of the document is a publicKeyHex method, #key-2 a Multikey.
+	for name, tc := range map[string]struct {
+		op             func(doc *DIDDocument) error
+		declared, want string
+	}{
+		"add hex":                       {add(hexKey), `[` + didV1 + `]`, `[` + didV1 + `]`},
+		"add hex, one string":           {add(hexKey), didV1, `[` + didV1 + `]`},
+		"add hex, after cid/v1":         {add(hexKey), `[` + didV1 + `,` + cid + `]`, `[` + didV1 + `,` + cid + `]`},
+		"add revoked hex":               {add(revokedHex), `[` + didV1 + `]`, `[` + didV1 + `,` + security + `]`},
+		"add revoked hex, one string":   {add(revokedHex), didV1, `[` + didV1 + `,` + security + `]`},
+		"add revoked hex, an object":    {add(revokedHex), `[` + didV1 + `,` + object + `]`, `[` + didV1 + `,` + object + `,` + security + `]`},
+		"add revoked hex, declared":     {add(revokedHex), `[` + security + `,` + object + `,` + didV1 + `]`, `[` + security + `,` + object + `,` + didV1 + `]`},
+		"add JsonWebKey":                {add(VerificationMethod{PublicKeyJwk: pJWK()}), `[` + didV1 + `]`, `[` + didV1 + `,` + cid + `]`},
+		"add JsonWebKey, declared":      {add(VerificationMethod{PublicKeyJwk: pJWK()}), `[` + cid + `,` + didV1 + `]`, `[` + cid + `,` + didV1 + `]`},
+		"rotate hex to hex":             {rotate("#key-1", hexKey), `[` + didV1 + `]`, `[` + didV1 + `,` + security + `,` + cid + `]`},
+		"rotate hex to Multikey":        {rotate("#key-1", multikey), `[` + didV1 + `]`, `[` + didV1 + `,` + cid + `,` + security + `]`},
+		"rotate Multikey to hex":        {rotate("#key-2", hexKey), `[` + didV1 + `]`, `[` + didV1 + `,` + cid + `]`},
+		"revoke hex":                    {revoke("#key-1"), `[` + didV1 + `]`, `[` + didV1 + `,` + security + `,` + cid + `]`},
+		"revoke hex, after cid/v1":      {revoke("#key-1"), `[` + didV1 + `,` + cid + `]`, `[` + didV1 + `,` + cid + `,` + security + `]`},
+		"revoke hex, declared":          {revoke("#key-1"), `[` + didV1 + `,` + security + `]`, `[` + didV1 + `,` + security + `,` + cid + `]`},
+		"revoke Multikey":               {revoke("#key-2"), `[` + didV1 + `]`, `[` + didV1 + `,` + cid + `]`},
+		"grant a purpose of a hex key":  {func(doc *DIDDocument) error { return doc.AddVerificationMethodPurposes("#key-1", authentication) }, `[` + didV1 + `]`, `[` + didV1 + `]`},
+		"take a purpose from a hex key": {func(doc *DIDDocument) error { return doc.RemoveVerificationMethodPurposes("#key-1", authentication) }, `[` + didV1 + `]`, `[` + didV1 + `]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p256, err := NewP256MultikeyVM(testDID, "#key-2", freshP256Pub(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+			doc.VerificationMethod = append(doc.VerificationMethod, p256)
+			doc.Authentication = []string{testDID + "#key-1", testDID + "#key-2"}
+			if err := json.Unmarshal([]byte(tc.declared), &doc.Context); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.op(doc); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := json.Marshal(doc.Context); err != nil || string(got) != tc.want {
+				t.Errorf("@context = %s, %v, want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// A key held in two forms gets the context of both when it is revoked, whichever
+// form comes first.
+func TestRevokingBothFormsDeclaresBothContexts(t *testing.T) {
+	const didV1, security, cid = "https://www.w3.org/ns/did/v1", "https://w3id.org/security/v1", "https://www.w3.org/ns/cid/v1"
+	for first, want := range map[string]ContextList{
+		"publicKeyHex": {didV1, security, cid},
+		"JsonWebKey":   {didV1, cid, security},
+	} {
+		t.Run(first, func(t *testing.T) {
+			doc := GenerateDIDDocument(otherHex, testDID, "", testIssuer, DIDTypePeople, nil)
+			jwk, err := NewSecp256k1JsonWebKeyVM(testDID, "#key-2", otherHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.VerificationMethod = append(doc.VerificationMethod, jwk)
+			if first == "JsonWebKey" {
+				slices.Reverse(doc.VerificationMethod)
+			}
+			doc.Context = ContextList{didV1}
+			if err := doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(doc.Context, want) {
+				t.Errorf("@context = %q, want %q", doc.Context, want)
+			}
+		})
+	}
+}
+
+// Two copies of a document share its lists. Adding to one leaves the other alone,
+// also when the lists have room for more.
+func TestAddVerificationMethod_LeavesACopyAlone(t *testing.T) {
+	doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
+	doc.Context = append(make(ContextList, 0, 4), "https://www.w3.org/ns/did/v1")
+	doc.VerificationMethod = slices.Grow(doc.VerificationMethod, 4)
+	one, two := *doc, *doc
+
+	revokedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := one.AddVerificationMethod(VerificationMethod{PublicKeyHex: otherHex, Revoked: &revokedAt}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := two.AddVerificationMethod(VerificationMethod{PublicKeyMultibase: pMultikey}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := (ContextList{"https://www.w3.org/ns/did/v1", "https://w3id.org/security/v1"}); !slices.Equal(one.Context, want) {
+		t.Errorf("@context of the first copy = %q, want %q", one.Context, want)
+	}
+	if got := one.VerificationMethod[1].PublicKeyHex; got != otherHex {
+		t.Errorf("the method added to the first copy holds %q, want %q", got, otherHex)
+	}
+}
+
+// A document built without @context gets the one GenerateDIDDocument writes, the
+// DID context first, from every operation that changes a document.
+func TestMissingContextStartsWithDIDContext(t *testing.T) {
+	hexKey := []string{"https://www.w3.org/ns/did/v1", "https://w3id.org/security/v1"}
+	withCID := []string{"https://www.w3.org/ns/did/v1", "https://w3id.org/security/v1", "https://www.w3.org/ns/cid/v1"}
+	authentication := []VerificationPurpose{PurposeAuthentication}
+	add := func(vm VerificationMethod) func(*DIDDocument) error {
+		return func(doc *DIDDocument) error {
+			_, err := doc.AddVerificationMethod(vm, authentication)
+			return err
+		}
+	}
+	rotate := func(vm VerificationMethod) func(*DIDDocument) error {
+		return func(doc *DIDDocument) error {
 			_, err := doc.RotateVerificationMethod("#key-1", vm, "superseded", time.Time{})
 			return err
-		},
+		}
+	}
+	for name, tc := range map[string]struct {
+		op   func(doc *DIDDocument) error
+		want []string
+	}{
+		"add hex":         {add(VerificationMethod{PublicKeyHex: otherHex}), hexKey},
+		"add Multikey":    {add(VerificationMethod{PublicKeyMultibase: pMultikey}), withCID},
+		"add JsonWebKey":  {add(VerificationMethod{PublicKeyJwk: pJWK()}), withCID},
+		"rotate hex":      {rotate(VerificationMethod{PublicKeyHex: otherHex}), withCID},
+		"rotate Multikey": {rotate(VerificationMethod{PublicKeyMultibase: pMultikey}), withCID},
+		"revoke": {func(doc *DIDDocument) error {
+			return doc.RevokeVerificationMethod("#key-1", "keyCompromise", time.Time{})
+		}, withCID},
+		"grant a purpose": {func(doc *DIDDocument) error {
+			doc.Authentication = nil
+			return doc.AddVerificationMethodPurposes("#key-1", authentication)
+		}, hexKey},
+		"take a purpose": {func(doc *DIDDocument) error {
+			doc.Authentication = append(doc.Authentication, testDID+"#key-9")
+			return doc.RemoveVerificationMethodPurposes("#key-1", authentication)
+		}, hexKey},
 	} {
 		for form, empty := range map[string][]string{"nil": nil, "empty": {}} {
 			t.Run(name+"/"+form, func(t *testing.T) {
 				doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
 				doc.Context = empty
-				vm, err := NewP256MultikeyVM(doc.Id, "", freshP256Pub(t))
-				if err != nil {
+				if err := tc.op(doc); err != nil {
 					t.Fatal(err)
 				}
-				if err := op(doc, vm); err != nil {
-					t.Fatal(err)
-				}
-				if !slices.Equal(doc.Context, want) {
-					t.Errorf("@context = %q, want %q", doc.Context, want)
+				if !slices.Equal(doc.Context, tc.want) {
+					t.Errorf("@context = %q, want %q", doc.Context, tc.want)
 				}
 			})
 		}
 	}
 }
 
-// TestRevokeVerificationMethod_PublishesCIDContext guards the same for the
-// revoked / revocationReason terms, which cidContext also defines.
+// Revoking appends cidContext for a publicKeyHex method too, as released documents
+// have it. It defines revoked on a Multikey and a JsonWebKey only.
 func TestRevokeVerificationMethod_PublishesCIDContext(t *testing.T) {
 	doc := GenerateDIDDocument("0x02aa", testDID, "", testIssuer, DIDTypePeople, nil)
 

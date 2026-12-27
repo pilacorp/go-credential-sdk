@@ -110,12 +110,14 @@ func revocationFor(held []VerificationMethod, reason string, at, now time.Time) 
 	return want, false
 }
 
-// setRevocation gives r to every method in held.
+// setRevocation gives r to every method in held. cidContext is appended for a
+// publicKeyHex method too, as released documents have it.
 func (doc *DIDDocument) setRevocation(held []int, r revocation) {
 	for _, i := range held {
 		at := r.at // one copy each: a caller that edits one method leaves the others alone
 		doc.VerificationMethod[i].Revoked = &at
 		doc.VerificationMethod[i].RevocationReason = r.reason
+		doc.ensureContext(methodContext(&doc.VerificationMethod[i]))
 	}
 	doc.ensureContext(cidContext)
 }
