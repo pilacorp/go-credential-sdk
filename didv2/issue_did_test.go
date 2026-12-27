@@ -73,7 +73,7 @@ func TestIssuingKeepsItsBytes(t *testing.T) {
 	id := did.ToDID(DefaultMethod, didAddr)
 	full := func(didType did.DIDType) any {
 		res, err := g.GenerateDIDTX(ctx, didType, didKey, "0xabc", map[string]any{"name": "n"},
-			WithVerificationMethods(did.NewSpec(did.NewSecp256k1VM(id, "#key-4", extraKey))), WithSecp256k1JsonWebKeyVerificationMethod())
+			WithVerificationMethods(did.NewSpec(did.NewSecp256k1VM(id, "#key-4", extraKey))), WithSecp256k1JWK())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +124,7 @@ func TestGenerateDIDLeavesTheOptionsAlone(t *testing.T) {
 	options := make([]DIDOption, 1, 4)
 	options[0] = func(*DIDConfig) { runs++ }
 
-	if _, err := g.GenerateDID(t.Context(), did.DIDTypeItem, "", nil, append(options, WithP256VerificationMethod())...); err != nil {
+	if _, err := g.GenerateDID(t.Context(), did.DIDTypeItem, "", nil, append(options, WithP256Multikey())...); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,7 +143,7 @@ func TestGenerateDIDOrdersTheMethods(t *testing.T) {
 	extra := did.NewSecp256k1VM("did:nda:0xabc", "#key-9", extraKey)
 
 	res, err := newOfflineGenerator(t).GenerateDID(t.Context(), did.DIDTypeItem, "", nil,
-		WithSecp256k1JsonWebKeyVerificationMethod(), WithP256VerificationMethod(), WithVerificationMethods(did.NewSpec(extra)))
+		WithSecp256k1JWK(), WithP256Multikey(), WithVerificationMethods(did.NewSpec(extra)))
 	if err != nil {
 		t.Fatal(err)
 	}

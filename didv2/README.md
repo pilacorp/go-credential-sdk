@@ -984,8 +984,8 @@ curves, so a single secret backs both the chain identity and W3C credentials:
 | Verification method | Curve | Type | Used for |
 |---|---|---|---|
 | `#key-1` | secp256k1 | `EcdsaSecp256k1VerificationKey2019` (`publicKeyHex`) | DID transactions, JWT VCs (`ES256K`) |
-| `WithP256VerificationMethod()` (opt-in) | P-256 | `Multikey` (`publicKeyMultibase`) | W3C Data Integrity VCs (`ecdsa-rdfc-2019`, `ecdsa-sd-2023`), JWT VCs (`ES256`) |
-| `WithSecp256k1JsonWebKeyVerificationMethod()` (opt-in) | secp256k1, the key of `#key-1` | `JsonWebKey` (`publicKeyJwk`) | VC JOSE (`vc+jwt`, `ES256K`), in the form VC-JOSE-COSE §4.2 requires |
+| `WithP256Multikey()` (opt-in) | P-256 | `Multikey` (`publicKeyMultibase`) | W3C Data Integrity VCs (`ecdsa-rdfc-2019`, `ecdsa-sd-2023`), JWT VCs (`ES256`) |
+| `WithSecp256k1JWK()` (opt-in) | secp256k1, the key of `#key-1` | `JsonWebKey` (`publicKeyJwk`) | VC JOSE (`vc+jwt`, `ES256K`), in the form VC-JOSE-COSE §4.2 requires |
 
 `res.Secret.PrivateKeyHex` is that scalar. Feed it to the P-256 signer of the
 `credential` module and pin the P-256 method when issuing.
@@ -1016,7 +1016,7 @@ import (
 
 // 1. Create the DID with #key-2 (submit res.Transaction to the chain as usual).
 res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
-    didv2.WithP256VerificationMethod())
+    didv2.WithP256Multikey())
 if err != nil {
     return err
 }
@@ -1078,13 +1078,13 @@ err = jwtCred.AddProofByProvider(p256Signer)
 When the key comes from a controlled identifier document, such as a DID
 document, VC-JOSE-COSE §4.2 requires a `JsonWebKey` method with the key in
 `publicKeyJwk`. `#key-1` (`publicKeyHex`) and `#key-2` (`Multikey`) are not in
-that form. `WithSecp256k1JsonWebKeyVerificationMethod()` publishes the secp256k1
-key once more in that form, here at `#key-3`, after the P-256 key:
+that form. `WithSecp256k1JWK()` publishes the secp256k1 key once more in that
+form, here at `#key-3`, after the P-256 key:
 
 ```go
 res, err := didGenerator.GenerateDID(ctx, did.DIDTypePeople, "", nil,
-    didv2.WithP256VerificationMethod(),
-    didv2.WithSecp256k1JsonWebKeyVerificationMethod())
+    didv2.WithP256Multikey(),
+    didv2.WithSecp256k1JWK())
 ```
 
 The registrar refuses the attribute record of a `JsonWebKey` method for now. A
@@ -1404,6 +1404,7 @@ What calls that worked in `didv2/v1.10.0` do differently; the release notes list
 - `DIDDocument.Context` is a `did.ContextList`, not a `[]string`. A `[]string` can still be assigned to it and it to a `[]string`; a struct of your own that you convert to or from `DIDDocument` needs a `did.ContextList` field to compile, and a type assertion or `reflect.DeepEqual` against `[]string` fails. An `@context` that is one string, or a list that holds objects, was an error and is read now. The entry of an object is its canonical JSON text: copied into a `[]string` it is written as a string, which makes another document. A service that stores or serves `@context` as strings, or whose readers accept only strings there, has to refuse an entry that starts with `{` before it stores or anchors the document. A string that starts with `{` is refused.
 - Every operation on the methods or purposes of a document without `@context` gives it the `@context` of a new one, also when nothing else changes: `https://www.w3.org/ns/did/v1`, then `https://w3id.org/security/v1`, then `https://www.w3.org/ns/cid/v1` when the document holds a Multikey or JsonWebKey, or after `RevokeVerificationMethod` and `RotateVerificationMethod`. Before, `AddVerificationMethod` with a Multikey, `RevokeVerificationMethod` and `RotateVerificationMethod` wrote the last one alone, and `AddVerificationMethod` with a `publicKeyHex`, `AddVerificationMethodPurposes` and `RemoveVerificationMethodPurposes` left the document without one. The document hash changes with it. A service that compares the `@context` of an update with the stored one has to accept these.
 - On a document that declares an `@context` without `https://w3id.org/security/v1`, an operation that writes `revoked` on a `publicKeyHex` method appends that context, which defines it: `RevokeVerificationMethod` and `RotateVerificationMethod` when they revoke such a method, and `AddVerificationMethod` when the method it is given has a `revoked` time. Adding a `publicKeyHex` method without one leaves the `@context` as it is. `https://www.w3.org/ns/cid/v1` is appended as before when a Multikey is added and by every `RevokeVerificationMethod` and `RotateVerificationMethod`, and also when a `JsonWebKey` is added. So the new `@context` is the old one, its entries in the same order and bytes, followed by neither, one or both of the two, in either order. The document hash changes with it. A service that compares the `@context` of an update with the stored one has to accept that. A document that `GenerateDID` or `GenerateDIDTX` made declares `https://w3id.org/security/v1` already and gets no other `@context` than before.
+- `WithP256VerificationMethod` is deprecated: it is now called `WithP256Multikey`, and the old name does the same.
 - `GenerateDID` with the P-256 option and a method of your own with the id `#key-2` wrote two methods with that id. The P-256 key now takes the next free number, `#key-3`: read its id from `res.Document`. Without a `#key-2` of yours it stays at `#key-2`.
 - The revoked time of an extra method is written in UTC without the fraction of a second. A time given otherwise changes the document hash.
 - A signature with a high s, or a DID signer's v of 27 or 28, is normalised, so the bytes differ for such a signer. `GenerateDIDCreateTransaction`, `GenerateSetDocumentHashTransaction` and `didcontract` `CreateDIDTx` refuse an issuer signature whose v is not 27 or 28 or whose s is high.

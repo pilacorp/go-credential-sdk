@@ -165,12 +165,11 @@ func (d *DIDGenerator) GenerateDID(
 //   - The key pair is generated separately
 //   - You need to regenerate a transaction without creating a new key pair
 //
-// WithSecp256k1JsonWebKeyVerificationMethod adds its method here too, after the
-// extra methods and with the lowest #key-N free beside them.
-// WithP256VerificationMethod has no effect, since there is no P-256 key here: to
-// rebuild a document GenerateDID made with it, pass the published P-256 method with
-// WithVerificationMethods, after the other extra methods. Without it the JsonWebKey
-// takes its number, and the document is another one.
+// WithSecp256k1JWK adds its method here too, after the extra methods and with the
+// lowest #key-N free beside them. WithP256Multikey has no effect, since there is no
+// P-256 key here: to rebuild a document GenerateDID made with it, pass the published
+// P-256 method with WithVerificationMethods, after the other extra methods. Without
+// it the JsonWebKey takes its number, and the document is another one.
 //
 // The ctx parameter is used for blockchain queries (e.g., syncing epoch/nonce).
 // The didPublicKeyHex parameter must be a valid hex-encoded public key (compressed or uncompressed).
@@ -233,7 +232,7 @@ func (d *DIDGenerator) generateDIDTX(
 
 	// The secp256k1 key a second time, as the JsonWebKey a VC JOSE verifier needs,
 	// only when asked. #key-1 keeps it as hex.
-	if cfg.EnableSecp256k1JsonWebKeyVM {
+	if cfg.EnableSecp256k1JWK {
 		jwkVM, err := did.NewSecp256k1JsonWebKeyVM(didIdentifier, nextKeyID(didIdentifier, cfg.ExtraVMs), didPublicKeyHex)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build JsonWebKey verification method: %w", err)

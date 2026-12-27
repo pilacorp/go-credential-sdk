@@ -104,9 +104,9 @@ func TestGenerateDID_DefaultPublishesOneVM(t *testing.T) {
 	}
 }
 
-// WithP256VerificationMethod adds #key-2 as a Multikey and pulls in the CID context.
+// WithP256Multikey adds #key-2 as a Multikey and pulls in the CID context.
 func TestGenerateDID_WithP256VM(t *testing.T) {
-	res, err := newOfflineGenerator(t).GenerateDID(t.Context(), did.DIDTypeItem, "", nil, WithP256VerificationMethod())
+	res, err := newOfflineGenerator(t).GenerateDID(t.Context(), did.DIDTypeItem, "", nil, WithP256Multikey())
 	if err != nil {
 		t.Fatalf("GenerateDID: %v", err)
 	}
@@ -139,15 +139,15 @@ func TestGenerateDID_WithP256VM(t *testing.T) {
 	}
 }
 
-// WithSecp256k1JsonWebKeyVerificationMethod adds the secp256k1 key of #key-1 as a
-// JsonWebKey, at the number after the P-256 key when that is asked for too.
+// WithSecp256k1JWK adds the secp256k1 key of #key-1 as a JsonWebKey, at the number
+// after the P-256 key when that is asked for too.
 func TestGenerateDID_WithJsonWebKeyVM(t *testing.T) {
 	for name, tc := range map[string]struct {
 		opts []DIDOption
 		want []string
 	}{
-		"jwk only":   {[]DIDOption{WithSecp256k1JsonWebKeyVerificationMethod()}, []string{"#key-1", "#key-2"}},
-		"p256 + jwk": {[]DIDOption{WithP256VerificationMethod(), WithSecp256k1JsonWebKeyVerificationMethod()}, []string{"#key-1", "#key-2", "#key-3"}},
+		"jwk only":   {[]DIDOption{WithSecp256k1JWK()}, []string{"#key-1", "#key-2"}},
+		"p256 + jwk": {[]DIDOption{WithP256Multikey(), WithSecp256k1JWK()}, []string{"#key-1", "#key-2", "#key-3"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := newOfflineGenerator(t).GenerateDID(t.Context(), did.DIDTypeItem, "", nil, tc.opts...)
@@ -208,7 +208,7 @@ func TestGenerateDID_WithJsonWebKeyVM(t *testing.T) {
 func TestGenerateDIDTX_RebuildsTheDocumentOfGenerateDID(t *testing.T) {
 	g := newOfflineGenerator(t)
 	res, err := g.GenerateDID(t.Context(), did.DIDTypeItem, "", nil,
-		WithP256VerificationMethod(), WithSecp256k1JsonWebKeyVerificationMethod())
+		WithP256Multikey(), WithSecp256k1JWK())
 	if err != nil {
 		t.Fatalf("GenerateDID: %v", err)
 	}
@@ -222,8 +222,8 @@ func TestGenerateDIDTX_RebuildsTheDocumentOfGenerateDID(t *testing.T) {
 	again, err := g.GenerateDIDTX(t.Context(), did.DIDTypeItem, key1.PublicKeyHex, "", nil,
 		WithDIDSignerProvider(didSigner),
 		WithVerificationMethods(did.NewSpec(*key2)),
-		WithP256VerificationMethod(), // no effect: there is no P-256 key here
-		WithSecp256k1JsonWebKeyVerificationMethod())
+		WithP256Multikey(), // no effect: there is no P-256 key here
+		WithSecp256k1JWK())
 	if err != nil {
 		t.Fatalf("GenerateDIDTX: %v", err)
 	}
@@ -275,10 +275,10 @@ func TestGenerateDID_NumbersItsKeys(t *testing.T) {
 
 			// The JsonWebKey option comes first, to show the order does not count.
 			if tc.jwk != "" {
-				options = append(options, WithSecp256k1JsonWebKeyVerificationMethod())
+				options = append(options, WithSecp256k1JWK())
 			}
 			if tc.p256 != "" {
-				options = append(options, WithP256VerificationMethod())
+				options = append(options, WithP256Multikey())
 			}
 			for i, id := range tc.extra {
 				vm := did.NewSecp256k1VM("did:nda:0xabc", id, extraKeys[i])
@@ -320,7 +320,7 @@ func TestGenerateDID_RefusesASecondKey1(t *testing.T) {
 	extra.Id = "#key-1"
 
 	_, err := newOfflineGenerator(t).GenerateDID(t.Context(), did.DIDTypeItem, "", nil,
-		WithVerificationMethods(did.NewSpec(extra)), WithP256VerificationMethod())
+		WithVerificationMethods(did.NewSpec(extra)), WithP256Multikey())
 	if err == nil || !strings.Contains(err.Error(), "duplicate id") {
 		t.Errorf("error %v, want a duplicate id", err)
 	}
@@ -366,7 +366,7 @@ func TestGenerateDID_KeepsTheDocumentsOfV1_10_0(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := g.GenerateDID(t.Context(), did.DIDTypeItem, "0xabc", map[string]any{"name": "n"},
-				append(tc.options, WithP256VerificationMethod())...)
+				append(tc.options, WithP256Multikey())...)
 			if err != nil {
 				t.Fatal(err)
 			}
