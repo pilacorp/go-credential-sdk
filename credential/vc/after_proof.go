@@ -18,6 +18,9 @@ type afterProof struct {
 	// tokenTimes checks the exp and nbf of the JWT that secures the credential.
 	// Nil on a form that leaves them to its proof step.
 	tokenTimes func() error
+	// jose is set on the forms VC-JOSE-COSE secures (vc+jwt, vc+sd-jwt, vc+cose),
+	// whose §5.4 says what to do with a credentialStatus type nobody knows.
+	jose bool
 }
 
 // checkAfterProof runs the checks a caller asks for beside the proof, on every
@@ -37,7 +40,7 @@ func checkAfterProof(doc CredentialData, options *credentialOptions, form afterP
 		}
 	}
 	if options.isCheckRevocation {
-		if err := checkRevocation(doc, options, form.issuer); err != nil {
+		if err := checkRevocation(doc, options, form); err != nil {
 			return fmt.Errorf("credential verification failed: check revocation: %w", err)
 		}
 	}

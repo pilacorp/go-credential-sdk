@@ -81,7 +81,7 @@ func TestCheckRevocation_StatusListAudience(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkRevocation(data, &credentialOptions{resolver: resolver, acceptLegacyStatusList: true, expectedAudience: tc.audience,
-				statusListHTTPClient: &http.Client{Timeout: 10 * time.Second}})
+				statusListHTTPClient: &http.Client{Timeout: 10 * time.Second}}, afterProof{})
 			if !tc.wantErr {
 				require.NoError(t, err)
 				return

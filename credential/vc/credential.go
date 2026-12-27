@@ -485,15 +485,28 @@ func WithLeeway(d time.Duration) CredentialOpt {
 }
 
 // WithCheckRevocation makes Verify read each BitstringStatusListEntry and
-// refuse the credential when its revocation or suspension bit is set. One
-// status list is fetched and verified once, also when it serves several
-// statusPurpose values (Bitstring Status List v1.0 §2.2, §3.2 step 5). A refresh
-// entry's list is not read, since §2.1 says a refresh status "does not
-// invalidate the verifiable credential". Any other purpose, message included,
-// is refused: a message status carries an issuer-defined message this SDK
-// does not read. An entry of another type, such as StatusList2021Entry, is
-// skipped (VC-JOSE-COSE §5.4), so a credential with no BitstringStatusListEntry
-// passes; a verifier that requires one checks for it.
+// StatusList2021Entry of credentialStatus and refuse the credential when its
+// revocation or suspension bit is set. One status list is fetched and verified
+// once, also when it serves several statusPurpose values (Bitstring Status List
+// v1.0 §2.2, §3.2 step 5).
+//
+// The list of a refresh or a message entry is not read: §2.1 says a refresh
+// status "does not invalidate the verifiable credential", and a message status
+// carries the issuer's own message, such as "rejected", which this SDK does not
+// read: a verifier that acts on messages reads the entry itself. Any other
+// purpose is refused with credentialstatus.ErrUnsupported, since the SDK cannot
+// tell what its bit means.
+//
+// An entry of any other type is read as a BitstringStatusListEntry, and refused
+// with credentialstatus.ErrMalformedValue when it is not one. In a vc+jwt,
+// vc+sd-jwt or vc+cose credential it passes unread instead: VC-JOSE-COSE §5.4
+// says a type that is not understood "MUST be ignored". There, a verifier that
+// requires a status checks the types itself.
+//
+// With WithLegacyDocuments, do not rely on this check for a JSON-LD credential:
+// values read under that option may be unsigned, the status among them, whatever
+// the suite of the proof and also when this release signed it. Rely on the status
+// only when Verify passes without that option.
 //
 // A set bit wraps credentialstatus.ErrStatusSet. The other errors of that
 // package mean the status could not be read.
@@ -507,11 +520,19 @@ func WithCheckRevocation() CredentialOpt {
 	}
 }
 
-// WithLegacyStatusList lets WithCheckRevocation read authen-service's legacy
-// status lists: an encodedList with no multibase prefix, least significant bit
-// first. Without it such a list is refused, because Bitstring Status List v1.0
-// requires the multibase base64url form. Pass it only while the issuer still
-// serves legacy lists.
+// WithLegacyStatusList lets WithCheckRevocation read status lists in the form
+// releases up to v1.15.1 read: an encodedList with no multibase prefix, least
+// significant bit first. Without it such a list is refused, because Bitstring
+// Status List v1.0 requires the multibase base64url form. The type, the proof, the
+// issuer and the validity period of the list are checked either way: one typed
+// StatusList2021Credential stays refused, since the first text of StatusList2021
+// states no bit order and the later one puts index 0 leftmost, so the list does
+// not say how to read it.
+//
+// Pass it only while the issuer still serves such lists, and only when they count
+// from the least significant bit: a list looks the same in either order, and one
+// that puts index 0 leftmost, as the first W3C working drafts of Bitstring Status
+// List do, is misread, so that a revoked credential can pass.
 func WithLegacyStatusList() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.acceptLegacyStatusList = true
@@ -620,7 +641,7 @@ func WithAcceptRevokedKeys(reasons ...string) CredentialOpt {
 // credentialStatus names more than n status lists, before any list is
 // fetched; the error wraps ErrTooManyStatusLists. Lists are counted by URL:
 // entries on one list share one fetch, whatever statusPurpose each names. A
-// refresh entry is not counted, since its list is not read.
+// refresh or message entry is not counted, since its list is not read.
 // Each list costs a fetch of up to 16 MiB and a proof check, so a verifier
 // that serves untrusted callers sets the most lists its credentials name.
 // n <= 0 leaves the number unbounded, which is the default.

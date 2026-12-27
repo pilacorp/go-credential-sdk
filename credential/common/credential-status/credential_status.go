@@ -114,8 +114,9 @@ func SetDefaultHTTPClient(c *http.Client) {
 	defaultHTTPClient.Store(c)
 }
 
-// WithLegacyStatusList lets VerifyAndCheckStatus read authen-service's
-// legacy lists (no multibase prefix, least significant bit first).
+// WithLegacyStatusList lets VerifyStatusList and VerifyAndCheckStatus read
+// lists in the older form, as vc.WithLegacyStatusList says: no multibase prefix,
+// least significant bit first.
 func WithLegacyStatusList() Option {
 	return func(c *Client) { c.acceptLegacyList = true }
 }
@@ -320,15 +321,14 @@ func (e clippedError) Unwrap() error { return e.err }
 // reads the bit at position. entryPurpose is the statusPurpose from the VC entry's
 // credentialStatus; issuerDID is the issuer of the credential being checked.
 // Only revocation and suspension are read; any other entryPurpose is refused
-// before the fetch. vc.Verify skips refresh entries itself.
+// before the fetch. vc.Verify skips refresh and message entries itself.
 //
 // A resolver must be set via WithResolver; calling this method without one
 // returns an error. The deprecated FetchAndCheckRevocation path does not
 // require a resolver.
 //
 // The status list credential response may be served as the credential itself
-// (has @context) or wrapped as {"data": <credential>} the way authen-service
-// serves it.
+// (has @context) or wrapped as {"data": <credential>}.
 //
 // The HTTP response body is capped at 16 MiB; decompressed bitstrings are
 // capped at 16 MiB.
@@ -349,7 +349,7 @@ type StatusList struct {
 	purpose  string
 	purposes purposeSet // what the list's statusPurpose holds
 	bits     []byte
-	msbFirst bool // the W3C form; the authen-service legacy form is LSB-first
+	msbFirst bool // the W3C form; the legacy form is LSB-first
 }
 
 // ForPurpose returns the list for another statusPurpose it serves, without
@@ -546,7 +546,7 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 		return sl, withKind(ErrStatusVerification, fmt.Errorf("the credential has no issuer DID to match the status list issuer against"))
 	}
 	if sl.issuerDID != issuerDID && !c.acceptedListIssuers[issuerDID][sl.issuerDID] {
-		return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential issuer %q is neither the credential issuer %q nor one WithAcceptedListIssuers names for it", errtext.Clip(sl.issuerDID), errtext.Clip(issuerDID)))
+		return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential issuer %q is not the credential issuer %q; if you trust it for the lists of that credential issuer, name it with vc.WithStatusListIssuers (credentialstatus.WithAcceptedListIssuers when calling credentialstatus directly)", errtext.Clip(sl.issuerDID), errtext.Clip(issuerDID)))
 	}
 	// Every proof must be signed by the list's issuer: a proof by another DID
 	// verifies only that DID's statement. Checked here, before any DID is
@@ -586,7 +586,7 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	}
 	// Refuse legacy lists unless the caller opted in.
 	if !strings.HasPrefix(sl.subject.EncodedList, "u") && !c.acceptLegacyList {
-		return sl, withKind(ErrMalformedValue, fmt.Errorf("status list encodedList is not multibase base64url; pass WithLegacyStatusList to read authen-service legacy lists"))
+		return sl, withKind(ErrMalformedValue, fmt.Errorf("status list encodedList is not multibase base64url; if the list has no multibase prefix and counts from the least significant bit, pass WithLegacyStatusList to read it"))
 	}
 	return sl, nil
 }
@@ -674,7 +674,7 @@ func (c *Client) checkListForm(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOpt
 }
 
 // statusListFromBody accepts the status list credential served as is, or
-// wrapped as {"data": <credential>} the way authen-service serves it.
+// wrapped as {"data": <credential>}.
 func statusListFromBody(body []byte) (jsonmap.JSONMap, error) {
 	m, err := vcdm.DecodeDocument(body)
 	if err != nil {
@@ -702,6 +702,12 @@ type statusListView struct {
 // verified after these fields are checked.
 // It checks the credential type, credentialSubject.type, and reads the
 // statusPurpose as a string or array per Bitstring Status List v1.0 §2.2.
+//
+// A list typed StatusList2021Credential is refused, also when the caller accepts
+// legacy lists: the 2023-01-02 report of StatusList2021 states no bit order, the
+// 2023-04-27 draft puts index 0 at the leftmost bit, and v1.15.1 took it for the
+// least significant bit of the first byte, so a guess could pass a revoked
+// credential.
 func readStatusList(m jsonmap.JSONMap, entryPurpose string) (statusListView, error) {
 	var sl statusListView
 
@@ -758,7 +764,7 @@ func readStatusList(m jsonmap.JSONMap, entryPurpose string) (statusListView, err
 }
 
 // statusListClockSkew is the leeway on the status list credential's validity
-// period. authen-service sets validFrom to its own clock, in whole seconds,
+// period. A service may set validFrom to its own clock, in whole seconds,
 // each time it serves the list.
 const statusListClockSkew = time.Minute
 
@@ -771,7 +777,7 @@ const statusListClockSkew = time.Minute
 //     byte 0 (MSB-first). The uncompressed bitstring must be at least 16 KB
 //     (16384 bytes / 131072 bits).
 //
-//   - Legacy (authen-service): encodedList has no multibase prefix. It is a raw
+//   - Legacy: encodedList has no multibase prefix. It is a raw
 //     base64url-no-pad encoding of gzipped bytes. Index 0 is the least
 //     significant bit of byte 0 (LSB-first). No minimum size is enforced.
 //

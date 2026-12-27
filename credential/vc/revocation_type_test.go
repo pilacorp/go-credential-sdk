@@ -18,8 +18,9 @@ import (
 )
 
 // TC-B02: a credentialStatus with an unknown type is ignored by
-// checkRevocation. The old code required statusListCredential, failing with
-// "credentialStatus.statusListCredential is required".
+// checkRevocation in a form VC-JOSE-COSE §5.4 binds. The old code required
+// statusListCredential, failing with "credentialStatus.statusListCredential is
+// required".
 func TestCheckRevocation_UnknownTypeSingleObject(t *testing.T) {
 	c := CredentialData{
 		"credentialStatus": map[string]interface{}{
@@ -27,7 +28,7 @@ func TestCheckRevocation_UnknownTypeSingleObject(t *testing.T) {
 			"id":   "https://example.org/status/1",
 		},
 	}
-	if err := checkRevocation(c, &credentialOptions{}); err != nil {
+	if err := checkRevocation(c, &credentialOptions{}, afterProof{jose: true}); err != nil {
 		t.Fatalf("checkRevocation = %v, want nil (unknown type ignored)", err)
 	}
 }
@@ -56,7 +57,7 @@ func TestCheckRevocation_ArrayWithUnknownType(t *testing.T) {
 			},
 		},
 	}
-	if err := checkRevocation(c, &credentialOptions{resolver: resolver, acceptLegacyStatusList: true}); err != nil {
+	if err := checkRevocation(c, &credentialOptions{resolver: resolver, acceptLegacyStatusList: true}, afterProof{jose: true}); err != nil {
 		t.Fatalf("checkRevocation (known + unknown) = %v, want nil", err)
 	}
 }
@@ -134,7 +135,7 @@ func TestCheckRevocation_ArrayAccepted(t *testing.T) {
 			},
 		},
 	}
-	if err := checkRevocation(c, &credentialOptions{}); err != nil {
+	if err := checkRevocation(c, &credentialOptions{}, afterProof{jose: true}); err != nil {
 		t.Fatalf("checkRevocation = %v, want nil (all unknown)", err)
 	}
 }
@@ -146,7 +147,7 @@ func TestCheckRevocation_EmptyArray(t *testing.T) {
 	c := CredentialData{
 		"credentialStatus": []interface{}{},
 	}
-	if err := checkRevocation(c, &credentialOptions{}); err == nil {
+	if err := checkRevocation(c, &credentialOptions{}, afterProof{jose: true}); err == nil {
 		t.Fatal("checkRevocation accepted an empty credentialStatus array")
 	}
 }

@@ -1140,15 +1140,19 @@ its proof signs, as `vc` `Verify` holds the credential: a list whose `@context` 
 sign is refused with `ErrStatusVerification`, wrapping `processor.ErrNotCompactedForm`.
 A list whose proof is a `JwtProof2020`, which signs a JWT, is not held to this.
 
-**Breaking change.** `WithCheckRevocation` reads less, and refuses more, than v1.15.1 did:
+**Breaking change.** `WithCheckRevocation` refuses more than v1.15.1 did, and in a `vc+jwt` or
+`vc+sd-jwt` credential it reads fewer types:
 
 - A list in the older form, whose `encodedList` has no `u` prefix, is
   refused with `ErrMalformedValue`. Pass `vc.WithLegacyStatusList()` to read it.
-- Only a `credentialStatus` entry whose `type` is `BitstringStatusListEntry` is read. Any other
-  type, such as `StatusList2021Entry`, is skipped (VC-JOSE-COSE §5.4: "If the extension mechanism
-  type is not understood, this property MUST be ignored"), so a credential that has only such
-  entries passes, also when its bit is set. v1.15.1 read every type. Issue
-  `BitstringStatusListEntry`; a verifier that requires a status checks the type itself.
+- A `credentialStatus` entry whose `type` is neither `BitstringStatusListEntry` nor
+  `StatusList2021Entry` is skipped in a `vc+jwt`, `vc+sd-jwt` or `vc+cose` credential (VC-JOSE-COSE
+  §5.4: "If the extension mechanism type is not understood, this property MUST be ignored"), so
+  such a credential passes also when its bit is set; a verifier that requires a status checks the
+  type itself. In every other form an entry is read whatever its type, as v1.15.1 did, and one that
+  is not in the form of a `BitstringStatusListEntry`, such as `RevocationList2020Status`, is
+  refused with `ErrMalformedValue`; v1.15.1 refused that one too, with an untyped error. No option
+  skips it: verify such a credential without `WithCheckRevocation` and check its status yourself.
 - The list needs a proof by the credential's issuer, or by an issuer named with
   `vc.WithStatusListIssuers`; v1.15.1 and earlier verified no proof on it. A
   `JsonWebSignature2020` proof made by v1.8.0 to v1.15.1 is refused, and
@@ -1158,18 +1162,26 @@ A list whose proof is a `JwtProof2020`, which signs a JWT, is not held to this.
   `{"data": <credential>}`, and let every credential on any other list pass.
 - A list whose `type` does not name `BitstringStatusListCredential`, or whose
   `credentialSubject.type` does not name `BitstringStatusList`, is refused, with
-  `vc.WithLegacyStatusList()` too; v1.15.1 read it. Its publisher corrects the types.
-- An expired or not yet valid list is refused, and so is a list, or a credential's
-  `credentialStatus` entry, without a `statusPurpose`. No option reads such an entry, and the
-  v1.15.1 builder wrote one when the caller left the purpose out: issue the credential again.
+  `vc.WithLegacyStatusList()` too; v1.15.1 read any type. Its publisher serves a
+  `BitstringStatusListCredential` instead. For a `StatusList2021Credential` that means making the
+  list again, not only changing its types: the 2023-01-02 report of StatusList2021 states no bit
+  order, and the 2023-04-27 draft puts index 0 leftmost.
+- An expired or not yet valid list is refused, and so is one whose `statusPurpose` does not
+  include the purpose of the entry; v1.15.1 checked neither. A list, or a credential's
+  `credentialStatus` entry, without a `statusPurpose` is refused too. No option reads such an
+  entry, and the v1.15.1 builder wrote one when the caller left the purpose out: issue the
+  credential again.
 - `Verify` and the `Parse` functions take it. A constructor, `AddProofByProvider`, `AddProof`
   and `AddCustomProof` refuse it with `vc.ErrOptionNotApplicable`: a status is read only for a
   credential whose signature is verified.
 - On a `Parse` function it needs `vc.WithVerifyProof()`, and fails without it; v1.15.1 read the
   list of a credential whose proof nobody had checked.
 - A `credentialStatus` array is read, entry by entry; v1.15.1 refused it.
-- A set `suspension` bit refuses the credential; v1.15.1 let it pass. Any purpose but
-  `revocation`, `suspension` and `refresh` is refused with `ErrUnsupported`.
+- A set `suspension` bit refuses the credential; v1.15.1 let it pass. A `refresh` or `message`
+  entry passes without its list being read, once its fields are checked: a verifier that acts on
+  messages reads the entry itself. v1.15.1 never looked at the entry's purpose, so it refused one
+  that pointed into a `revocation` list where the bit was set. Any other purpose is refused with
+  `ErrUnsupported`, since the SDK cannot tell what its bit means.
 - The default HTTP client refuses an address that is not public and ignores the proxy settings of
   the environment. A verifier that reaches the list on a private address or through a proxy
   passes `vc.WithStatusListHTTPClient`.
@@ -1269,7 +1281,8 @@ is bundled or answered by your loader, which is signed, a credential by its issu
 [not revoked since](#vcwithacceptkeyaccept--vpwithacceptkeyaccept),
 and whose dates, status and audience pass. The option turns none of those checks off, but on a
 document whose proofs are all hex ones the
-[values they read may be unsigned](#legacy-documents-unsigned). A row is for a document that
+[values they read may be unsigned](#legacy-documents-unsigned), and on a JSON-LD credential of any
+suite the [status is not to be relied on](#legacy-documents-status). A row is for a document that
 keeps the MUSTs of its data model, unless it names the one broken, and that has none of the
 variants [Read every member by exact key](#read-every-member-by-exact-key) lists: one that
 has is refused with the option too. So is a presentation with a hex or an old
@@ -2142,8 +2155,9 @@ naming the holder's own DID, and set `proofPurpose` to `assertionMethod`. `Verif
 with the holder's key, as a credential issued by the holder or by any DID whose document lists
 that key; with `vc.WithIssuerMatchNotRequired()`, by any DID at all. Require the `type` you
 expect, and an `issuer` you trust. A credential with any other proof, beside the hex ones or
-alone, gets none of these three changes, but whoever holds it can remove a proof that stands
-beside a hex one first. Under `vp.WithLegacyDocuments` a presentation whose
+alone, gets none of these three changes. Whoever holds it can remove a proof that stands
+beside a hex one first, and [its status is not to be relied on](#legacy-documents-status) either
+way. Under `vp.WithLegacyDocuments` a presentation whose
 own proofs are all hex gets the last two. There, anyone holding a
 credential or a presentation with a hex proof can also send it as a new presentation whose
 `holder` is its signer, or any DID whose document lists the signer's key: the form drops the type
@@ -2380,9 +2394,10 @@ With `vc.WithCheckRevocation()`, refuses a credential whose `credentialStatus`
 names more than `n` status lists, before any list is fetched; the error wraps
 `vc.ErrTooManyStatusLists`. Lists are counted by URL: entries on one list
 share one fetch, whatever `statusPurpose` each names (Bitstring Status List
-v1.0 §2.2, §3.2 step 5; example in Appendix A.4). A `refresh` entry is not counted and its list is not
-read, since §2.1 says a refresh status "does not invalidate the verifiable
-credential". Each list costs a fetch of up to 16 MiB and a proof check.
+v1.0 §2.2, §3.2 step 5; example in Appendix A.4). A `refresh` or `message` entry is not counted and
+its list is not read: §2.1 says a refresh status "does not invalidate the verifiable
+credential", and a message status carries the issuer's own message, which the SDK does not
+read. Each list costs a fetch of up to 16 MiB and a proof check.
 `n <= 0` leaves the number unbounded, which is the default.
 
 ```go
@@ -2404,14 +2419,24 @@ client still refuses non-public addresses.
 
 `vc.WithLegacyStatusList()` also reads lists in an older form: an
 `encodedList` without the multibase prefix `u`, least significant bit first. Such a list is
-refused without it. Pass it only while the issuer still serves them.
+refused without it. Pass it only while the issuer still serves them, and only when they count
+from the least significant bit. The two orders look the same in a list, so one that puts index 0
+leftmost, as the first W3C working drafts of Bitstring Status List do, is misread, and a revoked
+credential can pass. Ask the issuer which order its lists use. A list typed
+`StatusList2021Credential` is refused either way.
+
+<a name="legacy-documents-status"></a>With `vc.WithLegacyDocuments()`, do not rely on `vc.WithCheckRevocation()` for a JSON-LD
+credential: values read under that option may be unsigned, the status among them, whatever the
+suite of the proof and also when this release signed it.
+Verify without the option first, and rely on the status only when that passes. Issuing a credential
+again helps only at a verifier that no longer passes the option for it.
 
 Status errors wrap the error types of Bitstring Status List v1.0 §3 and §3.5
 in `credentialstatus`: `ErrStatusRetrieval`, `ErrStatusVerification`,
 `ErrStatusListLength`, `ErrMalformedValue` and `ErrRange`. Two SDK kinds sit
-beside them: `ErrUnsupported` (a purpose other than revocation and suspension,
-or statusSize above 1) and `ErrStatusListTooLarge` (over the 16 MiB limit;
-retrying does not help). A set bit is none of them: it wraps
+beside them: `ErrUnsupported` (a purpose other than revocation, suspension, refresh and message,
+or a revocation or suspension entry with statusSize above 1) and `ErrStatusListTooLarge` (over
+the 16 MiB limit; retrying does not help). A set bit is none of them: it wraps
 `credentialstatus.ErrStatusSet`, so the status was read and the credential is revoked or
 suspended.
 
@@ -4125,7 +4150,7 @@ vc.WithAcceptRevokedKeys(reasons...)        // Accept a key revoked for one of r
 vc.WithMaxStatusLists(n)                    // With WithCheckRevocation: refuse more than n status lists
 vc.WithStatusListIssuers(iss, dids...)      // With WithCheckRevocation: also trust lists by dids for iss's credentials
 vc.WithStatusListHTTPClient(client)         // With WithCheckRevocation: fetch lists with client (cache, proxy)
-vc.WithLegacyStatusList()                   // With WithCheckRevocation: also read lists without the multibase prefix
+vc.WithLegacyStatusList()                   // With WithCheckRevocation: also read lists without the multibase prefix, least significant bit first
 
 // VP options
 vp.WithVCValidation()                       // Enable VC validation within presentation

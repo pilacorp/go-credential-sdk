@@ -511,7 +511,7 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
-	return checkAfterProof(j.payloadData, options, afterProof{})
+	return checkAfterProof(j.payloadData, options, afterProof{jose: true})
 }
 
 // requireClaimsNotWithheld lists the claims the checks about to run read

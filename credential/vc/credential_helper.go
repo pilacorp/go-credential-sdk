@@ -11,6 +11,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -344,7 +345,7 @@ func knownSchemaType(t interface{}) bool {
 // credential: "If the extension mechanism type is not understood, this
 // property MUST be ignored." VC Data Model 2.0 §4.11 does not say what a
 // verifier of a Data Integrity credential does with such a type, and the SDK
-// skips it the same way; checkRevocation does the same for credentialStatus.
+// skips it the same way.
 // If every entry has such a type, validation succeeds. An entry without a type,
 // or with an empty one, is validated: v1.15.1 and earlier wrote an empty type
 // when Schema.Type was empty, which every builder now refuses.
@@ -443,19 +444,15 @@ func checkExpiration(c CredentialData, leeway time.Duration) error {
 // for a status list entry, verifies the credential is not revoked. It also verifies the
 // status list credential itself: its proof, issuer match, and validity period.
 //
-// Only BitstringStatusListEntry entries are read. An entry of another type is
-// ignored, the same rule the SDK applies to a credentialSchema type it does
-// not implement, rather than having its index read as a bitstring position.
-// Every entry's fields are checked against §2.1; a refresh entry's list is not
-// read.
+// readStatusEntries says which entries are read. Their fields are checked
+// against §2.1; the list of a refresh or message entry is not read.
 //
 // A list is a credential the caller did not hand in, so what the caller set to
 // say who it is, where to read from and how much work to do holds for it too.
 // TestCredentialOptionReach lists every option and how far it goes.
 //
-// issuerDIDFallbacks supplies additional DID strings to try when c["issuer"]
-// is missing (e.g. the JWT "iss" claim for VC Data Model v1.1 §6.3.1).
-func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFallbacks ...string) error {
+// form names the issuer when it is not c["issuer"], and the form that secures c.
+func checkRevocation(c CredentialData, options *credentialOptions, form afterProof) error {
 	// If there's no credentialStatus at all, treat as not using revocation → no error.
 	rawStatus, ok := c["credentialStatus"]
 	if !ok || rawStatus == nil {
@@ -480,13 +477,7 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 	// Extract the credential's issuer DID for the issuer-match check.
 	// For JWT VCs, VC Data Model v1.1 (W3C REC 2022-03-03) §6.3.1: when "iss"
 	// is present it sets the issuer.
-	var issuerDID string
-	for _, fb := range issuerDIDFallbacks {
-		if fb != "" {
-			issuerDID = fb
-			break
-		}
-	}
+	issuerDID := form.issuer
 	if issuerDID == "" {
 		issuerDID, _ = jsonmap.DIDFromField(c["issuer"])
 	}
@@ -519,7 +510,7 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 	}
 	// Check every entry before any list is fetched, so a malformed entry or
 	// too many lists costs no fetch.
-	reads, err := readStatusEntries(entries)
+	reads, err := readStatusEntries(entries, form)
 	if err != nil {
 		return err
 	}
@@ -538,6 +529,15 @@ func checkRevocation(c CredentialData, options *credentialOptions, issuerDIDFall
 	return nil
 }
 
+// knownStatusType reports whether an entry's type is one WithCheckRevocation
+// knows, by name or by the IRI its context gives it (for BitstringStatusListEntry
+// only WithLegacyDocuments lets the IRI get this far). StatusList2021Entry states
+// its purpose, list and index in the same members as BitstringStatusListEntry.
+func knownStatusType(t interface{}) bool {
+	return hasType(t, "BitstringStatusListEntry") || hasType(t, "https://www.w3.org/ns/credentials/status#BitstringStatusListEntry") ||
+		hasType(t, "StatusList2021Entry") || hasType(t, "https://w3id.org/vc/status-list#StatusList2021Entry")
+}
+
 // readEntry is a credentialStatus entry whose list will be read.
 type readEntry struct {
 	index    int
@@ -546,23 +546,36 @@ type readEntry struct {
 }
 
 // readStatusEntries checks every entry of credentialStatus and returns the
-// ones whose list is read. An empty object and an entry of another type are
-// skipped, as is a refresh entry once its fields are checked.
-func readStatusEntries(entries []interface{}) ([]readEntry, error) {
+// ones whose list is read. An empty object is skipped, and so is an
+// informational entry once its fields are checked.
+//
+// An entry of a type nobody knows is skipped only in a credential secured with
+// vc+jwt, vc+sd-jwt or vc+cose, where VC-JOSE-COSE §5.4 says "If the extension
+// mechanism type is not understood, this property MUST be ignored." That speaks
+// of a type that is there, so an entry without one is read there too. Elsewhere
+// no standard asks to skip it, and it is read as a BitstringStatusListEntry, as
+// releases up to v1.15.1 read every entry: a proof over RDF still holds once a
+// holder has written the entry's type and members as IRIs, so passing what the
+// SDK does not recognise would let the holder hide a revoked entry.
+func readStatusEntries(entries []interface{}, form afterProof) ([]readEntry, error) {
 	var reads []readEntry
 	for i, raw := range entries {
 		statusMap, ok := raw.(map[string]interface{})
 		if !ok {
 			return nil, fmt.Errorf("credentialStatus[%d] must be an object", i)
 		}
-		if len(statusMap) == 0 || !hasType(statusMap["type"], "BitstringStatusListEntry") {
+		if len(statusMap) == 0 {
+			continue
+		}
+		if form.jose && wellFormedType(statusMap["type"]) && !knownStatusType(statusMap["type"]) {
 			continue
 		}
 		entry, err := credentialstatus.ParseEntry(statusMap)
 		if err != nil {
+			err = fmt.Errorf("credentialStatus entry of type %s: %w", errtext.Value(statusMap["type"]), err)
 			return nil, entryError(len(entries), i, err)
 		}
-		if entry.IsRefresh() {
+		if entry.IsInformational() {
 			continue
 		}
 		position, err := entry.Position()

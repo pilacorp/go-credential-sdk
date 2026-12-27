@@ -286,5 +286,5 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
-	return checkAfterProof(doc, options, afterProof{})
+	return checkAfterProof(doc, options, afterProof{jose: true})
 }
