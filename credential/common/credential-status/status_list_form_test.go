@@ -107,6 +107,21 @@ func TestVerifyAndCheckStatus_RefusesAListWhoseNamesAreNotWhatIsSigned(t *testin
 	})
 }
 
+// A list may describe itself with a JSON Schema that has a property named type.
+func TestVerifyAndCheckStatus_ASchemaWithAPropertyNamedType(t *testing.T) {
+	priv, resolver := testKeyPair(t)
+	sp, err := signer.NewP256Provider(priv)
+	require.NoError(t, err)
+	list := jsonmap.JSONMap(signStatusListCredential(t, priv, testIssuerDID, "revocation", buildW3CEncodedList(t, nil)))
+	delete(list, "proof")
+	list["@context"] = []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"}
+	list["described"] = map[string]interface{}{"type": "JsonSchema", "jsonSchema": map[string]interface{}{
+		"properties": map[string]interface{}{"type": map[string]interface{}{"type": "string"}}}}
+	require.NoError(t, list.AddECDSAProof(sp, testVMID, "assertionMethod"))
+	client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver))
+	assert.NoError(t, client.VerifyAndCheckStatus(serveStatusList(t, list).URL, 5, "revocation", testIssuerDID))
+}
+
 // VC Data Model 2.0 does not define expirationDate, so the proof of a list does not
 // fix its name. A list that states one is held to it, or refused.
 func TestVerifyAndCheckStatus_ExpirationDateOfAList(t *testing.T) {
