@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/pathtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 	"github.com/pilacorp/go-credential-sdk/jose/sdjwt"
@@ -180,7 +181,7 @@ func (c *Credential) Present(ctx context.Context, req PresentRequest) (*Credenti
 		for _, s := range claims {
 			ds, ok := r.Disclosures(s.path)
 			if !ok {
-				return nil, fmt.Errorf("%w: dc: Reveal[%d] selects %s, which is not a claim of the credential", jose.ErrInvalidArgument, i, s.path)
+				return nil, fmt.Errorf("%w: dc: Reveal[%d] selects %s, which is not a claim of the credential", jose.ErrInvalidArgument, i, pathtext.Format(s.path))
 			}
 			for _, d := range ds {
 				keep[d.Digest] = d.Encoded
@@ -282,7 +283,7 @@ func selectClaims(claims *sdjwt.Node, p sdjwt.Path, vis visible) ([]selected, er
 		sel = next
 	}
 	if len(sel) == 0 {
-		return nil, fmt.Errorf("%s selects no claim of the credential", p)
+		return nil, fmt.Errorf("%s selects no claim of the credential", pathtext.Format(p))
 	}
 	return sel, nil
 }
@@ -349,5 +350,5 @@ func where(p sdjwt.Path) string {
 	if len(p) == 0 {
 		return "the top level"
 	}
-	return p.String()
+	return pathtext.Format(p)
 }

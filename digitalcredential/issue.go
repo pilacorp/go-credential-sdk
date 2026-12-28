@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/pathtext"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/regclaims"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/sri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
@@ -376,7 +377,7 @@ func (req IssueRequest) check(claims map[string]any) error {
 			continue
 		}
 		if name, _ := p[0].(string); neverDisclosable[name] {
-			return fmt.Errorf("%w: dc: Disclose[%d] %s: %s cannot be concealed", jose.ErrInvalidArgument, i, p, name)
+			return fmt.Errorf("%w: dc: Disclose[%d] %s: %s cannot be concealed", jose.ErrInvalidArgument, i, pathtext.Format(p), name)
 		}
 	}
 	// draft 19 §2.2.2.5: with no selectively disclosable claim the credential
