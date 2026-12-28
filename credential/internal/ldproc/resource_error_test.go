@@ -102,6 +102,13 @@ func TestNotWellFormed(t *testing.T) {
 	if NotWellFormed(errors.Join(errors.New("other"), loading)) {
 		t.Error("a context that failed to load blames the document when joined with another error")
 	}
+	// The same for this package's own errors, which are piprate's type.
+	refused := ld.NewJsonLdError(ld.InvalidTermDefinition, "t")
+	for _, own := range []error{ErrContextLoad, ErrContextOverflow, ErrNoContextLoader} {
+		if NotWellFormed(errors.Join(refused, &contextError{"https://example.org/c", own})) {
+			t.Errorf("%v blames the document when joined with another error", own)
+		}
+	}
 	if NotWellFormed(nil) || NotWellFormed(fmt.Errorf("processor: pass at most one JSONLDOptions, got 2")) {
 		t.Error("nil and a wrong call do not blame the document")
 	}
@@ -129,5 +136,16 @@ func TestExpandJSONLD_TheRefusedValueIsClipped(t *testing.T) {
 		if strings.ContainsAny(err.Error(), "\n\x1b") {
 			t.Errorf("%s: a control character reaches the error: %.200q", name, err)
 		}
+	}
+}
+
+// The library that reads the old forms quotes the document in its errors too.
+func TestLegacyCanonicalizeDocument_TheRefusedValueIsClipped(t *testing.T) {
+	_, err := LegacyCanonicalizeDocument(map[string]interface{}{"@context": map[string]interface{}{"@version": "\n" + strings.Repeat("a", 200<<10)}, "@id": "urn:x"})
+	if err == nil {
+		t.Fatal("an invalid @version was read")
+	}
+	if text := err.Error(); len(text) > 1024 || strings.Contains(text, "\n") {
+		t.Errorf("error text of %d bytes: %.200q", len(text), text)
 	}
 }

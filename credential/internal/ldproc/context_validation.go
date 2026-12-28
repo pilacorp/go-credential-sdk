@@ -70,7 +70,7 @@ func loadUnbundled(entries []interface{}, o JSONLDOptions) error {
 			continue
 		}
 		if _, err := o.contexts.get(context.Background(), e.(string)); err != nil {
-			return fmt.Errorf("%w: @context entry %d: %w", ErrUnknownContext, i, err)
+			return fmt.Errorf("%w: @context entry %d: %w", ErrUnknownContext, i, asReleased(err))
 		}
 	}
 	return nil

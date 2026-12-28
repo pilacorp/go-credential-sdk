@@ -139,7 +139,7 @@ func (m *JSONMap) AddECDSASDBaseProof(
 		return fmt.Errorf("jsonmap: failed to build proof configuration: %w", err)
 	}
 
-	proofValue, err := ecdsasd.CreateBaseProof(
+	proofValue, err := ecdsasd.CreateBaseProofWithOptions(
 		docNoProof,
 		proofConfig,
 		mandatoryPointers,

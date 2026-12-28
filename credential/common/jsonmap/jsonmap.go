@@ -338,8 +338,9 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 }
 
 // AddCustomProof attaches a proof signed outside the SDK, with a high-S ECDSA
-// signature folded to low-S (lowSProof). A member given in proof.Extra under the
-// name of a typed field is read as that field. A proof without a type is refused.
+// signature folded to low-S (lowSProof), but for an ecdsa-sd-2023 base signature.
+// A member given in proof.Extra under the name of a typed field is read as that
+// field. A proof without a type is refused.
 func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 	if m == nil || *m == nil {
 		return fmt.Errorf("JSONMap is nil")

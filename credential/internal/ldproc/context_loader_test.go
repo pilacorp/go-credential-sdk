@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pilacorp/json-gold/ld"
+	legacyld "github.com/piprate/json-gold/ld"
 )
 
 // loaderHost does not resolve, so a test that reaches the network fails.
@@ -408,12 +408,36 @@ func TestValidateContext_Loader(t *testing.T) {
 	}
 }
 
-// json-gold wraps what a context's load met; callers still find the reason.
-func TestContextLoader_ErrorKeepsJSONLDCodes(t *testing.T) {
-	_, err := Canonicalize(docUsing(loaderHost+"a", "term"), JSONLDOptions{ContextLoader: (&mapLoader{}).load})
-	var ldErr *ld.JsonLdError
-	if !errors.As(err, &ldErr) || ldErr.Code != ld.LoadingDocumentFailed {
-		t.Errorf("err = %v, want json-gold's code %q on the chain", err, ld.LoadingDocumentFailed)
+// errors.As with piprate's type finds a context that did not load, or went over
+// a limit, with the code v1.15.1 returned for both, and the sentinel behind it.
+func TestContextLoader_ErrorKeepsReleasedCode(t *testing.T) {
+	self := loaderHost + "self"
+	for name, tc := range map[string]struct {
+		o        JSONLDOptions
+		sentinel error
+	}{
+		"not loaded": {JSONLDOptions{ContextLoader: (&mapLoader{}).load}, ErrContextLoad},
+		"overflow":   {serve(func(string) string { return `{"@context":"` + self + `"}` }), ErrContextOverflow},
+	} {
+		for form, run := range map[string]func() error{
+			"current": func() error { _, err := CanonicalizeDocument(docUsing(self, "term"), tc.o); return err },
+			"legacy":  func() error { _, err := LegacyCanonicalizeDocument(docUsing(self, "term"), tc.o); return err },
+		} {
+			err := run()
+			var ldErr *legacyld.JsonLdError
+			if !errors.As(err, &ldErr) || ldErr.Code != legacyld.LoadingRemoteContextFailed || !errors.Is(ldErr, tc.sentinel) {
+				t.Errorf("%s, %s: err = %v, found %v", name, form, err, ldErr)
+			}
+			if !errors.Is(err, tc.sentinel) {
+				t.Errorf("%s, %s: err = %v, want %v on the chain", name, form, err, tc.sentinel)
+			}
+		}
+	}
+
+	err := ValidateContext(self, nil, JSONLDOptions{ContextLoader: (&mapLoader{}).load})
+	var ldErr *legacyld.JsonLdError
+	if !errors.As(err, &ldErr) || ldErr.Code != legacyld.LoadingRemoteContextFailed || !errors.Is(err, ErrUnknownContext) {
+		t.Errorf("ValidateContext: err = %v, found %v", err, ldErr)
 	}
 }
 

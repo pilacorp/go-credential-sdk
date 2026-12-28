@@ -40,6 +40,9 @@ func NotWellFormed(err error) bool {
 // RecursiveContextInclusion does not reach it today: it is JSON-LD 1.0's name
 // for the overflow. It stays in the list so the class is whole.
 func notJudged(err error) bool {
+	if err == error(ErrContextLoad) || err == error(ErrContextOverflow) {
+		return true
+	}
 	ldErr, ok := err.(*ld.JsonLdError)
 	if !ok {
 		return false

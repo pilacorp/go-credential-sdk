@@ -303,7 +303,8 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 // The proof is attached as given, members of proof.Extra included, apart from
 // three things: this release issues base58btc ("z") ecdsa-rdfc-2019 values only,
 // and the legacy hex form is refused; a high-S ECDSA signature is attached as its
-// low-S twin (s replaced by n-s), since both verify and the SDK writes one form;
+// low-S twin (s replaced by n-s), since both verify and the SDK writes one form,
+// but for an ecdsa-sd-2023 base signature, whose curve is not known here;
 // and a list of one domain or previousProof is written as the string, which signs
 // the same. A proof without a type is refused.
 //

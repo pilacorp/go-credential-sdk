@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	neturl "net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -64,21 +65,69 @@ func newDefaultHTTPClient() *http.Client {
 }
 
 type Client struct {
-	client           *http.Client
+	client *http.Client
+	// verify is nil until an option for VerifyStatusList is applied. It is a
+	// pointer because a struct that holds funcs and slices cannot be compared
+	// with ==, as a released Client can; clients with such options are equal
+	// only when one is a copy of the other. An option replaces the pointer and
+	// does not write through it, so one applied to a copy of a Client does not
+	// reach the original.
+	verify *verifySettings
+	// err is a nil option NewClient was given; every method returns it.
+	err error
+}
+
+// verifySettings is what the options for VerifyStatusList set.
+type verifySettings struct {
 	resolver         verificationmethod.ResolverProvider
 	acceptLegacyList bool
 	maxProofs        int
 	acceptKey        didresolver.AcceptKeyFunc
 	audience         string
-	// acceptedListIssuers maps a credential issuer to the list issuers trusted
-	// for its credentials besides itself.
-	acceptedListIssuers map[string]map[string]bool
-	knownContexts       []interface{}
-	contextLoader       processor.ContextLoaderFunc
-	jsonldLimits        processor.JSONLDLimits
-	bodyCheck           func(url string, body []byte) error
-	// err is a nil option NewClient was given; every method returns it.
-	err error
+	// acceptedLists is what WithAcceptedListIssuers named, last call first.
+	acceptedLists *acceptedLists
+	knownContexts []interface{}
+	contextLoader processor.ContextLoaderFunc
+	jsonldLimits  processor.JSONLDLimits
+	bodyCheck     func(url string, body []byte) error
+}
+
+// acceptedLists is one call of WithAcceptedListIssuers and those before it. A
+// node is not written after it is made, so clients share it, and a call costs
+// the same however many came before: vc Verify makes one per credential issuer
+// it was given, each time.
+type acceptedLists struct {
+	credentialIssuer string
+	listIssuers      []string
+	previous         *acceptedLists
+}
+
+// names reports whether a call named listIssuer for credentialIssuer. Neither
+// is empty.
+func (a *acceptedLists) names(credentialIssuer, listIssuer string) bool {
+	for ; a != nil; a = a.previous {
+		if a.credentialIssuer == credentialIssuer && slices.Contains(a.listIssuers, listIssuer) {
+			return true
+		}
+	}
+	return false
+}
+
+// settings returns a copy of what the options set: the zero value without any.
+func (c *Client) settings() verifySettings {
+	if c.verify == nil {
+		return verifySettings{}
+	}
+	return *c.verify
+}
+
+// verifyOption returns the option that applies change to the settings.
+func verifyOption(change func(*verifySettings)) Option {
+	return func(c *Client) {
+		s := c.settings()
+		change(&s)
+		c.verify = &s
+	}
 }
 
 type Option func(*Client)
@@ -101,9 +150,7 @@ func WithHTTPClient(client *http.Client) Option {
 // VerifyAndCheckStatus to return an error. The deprecated
 // FetchAndCheckRevocation path does not require a resolver.
 func WithResolver(resolver verificationmethod.ResolverProvider) Option {
-	return func(c *Client) {
-		c.resolver = resolver
-	}
+	return verifyOption(func(s *verifySettings) { s.resolver = resolver })
 }
 
 // SetDefaultHTTPClient replaces the package-level HTTP client used by
@@ -122,7 +169,7 @@ func SetDefaultHTTPClient(c *http.Client) {
 // lists in the older form, as vc.WithLegacyStatusList says: no multibase prefix,
 // least significant bit first.
 func WithLegacyStatusList() Option {
-	return func(c *Client) { c.acceptLegacyList = true }
+	return verifyOption(func(s *verifySettings) { s.acceptLegacyList = true })
 }
 
 // WithKnownContexts approves @context values beyond the contexts the SDK
@@ -133,7 +180,7 @@ func WithLegacyStatusList() Option {
 // WithContextLoader answers; any other is refused before the issuer's DID is
 // resolved. Repeated calls add values.
 func WithKnownContexts(contexts ...interface{}) Option {
-	return func(c *Client) { c.knownContexts = append(c.knownContexts, contexts...) }
+	return verifyOption(func(s *verifySettings) { s.knownContexts = slices.Concat(s.knownContexts, contexts) })
 }
 
 // WithContextLoader gives the client the @context documents of a status list
@@ -141,7 +188,7 @@ func WithKnownContexts(contexts ...interface{}) Option {
 // for a credential, whose godoc says what a loader must hold to. vc Verify
 // passes the credential's loader here.
 func WithContextLoader(load processor.ContextLoaderFunc) Option {
-	return func(c *Client) { c.contextLoader = load }
+	return verifyOption(func(s *verifySettings) { s.contextLoader = load })
 }
 
 // WithBodyCheck makes VerifyStatusList and VerifyAndCheckStatus call check with
@@ -150,7 +197,7 @@ func WithContextLoader(load processor.ContextLoaderFunc) Option {
 // digest a credential's relatedResource states for the list's URL there (VC
 // Data Model 2.0 §5.3). Nil, the default, checks nothing.
 func WithBodyCheck(check func(url string, body []byte) error) Option {
-	return func(c *Client) { c.bodyCheck = check }
+	return verifyOption(func(s *verifySettings) { s.bodyCheck = check })
 }
 
 // WithMaxProofs makes VerifyStatusList refuse a status list credential that
@@ -158,14 +205,14 @@ func WithBodyCheck(check func(url string, body []byte) error) Option {
 // before any DID is resolved. n <= 0 leaves the proof set unbounded, which is
 // the default.
 func WithMaxProofs(n int) Option {
-	return func(c *Client) { c.maxProofs = n }
+	return verifyOption(func(s *verifySettings) { s.maxProofs = n })
 }
 
 // WithAcceptKey sets the rule for the revoked and the expires of the key that
 // signed a status list, as vc.WithAcceptKey does for a credential; vc Verify
 // passes its own rule here. nil is the default: neither.
 func WithAcceptKey(accept didresolver.AcceptKeyFunc) Option {
-	return func(c *Client) { c.acceptKey = accept }
+	return verifyOption(func(s *verifySettings) { s.acceptKey = accept })
 }
 
 // WithJSONLDLimits bounds the JSON-LD work a fetched status list can cause, as
@@ -175,7 +222,7 @@ func WithAcceptKey(accept didresolver.AcceptKeyFunc) Option {
 // ErrStatusVerification and processor.ErrTooManyValues or
 // processor.ErrTooManyScopedContextUses. No limit is set by default.
 func WithJSONLDLimits(limits processor.JSONLDLimits) Option {
-	return func(c *Client) { c.jsonldLimits = limits }
+	return verifyOption(func(s *verifySettings) { s.jsonldLimits = limits })
 }
 
 // WithExpectedAudience names this verifier to VerifyStatusList. A status list
@@ -183,7 +230,7 @@ func WithJSONLDLimits(limits processor.JSONLDLimits) Option {
 // audience (RFC 7519 §4.1.3); without this option no aud can name the reader,
 // so any aud is refused. A list without aud is not affected.
 func WithExpectedAudience(audience string) Option {
-	return func(c *Client) { c.audience = audience }
+	return verifyOption(func(s *verifySettings) { s.audience = audience })
 }
 
 // WithAcceptedListIssuers makes VerifyStatusList accept, for credentials
@@ -195,24 +242,11 @@ func WithExpectedAudience(audience string) Option {
 // credentials. With no option only the credential's issuer is trusted. An
 // empty credentialIssuer or list issuer is ignored.
 func WithAcceptedListIssuers(credentialIssuer string, listIssuers ...string) Option {
-	return func(c *Client) {
-		if credentialIssuer == "" {
-			return
-		}
-		if c.acceptedListIssuers == nil {
-			c.acceptedListIssuers = map[string]map[string]bool{}
-		}
-		set := c.acceptedListIssuers[credentialIssuer]
-		if set == nil {
-			set = map[string]bool{}
-			c.acceptedListIssuers[credentialIssuer] = set
-		}
-		for _, d := range listIssuers {
-			if d != "" {
-				set[d] = true
-			}
-		}
-	}
+	// Cloned: the caller may write to the slice it passed.
+	listIssuers = slices.Clone(listIssuers)
+	return verifyOption(func(s *verifySettings) {
+		s.acceptedLists = &acceptedLists{credentialIssuer, listIssuers, s.acceptedLists}
+	})
 }
 
 // NewPublicOnlyHTTPClient returns a client like the package default: it
@@ -458,7 +492,8 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err := c.usable(); err != nil {
 		return nil, err
 	}
-	if c.resolver == nil {
+	s := c.settings()
+	if s.resolver == nil {
 		return nil, fmt.Errorf("resolver is required for VerifyAndCheckStatus: use WithResolver when creating the client")
 	}
 
@@ -476,8 +511,8 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 		return nil, withKind(ErrStatusRetrieval, err)
 	}
 
-	if c.bodyCheck != nil {
-		if err := c.bodyCheck(statusListCredentialURL, body); err != nil {
+	if s.bodyCheck != nil {
+		if err := s.bodyCheck(statusListCredentialURL, body); err != nil {
 			return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential: %w", err))
 		}
 	}
@@ -487,12 +522,12 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err != nil {
 		return nil, withKind(ErrStatusRetrieval, err)
 	}
-	if err := processor.CheckJSONLDLimits(vcMap, c.jsonldLimits); err != nil {
+	if err := processor.CheckJSONLDLimits(vcMap, s.jsonldLimits); err != nil {
 		return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential: %w", err))
 	}
 	// Count the proofs before any of them is parsed: an oversized set is
 	// refused at the cost of the body decode alone.
-	if err := vcMap.CheckProofCount(c.maxProofs); err != nil {
+	if err := vcMap.CheckProofCount(s.maxProofs); err != nil {
 		return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", err))
 	}
 
@@ -508,7 +543,7 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 		return nil, err
 	}
 	// One value for the four steps, so each reads the same contexts.
-	jsonld := processor.JSONLDOptions{JSONLDLimits: c.jsonldLimits, ContextLoader: c.contextLoader}.Pinned()
+	jsonld := processor.JSONLDOptions{JSONLDLimits: s.jsonldLimits, ContextLoader: s.contextLoader}.Pinned()
 	if err := c.checkListContext(vcMap, jsonld); err != nil {
 		return nil, withKind(ErrStatusVerification, err)
 	}
@@ -549,6 +584,7 @@ func checkListResources(list jsonmap.JSONMap, jsonld processor.JSONLDOptions) er
 // checkListFields reads the list's status fields and runs every check on
 // them that needs no proof, returning the view and the first failure.
 func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID string) (statusListView, error) {
+	s := c.settings()
 	sl, err := readStatusList(vcMap, entryPurpose)
 	if err != nil {
 		return sl, withKind(ErrMalformedValue, err)
@@ -572,7 +608,7 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	if issuerDID == "" {
 		return sl, withKind(ErrStatusVerification, fmt.Errorf("the credential has no issuer DID to match the status list issuer against"))
 	}
-	if sl.issuerDID != issuerDID && !c.acceptedListIssuers[issuerDID][sl.issuerDID] {
+	if sl.issuerDID != issuerDID && !s.acceptedLists.names(issuerDID, sl.issuerDID) {
 		return sl, withKind(ErrStatusVerification, fmt.Errorf("status list credential issuer %q is not the credential issuer %q; if you trust it for the lists of that credential issuer, name it with vc.WithStatusListIssuers (credentialstatus.WithAcceptedListIssuers when calling credentialstatus directly)", errtext.Clip(sl.issuerDID), errtext.Clip(issuerDID)))
 	}
 	// Every proof must be signed by the list's issuer: a proof by another DID
@@ -608,11 +644,11 @@ func (c *Client) checkListFields(vcMap jsonmap.JSONMap, entryPurpose, issuerDID 
 	// A JwtProof2020 JWT's exp and nbf, with the same drift, and its aud,
 	// which must list this reader when present (RFC 7519 §4.1.3,
 	// WithExpectedAudience).
-	if err := jwtproof.CheckClaims(proofs, statusListClockSkew, c.audience); err != nil {
+	if err := jwtproof.CheckClaims(proofs, statusListClockSkew, s.audience); err != nil {
 		return sl, withKind(ErrStatusVerification, err)
 	}
 	// Refuse legacy lists unless the caller opted in.
-	if !strings.HasPrefix(sl.subject.EncodedList, "u") && !c.acceptLegacyList {
+	if !strings.HasPrefix(sl.subject.EncodedList, "u") && !s.acceptLegacyList {
 		return sl, withKind(ErrMalformedValue, fmt.Errorf("status list encodedList is not multibase base64url; if the list has no multibase prefix and counts from the least significant bit, pass WithLegacyStatusList to read it"))
 	}
 	return sl, nil
@@ -637,7 +673,8 @@ func listFault(err error) error {
 func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOptions) error {
 	// The purpose vc.Verify expects of a credential's proof; Data Integrity
 	// 1.0 §4.4 refuses a proof that names another purpose.
-	ok, err := vcMap.VerifyProof(c.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(c.maxProofs), jsonmap.WithAcceptKey(c.acceptKey), jsonmap.WithJSONLDOptions(jsonld))
+	s := c.settings()
+	ok, err := vcMap.VerifyProof(s.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(s.maxProofs), jsonmap.WithAcceptKey(s.acceptKey), jsonmap.WithJSONLDOptions(jsonld))
 	if err != nil {
 		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", listFault(err)))
 	}
@@ -664,7 +701,7 @@ var listForm = compactform.Rules{
 // resolved: until the proof is checked, whoever serves the list wrote it. vc and vp Verify run
 // the same check.
 func (c *Client) checkListContext(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOptions) error {
-	err := contextgate.Check(&vcMap, c.knownContexts, nil, jsonld)
+	err := contextgate.Check(&vcMap, c.settings().knownContexts, nil, jsonld)
 	if ctxhint.Approvable(err) {
 		return fmt.Errorf("status list credential: %w; if you trust what it defines, pass the list's @context as signed to vc.WithKnownContexts (credentialstatus.WithKnownContexts when calling credentialstatus directly)", err)
 	}

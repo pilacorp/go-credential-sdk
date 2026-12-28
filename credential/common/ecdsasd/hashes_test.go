@@ -318,7 +318,7 @@ func TestVerify_IssuerKeyWithoutCurveOrPoint(t *testing.T) {
 	}
 	cred := w3cCred(t)
 	cfg := w3cProofConfig(w3cLoadExpected(t), cred["@context"])
-	base, err := CreateBaseProof(cred, cfg, []string{"/issuer"}, prov, nil, w3cJSONLD)
+	base, err := CreateBaseProofWithOptions(cred, cfg, []string{"/issuer"}, prov, nil, w3cJSONLD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestCreateBaseProof_IssuerKeyWithoutCurveOrPoint(t *testing.T) {
 		"zero value": {},
 		"no Y":       {Curve: elliptic.P256(), X: p256.X},
 	} {
-		if _, err := CreateBaseProof(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, prov, key, w3cJSONLD); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
+		if _, err := CreateBaseProofWithOptions(cred, w3cProofConfig(w3cLoadExpected(t), cred["@context"]), []string{"/issuer"}, prov, key, w3cJSONLD); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
 			t.Errorf("%s: err = %v, want ErrKeyNotPoint", name, err)
 		}
 	}

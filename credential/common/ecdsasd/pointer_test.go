@@ -53,7 +53,7 @@ func TestProofsRefuseAPointerWithoutLeadingSlash(t *testing.T) {
 	}
 
 	proofConfig := w3cProofConfig(exp, cred["@context"])
-	if _, err := CreateBaseProof(cred, proofConfig, []string{"credentialSubject"}, unreachableSigner{}, nil, w3cJSONLD); err == nil ||
+	if _, err := CreateBaseProofWithOptions(cred, proofConfig, []string{"credentialSubject"}, unreachableSigner{}, nil, w3cJSONLD); err == nil ||
 		!strings.Contains(err.Error(), "must start with /") {
 		t.Errorf("CreateBaseProof: error = %v, want a leading-slash error", err)
 	}
@@ -67,13 +67,13 @@ func TestProofsRefuseAPointerThatDoesNotMatch(t *testing.T) {
 	exp := w3cLoadExpected(t)
 	proofConfig := w3cProofConfig(exp, cred["@context"])
 
-	if _, err := CreateBaseProof(cred, proofConfig, []string{"", "/missing"}, unreachableSigner{}, nil, w3cJSONLD); err == nil ||
+	if _, err := CreateBaseProofWithOptions(cred, proofConfig, []string{"", "/missing"}, unreachableSigner{}, nil, w3cJSONLD); err == nil ||
 		!strings.Contains(err.Error(), "does not match") {
 		t.Errorf("CreateBaseProof: error = %v, want a missing pointer error", err)
 	}
 
 	issuerSigner, _ := w3cIssuer(t)
-	basePV, err := CreateBaseProof(cred, proofConfig, []string{""}, issuerSigner, nil, w3cJSONLD)
+	basePV, err := CreateBaseProofWithOptions(cred, proofConfig, []string{""}, issuerSigner, nil, w3cJSONLD)
 	if err != nil {
 		t.Fatalf("CreateBaseProof: %v", err)
 	}
@@ -126,10 +126,10 @@ func TestProofsRefuseAPointerIntoAValue(t *testing.T) {
 	issuerSigner, issuerPub := w3cIssuer(t)
 	proofConfig := w3cProofConfig(exp, cred["@context"])
 
-	if _, err := CreateBaseProof(cred, proofConfig, []string{"/name/@value"}, issuerSigner, nil, w3cJSONLD); err == nil || !strings.Contains(err.Error(), "point at the whole value") {
+	if _, err := CreateBaseProofWithOptions(cred, proofConfig, []string{"/name/@value"}, issuerSigner, nil, w3cJSONLD); err == nil || !strings.Contains(err.Error(), "point at the whole value") {
 		t.Errorf("CreateBaseProof: error = %v, want the pointer refused", err)
 	}
-	basePV, err := CreateBaseProof(cred, proofConfig, []string{"/issuer"}, issuerSigner, nil, w3cJSONLD)
+	basePV, err := CreateBaseProofWithOptions(cred, proofConfig, []string{"/issuer"}, issuerSigner, nil, w3cJSONLD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestABaseProofThatStoresAPointerIntoAValue(t *testing.T) {
 	cred["name"] = map[string]interface{}{"@value": "Tên", "@language": "vi"}
 	exp := w3cLoadExpected(t)
 	issuerSigner, issuerPub := w3cIssuer(t)
-	basePV, err := CreateBaseProof(cred, w3cProofConfig(exp, cred["@context"]), []string{"/issuer"}, issuerSigner, nil, w3cJSONLD)
+	basePV, err := CreateBaseProofWithOptions(cred, w3cProofConfig(exp, cred["@context"]), []string{"/issuer"}, issuerSigner, nil, w3cJSONLD)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/json-gold/ld"
+	legacyld "github.com/piprate/json-gold/ld"
 )
 
 // ContextLoaderFunc is documented at processor.ContextLoaderFunc, its public name.
@@ -39,11 +39,14 @@ var contextLoadTime = 30 * time.Second
 // a refusal made before any loader is asked. ErrContextOverflow is a bound of
 // this package used up, and also marks json-gold's own limit on the remote
 // contexts one @context value processes.
+//
+// The first and the last keep the type they were released with, piprate's, so
+// code that tests for the fork's type must test for them too (notJudged).
 var (
-	ErrContextLoad     = ld.NewJsonLdError(ld.LoadingDocumentFailed, "context could not be loaded")
+	ErrContextLoad     = legacyld.NewJsonLdError(legacyld.LoadingDocumentFailed, "context could not be loaded")
 	ErrNoContextLoader = fmt.Errorf("%w: the SDK neither bundles nor fetches it; pass a loader that returns it (WithContextLoader)", error(ErrContextLoad))
 	ErrContextScheme   = fmt.Errorf("%w: it is not an absolute http or https URL", error(ErrContextLoad))
-	ErrContextOverflow = ld.NewJsonLdError(ld.ContextOverflow, "the operation's context budget is used up")
+	ErrContextOverflow = legacyld.NewJsonLdError(legacyld.ErrorCode("context overflow"), "the operation's context budget is used up")
 )
 
 // contextLoadError keeps the cause of a failed load off the text, which would
@@ -151,6 +154,10 @@ func callLoader(ctx context.Context, load ContextLoaderFunc, rawURL string) (dat
 	return load(ctx, rawURL)
 }
 
+// errNoContext is an answer that is JSON and no context document. JSON-LD 1.1
+// API gives it a code apart from a load that failed (asReleased).
+var errNoContext = errors.New("the loader returned a document without @context")
+
 // checkContextDocument refuses what is not a JSON object with a @context, such
 // as a gateway's error page sent with status 200.
 func checkContextDocument(data []byte) error {
@@ -159,10 +166,13 @@ func checkContextDocument(data []byte) error {
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
+		if json.Valid(data) { // an array or a string: JSON, but no object
+			return errNoContext
+		}
 		return fmt.Errorf("the loader did not return a JSON object: %w", err)
 	}
 	if _, ok := doc["@context"]; !ok {
-		return errors.New("the loader returned a document without @context")
+		return errNoContext
 	}
 	return nil
 }

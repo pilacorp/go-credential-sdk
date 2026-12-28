@@ -19,7 +19,9 @@ import (
 // strict-purpose check after crypto verification.
 type JWTVerifier struct {
 	docResolver verificationmethod.ResolverProvider
-	acceptKey   didresolver.AcceptKeyFunc
+	// acceptKey is nil when no rule is set. It is a pointer because a struct
+	// that holds a func cannot be compared with ==, as a released JWTVerifier can.
+	acceptKey *didresolver.AcceptKeyFunc
 	// err is a nil option NewJWTVerifier was given; VerifyJWT returns it.
 	err error
 }
@@ -30,7 +32,12 @@ type VerifierOption func(*JWTVerifier)
 // WithAcceptKey sets the rule for the revoked and the expires of the key that
 // signed, as vc.WithAcceptKey says. nil is the default: neither.
 func WithAcceptKey(accept didresolver.AcceptKeyFunc) VerifierOption {
-	return func(v *JWTVerifier) { v.acceptKey = accept }
+	return func(v *JWTVerifier) {
+		v.acceptKey = nil
+		if accept != nil {
+			v.acceptKey = &accept
+		}
+	}
 }
 
 // NewJWTVerifier returns a verifier that resolves signers with docResolver. A
@@ -117,7 +124,10 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	// Which DID signed and which of its methods holds the key are signerkey's
 	// rules, shared with the vc+cose and vp+cose routes.
 	signed := signerkey.Signed{Format: "JWT", Claims: body, Registered: body, Header: header,
-		MatchHeaderIss: purposeFromTyp(header) == signerkey.AssertionMethod, Purpose: purpose, Kid: kid, AcceptKey: v.acceptKey}
+		MatchHeaderIss: purposeFromTyp(header) == signerkey.AssertionMethod, Purpose: purpose, Kid: kid}
+	if v.acceptKey != nil {
+		signed.AcceptKey = *v.acceptKey
+	}
 	return signerkey.Verify(context.Background(), v.docResolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
 		// Cryptographic verification through jose/jws. This enforces crit
 		// rejection (RFC 7515 section 4.1.11), strict base64url (RFC 4648 section 3.5),

@@ -35,11 +35,11 @@ func TestCanonicalize_ContextIncludingItself(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrContextOverflow", name, err)
 		}
 	}
-	// When json-gold's own limit stops it, errors.As finds json-gold's error,
-	// which names the context, not the sentinel.
+	// When json-gold's own limit stops it, errors.As with its type finds its
+	// error, which names the context.
 	_, err := Canonicalize(doc, o)
 	var ldErr *ld.JsonLdError
-	if !errors.As(err, &ldErr) || ldErr == ErrContextOverflow || !strings.Contains(ldErr.Error(), url) {
+	if !errors.As(err, &ldErr) || !strings.Contains(ldErr.Error(), url) {
 		t.Fatalf("errors.As gave %v", ldErr)
 	}
 }
