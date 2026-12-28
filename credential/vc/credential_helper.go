@@ -361,7 +361,7 @@ func validateCredential(m CredentialData, opts *credentialOptions, form afterPro
 		}
 	}
 
-	schemas, err := credschema.New(m, opts.schemaSource(m))
+	schemas, err := credschema.New(m, opts.schemaSource(m), opts.isCheckSchemaFormat)
 	if err != nil {
 		return err
 	}
