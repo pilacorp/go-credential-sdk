@@ -144,7 +144,8 @@ func ContextStrings(v interface{}) []string {
 
 // dateTimePattern is the lexical space of XML Schema 1.1 Part 2 dateTime
 // (§3.3.7.2). The zone group is optional there and required in dateTimeStamp
-// (§3.4.28). Years outside 0000-9999 match but cannot be read as time.Time.
+// (§3.4.28). Years outside 0000-9999 match and are refused with
+// ErrUnsupportedYear.
 var dateTimePattern = regexp.MustCompile(
 	`^-?(?P<year>[1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
 		`T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|24:00:00(\.0+)?)` +
@@ -156,8 +157,9 @@ var (
 )
 
 // ParseDateTimeStamp reads a date-time with a time zone: a Data Integrity
-// proof's expires (DI 1.0 §2.1, a dateTimeStamp), and validFrom and validUntil
-// when they are signed (VC Data Model 2.0 §4.9). DI 1.0 lets a processor consume
+// proof's expires, and its created when it is signed (DI 1.0 §2.1, a
+// dateTimeStamp), and validFrom and validUntil when they are signed (VC Data
+// Model 2.0 §4.9). DI 1.0 lets a processor consume
 // a value serialized without an offset; this reader refuses it. T24:00:00 is the
 // start of the next day.
 func ParseDateTimeStamp(s string) (time.Time, error) {
@@ -196,8 +198,10 @@ func IsDateMember(name string) bool {
 
 // ErrUnsupportedYear is wrapped by the error for a date-time whose year lies
 // outside 0000 to 9999: a value XML Schema allows (dateTime §3.3.7.2) and
-// time.Time does not hold. XML Schema 1.1 Part 2 §5.4 lets a processor limit
-// the years it supports, and says the value "must not be treated as invalid".
+// time.Parse, which reads four digits of year, does not. XML Schema 1.1 Part 2
+// §5.4 lets a processor limit the years it supports, and says the value "must
+// not be treated as invalid". Whether the calendar has the date, such as
+// 10000-02-30, is not looked at.
 var ErrUnsupportedYear = errors.New("unsupported year")
 
 func parseDateTime(s string, zoneRequired bool) (time.Time, error) {

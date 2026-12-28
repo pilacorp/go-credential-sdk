@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
 
@@ -64,16 +65,35 @@ func TestCheckDates(t *testing.T) {
 			if err := CheckDates(proofType, map[string]interface{}{"created": noZone}); err != nil {
 				t.Errorf("%s, created %s: %v", proofType, noZone, err)
 			}
-			if err := CheckDates(proofType, map[string]interface{}{"expires": noZone}); err == nil || !strings.Contains(err.Error(), "time zone") {
-				t.Errorf("%s, expires %s: err = %v, want a refusal that asks for the time zone", proofType, noZone, err)
+			// Whoever writes a date states its zone: the MAY of §2.1 is for a reader.
+			for name, err := range map[string]error{
+				"expires":          CheckDates(proofType, map[string]interface{}{"expires": noZone}),
+				"created, to sign": CheckDatesToSign(proofType, map[string]interface{}{"created": noZone}),
+				"expires, to sign": CheckDatesToSign(proofType, map[string]interface{}{"expires": noZone}),
+			} {
+				if err == nil || !strings.Contains(err.Error(), "time zone") {
+					t.Errorf("%s, %s %s: err = %v, want a refusal that asks for the time zone", proofType, name, noZone, err)
+				}
+			}
+		}
+	}
+	// XML Schema 1.1 Part 2 §5.4: a year a processor does not support "must not be
+	// treated as invalid".
+	for _, year := range []string{"10000-01-01T00:00:00Z", "-0001-01-01T00:00:00Z"} {
+		for _, name := range []string{"created", "expires"} {
+			err := CheckDates("DataIntegrityProof", map[string]interface{}{name: year})
+			if err == nil || !strings.HasPrefix(err.Error(), "unsupported proof."+name) || strings.Contains(err.Error(), "invalid") || !errors.Is(err, vcdm.ErrUnsupportedYear) {
+				t.Errorf("%s %s: err = %v, want it called unsupported, not invalid", name, year, err)
 			}
 		}
 	}
 	if err := CheckDates("DataIntegrityProof", map[string]interface{}{"type": "DataIntegrityProof"}); err != nil {
 		t.Errorf("a proof that states no date: %v", err)
 	}
-	if err := CheckDates("JwtProof2020", map[string]interface{}{"created": ""}); err != nil {
-		t.Errorf("created on a JwtProof2020 proof was read: %v", err)
+	for name, check := range map[string]func(string, map[string]interface{}) error{"read": CheckDates, "sign": CheckDatesToSign} {
+		if err := check("JwtProof2020", map[string]interface{}{"created": "", "expires": "tomorrow"}); err != nil {
+			t.Errorf("%s: the dates of a JwtProof2020 proof were looked at: %v", name, err)
+		}
 	}
 }
 

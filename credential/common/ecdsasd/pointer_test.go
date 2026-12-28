@@ -200,7 +200,7 @@ func w3cIssuer(t *testing.T) (signer.SignerProvider, *ecdsa.PublicKey) {
 type unreachableSigner struct{}
 
 func (unreachableSigner) Sign([]byte) ([]byte, error) {
-	return nil, errors.New("signing reached: the pointer was not refused first")
+	return nil, errors.New("signing reached: the input was not refused first")
 }
 
 // Densifying removes the holes the selection leaves in an array. A null the

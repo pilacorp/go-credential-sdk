@@ -301,12 +301,15 @@ func TestProofDatesWithoutATimeZone(t *testing.T) {
 			proof := &dto.Proof{
 				Type:               DataIntegrityProof,
 				Created:            tc.created,
-				Expires:            tc.expires,
 				VerificationMethod: "did:example:issuer#key-1",
 				ProofPurpose:       "assertionMethod",
 				Cryptosuite:        ECDSARDFC2019,
 			}
 			attachSignedECDSAProof(t, &m, sp, proof)
+			if tc.expires != "" { // AddCustomProof refuses it
+				proof.Expires = tc.expires
+				proofObject(t, m)["expires"] = tc.expires
+			}
 			check := func(entry string, err error) {
 				if tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
 					t.Errorf("%s: err = %v, want %q", entry, err, tc.refused)
@@ -325,8 +328,8 @@ func TestProofDatesWithoutATimeZone(t *testing.T) {
 	}
 }
 
-// The decoder drops null and "", so a proof signed without the member would
-// verify with it added.
+// A null reads as absent, so a proof signed without the member would verify with
+// it added.
 func TestVerifyProof_RefusesAProofDateThatIsNoDateTime(t *testing.T) {
 	sp, pub := testKeyPair(t)
 	resolver := &countingResolver{inner: issuerResolver(t, pub)}

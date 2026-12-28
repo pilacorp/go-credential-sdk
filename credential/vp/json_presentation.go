@@ -285,6 +285,11 @@ func (e *JSONPresentation) GetSigningInput() ([]byte, error) {
 
 // CreateProofSigning returns the 32-byte digest the external signer signs:
 // SHA-256 of the section 3.2.4 hashData built from docHash and the proof options.
+// A created or expires that is not a date-time string with a time zone and a
+// year from 0000 to 9999 is an error (VC Data Integrity 1.0 §2.1): write it as
+// 2026-01-01T00:00:00Z, or on a DataIntegrityProof leave it out. Handle that
+// error: there is no digest to sign then. For a year outside that range it
+// wraps ErrUnsupportedYear.
 func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) ([]byte, error) {
 	if e == nil {
 		return nil, errNilPresentation
@@ -306,7 +311,8 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 // low-S twin (s replaced by n-s), since both verify and the SDK writes one form,
 // but for an ecdsa-sd-2023 base signature, whose curve is not known here;
 // and a list of one domain or previousProof is written as the string, which signs
-// the same. A proof without a type is refused.
+// the same. A proof without a type, or with one that is not a string, is refused,
+// and so is one whose created or expires Verify refuses for its form.
 //
 // Pass WithVerifyProof to have the proof checked before it is attached: the DID
 // in proof.verificationMethod is resolved and the signature checked against
@@ -314,8 +320,8 @@ func (e *JSONPresentation) CreateProofSigning(docHash []byte, proof *dto.Proof) 
 // here rather than at the verifier. A proof at or past its expires is refused
 // with jwt.ErrExpired, as Verify refuses it. A created without a time zone
 // passes, as it does there; whoever writes the proof MUST state the zone (VC Data
-// Integrity 1.0 §2.1). It costs one DID resolution; without the option the proof
-// is not checked, as before. The presentation is held to its data model either
+// Integrity 1.0 §2.1). It costs one DID resolution; without the option the
+// signature is not checked, as before. The presentation is held to its data model either
 // way (ErrNonConformingDocument). Only ecdsa-rdfc-2019 can be checked this way —
 // see jsonmap.JSONMap.VerifyDetachedProof.
 //

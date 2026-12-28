@@ -20,10 +20,10 @@ import (
 // credential is signed or its Data Integrity or legacy hex proof is verified.
 var ErrNonConformingDocument = vcdm.ErrNonConformingDocument
 
-// ErrUnsupportedYear is wrapped by the error for a credential whose date has a
-// year outside 0000 to 9999, which this SDK does not read. The value is a
-// valid XML Schema date-time (XML Schema 1.1 Part 2 §5.4), so the error does
-// not wrap ErrNonConformingDocument.
+// ErrUnsupportedYear is wrapped by the error for a credential with a date, its
+// own or the created or expires of a proof, whose year is outside 0000 to 9999,
+// which this SDK does not read. The value is a valid XML Schema date-time (XML
+// Schema 1.1 Part 2 §5.4), so the error does not wrap ErrNonConformingDocument.
 var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
 
 // verifiesConformance reports whether this call is a Verify that holds the
