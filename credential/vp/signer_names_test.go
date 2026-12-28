@@ -300,6 +300,7 @@ func TestVerify_RefusesASecondNameForTheSignerInTheHeader(t *testing.T) {
 		{"vc+sd-jwt", "vc+sd-jwt", credential, sd, verifyVC},
 		{"vp+jwt", "vp+jwt", presentation, same, verifyVP},
 		{"vp+sd-jwt", "vp+sd-jwt", presentation, sd, verifyVP},
+		{"vp+jwt without a holder", "vp+jwt", map[string]interface{}{"@context": []string{v2}, "type": []string{"VerifiablePresentation"}}, same, verifyVP},
 		{"vc 1.1 JWT", "JWT", oldVC, same, verifyVC},
 		{"vp 1.1 JWT", "JWT", oldVP, same, verifyVP},
 		{"JwtProof2020", "JWT", oldVC, func(token string) []byte {

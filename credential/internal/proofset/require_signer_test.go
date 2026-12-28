@@ -29,6 +29,16 @@ func TestRequireSigner(t *testing.T) {
 	}
 }
 
+// No kind of proof is the party's when the document names none.
+func TestRequireSigner_AbsentParty(t *testing.T) {
+	refusal := errors.New("not signed by it")
+	for _, proof := range []dto.Proof{{Type: "DataIntegrityProof", VerificationMethod: "did:example:a#key-1"}, {Type: jsonmap.JwtProof2020}} {
+		if err := RequireSigner(map[string]interface{}{}, []dto.Proof{proof}, "holder", refusal, ""); !errors.Is(err, refusal) {
+			t.Errorf("%s: err = %v, want the refusal", proof.Type, err)
+		}
+	}
+}
+
 // A member that cannot be read is malformed, not signed by another party.
 func TestRequireSigner_UnreadableParty(t *testing.T) {
 	refusal := errors.New("not signed by it")

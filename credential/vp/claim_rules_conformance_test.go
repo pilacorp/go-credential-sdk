@@ -222,6 +222,7 @@ func confSignJWS(t *testing.T, k audKey, typ string, claims map[string]interface
 type confK1 struct {
 	did      string
 	sign     func(t *testing.T, claims map[string]interface{}) string
+	signKid  func(t *testing.T, kid string, claims map[string]interface{}) string // "" for no kid
 	resolver vmpkg.ResolverProvider
 }
 
@@ -231,23 +232,32 @@ func newConfK1(t *testing.T, did string) confK1 {
 		t.Fatal(err)
 	}
 	vm := vmpkg.NewSecp256k1VM(did, "key-1", hex.EncodeToString(ethcrypto.CompressPubkey(&priv.PublicKey)))
+	signKid := func(t *testing.T, kid string, claims map[string]interface{}) string {
+		t.Helper()
+		header := map[string]interface{}{"alg": "ES256K", "typ": "JWT"}
+		if kid != "" {
+			header["kid"] = kid
+		}
+		h, _ := json.Marshal(header)
+		body, err := json.Marshal(claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(body)
+		digest := sha256.Sum256([]byte(input))
+		sig, err := ethcrypto.Sign(digest[:], priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return input + "." + base64.RawURLEncoding.EncodeToString(sig[:64])
+	}
 	return confK1{
 		did:      did,
 		resolver: vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm)),
+		signKid:  signKid,
 		sign: func(t *testing.T, claims map[string]interface{}) string {
 			t.Helper()
-			h, _ := json.Marshal(map[string]interface{}{"alg": "ES256K", "typ": "JWT", "kid": did + "#key-1"})
-			body, err := json.Marshal(claims)
-			if err != nil {
-				t.Fatal(err)
-			}
-			input := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(body)
-			digest := sha256.Sum256([]byte(input))
-			sig, err := ethcrypto.Sign(digest[:], priv)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return input + "." + base64.RawURLEncoding.EncodeToString(sig[:64])
+			return signKid(t, did+"#key-1", claims)
 		},
 	}
 }

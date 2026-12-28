@@ -136,6 +136,9 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 			return joseenv.RequireNoRootDigests("presentation", payloadData, disclosures)
 		},
 		func() (jwt.SigningKey, error) {
+			if err := requireHolderOrKeyURL(vpc.Holder, options.verificationMethodKey); err != nil {
+				return jwt.SigningKey{}, err
+			}
 			return jwt.ResolveJOSESigningKey(context.Background(), vpc.Holder,
 				"authentication", options.verificationMethodKey, options.resolver)
 		})
@@ -151,11 +154,13 @@ func NewJOSEPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JO
 // (RFC 9901 §7.1), so a claim made disclosable is absent when its disclosure
 // is not sent, which anyone forwarding the token can do unless WithKBJWT is
 // checked. While a root digest is undisclosed, WithVerifyProof refuses a
-// presentation lacking exp, nbf or aud, WithCheckExpiration one lacking any
+// presentation lacking exp, nbf or aud, or both holder and iss,
+// WithRequireHolderMatch one lacking holder, WithCheckExpiration one lacking any
 // of validFrom, validUntil, issuanceDate and expirationDate, whatever its
-// @context, and WithVCValidation one lacking verifiableCredential (RFC 9901
-// §9.7); a claim the token never had otherwise reads as absent, and a caller
-// that needs it checks with ExtractField.
+// @context, and WithVCValidation one lacking verifiableCredential. RFC 9901 §9.7
+// leaves it to the verifier which claims it needs; it lists iss but not holder,
+// which this SDK counts by its own rule. A claim the token never had otherwise
+// reads as absent, and a caller that needs it checks with ExtractField.
 func ParseJOSEPresentation(rawJWT string, opts ...PresentationOpt) (*JOSEPresentation, error) {
 	options, err := checkOptions(opts, optrules.Verify, optrules.JOSE)
 	if err != nil {
@@ -213,8 +218,8 @@ var vpSecuredClaims = slices.Concat(sdclaims.VCJOSECOSEClaims, sdclaims.Security
 // reconstruction, as §7.1 step 6 does: a disclosed one is checked like a
 // signed one. A withheld one is absent: a missing nonce fails an expected
 // challenge and a missing aud an expected domain, and the claims a check
-// passes without (exp, nbf, aud, the validity pairs, verifiableCredential) are
-// refused while a root digest is undisclosed (requireClaimsNotWithheld). cnf is
+// passes without (exp, nbf, aud, holder, iss, the validity pairs,
+// verifiableCredential) are refused while a root digest is undisclosed (requireClaimsNotWithheld). cnf is
 // not among those: see kbjwt.Policy.Admit. A signed iat is only
 // checked to be a NumericDate and compared with no time: the key is judged at
 // the time of verifying.
@@ -545,6 +550,9 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 		if err := verifier.VerifyJWT(j.tok.JWS()); err != nil {
 			return fmt.Errorf("presentation verification failed: verify proof: %w", err)
 		}
+		if err := checkTokenHolder(j.payloadData, j.payloadData, options); err != nil {
+			return fmt.Errorf("presentation verification failed: %w", err)
+		}
 		// exp and nbf bound the signature, not the presentation, so they
 		// belong to this check and not to the optional expiry check on the
 		// document's dates (vcdm.CheckValidity).
@@ -578,7 +586,9 @@ func (j *JOSEPresentation) executeOptions(opts ...PresentationOpt) error {
 // requireClaimsNotWithheld lists the claims the checks about to run read
 // from a vp+sd-jwt that pass when absent, and refuses one that may be
 // withheld (joseenv.Token.RequireNotWithheld): the proof check reads exp and
-// nbf, and aud when the verifier names no domain, WithCheckExpiration both
+// nbf, aud when the verifier names no domain, holder and iss when both are
+// missing, since the kid then says who signed, and holder under
+// WithRequireHolderMatch, which iss else stands in for; WithCheckExpiration both
 // validity pairs (vcdm.ValidityPairs), and the check of the carried
 // credentials verifiableCredential, without which it would pass having checked
 // none. A withheld nonce needs no entry: an expected challenge already fails
@@ -590,6 +600,11 @@ func (j *JOSEPresentation) requireClaimsNotWithheld(o *presentationOptions) erro
 		read = append(read, "exp", "nbf")
 		if o.expectedDomain == "" {
 			read = append(read, "aud")
+		}
+		if namesNoHolder(j.payloadData, j.payloadData) {
+			read = append(read, "holder", "iss")
+		} else if o.requireHolderMatch {
+			read = append(read, "holder")
 		}
 	}
 	if o.isCheckExpiration {

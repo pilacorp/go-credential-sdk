@@ -38,6 +38,10 @@ func Init(baseURL string) {
 }
 
 type Presentation interface {
+	// Verify checks the presentation. A nil error does not say that it names its
+	// holder: check that holder is not empty before you read it. On a JSON
+	// presentation whose proof is not a JwtProof2020, only WithRequireHolderMatch
+	// shows that this holder signed.
 	Verify(opts ...PresentationOpt) error
 
 	// Serialize returns the presentation in its native format: the token
@@ -180,7 +184,7 @@ type presentationOptions struct {
 	// WithExpectedDomain an error rather than a pass with aud and domain unchecked.
 	requireAudience bool
 	// requireHolderMatch refuses a JSON presentation none of whose proofs is by
-	// its holder.
+	// its holder, and a token that names neither holder nor iss.
 	requireHolderMatch bool
 	// acceptsUnsignedChallenge is WithAcceptUnsignedChallenge.
 	acceptsUnsignedChallenge bool
@@ -374,6 +378,9 @@ func WithBaseURL(baseURL string) PresentationOpt {
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
 // on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
 // VM may not be your signer's, and signing fails.
+//
+// A presentation without a holder needs the full DID URL of the key, such as
+// "did:example:123#key-2": nothing else says whose key it is.
 //
 // On a JSON presentation a full DID URL may name a key of another DID, to add that
 // party's proof. Under WithRequireHolderMatch, Verify refuses the presentation with
@@ -613,7 +620,7 @@ func WithRequireAudience() PresentationOpt {
 
 // ErrSignerNotHolder is wrapped by the error Verify returns under
 // WithRequireHolderMatch when a JSON presentation has no proof made by its
-// holder, or names no holder.
+// holder or names none, or when a token names neither holder nor iss.
 var ErrSignerNotHolder = errors.New("the presentation is not signed by its holder")
 
 // WithRequireHolderMatch (verifying) requires a JSON presentation to carry a
@@ -629,11 +636,15 @@ var ErrSignerNotHolder = errors.New("the presentation is not signed by its holde
 // holder made the presentation (see there): pass WithExpectedChallenge too,
 // without WithAcceptUnsignedChallenge.
 //
-// It does not compare holder with the subject of any credential. On a JWT,
-// vp+sd-jwt or COSE presentation and on a JwtProof2020 proof it changes
-// nothing: their key is looked up in the DID document of the holder, or of iss
-// when the token names no holder. A constructor or a signing call refuses it
-// with ErrOptionNotApplicable.
+// On a JWT, vp+sd-jwt or COSE presentation and on a JwtProof2020 proof the key is
+// always looked up in the DID document of the holder, or of iss when the token
+// names no holder. One that names neither is signed by the DID of the kid in its
+// signed header: Verify accepts it, and this option refuses it. A token whose iss
+// alone names the signer passes, so a caller that reads holder must still check
+// that it is not empty. A vp+sd-jwt that may be withholding its holder is refused.
+//
+// It does not compare holder with the subject of any credential. A constructor or
+// a signing call refuses it with ErrOptionNotApplicable.
 func WithRequireHolderMatch() PresentationOpt {
 	return func(p *presentationOptions) {
 		p.requireHolderMatch = true

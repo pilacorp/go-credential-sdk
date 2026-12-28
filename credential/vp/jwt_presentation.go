@@ -82,6 +82,9 @@ func NewJWTPresentation(vpc PresentationContents, opts ...PresentationOpt) (*JWT
 
 	maps.Copy(payload, challengeDomainClaims(options))
 
+	if err := requireHolderOrKeyURL(vpc.Holder, options.verificationMethodKey); err != nil {
+		return nil, err
+	}
 	// Resolve the VM so alg reflects the key it actually holds, and so a kid
 	// that does not exist or is not granted authentication is caught here.
 	signingKey, err := jwt.ResolveSigningKey(context.Background(), vpc.Holder, "authentication",
@@ -360,6 +363,9 @@ func (j *JWTPresentation) executeOptions(opts ...PresentationOpt) error {
 
 		verifier := jwt.NewJWTVerifier(options.resolver, jwt.WithAcceptKey(options.keyRule.AcceptKey()))
 		if err := verifier.VerifyJWT(j.signingInput + "." + j.signature); err != nil {
+			return fmt.Errorf("failed to verify presentation: %w", err)
+		}
+		if err := checkTokenHolder(j.jwtClaims, j.jwtClaims, options); err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
 		}
 		// exp and nbf bound the signature, not the presentation, so they

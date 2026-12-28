@@ -96,12 +96,13 @@ func TestVP_HolderForgeryThroughTheSignerBinding(t *testing.T) {
 			wantErr: "is not granted purpose \"authentication\"",
 		},
 		{
-			// issuer must not stand in for holder on a presentation: its signer
-			// is its holder, and nothing else.
-			name: "issuer names the attacker, no holder at all",
-			doc:  bothPurposes, key: attackerKey, kid: attackerVM.ID,
+			// issuer must not stand in for holder on a presentation. Without
+			// holder and iss only a kid that is a full DID URL names the signer
+			// (TestVerify_TokenWithoutHolder), and this one is not.
+			name: "issuer names the attacker, no holder, kid names no DID",
+			doc:  bothPurposes, key: attackerKey, kid: "key-1",
 			claims:  map[string]interface{}{"issuer": attackerDID},
-			wantErr: "holder",
+			wantErr: "names no signer: both iss and holder are absent",
 		},
 		{
 			// The document resolved is the holder's, and the attacker's kid is
