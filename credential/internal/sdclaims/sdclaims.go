@@ -4,13 +4,7 @@
 // verifier decides on.
 package sdclaims
 
-import (
-	"fmt"
-	"sort"
-	"strings"
-
-	"github.com/pilacorp/go-credential-sdk/jose"
-)
+import "fmt"
 
 // VCJOSECOSEClaims are the properties vc-jose-cose (W3C REC 2026-10-13)
 // §3.2.1 and §3.2.2 name as "necessary for the validation and verification"
@@ -25,27 +19,14 @@ var SecurityCriticalClaims = []string{"iss", "aud", "exp", "nbf", "cnf"}
 
 // RequireSigned refuses a token whose reconstruction introduced one of claims:
 // a disclosure carried it, so its value is under the holder's control and not
-// the signer's. A disclosed name that differs from one of claims only by case
-// is refused too, since encoding/json matches struct fields case-insensitively
-// and a consumer would read it as that claim; that error wraps jose.ErrMalformed.
+// the signer's.
 func RequireSigned(signed, reconstructed map[string]interface{}, claims []string) error {
-	added := make([]string, 0, len(reconstructed))
-	for k := range reconstructed {
-		if _, ok := signed[k]; !ok {
-			added = append(added, k)
-		}
-	}
-	sort.Strings(added) // the same input fails with the same error
-	for _, k := range added {
-		for _, claim := range claims {
-			switch {
-			case k == claim:
-				return fmt.Errorf(
-					"%q was selectively disclosed; a verifier decides on it, so it must be part of the signed payload",
-					claim)
-			case strings.EqualFold(k, claim):
-				return fmt.Errorf("disclosed claim %.64q differs from %q only by case; a consumer may read it as %s: %w", k, claim, claim, jose.ErrMalformed)
-			}
+	for _, claim := range claims {
+		_, wasSigned := signed[claim]
+		if _, ok := reconstructed[claim]; ok && !wasSigned {
+			return fmt.Errorf(
+				"%q was selectively disclosed; a verifier decides on it, so it must be part of the signed payload",
+				claim)
 		}
 	}
 	return nil

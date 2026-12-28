@@ -398,9 +398,8 @@ checks the type of `exp`, `nbf` and `iat` but not their values, and does not che
 - `Verify` refuses, wrapping `jose.ErrMalformed`, a `vc+jwt` or `vc+sd-jwt` whose JOSE header
   has an `iss` other than the credential's issuer (VC-JOSE-COSE §4.1.2: "iss value, if
   present, MUST match issuer value"). A header `iss` on a presentation, a VC 1.1 JWT or a
-  `JwtProof2020` JWT is ignored, as before. `Iss` or `Kid` in any of these headers is refused.
-  That is a rule of the SDK: RFC 7515 §4 and VC-JOSE-COSE §3.1.3 have a verifier ignore a
-  header parameter it does not understand.
+  `JwtProof2020` JWT is ignored, as before, and so is a header parameter the SDK does not
+  know, `Iss` or `Kid` for one (RFC 7515 §4), unless `crit` lists it.
 - A JSON-LD credential or presentation, or a status list, that has a member name twice in one
   object (JSON-LD 1.1 §9), or bytes that are not UTF-8 (RFC 8259 §8.1), is refused when it is
   parsed, wrapping `jose.ErrMalformed`. v1.15.1 took the last of the two members, where another
@@ -611,20 +610,14 @@ it, since a nil error does not say that it is there.
 [`vp.WithRequireHolderMatch()`](#vpwithrequireholdermatch) refuses a presentation that names nobody,
 but accepts a token whose `iss` alone names the signer.
 
-**Breaking change.** `Verify` refuses a document with a member whose name differs only in
-letter case from one that says who signed it, whether or not the exact name is there too:
-`Issuer` on a credential or `Holder` on a presentation, and `ID` inside either; in a JSON
-document also `Proof`, and in a proof `VerificationMethod`, with `JwtProof2020` also `Jwt`;
-in the payload of a token or COSE message also `Iss`, `VC` or `VP`; in the JOSE header of a token
-`Iss` or `Kid`. v1.15.1 already refused `Issuer` in a credential token and `Holder` in a
-presentation token, except beside the `vc` or `vp` object of a VC 1.1 JWT; the error now wraps
-`jose.ErrMalformed`.
-Signing a JSON document through `vc` or `vp`, or attaching a
-proof there, refuses a variant of `issuer`, `holder` or `proof` as well; the `jsonmap`
-functions that sign do not look for one. An issuer that uses such a name
-for a claim of its own has to rename it and issue again: no option accepts such a document,
-neither `vc.WithIssuerMatchNotRequired()` nor `WithLegacyDocuments()`.
-[Read every member by exact key](#read-every-member-by-exact-key) lists the members and places.
+**Breaking change.** A name that differs from a standard one only in letter case is another name,
+and `Verify` treats it as any other name in the same place. v1.15.1 refused a credential token
+with a member `Issuer` and a presentation token with a member `Holder`, except beside the `vc` or
+`vp` object of a VC 1.1 JWT; that member no longer makes `Verify` refuse the token. v1.15.1 could
+also refuse a JSON document whose hex or `JwtProof2020` proof has such a member, for example
+`VerificationMethod` or `Type`; that member is now ignored. `Verify` still takes the signer from
+the exact names only. A verifier that decodes a verified document into a Go struct has to
+[read every member by exact key](#read-every-member-by-exact-key).
 
 **Breaking change.** A DID document whose `id` is not the DID asked for is refused with
 `verificationmethod.ErrInvalidDocument`, and a method without a `controller`, or with one
@@ -1083,23 +1076,27 @@ VC-JOSE-COSE §3.1.3.
 
 Another claim at the root of a JWT or SD-JWT payload that no context defines, such as `azp`,
 `client_id`, `status` or one named by a URI (RFC 7519 §4.2), is ignored at `Verify`: "All
-claims that are not understood MUST be ignored" (§5.4). So a misspelt member at the root of a
-received token is ignored too, `ValidUntil` for `validUntil` included: read the payload by
-exact name, which Go's `encoding/json` does not do for a struct field. `Iss`, `VC`, `VP`,
-`Issuer` on a credential, and `Holder` and `VerifiableCredential` on a presentation are still
-refused, by an error that wraps `jose.ErrMalformed`: a verifier that took one for the real
-member would trust the wrong party. That is a rule of the SDK, which §5.4 allows ("additional
-validation checks MAY be applied"). In a VC 1.1 JWT it holds beside the `vc` or `vp` object as
-well, except for `VerifiableCredential`, which is a private claim there. A member named by a
-full IRI of the VC vocabulary is no claim: it is judged as the member it stands for, under
-another name, and refused. On a presentation that holds for the members the SDK reads there,
-the validity dates included, and another such IRI passes. An undefined term deeper in the document, in `credentialSubject` for
-one, and an undefined type are refused. When the SDK builds a token it refuses an undefined
+claims that are not understood MUST be ignored" (§5.4). VC Data Model 2.0 §5.2 says of the
+document: "If a conforming document does not use JSON-LD Contexts that define all terms used, it
+MUST include the `https://www.w3.org/ns/credentials/undefined-terms/v2` as the last value in the
+`@context` property." Neither says how the two fit together. The SDK reads an undefined name at the
+root as a claim (RFC 7519 §4) and one below it as part of the document. That split is the SDK's own
+reading, so another verifier may refuse the token. `GetContents` returns an ignored claim too.
+
+So a misspelt member at the root of a received token is ignored as well, `ValidUntil` for
+`validUntil` and `Issuer` for `issuer` included:
+[read every member by exact key](#read-every-member-by-exact-key). Go's `encoding/json` does not
+do that for a struct field. A member named by a full IRI of the VC vocabulary is no claim: it is
+judged as the member it stands for, under another name, and refused. On a presentation that
+holds for the members the SDK reads there, the validity dates included, and another such IRI
+passes. An undefined term deeper in the document, in `credentialSubject` for one, and an
+undefined type are refused. When the SDK builds a token it refuses an undefined
 root member as well.
 
-Where `@context` names `undefined-terms/v2`, a context does define every name, so such a claim
-is a term of the document and is not ignored: `"act": {"sub": "x"}` is then refused, since
-the 2.0 context gives `sub` an IRI as its value and `x` is none.
+Where `@context` names `undefined-terms/v2`, a context does define every name but one made of `@`
+and letters, such as `@Context`. Such a claim is then a term of the document and is not ignored:
+`"act": {"sub": "x"}` is refused, since the 2.0 context gives `sub` an IRI as its value and `x`
+is none.
 
 Two kinds of error come out of the expansion, and only the first wraps
 `ErrNonConformingDocument`:
@@ -1216,8 +1213,8 @@ The SDK reads no other member, and does not compare `id` or one it does not know
 and earlier do not make this comparison, so a verifier that passes an expected challenge or
 domain for a JSON-LD presentation should upgrade. The refusal wraps `vp.ErrNotCompactedForm`
 (`vc.ErrNotCompactedForm` on a credential). A member name is now read exactly, so one that
-differs only by case is another member; for `previousProof` and `verificationMethod` it is
-refused. A document whose own
+differs only by case is another member: in such a proof it is refused when no `@context` defines
+it, as any other is. A document whose own
 `@context` gives a proof member another meaning, or a proof with a member under `@nest` or
 under its full IRI, is refused. So are a proof that contains another proof of its type, a proof
 whose type no context defines by name (`@vocab` alone), and a `cryptosuite` on
@@ -1324,11 +1321,8 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
 - an `iss` that is not the document's `issuer` or `holder`, a token that names neither (on a
   presentation, one whose signed `kid` is no full DID URL either, or whose only `holder` stands
   beside `vp`; a `vp+sd-jwt` that may be withholding one of them is refused without this error), a
-  relative `kid` or `JwtProof2020` `proof.verificationMethod` without `iss`, and a member whose name differs only by case from
-  `verifiableCredential`, from an envelope's `id`, or from one listed under
-  [Read every member by exact key](#read-every-member-by-exact-key) wrap `jose.ErrMalformed`
-  (a token or COSE message without a `kid`, or a token with `Kid` instead, is refused for the
-  missing `kid`, without it);
+  relative `kid` or `JwtProof2020` `proof.verificationMethod` without `iss` wrap `jose.ErrMalformed`
+  (the error for a token or COSE message without a `kid` does not);
   on a `JwtProof2020` proof a JWT that differs from the body wraps
   `crypto.ErrJwtProofBinding`;
 - a document whose `type` names both a credential and a presentation, or neither, where
@@ -1345,11 +1339,6 @@ A presentation whose `verifiableCredential` is present but null or empty is refu
 Data Model 1.1 §4.10, 2.0 §4.13). A holder with nothing to present leaves the property
 out. did-jwt-vc's decoder returns `verifiableCredential: []` for a presentation without
 credentials, so the object it decodes does not verify.
-
-A presentation with a member whose name differs from `verifiableCredential` only by case,
-such as `VerifiableCredential`, is refused when parsed, and so is an enveloped credential with
-`Id` in place of, or beside, `id`. Credentials there were never verified, yet Go's `encoding/json`
-reads them into a struct field tagged `verifiableCredential`.
 
 **Breaking change.** Three calls on a JWT that v1.15.1 let through are refused:
 
@@ -1386,11 +1375,9 @@ and whose dates, status and audience pass. The option turns none of those checks
 document whose proofs are all hex ones the
 [values they read may be unsigned](#legacy-documents-unsigned), and on a JSON-LD credential of any
 suite the [status is not to be relied on](#legacy-documents-status). A row is for a document that
-keeps the MUSTs of its data model, unless it names the one broken, and that has none of the
-variants [Read every member by exact key](#read-every-member-by-exact-key) lists: one that
-has is refused with the option too. So is a presentation with a hex or an old
-`JsonWebSignature2020` proof when the verifier passes `vp.WithExpectedChallenge` or
-`vp.WithExpectedDomain` without
+keeps the MUSTs of its data model, unless it names the one broken. A presentation with a hex or
+an old `JsonWebSignature2020` proof is refused with the option too when the verifier passes
+`vp.WithExpectedChallenge` or `vp.WithExpectedDomain` without
 [`vp.WithAcceptUnsignedChallenge`](#vpwithacceptunsignedchallenge).
 
 | Document | By default | With the option |
@@ -1604,56 +1591,63 @@ turns leaving out `vp.WithExpectedDomain` into an error on every format.
 
 ### Read every member by exact key
 
-A verified body can hold members that differ only in letter case from one the data model
-defines. `Verify` refuses such a variant of a name that some format reads the signer from, in
-these places, also where the format at hand does not read it:
+Names are compared exactly, letter case included (RFC 7515 §10.13, RFC 7519 §7.3, JSON-LD 1.1
+§1.7). So `Issuer`, `Holder`, `VerifiableCredential`, `Iss` and `Kid` are other names than
+`issuer`, `holder`, `verifiableCredential`, `iss` and `kid`. `Verify` takes no signer, issuer,
+holder, credential or key from them, and treats each as any other name in the same place. A
+document that passes `Verify` can hold one:
 
-- `issuer` of a credential, and the `id` in it;
-- `holder` of a presentation, and the `id` in it;
-- `iss`, `vc` and `vp` at the root of the payload of a token, a COSE message or the JWT of a
-  `JwtProof2020` proof, and there also `issuer` beside a `vc` object and `holder` beside a
-  `vp` object.
-  Where the payload is the document, as in `vc+jwt`, `VC` and `VP` are refused when it is
-  parsed, as `vc` and `vp` are;
-- `iss` and `kid` in the JOSE header of a credential or presentation token, or of the JWT of a
-  `JwtProof2020` proof;
-- `proof` of a JSON document, and in each proof `Verify` checks `verificationMethod`, or on a
-  `JwtProof2020` proof also `jwt`.
+- in a JOSE or COSE header, where it is ignored (RFC 7515 §4, VC-JOSE-COSE §3.3.3). One that
+  `crit` lists is refused (RFC 7515 §4.1.11, RFC 9052 §3.1);
+- at the root of the payload of a `vc+jwt`, `vc+sd-jwt`, `vp+jwt` or `vp+sd-jwt`, where it is
+  ignored when no `@context` defines it (RFC 7519 §4, VC-JOSE-COSE §5.4);
+- in the payload of a VC 1.1 JWT, where it is ignored: beside `vc` or `vp` it is a claim (RFC
+  7519 §4), and inside them VC Data Model 1.1 has no rule against a name no `@context` defines;
+- in a document whose `@context` defines it: `undefined-terms/v2` defines every name but one made
+  of `@` and letters, such as `@Context`, and `credentials/v1` and `credentials/v2` define
+  `VerifiableCredential`, as a type;
+- in a VC Data Model 1.1 document with a `JwtProof2020`, when the JWT holds it as well;
+- in a proof with a hex `proofValue`, or a `JwtProof2020`. Neither signs its other members, so
+  whoever holds the document can add one;
+- under [`WithLegacyDocuments()`](#vcwithlegacydocuments--vpwithlegacydocuments), where no
+  `@context` defines it, in three more places: anywhere in a document whose every proof is a hex
+  one, which [leaves the name unsigned](#legacy-documents-unsigned); in a `JsonWebSignature2020`
+  proof, which signs none of its own members; and in a token, a COSE message or a document with a
+  `JwtProof2020` whose JWT holds it as well, where the signature covers the name.
 
-A status list credential read for a revocation check is held to the same names, by an error
-that also wraps `credentialstatus.ErrStatusVerification`.
+A reader that ignores case can take such a name for the real one. Go's `encoding/json` does: it
+matches object keys to struct fields in any letter case and keeps the last match. A struct decoded
+after `Verify` can then show an issuer or a holder that did not sign, or a credential that was
+never verified. Read the issuer, the holder and every other member you use by exact key: from
+`ExtractField`, or from a map decoded from `GetContents`. Do not rely on the order of the keys. In
+the bytes as received, and in what `GetContents` returns for COSE, the sender chose it; for every
+other format `GetContents` sorts the keys, and the exact name need not come last.
 
-A few more are refused where a check reads them, but do not count on that for any other
-member. In a VC 1.1 JWT, a top-level `issuer` beside `vc`, or `holder` beside `vp`, is a
-private claim, not the issuer or holder, and is left in place; so is `iss` in the payload of a
-COSE message, whose `iss` is in the CWT Claims header. Only a presentation that has neither
+The exact name in another place does not name the signer either. In a VC 1.1 JWT, a top-level
+`issuer` beside `vc`, or `holder` beside `vp`, is a private claim, not the issuer or holder, and
+is left in place; so is `iss` in the payload of a COSE message, whose `iss` is in the CWT Claims
+header. Only a presentation that has neither
 `vp.holder` nor `iss` is refused when it carries a `holder` beside `vp`. did-jwt-vc
 5.0.2 builds its decoded credential or presentation from a copy of the whole payload, so take
 the issuer from `vc.issuer` and the holder from `vp.holder`, or when that is absent from the
 `iss` beside the `vc` or `vp` object. `GetContents` and `ExtractField` read inside that object and
 do not return this `iss`: decode it from the payload of the token you verified.
 
-These name no signer either and are left in place, in any letter case, so do not read one from
-them. Where `Verify` refuses a term that `@context` does not define, it still does:
+These name no signer either and are left in place, so do not read one from them. Where
+`Verify` refuses a term that `@context` does not define, it still does:
 
 - `iss`, `vc` and `vp` in a JSON document, or inside the `vc` or `vp` object of a 1.1 JWT, from
   where `GetContents` returns them at its root. With a `JwtProof2020` proof they are left in place
   too when the JWT has the same member in its `vc` or `vp` object; a body that differs from the JWT
   is refused;
 - `proof` in a token or a COSE message: no proof there is checked;
-- `iss` in the JOSE header of a presentation, a 1.1 JWT or a `JwtProof2020` JWT, where only a
-  variant is refused; `iss` and `kid` in the header of a KB-JWT, whose key is the one in `cnf`, or
-  of the `jws` in a `JsonWebSignature2020` proof, whose key `verificationMethod` names; `iss` and
-  `kid` as text labels in a COSE header, which the SDK reads by number;
+- `iss` in the JOSE header of a presentation, a 1.1 JWT or a `JwtProof2020` JWT; `iss` and `kid`
+  in the header of a KB-JWT, whose key is the one in `cnf`, or of the `jws` in a
+  `JsonWebSignature2020` proof, whose key `verificationMethod` names; `iss` and `kid` as text
+  labels in a COSE header, which the SDK reads by number;
 - in an `EnvelopedVerifiableCredential` entry of a presentation, every member but `@context`,
-  `type` and `id`; of variants, only one of `id` is refused by its name. The presenter writes
-  them; the credential and its issuer are in the token in `id`.
-
-Read every member you use by exact key:
-`encoding/json` matches object keys to struct fields ignoring case and keeps the last
-match. On the bytes as received, and on what `GetContents` returns for COSE, that is the
-sender's order. For JSON, JWT and JOSE `GetContents` returns the keys sorted, so a variant
-such as `credentialsubject` sorts after `credentialSubject` and wins.
+  `type` and `id`. The presenter writes them; the credential and its issuer are in the token in
+  `id`.
 
 ---
 
@@ -3163,8 +3157,7 @@ err = parsedVP.Verify(
 What these routes enforce:
 
 - The payload must be a **VC 2.0** credential or presentation, as on `vc+jwt` and
-  `vp+jwt`, and carry no `vc` or `vp` claim, nor one whose name differs from `vc`, `vp` or
-  `iss` only in letter case. vc-jose-cose §1.1.2.1 forbids `vc` and `vp` in a JWT
+  `vp+jwt`, and carry no `vc` or `vp` claim. vc-jose-cose §1.1.2.1 forbids `vc` and `vp` in a JWT
   Claims Set only; the SDK refuses them in a COSE payload too, because its signer rule
   reads a nested `vc` or `vp` object as the VC 1.1 document. The builders run
   the parser on the message before resolving the DID, so a document the parser would

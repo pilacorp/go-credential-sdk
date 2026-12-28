@@ -18,7 +18,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
-	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // The proof signs the RDF of the list and the client reads the list by name.
@@ -131,9 +130,9 @@ func TestVerifyAndCheckStatus_ExpirationDateOfAList(t *testing.T) {
 	assert.ErrorIs(t, err, processor.ErrNotCompactedForm)
 }
 
-// The list's signer is read by exact names, and a consumer of the same JSON may
-// read another case of them. The rule holds whatever key signs the list, and for
-// a list issuer the verifier accepts beside the credential's.
+// The list's signer is read by exact names (JSON-LD 1.1 §1.7), whatever key
+// signs the list, and for a list issuer the verifier accepts beside the
+// credential's.
 func TestVerifyAndCheckStatus_ReadsTheListsSignerByExactNames(t *testing.T) {
 	const other = "did:example:other"
 	type member = map[string]interface{}
@@ -177,9 +176,8 @@ func TestVerifyAndCheckStatus_ReadsTheListsSignerByExactNames(t *testing.T) {
 			by      string       // who signs, the list's issuer when empty
 			signed  func(member) // before the list is signed
 			added   func(member) // after
-			variant string
-			refused string // text of the refusal when no variant is the reason
-			kind    error  // of that refusal, ErrStatusVerification when nil
+			refused string       // text of the refusal
+			kind    error        // of the refusal, ErrStatusVerification when nil
 		}{
 			"exact names":              {},
 			"exact names, issuer's id": {signed: func(l member) { l["issuer"] = member{"id": testIssuerDID} }},
@@ -195,23 +193,26 @@ func TestVerifyAndCheckStatus_ReadsTheListsSignerByExactNames(t *testing.T) {
 			"no id in the issuer": {signed: func(l member) { l["issuer"] = member{"name": "x"} }, refused: "has no issuer", kind: ErrMalformedValue},
 			"no proof":            {added: func(l member) { delete(l, "proof") }, refused: "has no proof"},
 
-			"Issuer beside issuer":  {signed: func(l member) { l["Issuer"] = other }, variant: "Issuer"},
-			"Issuer alone":          {signed: func(l member) { rename(l, "issuer", "Issuer") }, variant: "Issuer"},
-			"ID beside issuer's id": {signed: func(l member) { l["issuer"] = member{"id": testIssuerDID, "ID": other} }, variant: "ID"},
-			"ID alone":              {signed: func(l member) { l["issuer"] = member{"ID": testIssuerDID} }, variant: "ID"},
-			"Proof beside proof":    {added: func(l member) { l["Proof"] = l["proof"] }, variant: "Proof"},
-			"Proof alone":           {added: func(l member) { rename(l, "proof", "Proof") }, variant: "Proof"},
+			// In other letters a name is a term like any other: signed, it changes
+			// nothing; added after signing, it breaks the signature.
+			"Issuer beside issuer":  {signed: func(l member) { l["Issuer"] = other }},
+			"the signer is Issuer":  {by: other, signed: func(l member) { l["Issuer"] = other }, refused: `signed by "` + other + `"`},
+			"Issuer alone":          {signed: func(l member) { rename(l, "issuer", "Issuer") }, refused: "has no issuer", kind: ErrMalformedValue},
+			"ID beside issuer's id": {signed: func(l member) { l["issuer"] = member{"id": testIssuerDID, "ID": other} }},
+			"ID alone":              {signed: func(l member) { l["issuer"] = member{"ID": testIssuerDID} }, refused: "has no issuer", kind: ErrMalformedValue},
+			"Proof beside proof":    {added: func(l member) { l["Proof"] = l["proof"] }, refused: list.badSignature},
+			"Proof alone":           {added: func(l member) { rename(l, "proof", "Proof") }, refused: "has no proof"},
 			"VerificationMethod beside verificationMethod": {added: func(l member) {
 				proofOf(l)["VerificationMethod"] = other + "#p256"
-			}, variant: "VerificationMethod"},
+			}, refused: list.badSignature},
 			"VerificationMethod alone": {added: func(l member) {
 				rename(proofOf(l), "verificationMethod", "VerificationMethod")
-			}, variant: "VerificationMethod"},
+			}, refused: `proof 0: "" is not a DID URL`},
 			"VerificationMethod alone, in the second proof": {added: func(l member) {
 				second := maps.Clone(proofOf(l))
 				rename(second, "verificationMethod", "VerificationMethod")
 				l["proof"] = []interface{}{l["proof"], second}
-			}, variant: "VerificationMethod"},
+			}, refused: `proof 1: "" is not a DID URL`},
 		} {
 			t.Run(listName+"/"+name, func(t *testing.T) {
 				priv, _ := testKeyPair(t)
@@ -241,19 +242,16 @@ func TestVerifyAndCheckStatus_ReadsTheListsSignerByExactNames(t *testing.T) {
 				client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(verificationmethod.NewStaticResolver(docs...)),
 					WithAcceptedListIssuers(other, testIssuerDID, other))
 				err = client.VerifyAndCheckStatus(serveStatusList(t, served).URL, 5, "revocation", list.credentialIssuer)
-				switch {
-				case tc.variant != "":
-					requireVariantRefused(t, err, tc.variant)
-				case tc.refused != "":
-					require.ErrorContains(t, err, tc.refused)
-					kind := tc.kind
-					if kind == nil {
-						kind = ErrStatusVerification
-					}
-					require.ErrorIs(t, err, kind)
-				default:
+				if tc.refused == "" {
 					require.NoError(t, err)
+					return
 				}
+				require.ErrorContains(t, err, tc.refused)
+				kind := tc.kind
+				if kind == nil {
+					kind = ErrStatusVerification
+				}
+				require.ErrorIs(t, err, kind)
 			})
 		}
 	}
@@ -263,13 +261,7 @@ func TestVerifyAndCheckStatus_ReadsTheListsSignerByExactNames(t *testing.T) {
 		rename(proofOf(list), "jwt", "Jwt")
 		client := NewClient(WithHTTPClient(testHTTPClient()), WithResolver(resolver), WithLegacyStatusList())
 		err := client.VerifyAndCheckStatus(serveStatusList(t, list).URL, 5, "revocation", testIssuerDID)
-		requireVariantRefused(t, err, "Jwt")
+		require.ErrorIs(t, err, ErrStatusVerification)
+		require.ErrorContains(t, err, "JwtProof2020 proof is missing jwt")
 	})
-}
-
-func requireVariantRefused(t *testing.T, err error, variant string) {
-	t.Helper()
-	require.ErrorIs(t, err, jose.ErrMalformed)
-	require.ErrorIs(t, err, ErrStatusVerification)
-	require.ErrorContains(t, err, `"`+variant+`"`)
 }

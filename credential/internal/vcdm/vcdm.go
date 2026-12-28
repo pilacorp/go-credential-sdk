@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // ContextV2 is the @context VC Data Model 2.0 §4.3 requires first on every
@@ -29,43 +28,6 @@ const ContextV1 = "https://www.w3.org/2018/credentials/v1"
 // ContextUndefinedTermsV2 is the context VC Data Model 2.0 §5.2 requires as
 // the last value of @context when the others do not define every term.
 const ContextUndefinedTermsV2 = "https://www.w3.org/ns/credentials/undefined-terms/v2"
-
-// RefuseCaseVariant refuses a document with a member whose name differs from
-// name only by case. Members are looked up here by their exact name, while
-// encoding/json matches a struct field in any case, so a consumer would read
-// as name a value no check looked at. EqualFold folds as encoding/json does,
-// including the ſ in "iſſuer". what names the document in the error,
-// which wraps jose.ErrMalformed.
-func RefuseCaseVariant(what string, doc map[string]interface{}, name string) error {
-	for k := range doc {
-		if k != name && strings.EqualFold(k, name) {
-			return fmt.Errorf("%s carries %q, which differs from %s only by case: %w", what, k, name, jose.ErrMalformed)
-		}
-	}
-	return nil
-}
-
-// RefusePartyVariant is RefuseCaseVariant for the member that names an issuer or
-// a holder, and for the id inside it when it is an object: {"id": B, "ID": A}
-// names B here and A to a consumer whose struct is filled last by "ID".
-func RefusePartyVariant(what string, doc map[string]interface{}, field string) error {
-	if err := RefuseCaseVariant(what, doc, field); err != nil {
-		return err
-	}
-	if party, ok := doc[field].(map[string]interface{}); ok {
-		return RefuseCaseVariant(what+"'s "+field, party, "id")
-	}
-	return nil
-}
-
-// RefuseSignerVariants refuses a JSON document about to be signed with a variant
-// of proof or of field, the member naming its signer: Verify would refuse it.
-func RefuseSignerVariants(doc map[string]interface{}, field string) error {
-	if err := RefuseCaseVariant("the document", doc, "proof"); err != nil {
-		return err
-	}
-	return RefusePartyVariant("the document", doc, field)
-}
 
 // HasType reports whether a type property names want. The data model defines the
 // property as an array, but a single type is commonly written as a bare string,

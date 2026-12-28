@@ -316,9 +316,9 @@ func TestPresentationChallengeSignsTheBuiltPayload(t *testing.T) {
 func TestPresentationReservedCustomFieldsRefusalIsStable(t *testing.T) {
 	const did = "did:example:vp-reserved"
 	for i := 0; i < 20; i++ {
-		_, err := vp.NewJSONPresentation(vpContentsWith(did, map[string]interface{}{"verifiableCredential": 1, "Holder": 2}))
-		if err == nil || !strings.Contains(err.Error(), `"Holder"`) {
-			t.Fatalf("call %d: err = %v, want the refusal to name \"Holder\"", i, err)
+		_, err := vp.NewJSONPresentation(vpContentsWith(did, map[string]interface{}{"verifiableCredential": 1, "holder": 2}))
+		if err == nil || !strings.Contains(err.Error(), `"holder"`) {
+			t.Fatalf("call %d: err = %v, want the refusal to name \"holder\"", i, err)
 		}
 	}
 }

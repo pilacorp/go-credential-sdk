@@ -249,20 +249,14 @@ func verifyCredentials(jsonPresentation PresentationData, options *presentationO
 	return nil
 }
 
-// checkCredentialMember refuses a member whose name differs from
-// verifiableCredential only by case, which WithVCValidation would never
-// verify and a consumer's struct would still read, and a verifiableCredential
-// that is present but null or an empty array. Both data models let the property be absent and,
-// when present, say its value MUST be one or more credentials (VCDM 1.1 §4.10,
+// checkCredentialMember refuses a verifiableCredential that is present but null
+// or an empty array. Both data models let the property be absent and, when
+// present, say its value MUST be one or more credentials (VCDM 1.1 §4.10,
 // VCDM 2.0 §4.13); VCDM 1.1 §1.4 has a conforming processor produce an error
 // for such a document. Every parse route and verifyCredentials call it, so the
 // rule does not depend on an option. A holder with nothing to present leaves
-// the property out. Both refusals wrap jose.ErrMalformed, the second by way of
-// ErrNonConformingDocument.
+// the property out. The refusal wraps ErrNonConformingDocument.
 func checkCredentialMember(m PresentationData) error {
-	if err := vcdm.RefuseCaseVariant("presentation", m, "verifiableCredential"); err != nil {
-		return err
-	}
 	v, present := m["verifiableCredential"]
 	if !present {
 		return nil
@@ -727,12 +721,8 @@ var vpReservedKeys = map[string]bool{
 func validateCustomFields(fields map[string]interface{}) error {
 	// In key order, so two reserved keys always name the same one.
 	for _, k := range slices.Sorted(maps.Keys(fields)) {
-		// Case-insensitively, as encoding/json matches a key to a field: a
-		// "Holder" entry would be read as the holder by a consumer.
-		for reserved := range vpReservedKeys {
-			if strings.EqualFold(k, reserved) {
-				return fmt.Errorf("CustomFields key %.64q is a reserved presentation property (%s); set it via PresentationContents instead", k, reserved)
-			}
+		if vpReservedKeys[k] {
+			return fmt.Errorf("CustomFields key %q is a presentation property or JWT claim reserved for the SDK: remove it from CustomFields", k)
 		}
 	}
 	return nil

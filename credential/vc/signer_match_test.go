@@ -1,7 +1,6 @@
 package vc_test
 
 import (
-	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,7 +14,6 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
-	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // A JSON credential needs a proof by its issuer (VC Data Integrity 1.0 §2.6);
@@ -44,11 +42,10 @@ func TestVerify_JSONCredentialIsSignedByItsIssuer(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		issuer  interface{}
-		member  string // one more member, naming the other DID's victim
+		member  string // one more member, holding the DID issuer
 		signers []string
 		opts    []vc.CredentialOpt
-		refused []string // in the error; nil is accepted
-		want    error    // nil is ErrSignerNotIssuer
+		refused []string // in ErrSignerNotIssuer; nil is accepted
 	}{
 		{name: "the issuer", issuer: issuer, signers: []string{issuer}},
 		{name: "the issuer, an object", issuer: map[string]interface{}{"id": issuer}, signers: []string{issuer}},
@@ -59,16 +56,13 @@ func TestVerify_JSONCredentialIsSignedByItsIssuer(t *testing.T) {
 		{name: "another DID twice", issuer: issuer, signers: []string{other, other}, refused: []string{"none of the 2 proofs"}},
 		{name: "both, the other selected", issuer: issuer, signers: []string{other, issuer},
 			opts: []vc.CredentialOpt{vc.WithProofVerificationMethod(other + "#key-1")}, refused: []string{issuer, other}},
-		{name: "a second Issuer", issuer: other, member: "Issuer", signers: []string{other}, refused: []string{`"Issuer"`}, want: jose.ErrMalformed},
-		{name: "a second Issuer, waived", issuer: other, member: "Issuer", signers: []string{other},
-			opts: []vc.CredentialOpt{waived}, refused: []string{`"Issuer"`}, want: jose.ErrMalformed},
-		{name: "a second id in issuer", issuer: map[string]interface{}{"id": other, "ID": issuer}, signers: []string{other},
-			refused: []string{`"ID"`}, want: jose.ErrMalformed},
-		{name: "a second id in issuer, waived", issuer: map[string]interface{}{"id": other, "ID": issuer}, signers: []string{other},
-			opts: []vc.CredentialOpt{waived}, refused: []string{`"ID"`}, want: jose.ErrMalformed},
-		{name: "a second proof, waived", issuer: issuer, member: "Proof", signers: []string{other},
-			opts: []vc.CredentialOpt{waived}, refused: []string{`"Proof"`}, want: jose.ErrMalformed},
-		{name: "a Proof and no proof", issuer: issuer, member: "Proof", refused: []string{`"Proof"`}, want: jose.ErrMalformed},
+		// Terms are case-sensitive (JSON-LD 1.1 §1.7): Issuer, ID and Proof are
+		// terms like any other, and say nothing about the signer.
+		{name: "an Issuer beside issuer", issuer: other, member: "Issuer", signers: []string{other}},
+		{name: "an ID beside the issuer's id", issuer: map[string]interface{}{"id": other, "ID": issuer}, signers: []string{other}},
+		{name: "a Proof beside proof", issuer: other, member: "Proof", signers: []string{other}},
+		{name: "the signer is the Issuer", issuer: other, member: "Issuer", signers: []string{issuer}, refused: []string{issuer, other}},
+		{name: "the signer is the issuer's ID", issuer: map[string]interface{}{"id": other, "ID": issuer}, signers: []string{issuer}, refused: []string{issuer, other}},
 		{name: "an https issuer", issuer: "https://uni.example/issuers/14", signers: []string{other}, refused: []string{"vp.WithVCValidation"}},
 		{name: "an https issuer, waived", issuer: "https://uni.example/issuers/14", signers: []string{other}, opts: []vc.CredentialOpt{waived}},
 	} {
@@ -96,9 +90,8 @@ func TestVerify_JSONCredentialIsSignedByItsIssuer(t *testing.T) {
 				}
 				return
 			}
-			want := cmp.Or(tc.want, vc.ErrSignerNotIssuer)
-			if !errors.Is(err, want) {
-				t.Errorf("%s, %s: err = %v, want %v", tc.name, where, err, want)
+			if !errors.Is(err, vc.ErrSignerNotIssuer) {
+				t.Errorf("%s, %s: err = %v, want ErrSignerNotIssuer", tc.name, where, err)
 				return
 			}
 			for _, want := range tc.refused {
@@ -122,19 +115,6 @@ func TestVerify_JSONCredentialIsSignedByItsIssuer(t *testing.T) {
 		}
 		_, err = vp.ParsePresentation(carrying, vp.WithVCValidation(opts...))
 		check("carried", err)
-	}
-
-	// What Verify refuses is not signed.
-	for _, name := range []string{"Issuer", "Proof"} {
-		cred, err := vc.ParseJSONCredential([]byte(`{"@context":["` + contextV2 + `","https://www.w3.org/ns/credentials/undefined-terms/v2"],"type":["VerifiableCredential"],
-			"issuer":"` + issuer + `","credentialSubject":{"id":"did:example:subject"},"` + name + `":"` + other + `"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = cred.AddProofByProvider(providers[issuer], vc.WithResolver(resolver))
-		if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), `"`+name+`"`) {
-			t.Errorf("signing with a second %s: err = %v, want it refused", name, err)
-		}
 	}
 }
 

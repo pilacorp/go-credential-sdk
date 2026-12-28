@@ -4,7 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
@@ -26,30 +25,71 @@ func vpRulesHolder(t *testing.T, did string) (vmpkg.ResolverProvider, signer.Sig
 	return vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, vm)), prov
 }
 
-// A disclosed claim whose name differs from a secured one only by case is
-// refused: encoding/json reads "Holder" into a Holder field (sdclaims, as on
-// the credential path).
-func TestVPSDJWT_CaseVariantOfSecuredClaimRefused(t *testing.T) {
+// A reserved name in other letters is a field of the caller's own: signed where
+// a context defines it, refused where none does (VC Data Model 2.0 §5.2).
+func TestCustomFields_AReservedNameInOtherLetters(t *testing.T) {
 	const did = "did:example:vp-sd-case"
-	resolver, _ := vpRulesHolder(t, did)
+	resolver, prov := vpRulesHolder(t, did)
 	for _, name := range []string{"Holder", "NONCE", "Exp"} {
-		t.Run(name, func(t *testing.T) {
-			_, err := vp.NewJOSEPresentation(vp.PresentationContents{
-				Context:      []interface{}{"https://www.w3.org/ns/credentials/v2"},
+		for context, defined := range map[string]bool{"https://www.w3.org/ns/credentials/undefined-terms/v2": true, "": false} {
+			contexts := []interface{}{"https://www.w3.org/ns/credentials/v2"}
+			if context != "" {
+				contexts = append(contexts, context)
+			}
+			p, err := vp.NewJOSEPresentation(vp.PresentationContents{
+				Context:      contexts,
 				Types:        []string{"VerifiablePresentation"},
 				Holder:       did,
-				CustomFields: map[string]interface{}{name: "did:example:attacker"},
+				CustomFields: map[string]interface{}{name: "did:example:other"},
 			},
-				vp.WithSDSelectivePaths([]string{name}),
 				vp.WithVerificationMethodKey("key-1"),
 				vp.WithResolver(resolver), vp.WithDomain(testVerifierAudience),
 			)
-			// "Holder" is refused as a reserved CustomFields key; NONCE and Exp
-			// by the secured-claim rule. Either way the presentation is not built.
-			if err == nil || (!strings.Contains(err.Error(), "only by case") && !strings.Contains(err.Error(), "reserved presentation property")) {
-				t.Fatalf("err = %v, want the case variant of a secured claim refused", err)
+			if err == nil {
+				err = p.AddProofByProvider(prov, vp.WithResolver(resolver))
 			}
-		})
+			if err == nil {
+				err = p.Verify(vp.WithResolver(resolver), vp.WithExpectedDomain(testVerifierAudience))
+			}
+			if defined != (err == nil) {
+				t.Errorf("%s, defined %v: err = %v", name, defined, err)
+			}
+		}
+	}
+}
+
+// A VC 1.1 JWT has no rule on undefined terms: the field is signed as given, and
+// the holder stays the one of PresentationContents.
+func TestCustomFields_AReservedNameInOtherLettersInA11JWT(t *testing.T) {
+	const did, other = "did:example:vp-11-case", "did:example:other"
+	resolver, prov := vpRulesHolder(t, did)
+	for _, name := range []string{"foo", "Holder"} {
+		p, err := vp.NewJWTPresentation(vp.PresentationContents{
+			Context:      []interface{}{"https://www.w3.org/2018/credentials/v1"},
+			Types:        []string{"VerifiablePresentation"},
+			Holder:       did,
+			CustomFields: map[string]interface{}{name: other},
+		}, vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if err := p.AddProofByProvider(prov, vp.WithResolver(resolver)); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		token, err := p.Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := vp.ParsePresentation([]byte(token.(string)), vp.WithResolver(resolver), vp.WithVerifyProof())
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if parsed.ExtractField(name) != other || parsed.ExtractField("holder") != did {
+			t.Errorf("%s = %v, holder = %v", name, parsed.ExtractField(name), parsed.ExtractField("holder"))
+		}
 	}
 }
 
