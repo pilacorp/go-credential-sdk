@@ -12,9 +12,12 @@ import (
 )
 
 // VC Data Integrity 1.0 §2.1: created and expires, when present, are an XML
-// Schema dateTimeStamp. time.RFC3339 gets this wrong in both directions: it
-// accepts a comma fraction and offsets past +14:00, and refuses T24:00:00Z.
+// Schema dateTimeStamp, and a processor may consume one without a time zone, as
+// CheckDates does for created alone. time.RFC3339 gets the form wrong in both
+// directions: it accepts a comma fraction and offsets past +14:00, and refuses
+// T24:00:00Z. The SDK holds every type but JwtProof2020 to one form.
 func TestCheckDates(t *testing.T) {
+	types := []string{"DataIntegrityProof", "JsonWebSignature2020", "EcdsaSecp256k1Signature2019"}
 	for _, tc := range []struct {
 		value interface{}
 		ok    bool
@@ -32,7 +35,6 @@ func TestCheckDates(t *testing.T) {
 		{"2026-01-01T00:00:00,5Z", false},    // comma fraction: not dateTimeStamp
 		{"2026-01-01T00:00:00+14:01", false}, // offset past +14:00
 		{"2026-01-01T00:00:00+23:59", false}, // RFC3339 accepts; dateTimeStamp refuses
-		{"2026-01-01T00:00:00", false},       // missing time zone
 		{"yesterday", false},
 		{"", false},
 		{nil, false},
@@ -44,14 +46,26 @@ func TestCheckDates(t *testing.T) {
 		{"2026-01-01T00:60:00Z", false}, // minute 60
 		{"2026-01-01T00:00:60Z", false}, // second 60
 	} {
-		for _, name := range []string{"created", "expires"} {
-			err := CheckDates("DataIntegrityProof", map[string]interface{}{name: tc.value})
-			if tc.ok && err != nil {
-				t.Errorf("%s %v: %v", name, tc.value, err)
+		for _, proofType := range types {
+			for _, name := range []string{"created", "expires"} {
+				err := CheckDates(proofType, map[string]interface{}{name: tc.value})
+				if tc.ok && err != nil {
+					t.Errorf("%s, %s %v: %v", proofType, name, tc.value, err)
+				}
+				// The error names the field once.
+				if want := "proof." + name; !tc.ok && (err == nil || strings.Count(err.Error(), want) != 1) {
+					t.Errorf("%s, %s %v: err = %v, want a refusal naming %s once", proofType, name, tc.value, err, want)
+				}
 			}
-			// The error names the field once.
-			if want := "proof." + name; !tc.ok && (err == nil || strings.Count(err.Error(), want) != 1) {
-				t.Errorf("%s %v: err = %v, want a refusal naming %s once", name, tc.value, err, want)
+		}
+	}
+	for _, noZone := range []string{"2026-01-01T00:00:00", "2026-01-01T00:00:00.5", "2026-01-01T24:00:00"} {
+		for _, proofType := range types {
+			if err := CheckDates(proofType, map[string]interface{}{"created": noZone}); err != nil {
+				t.Errorf("%s, created %s: %v", proofType, noZone, err)
+			}
+			if err := CheckDates(proofType, map[string]interface{}{"expires": noZone}); err == nil || !strings.Contains(err.Error(), "time zone") {
+				t.Errorf("%s, expires %s: err = %v, want a refusal that asks for the time zone", proofType, noZone, err)
 			}
 		}
 	}
@@ -90,8 +104,10 @@ func TestCheckExpires(t *testing.T) {
 			t.Errorf("%s: err = %v, want expired %v", tc.name, err, tc.expired)
 		}
 	}
-	if err := CheckExpires([]dto.Proof{di("tomorrow")}, 0); err == nil || !strings.Contains(err.Error(), "invalid proof.expires") {
-		t.Errorf("an unreadable expires: err = %v", err)
+	for _, unread := range []string{"tomorrow", "2999-01-01T00:00:00"} { // the second has no time zone
+		if err := CheckExpires([]dto.Proof{di(unread)}, 0); err == nil || !strings.Contains(err.Error(), "invalid proof.expires") {
+			t.Errorf("expires %s: err = %v, want it refused", unread, err)
+		}
 	}
 }
 

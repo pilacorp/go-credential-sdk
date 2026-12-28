@@ -70,9 +70,22 @@ func keepLost(p dto.Proof, members map[string]interface{}, keep func(value inter
 	return p
 }
 
-// CheckDates refuses a proof whose created or expires is there and is not an
-// XML Schema dateTimeStamp, as §2.1 requires of both, null and "" included.
-// raw is the proof as received: the decoder of dto.Proof drops null and "".
+// CheckDates refuses a proof whose created or expires is there and is not a
+// date-time with a year from 0000 to 9999, null and "" included. raw is the
+// proof as received: the decoder of dto.Proof drops null and "".
+//
+// §2.1 requires an XML Schema dateTimeStamp of both, and §1.3 an error for a
+// proof that breaks it. Holding JsonWebSignature2020 and
+// EcdsaSecp256k1Signature2019 proofs to that form is this SDK's own rule, since
+// the texts of the two suites ask for less: the first an ISO 8601 date string of
+// created (its §3.3.1 and §5), the second no form. On every type, refusing null
+// and a year outside 0000 to 9999 is this SDK's own rule too.
+//
+// §2.1 lets a processor consume a value written without a time zone, and has it
+// read as UTC. created is consumed so, since nothing is decided by it. Refusing
+// such an expires is this SDK's own rule: a signer east of UTC that wrote its
+// local time would have the proof accepted for up to 14 hours after the end it
+// meant.
 func CheckDates(proofType string, raw map[string]interface{}) error {
 	if proofType == jwtproof.ProofType {
 		return nil
@@ -117,7 +130,11 @@ func CheckExpires(proofs []dto.Proof, leeway time.Duration) error {
 }
 
 func parseDate(name, s string) (time.Time, error) {
-	t, err := vcdm.ParseDateTimeStamp(s)
+	read := vcdm.ParseDateTimeStamp
+	if name == "created" {
+		read = vcdm.ParseDateTime // CheckDates says why
+	}
+	t, err := read(s)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("invalid proof.%s timestamp %q: %w", name, errtext.Clip(s), err)
 	}

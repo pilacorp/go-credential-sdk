@@ -643,9 +643,28 @@ read: `vc` and `vp` `Verify` refuse a proof at or past it with `jwt.ErrExpired`,
 with its one-minute skew. v1.15.0 verified such a proof. The SDK writes no `expires`, so this concerns proofs other software signed.
 `jsonmap.VerifyProof` called directly does not check it, as it does not check a
 `JwtProof2020` JWT's `exp`. A `created` or `expires` that is present but is not a date-time
-with a time zone, `null` and `""` included, is refused before any of the document's proofs
-has its DID resolved; a
-`JwtProof2020` proof's are not read.
+with a year from 0000 to 9999, `null` and `""` included, is refused before any of the document's
+proofs has its DID resolved; a `JwtProof2020` proof's are not read. §2.1 lets a verifier read either
+without a time zone, as UTC. Such a `created` is accepted, since nothing is decided by it. Such an
+`expires` is refused, by the SDK's own rule: the signer may have meant its local time, and east of
+UTC the proof would then be accepted for up to 14 hours after its end.
+
+No option accepts a date refused here. The signer writes the date with its time zone, or on a
+`DataIntegrityProof` leaves the member out, and signs the document again without the old proof:
+`Verify` checks every proof by default, so a correct one added beside the old one is not enough. A
+`null`, or a `""` added after signing, is not signed: delete the member and the proof verifies as it is.
+
+What asks for the other refusals depends on the proof:
+
+- On a `DataIntegrityProof`, §2.1 requires a date-time string of both members, and §1.3 an error for a
+  proof that breaks it. A legacy hex proof has that type and is held to the same.
+- On `JsonWebSignature2020` and `EcdsaSecp256k1Signature2019`, holding both members to that form is the
+  SDK's own rule, since the texts of the two suites ask for less. The first requires an ISO 8601 date
+  string of `created` (§3.3.1, §5) and does not mention `expires`; the second
+  sets no form for either. So `2026-01-01`, `2026-01-01T00:00Z` and `20260101T000000Z`, which ISO 8601
+  allows, are refused there too.
+- On every type, two refusals are the SDK's own rule: `null`, of which JSON-LD makes no statement, and a
+  year outside 0000 to 9999, which XML Schema 1.1 Part 2 §5.4 lets a processor leave unsupported.
 
 **Breaking change.** A JSON-LD credential or presentation is held to its compacted form
 (VC Data Model 2.0 §6.1, "Restrictions on JSON-LD") when it is signed and when it is verified: every member, at any
@@ -2099,7 +2118,7 @@ selected one, and any other may be forged. A `JwtProof2020` proof is always by t
 without a `JwtProof2020` proof is not compared with its `holder` unless you pass
 [`vp.WithRequireHolderMatch()`](#vpwithrequireholdermatch).
 
-On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it: the DID in `proof.verificationMethod` is resolved and the signature checked against that key, so a proof signed over the wrong digest or by the wrong key fails where it is added rather than at whoever receives the credential. A proof at or past its `expires` is refused there too. The DID is not compared with `issuer`, since a proof of another party may be added.
+On a JSON-LD `AddCustomProof` it also checks **the proof being attached**, before attaching it: the DID in `proof.verificationMethod` is resolved and the signature checked against that key, so a proof signed over the wrong digest or by the wrong key fails where it is added rather than at whoever receives the credential. A proof at or past its `expires` is refused there too. A `created` without a time zone passes, as it does at `Verify`; VC Data Integrity 1.0 §2.1 requires the zone of whoever writes the proof. The DID is not compared with `issuer`, since a proof of another party may be added.
 
 ```go
 // External signing: sign, then attach with the proof checked
