@@ -219,7 +219,8 @@ func (m *JSONMap) derivableProof(p dto.Proof, jsonld processor.JSONLDOptions) (d
 		if err == nil {
 			_, err = diproof.CanonicalConfig(config, jsonld)
 		}
-		if errors.Is(err, processor.ErrTooManyValues) || errors.Is(err, processor.ErrTooManyScopedContextUses) {
+		if errors.Is(err, processor.ErrTooManyValues) || errors.Is(err, processor.ErrPathsTooLong) ||
+			errors.Is(err, processor.ErrTooManyScopedContextUses) {
 			return dto.Proof{}, err
 		}
 		if err == nil {

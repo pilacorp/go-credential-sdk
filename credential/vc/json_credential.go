@@ -435,8 +435,9 @@ func (e *JSONCredential) Serialize() (any, error) {
 // contexts have passed. Any other error says nothing about them. With
 // JwtProof2020 proofs only, Verify does not refuse a credential for its
 // contexts, and a holder can add a @context to the proof:
-// first pass every member named @context, at any depth, to
-// processor.ValidateContext, with the loader in processor.JSONLDOptions.
+// first pass every member named @context, at any depth but not inside a @context
+// value, which is judged whole, to processor.ValidateContext, with a loader
+// that answers only the contexts you chose in processor.JSONLDOptions.
 //
 // A legacy hex proof signs the body only, with or without WithLegacyDocuments.
 // Whoever holds the credential can change or add members of the proof such as
@@ -524,7 +525,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		return err
 	}
 
-	// The value limit walks the JSON, before any JSON-LD processing; the
+	// The value and path limits walk the JSON, before any JSON-LD processing; the
 	// scoped-context limit goes to json-gold with the proof check below.
 	// Limits protect the verifier, so signing calls skip them.
 	if options.isVerifyProof {

@@ -152,6 +152,9 @@ func TestContextTerms_LengthLimit(t *testing.T) {
 		},
 		"@base": base,
 	}
+	shapes["name with @"] = func(n int) map[string]interface{} {
+		return docWithContext(map[string]interface{}{"@1": long(n), "term": "https://example.org/term"}, "term")
+	}
 	for name, doc := range shapes {
 		t.Run(name, func(t *testing.T) {
 			if err := termEntries()["Canonicalize"](doc(maxContextTermBytes)); err != nil {
@@ -204,6 +207,29 @@ func TestContextTerms_ChainShapes(t *testing.T) {
 		map[string]interface{}{"b": "a:" + suffix},
 		map[string]interface{}{"a": "b:" + suffix, "last": "a:last"},
 	}
+	atNames := map[string]interface{}{"@0": "https://example.org/", "last": "@3:last"}
+	for i := 1; i < 4; i++ {
+		atNames[fmt.Sprintf("@%d", i)] = fmt.Sprintf("@%d:%s", i-1, suffix)
+	}
+	// steps puts the same contexts one after another, four times.
+	steps := func(first map[string]interface{}, step ...map[string]interface{}) []interface{} {
+		ctx := []interface{}{first}
+		for i := 0; i < 4; i++ {
+			for _, s := range step {
+				ctx = append(ctx, s)
+			}
+		}
+		return append(ctx, map[string]interface{}{"last": "https://example.org/last"})
+	}
+	type terms = map[string]interface{}
+	noIRI := terms{}
+	// Here each name with :// is defined before the first term that uses it.
+	namesFirst := []interface{}{terms{"p0": "https://example.org/"}}
+	for i := 1; i < 5; i++ {
+		name := fmt.Sprintf("p%d://%s", i-1, suffix)
+		namesFirst = append(namesFirst, terms{name: noIRI}, terms{fmt.Sprintf("p%d", i): name})
+	}
+	namesFirst = append(namesFirst, terms{"last": "https://example.org/last"})
 	compactNames := []interface{}{map[string]interface{}{"t0": "https://example.org/"}}
 	for i := 1; i < 4; i++ {
 		compactNames = append(compactNames, map[string]interface{}{
@@ -217,6 +243,17 @@ func TestContextTerms_ChainShapes(t *testing.T) {
 		"aliases":       aliases,
 		"two names":     twoNames,
 		"compact names": compactNames,
+		"names with @":  atNames,
+
+		"@vocab of a colon first": steps(terms{"@vocab": "https://example.org/"}, terms{"@vocab": ":" + suffix}),
+		"@vocab of ://":           steps(terms{"@vocab": "https://example.org/"}, terms{"@vocab": "://" + suffix}),
+		"@vocab that is a term":   steps(terms{"@vocab": "https://example.org/"}, terms{"a:": suffix}, terms{"@vocab": "a:"}),
+		"alias of a name with ://": steps(terms{"p": "https://example.org/"},
+			terms{"p://" + suffix: noIRI}, terms{"p": "p://" + suffix}),
+		"names with :// first": namesFirst,
+		"alias of a name with _": steps(terms{"_": "https://example.org/"},
+			terms{"_:" + suffix: noIRI}, terms{"_": "_:" + suffix}),
+		"@base of a path with ://": steps(terms{"@base": "https://example.org/"}, terms{"@base": "./p://" + suffix}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ExpandJSONLD(docWithContext(ctx, "last")); !errors.Is(err, ErrContextTermTooLong) {
@@ -258,8 +295,25 @@ func TestContextTerms_AcceptsRealShapes(t *testing.T) {
 	ctx["alias"] = "t0"
 	ctx["self"] = "self"
 	ctx["@vocab"] = "https://example.org/vocab#"
+	// JSON-LD ignores this name, so what it holds is no term's.
+	ctx["@comment"] = strings.Repeat("a note ", 300)
 	if _, err := Canonicalize(docWithContext(ctx, "alias")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// JSON-LD joins a blank node, a keyword or a name in the form of one to nothing,
+// however often a document names it.
+func TestContextTerms_NoChainInWhatStandsAlone(t *testing.T) {
+	for _, vocab := range []string{"_:b", "@none", "@Note"} {
+		var ctx []interface{}
+		for i := 0; i < maxContextTermBytes; i++ {
+			ctx = append(ctx, map[string]interface{}{"@vocab": vocab})
+		}
+		ctx = append(ctx, map[string]interface{}{"@vocab": "https://example.org/"})
+		if _, err := ExpandJSONLD(docWithContext(ctx, "last")); err != nil {
+			t.Errorf("%s: %v", vocab, err)
+		}
 	}
 }
 

@@ -355,6 +355,7 @@ func wantJSONLDLimits(t *testing.T, verify func(vp.PresentationOpt) error) {
 	for limit, want := range map[processor.JSONLDLimits]error{
 		{MaxScopedContextUses: 20}: processor.ErrTooManyScopedContextUses,
 		{MaxValues: 20}:            processor.ErrTooManyValues,
+		{MaxPathBytes: 100}:        processor.ErrPathsTooLong,
 	} {
 		if err := verify(vp.WithJSONLDLimits(limit)); !errors.Is(err, want) || errors.Is(err, vp.ErrNonConformingDocument) {
 			t.Fatalf("%+v: err = %v, want %v alone", limit, err, want)

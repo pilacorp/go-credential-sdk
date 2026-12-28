@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -73,20 +74,22 @@ func signedVC(t *testing.T, nExtra int) (*vc.JSONCredential, vmpkg.ResolverProvi
 	return cred, resolver
 }
 
-// TestWithJSONLDLimits_VC_OverLimit verifies that a signed VC whose total value
-// count exceeds MaxValues is refused with ErrTooManyValues, and that json-gold
-// is not reached (pre-scan takes microseconds; proof verification takes
-// milliseconds).
+// TestWithJSONLDLimits_VC_OverLimit verifies that a signed VC with more values
+// than MaxValues, or longer paths than MaxPathBytes, is refused with the error
+// of that limit, and that json-gold is not reached (pre-scan takes
+// microseconds; proof verification takes milliseconds).
 func TestWithJSONLDLimits_VC_OverLimit(t *testing.T) {
 	cred, _ := signedVC(t, 200) // 200 extra claims → total >> 50
 
-	// The value limit is checked before the proof's DID is resolved.
-	err := cred.Verify(
-		vc.WithResolver(failingResolver{t}),
-		vc.WithJSONLDLimits(processor.JSONLDLimits{MaxValues: 50}),
-	)
-	if !errors.Is(err, processor.ErrTooManyValues) {
-		t.Fatalf("expected ErrTooManyValues, got %v", err)
+	// Both limits are checked before the proof's DID is resolved.
+	for limit, want := range map[processor.JSONLDLimits]error{
+		{MaxValues: 50}:      processor.ErrTooManyValues,
+		{MaxPathBytes: 1000}: processor.ErrPathsTooLong,
+	} {
+		err := cred.Verify(vc.WithResolver(failingResolver{t}), vc.WithJSONLDLimits(limit))
+		if !errors.Is(err, want) {
+			t.Errorf("%+v: err = %v, want %v", limit, err, want)
+		}
 	}
 }
 
@@ -251,12 +254,45 @@ func TestWithJSONLDLimits_VC_TheDataModelCheck(t *testing.T) {
 			for limit, want := range map[processor.JSONLDLimits]error{
 				{MaxScopedContextUses: 20}: processor.ErrTooManyScopedContextUses,
 				{MaxValues: 20}:            processor.ErrTooManyValues,
+				{MaxPathBytes: 200}:        processor.ErrPathsTooLong,
 			} {
 				if err := verify(vc.WithJSONLDLimits(limit)); !errors.Is(err, want) || errors.Is(err, vc.ErrNonConformingDocument) {
 					t.Errorf("%+v: err = %v, want %v alone", limit, err, want)
 				}
 			}
 		})
+	}
+}
+
+// A token over MaxPathBytes is refused.
+func TestWithJSONLDLimits_VC_ATokenOverMaxPathBytes(t *testing.T) {
+	did, priv, resolver := joseSetup(t)
+	prov, err := signer.NewP256Provider(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := make([]interface{}, 100)
+	for i := range values {
+		values[i] = "v"
+	}
+	verify := func(datatype string, limits processor.JSONLDLimits) error {
+		token := signJOSEByHand(t, prov, "vc+jwt", did+"#key-1", map[string]interface{}{
+			"@context": []interface{}{contextV2, map[string]interface{}{"q": map[string]interface{}{"@id": "https://example.org/#q", "@type": datatype}}},
+			"type":     []interface{}{"VerifiableCredential"}, "issuer": did,
+			"credentialSubject": map[string]interface{}{"id": "did:example:subject", "q": values},
+		})
+		_, err := vc.ParseJOSECredential(token, vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithJSONLDLimits(limits))
+		return err
+	}
+	long, limits := "https://example.org/"+strings.Repeat("a", 2000), processor.JSONLDLimits{MaxPathBytes: 50_000}
+	if err := verify(long, processor.JSONLDLimits{}); err != nil {
+		t.Errorf("no limit: %v", err)
+	}
+	if err := verify("https://example.org/a", limits); err != nil {
+		t.Errorf("a short datatype: %v", err)
+	}
+	if err := verify(long, limits); !errors.Is(err, processor.ErrPathsTooLong) {
+		t.Errorf("err = %v, want ErrPathsTooLong", err)
 	}
 }
 

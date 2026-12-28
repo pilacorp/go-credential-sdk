@@ -421,7 +421,7 @@ func (e *JSONPresentation) ExtractField(path string) interface{} {
 func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 	options := getOptions(opts...)
 
-	// The value limit walks the JSON, before any JSON-LD processing; the
+	// The value and path limits walk the JSON, before any JSON-LD processing; the
 	// scoped-context limit goes to json-gold with the proof check below.
 	// Limits protect the verifier, so signing calls skip them.
 	if options.isVerifyProof {

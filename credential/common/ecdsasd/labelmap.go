@@ -97,8 +97,11 @@ func deskolemizeNQuads(lines []string) []string {
 }
 
 // toDeskolemizedNQuads converts a (skolemized) JSON-LD document to N-Quads with
-// blank-node labels restored.
+// blank-node labels restored. The document is a form skolemizeCompactJsonLd
+// made, which has more values and longer names than the one the caller gave;
+// that one was held to MaxValues and MaxPathBytes when it was expanded.
 func toDeskolemizedNQuads(document interface{}, jsonld processor.JSONLDOptions) ([]string, error) {
+	jsonld.MaxValues, jsonld.MaxPathBytes = 0, 0
 	lines, err := processor.ToRDFNQuads(document, jsonld)
 	if err != nil {
 		return nil, err

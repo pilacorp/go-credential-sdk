@@ -274,7 +274,7 @@ func TestDeriveECDSASD_LeavesOutAnEmptyMemberVerifyRefuses(t *testing.T) {
 // A limit that the proof does not fit is the caller's to raise: Derive says so
 // instead of dropping the signed "".
 func TestDeriveECDSASD_LimitOnAProofWithAnEmptyMember(t *testing.T) {
-	domains := make([]interface{}, 60)
+	domains := make([]interface{}, 400)
 	for i := range domains {
 		domains[i] = fmt.Sprintf("d%d.example", i)
 	}
@@ -284,6 +284,7 @@ func TestDeriveECDSASD_LimitOnAProofWithAnEmptyMember(t *testing.T) {
 		want    error
 	}{
 		{processor.JSONLDLimits{MaxValues: 40}, map[string]interface{}{"domain": domains}, processor.ErrTooManyValues},
+		{processor.JSONLDLimits{MaxPathBytes: 2000}, map[string]interface{}{"domain": domains}, processor.ErrPathsTooLong},
 		{processor.JSONLDLimits{MaxScopedContextUses: 2}, nil, processor.ErrTooManyScopedContextUses},
 	} {
 		m, _ := signedEmptyChallengeBase(t, tc.members)

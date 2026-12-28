@@ -22,6 +22,9 @@ type JSONLDOptions struct {
 
 	// contexts holds what this call has loaded so far. Only Pinned sets it.
 	contexts *contextSource
+
+	// input is the document the limits were checked on. Only optionsFor sets it.
+	input interface{}
 }
 
 // Pinned returns o for one call that reads the same document more than once:
@@ -87,11 +90,12 @@ func PinOptions(options ...JSONLDOptions) (JSONLDOptions, error) {
 }
 
 // optionsFor is PinOptions for an entry point of this package, which also
-// checks input against MaxValues.
+// checks input against MaxValues and MaxPathBytes.
 func optionsFor(input interface{}, options []JSONLDOptions) (JSONLDOptions, error) {
 	o, err := PinOptions(options...)
 	if err != nil {
 		return o, err
 	}
-	return o, checkValues(input, o.JSONLDLimits)
+	o.input = input
+	return o, checkInput(input, o.JSONLDLimits)
 }
