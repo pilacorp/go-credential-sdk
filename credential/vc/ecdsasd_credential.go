@@ -64,6 +64,14 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // "/termsOfUse", "/relatedResource" and "/renderMethod". A path to a member the
 // credential does not have is an error.
 //
+// A credential with a member that is an ordered list (@list) is refused. Sign
+// it with ecdsa-rdfc-2019, or keep the order with @json, the type VC Data Model
+// 2.0 §6.1 recommends where order matters: in the @context, give the term
+// "@type": "@json" and no @container, and write the value as an object that
+// holds the array, such as {"items": ["a", "b"]}. An array written there
+// without the object is, in some shapes, refused or signed but impossible to
+// reveal.
+//
 // The proof is bound to the VM WithVerificationMethodKey pins, or by default
 // the assertionMethod VM verificationmethod.SelectDefaultSigningVM picks; it must
 // hold a P-256 key. Verification still accepts the

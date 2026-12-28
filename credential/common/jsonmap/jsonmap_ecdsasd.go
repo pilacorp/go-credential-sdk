@@ -70,7 +70,9 @@ func (m *JSONMap) ensureDataIntegrityContext() {
 // RFC 6901) the issuer forces to always be disclosed; all other claims become
 // selectively disclosable. The pointer "" is the whole document (RFC 6901 §5):
 // every claim is mandatory. The base signature covers what WithChallenge and
-// WithDomain set, and every proof derived from it carries them.
+// WithDomain set, and every proof derived from it carries them. A document with
+// a member that is an ordered list (@list) is refused; the godoc of
+// vc.ECDSASDCredential.AddProofByProvider says what to use instead.
 func (m *JSONMap) AddECDSASDBaseProof(
 	signerProvider signer.SignerProvider,
 	verificationMethod, proofPurpose string,

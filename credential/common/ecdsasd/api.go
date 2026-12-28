@@ -29,6 +29,10 @@ const Cryptosuite = "ecdsa-sd-2023"
 // not noticed here; VerifyBaseProof finds it. Either way a recovery byte after
 // the 64 bytes of r||s is dropped. Values after the first are ignored.
 //
+// A document with a member that is an ordered list (@list) is refused, here and
+// by DeriveProof and VerifyBaseProof; the godoc of
+// vc.ECDSASDCredential.AddProofByProvider says what to use instead.
+//
 // A document under a context this SDK does not bundle needs
 // CreateBaseProofWithOptions.
 func CreateBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, mandatoryPointers []string, issuerSigner signer.SignerProvider, issuerPub ...*ecdsa.PublicKey) (string, error) {
