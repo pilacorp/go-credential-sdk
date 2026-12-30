@@ -65,8 +65,15 @@ type Config struct {
 	// a named reason. It is called once for each method of assertionMethod that
 	// belongs to this document and holds a key this SDK reads. A document with a
 	// method whose revoked or expires is not a dateTimeStamp has no key, so no
-	// call is made; a method whose time is the zero time is dropped without a
-	// call. It is trusted code, called from several goroutines at once.
+	// call is made (in keyAgreement and the capability relationships, a revoked one
+	// has only its own id refused); a method whose time is the zero time is dropped without a
+	// call. It is called again for each other entry of that id, under any
+	// relationship, that is revoked by now, and for the one in verificationMethod that is
+	// expired by now, unless equal; the key is kept when it accepts them all: a
+	// revoked time ends the key in any entry, an expires in the entry read first, in
+	// verificationMethod, which defines the key, and in each revoked entry. CID 1.0 does not
+	// say which of two entries that disagree holds; this rule is the SDK's own.
+	// It is trusted code, called from several goroutines at once.
 	AcceptKey AcceptKeyFunc
 }
 

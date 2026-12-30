@@ -751,7 +751,9 @@ func WithKnownContexts(contexts ...interface{}) CredentialOpt {
 //
 // accept is asked once a signature holds, for a key in force too, possibly more
 // than once for a key, and from several goroutines when calls that share the
-// option run at once. It is trusted code: one that returns true for
+// option run at once. It is asked too about each other entry of the key's id
+// that is revoked by now, and about the one in verificationMethod when that is
+// expired by now, and must accept them all. It is trusted code: one that returns true for
 // everything accepts an expired key and a compromised one. Whatever it says, a
 // key must be listed for the proof's purpose in the document of a DID that is
 // not deactivated, and a method whose revoked or expires is the zero time is

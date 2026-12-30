@@ -91,7 +91,7 @@ type Signed struct {
 	// JSON document, it verifies with a DID URL only.
 	OwnDIDKey bool
 	// AcceptKey is the verifier's rule for the key's revoked and expires, nil for
-	// the default (VerificationMethodEntry.RequireUsableToVerify).
+	// the default (DIDDocument.RequireUsableToVerify).
 	AcceptKey didresolver.AcceptKeyFunc
 }
 
@@ -140,9 +140,10 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if err := verificationmethod.RequireDocumentOf(doc, signer); err != nil {
 		return err
 	}
-	var held *verificationmethod.VerificationMethodEntry // the signer's copy of another document's method
-	if other := s.otherDocument(kid, signer); other != "" {
-		if held, err = requireListed(doc, s.Purpose.String(), kid); err != nil {
+	signerDoc := *doc // a resolver may decode the next document into the same variable
+	other := s.otherDocument(kid, signer)
+	if other != "" {
+		if err := requireListed(doc, s.Purpose.String(), kid); err != nil {
 			return err
 		}
 		if doc, err = resolver.ResolveDocument(ctx, other); err != nil {
@@ -173,8 +174,8 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if _, _, err := jwtutil.NumericClaim(s.Registered, "iat"); err != nil {
 		return err
 	}
-	if held != nil {
-		if err := held.RequireUsableToVerify(s.AcceptKey); err != nil {
+	if other != "" {
+		if err := signerDoc.RequireUsableToVerify(s.Purpose.String(), kid, s.AcceptKey); err != nil {
 			return fmt.Errorf("in the document of signer %q: %w", errtext.Clip(signer), err)
 		}
 	}
@@ -192,18 +193,15 @@ func (s Signed) otherDocument(kid, signer string) string {
 }
 
 // requireListed checks that the document of a signer lists url, a key another
-// document defines, under purpose. It returns the copy of the method doc may
-// hold under it or in verificationMethod, else nil. Only its revoked and expires
-// count: CID 1.0 §3.3 takes the method from "the external" document.
-func requireListed(doc *verificationmethod.DIDDocument, purpose, url string) (*verificationmethod.VerificationMethodEntry, error) {
+// document defines, under purpose, and does not hold two different methods for it.
+func requireListed(doc *verificationmethod.DIDDocument, purpose, url string) error {
 	if err := verificationmethod.EnsureVMAuthorizedForPurpose(doc, url, purpose); err != nil {
-		return nil, fmt.Errorf("failed to resolve verification method: %w", err)
+		return fmt.Errorf("failed to resolve verification method: %w", err)
 	}
-	held, err := doc.MethodFor(purpose, url)
-	if errors.Is(err, verificationmethod.ErrMethodNotFound) {
-		return nil, nil // listed by reference
+	if _, err := doc.MethodFor(purpose, url); !errors.Is(err, verificationmethod.ErrMethodNotFound) { // else listed by reference
+		return err
 	}
-	return held, err
+	return nil
 }
 
 // signer returns the identifier whose document lists the key: the one the claims name
@@ -661,7 +659,7 @@ func ResolveKid(kid string, registered map[string]interface{}, ownDIDKey bool) (
 // says what accept does), and listed by doc for purpose, whatever accept says.
 // The key is not judged by a time the signer writes, such as proof.created or iat.
 func RequireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string, accept didresolver.AcceptKeyFunc) error {
-	if err := vm.RequireUsableToVerify(accept); err != nil {
+	if err := doc.RequireUsableToVerify(purpose, vm.ID, accept); err != nil {
 		return err
 	}
 	return verificationmethod.EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose)

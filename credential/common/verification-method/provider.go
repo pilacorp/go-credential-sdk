@@ -91,6 +91,7 @@ var ErrKeyRevoked = errors.New("verificationmethod: key revoked")
 // ErrDIDNotFound, as HTTPResolver does, or with the document and deactivated
 // true in its DIDDocumentMetadata, which RequireDocumentOf refuses the same way.
 // One that does neither has the DID treated as active.
+// A document it returned is not changed afterwards: Verify can hold two at once.
 type ResolverProvider interface {
 	ResolveDocument(ctx context.Context, did string) (*DIDDocument, error)
 }

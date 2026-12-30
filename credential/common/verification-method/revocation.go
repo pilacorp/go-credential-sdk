@@ -1,11 +1,17 @@
 package verificationmethod
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Revocation reasons follow RFC 5280 §5.3.1 (CRL Reason Codes) naming where
@@ -101,17 +107,100 @@ func (vm *VerificationMethodEntry) revokedError(now time.Time, byDefault bool) e
 
 // RequireUsableToVerify runs the key checks a verifier makes once a proof's
 // signature holds, at the current time. accept decides, over the revoked and
-// the expires of vm both, as didresolver.Config.AcceptKey does for
+// the expires of the key both, as didresolver.Config.AcceptKey does for
 // digitalcredential; it is asked for a key in force too. nil accepts a key until
 // its revoked or expires time (CID 1.0 §2.2), whatever the reason. A method whose
 // revoked or expires is the zero time is refused without asking. The
 // embedded-proof, the JWT and the COSE verifiers all call it, so they hold a key
-// to one rule. The error wraps ErrKeyRevoked when vm is revoked by now.
-func (vm *VerificationMethodEntry) RequireUsableToVerify(accept didresolver.AcceptKeyFunc) error {
-	if vm == nil {
-		return errNilMethod
+// to one rule. The error wraps ErrKeyRevoked when one
+// of the entries that count is refused as revoked, also when another has expired.
+// url names the key the proof uses, as MethodFor reads it with purpose: its entry is the one MethodFor gives. When d lists
+// url under purpose and holds no method for it, another document defines the key, and the revoked entries d has of it
+// alone count. An url that d does not hold or list is an error that wraps ErrMethodNotFound.
+// A revoked time counts in any entry of its id. An expires counts
+// in the entry used and in verificationMethod, which defines the key, and not in another relationship, unless that
+// entry is revoked too: accept is asked about each entry that counts, with both of its times. CID 1.0
+// does not say which of two entries that disagree holds; this rule is the SDK's own.
+func (d *DIDDocument) RequireUsableToVerify(purpose, url string, accept didresolver.AcceptKeyFunc) error {
+	if d == nil {
+		return fmt.Errorf("%w: the DID document is nil", jose.ErrInvalidArgument)
 	}
-	return vm.usableToVerifyAt(time.Now(), accept)
+	vm, err := d.MethodFor(purpose, url)
+	if errors.Is(err, ErrMethodNotFound) && idInPurposeArray(url, d.ID, d.relationship(purpose)) {
+		vm, err = nil, nil
+	}
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	return d.judge(vmurl.At(d.ID).Resolve(url), vm, now, func(vm *VerificationMethodEntry) bool { return vm.Revoked != nil && !vm.Revoked.After(now) },
+		func(vm *VerificationMethodEntry) error { return vm.usableToVerifyAt(now, accept) })
+}
+
+// signableAt is VerificationMethodEntry.signableAt for vm, an entry of d, each other entry
+// of its id that says it is revoked, and one verificationMethod lists as expired.
+func (d *DIDDocument) signableAt(vm *VerificationMethodEntry, now time.Time) error {
+	return d.judge(vm.ID, vm, now, (*VerificationMethodEntry).saysRevoked, func(vm *VerificationMethodEntry) error { return vm.signableAt(now) })
+}
+
+// judge applies rule to vm, when that is not nil, then to each other entry of id that is revoked, or that
+// verificationMethod lists and is expired at now. It runs per signature and per key of
+// didkeys, so it compares times first and builds no id.
+func (d *DIDDocument) judge(id string, vm *VerificationMethodEntry, now time.Time, revoked func(*VerificationMethodEntry) bool, rule func(*VerificationMethodEntry) error) error {
+	base := vmurl.At(d.ID)
+	id = base.Resolve(id)
+	state := func(vm *VerificationMethodEntry) VerificationMethodEntry {
+		return VerificationMethodEntry{ID: id, Expires: vm.Expires, Revoked: vm.Revoked, RevocationReason: vm.RevocationReason}
+	} // all that rule reads
+	var self VerificationMethodEntry
+	var held error // returned when no revoked entry refuses: a revoked key must read as revoked
+	if vm != nil {
+		self = state(vm)
+		held = rule(&self)
+	}
+	if errors.Is(held, ErrKeyRevoked) {
+		return held
+	}
+	// The forms an entry of id is written in: whole, as a path segment, as a fragment.
+	_, fragment, _ := strings.Cut(id, d.ID) // "" when id is not of this document
+	lists := [][]VerificationMethodEntry{d.VerificationMethod}
+	for _, form := range slices.Compact([]string{id, id[strings.LastIndexByte(id, '/')+1:], fragment}) {
+		lists = append(lists, d.elsewhere[form])
+		for _, purpose := range []string{"authentication", "assertionMethod"} {
+			if other, ok := d.embedded[purpose][form]; ok && revoked(&other) && base.Is(form, id) && idInPurposeArray(id, d.ID, d.relationship(purpose)) { // still listed
+				other.ID = id // the key gives it: d.ID may have been edited since
+				lists = append(lists, []VerificationMethodEntry{other})
+			}
+		}
+	}
+	for n, vms := range lists {
+		for i := range vms {
+			counts := revoked(&vms[i]) || held == nil && n == 0 && vms[i].ExpiredAt(now) // lists[0] is verificationMethod
+			if !counts || !base.Is(vms[i].ID, id) {
+				continue
+			}
+			other := state(&vms[i])
+			if reflect.DeepEqual(&other, &self) {
+				continue
+			}
+			if err := rule(&other); err != nil {
+				if !revoked(&other) {
+					held = fmt.Errorf("verificationMethod of the DID document lists verification method %q as expired, which holds under every relationship: %w", errtext.Clip(id), err)
+					continue
+				}
+				if other.Revoked != nil && other.Revoked.IsZero() || other.Expires != nil && other.Expires.IsZero() {
+					err = fmt.Errorf("its revoked or expires is not a time this SDK can use (revocationReason %q): %w", errtext.Clip(other.RevocationReason), ErrKeyRevoked)
+				}
+				return fmt.Errorf("another entry of verification method %q in the DID document revokes it: %w", errtext.Clip(id), err)
+			}
+		}
+	}
+	return held
+}
+
+// saysRevoked reports whether vm says it is revoked, at any time or as keyCompromise.
+func (vm *VerificationMethodEntry) saysRevoked() bool {
+	return vm.Revoked != nil || IsHardRevocationReason(vm.RevocationReason)
 }
 
 // signableAt refuses vm as a key to sign with at now: it has a revoked time,

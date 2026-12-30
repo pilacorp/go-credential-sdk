@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -216,8 +217,9 @@ func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptK
 		return nil, fault("invalid DID document: %v", err)
 	}
 	keys := []issuerkey.PublicKey{}
+	ended := endedEntries(doc, did, now)
 	// A method is judged once, and only one this SDK can use reaches accept,
-	// so Config.AcceptKey is asked once and only about a key it could accept.
+	// so Config.AcceptKey is asked only about a key it could accept.
 	judged := make(map[string]bool, len(refs))
 	for _, r := range refs {
 		if judged[r.id] {
@@ -231,27 +233,63 @@ func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptK
 		if pub == nil {
 			continue
 		}
-		if info, ok := keyInfo(r.vm, r.id, now); ok && accept(info) {
+		info, ok := keyInfo(r.vm, r.id, now)
+		ok = ok && accept(info)
+		for _, other := range ended[r.id] {
+			if ok && !sameMethod(other, r.vm) {
+				info, ok = keyInfo(other, r.id, now)
+				ok = ok && accept(info)
+			}
+		}
+		if ok {
 			keys = append(keys, issuerkey.PublicKey{KID: r.id, Public: pub})
 		}
 	}
 	return keys, nil
 }
 
+// endedEntries returns, by absolute id, the entries of doc that end their id by now: those
+// revoked, listed or under any relationship of CID 1.0 §2.3, and those expired in
+// verificationMethod, which defines the key. A revoked that is no time counts as revoked.
+// DIDDocument of the root module holds the same rule.
+func endedEntries(doc map[string]any, did string, now time.Time) map[string][]map[string]any {
+	ended := map[string][]map[string]any{}
+	for _, name := range []string{"verificationMethod", "authentication", "assertionMethod", "keyAgreement", "capabilityInvocation", "capabilityDelegation"} {
+		list, _ := doc[name].([]any)
+		for _, e := range list {
+			vm, _ := e.(map[string]any) // nil for a reference
+			if past(vm, "revoked", now) || name == "verificationMethod" && past(vm, "expires", now) {
+				id, _ := vm["id"].(string)
+				id = absoluteID(id, did)
+				ended[id] = append(ended[id], vm)
+			}
+		}
+	}
+	return ended
+}
+
+// past reports whether vm states the time name and it is now or earlier, or no time.
+func past(vm map[string]any, name string, now time.Time) bool {
+	at, stated := vm[name]
+	s, _ := at.(string)
+	t, _ := ParseDateTimeStamp(s)
+	return stated && !t.After(now)
+}
+
 // CheckDocument reports, with an error naming the member, whether doc, a DID
 // document of did as jose.DecodeJSONObject decodes it, has the structure this
-// SDK reads: verificationMethod, authentication and assertionMethod arrays
-// when given (CID 1.0 §2.2, §2.3), each method listed or embedded conforming
+// SDK reads: verificationMethod and the five relationships arrays when given
+// (CID 1.0 §2.2, §2.3), each entry of a relationship a string or an object with a string id, each
+// method in verificationMethod, authentication and assertionMethod conforming
 // (CheckMethod), and no two different methods of one id within one of
-// those lists, a reference standing for the method verificationMethod lists.
+// those three lists, a reference standing for the method verificationMethod lists.
 // CID forbids a repeated id for a service, not for a verification method, so
 // the last is stricter than the text: two definitions of one id in one list
 // leave a reference with no single meaning. An equal copy is no conflict.
-// Across lists CID §3.4 leaves two methods of one id undefined; Keys reads a
-// method embedded in a relationship as written, so a clean embedded copy
-// verifies even where verificationMethod marks that id revoked. An empty
-// authentication or assertionMethod reads as no method, looser than CID
-// §2.3.1 and §2.3.2 (one or more), so a document written with empty defaults
+// Across lists CID §3.4 leaves two methods of one id undefined; Keys reads the
+// key of a method embedded in a relationship as written, and refuses it when any
+// entry of its id, under any relationship, is revoked, or verificationMethod lists it as expired. An empty
+// relationship reads as no method, looser than CID §2.3 (one or more), so a document written with empty defaults
 // still reads. Keys refuses a document
 // CheckDocument refuses; the root module's verification-method package calls
 // it too, so both readers hold a document to one rule.
@@ -290,7 +328,32 @@ func index(doc map[string]any, did string) ([]assertionRef, error) {
 	if _, err := relationship(doc, "authentication", did, methods); err != nil {
 		return nil, err
 	}
-	return relationship(doc, "assertionMethod", did, methods)
+	refs, err := relationship(doc, "assertionMethod", did, methods)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"keyAgreement", "capabilityInvocation", "capabilityDelegation"} {
+		list, err := arrayOrAbsent(doc, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range list {
+			switch e := e.(type) {
+			case string:
+			case map[string]any: // of which only the id is checked
+				if _, ok := e["id"].(string); !ok {
+					return nil, fmt.Errorf("%s has an entry whose verification method id is missing or not a string", name)
+				}
+			default:
+				return nil, notAMethod(name)
+			}
+		}
+	}
+	return refs, nil
+}
+
+func notAMethod(name string) error {
+	return fmt.Errorf("%s has an entry that is neither a string nor an object", name)
 }
 
 // relationship reads the verification relationship name (CID 1.0 §2.3) as
@@ -328,7 +391,7 @@ func relationship(doc map[string]any, name, did string, methods map[string]map[s
 				return nil, err
 			}
 		default:
-			return nil, fmt.Errorf("%s has an entry that is neither a string nor an object", name)
+			return nil, notAMethod(name)
 		}
 		refs = append(refs, r)
 	}
@@ -337,8 +400,8 @@ func relationship(doc map[string]any, name, did string, methods map[string]map[s
 
 // arrayOrAbsent returns doc[name] as an array: CID 1.0 §2.2 and §2.3 make each
 // a set, so a value that is not an array, null included, is refused. An empty
-// array is read; for authentication and assertionMethod that is looser than
-// §2.3.1 and §2.3.2, which ask for one or more (see CheckDocument).
+// array is read; for a relationship that is looser than §2.3, which asks for one
+// or more (see CheckDocument).
 func arrayOrAbsent(doc map[string]any, name string) ([]any, error) {
 	v, present := doc[name]
 	if !present {
@@ -432,17 +495,35 @@ func CheckMethod(vm map[string]any) error {
 var dateTimeStampForm = regexp.MustCompile(`^-?([1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|24:00:00(\.0+)?)(Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))$`)
 
 // ParseDateTimeStamp parses s as an XML Schema 1.1 dateTimeStamp, the form
-// CID 1.0 §2.2 sets for revoked and expires. It reads the form through
-// time.Parse with RFC 3339, so of that form it also refuses what RFC 3339
-// does not write: a year past 9999, a negative year and 24:00:00, though
-// each names an instant; and it refuses a day the month does not have.
+// CID 1.0 §2.2 sets for revoked and expires. A year past 9999 and a negative one
+// are read, and 24:00:00 is the start of the next day (§3.3.7.2). It refuses a day
+// the month does not have, and a year of more than 9 digits, which this SDK does
+// not read.
 func ParseDateTimeStamp(s string) (time.Time, error) {
 	if !dateTimeStampForm.MatchString(s) {
 		return time.Time{}, errors.New("not an XML Schema dateTimeStamp (CID 1.0 §2.2)")
 	}
-	t, err := time.Parse(time.RFC3339, s)
+	end := strings.Index(s[1:], "-") + 1 // of the year, which may start with a sign
+	year, rest, days := s[:end], s[end:], 0
+	if len(strings.TrimPrefix(year, "-")) > 9 {
+		return time.Time{}, errors.New("a dateTimeStamp this SDK does not read: its year has more than 9 digits")
+	}
+	if strings.Contains(rest, "T24") {
+		rest, days = strings.Replace(rest, "T24", "T00", 1), 1
+	}
+	shift := 0
+	if len(year) != 4 {
+		// time.Parse reads four digits. The calendar repeats every 400 years.
+		y, _ := strconv.Atoi(year)
+		like := 2000 + y%400
+		year, shift = strconv.Itoa(like), y-like
+	}
+	t, err := time.Parse(time.RFC3339, year+rest)
 	if err != nil {
-		return time.Time{}, errors.New("a dateTimeStamp this SDK does not read: a year past 9999, a negative year, 24:00:00, or no such day")
+		return time.Time{}, errors.New("not an XML Schema dateTimeStamp (CID 1.0 §2.2): the month does not have that day")
+	}
+	if shift != 0 || days != 0 {
+		t = t.UTC().AddDate(shift, 0, days)
 	}
 	return t, nil
 }

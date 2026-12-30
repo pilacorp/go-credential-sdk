@@ -166,3 +166,57 @@ func TestTypeKind(t *testing.T) {
 		}
 	}
 }
+
+// The instants are Unix times by the Julian day number of the proleptic Gregorian calendar.
+func TestParseDateTimeStampOfAnyYear(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := time.Local
+	time.Local = berlin // the instants are the same on a host whose clock changes
+	t.Cleanup(func() { time.Local = host })
+	for in, want := range map[string]int64{
+		"2020-01-01T07:00:00+07:00":  1577836800,
+		"2020-01-01T24:00:00Z":       1577923200,
+		"9999-12-31T24:00:00.0Z":     253402300800,
+		"10000-01-01T00:00:00Z":      253402300800,
+		"10000-01-01T00:00:00+14:00": 253402250400,
+		"10096-02-29T00:00:00Z":      256436928000,
+		"12000-02-29T24:00:00-05:30": 316521408600,
+		"2024-03-31T24:00:00+01:00":  1711926000, // the clock changes in Berlin that day
+		"2024-10-27T24:00:00+02:00":  1730066400,
+		"12024-10-27T24:00:00+02:00": 317299586400,
+		"-0044-03-15T00:00:00Z":      -63549360000,
+		"-0044-03-15T00:00:00+01:00": -63549363600,
+		"0000-02-29T00:00:00Z":       -62162121600,
+		"-0004-02-29T12:00:00Z":      -62288308800,
+		"-0000-01-01T00:00:00Z":      -62167219200,
+		"999999999-12-31T23:59:59Z":  31556889832780799,
+		"-999999999-01-01T00:00:00Z": -31557014135596800,
+	} {
+		if got, err := ParseDateTimeStampOfAnyYear(in); err != nil || got.Unix() != want {
+			t.Errorf("%q = %d, err = %v; want %d", in, got.Unix(), err, want)
+		}
+	}
+	for _, in := range []string{
+		"10001-02-29T00:00:00Z",
+		"10100-02-29T00:00:00Z",
+		"-0001-02-29T00:00:00Z",
+		"2020-02-30T24:00:00Z",
+		"1000000000-01-01T00:00:00Z",
+		"-1000000000-01-01T00:00:00Z",
+		"123456789012345678901234567890-01-01T00:00:00Z",
+		"02020-01-01T00:00:00Z",
+		"2020-01-01T24:00:01Z",
+		"10000-01-01T00:00:00",
+		"2020-01-01",
+		"",
+		"-",
+		"+2020-01-01T00:00:00Z",
+	} {
+		if got, err := ParseDateTimeStampOfAnyYear(in); err == nil {
+			t.Errorf("%q was read as %v", in, got)
+		}
+	}
+}

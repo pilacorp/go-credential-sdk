@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,8 +145,8 @@ func ContextStrings(v interface{}) []string {
 
 // dateTimePattern is the lexical space of XML Schema 1.1 Part 2 dateTime
 // (§3.3.7.2). The zone group is optional there and required in dateTimeStamp
-// (§3.4.28). Years outside 0000-9999 match and are refused with
-// ErrUnsupportedYear.
+// (§3.4.28). Years outside 0000-9999 match; parseDateTime
+// refuses them with ErrUnsupportedYear.
 var dateTimePattern = regexp.MustCompile(
 	`^-?(?P<year>[1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
 		`T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|24:00:00(\.0+)?)` +
@@ -164,6 +165,27 @@ var (
 // start of the next day.
 func ParseDateTimeStamp(s string) (time.Time, error) {
 	return parseDateTime(s, true)
+}
+
+// ParseDateTimeStampOfAnyYear is ParseDateTimeStamp for a year outside 0000 to 9999
+// too, up to 9 digits: a revoked or expires (CID 1.0 §2.2) is compared, never
+// written back. didresolver.ParseDateTimeStamp reads the same from the version after
+// the one go.mod names; use that one once go.mod does.
+func ParseDateTimeStampOfAnyYear(s string) (time.Time, error) {
+	t, err := ParseDateTimeStamp(s)
+	if !errors.Is(err, ErrUnsupportedYear) {
+		return t, err
+	}
+	end := strings.Index(s[1:], "-") + 1 // of the year, which may start with a sign
+	if len(strings.TrimPrefix(s[:end], "-")) > 9 {
+		return time.Time{}, fmt.Errorf("want a year of at most 9 digits: %w", ErrUnsupportedYear)
+	}
+	y, _ := strconv.Atoi(s[:end])
+	like := 2000 + y%400 // the calendar repeats every 400 years
+	if t, err = ParseDateTimeStamp(strconv.Itoa(like) + s[end:]); err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC().AddDate(y-like, 0, 0), nil
 }
 
 // ParseDateTime reads a date-time whose time zone may be left out, and reads
@@ -228,7 +250,7 @@ func parseDateTime(s string, zoneRequired bool) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("want a date the calendar has, such as 2026-01-01T00:00:00Z")
 	}
 	if endOfDay {
-		t = t.AddDate(0, 0, 1)
+		t = t.Add(24 * time.Hour) // AddDate would step a local day, 23 or 25 hours at a clock change
 	}
 	return t, nil
 }

@@ -15,7 +15,7 @@ import (
 
 // Rule collects the options of one call in their order. Of the two forms the
 // later one is used, as of WithResolver and WithBaseURL. The zero Rule leaves
-// the default of verificationmethod.VerificationMethodEntry.RequireUsableToVerify.
+// the default of verificationmethod.DIDDocument.RequireUsableToVerify.
 type Rule struct {
 	accept  didresolver.AcceptKeyFunc
 	reasons []string // what accept was made of, when the short form is in use

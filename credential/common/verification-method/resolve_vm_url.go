@@ -43,7 +43,8 @@ func ResolveVerificationMethodURLForKey(ctx context.Context, did, purpose string
 // the SDK's signing entries do, so a key the verifier refuses is not signed with.
 // A pinned kid may be the full URL of a key of another DID, to add that party's
 // proof to a JSON document; Verify refuses a token of did signed with it unless
-// the document of did lists that key for purpose. The URL returned may be any
+// the document of did lists that key for purpose and does not say, by the rule of
+// RequireUsableToVerify, that it is revoked or expired, which is not checked here. The URL returned may be any
 // absolute URL, with or without a fragment. A proof on a JSON document needs a DID
 // URL: check it with DIDFromVerificationMethodURL.
 func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resolver ResolverProvider) (*VerificationMethodEntry, string, error) {
@@ -112,7 +113,7 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	if err := RequireController(doc, vm); err != nil {
 		return nil, "", err
 	}
-	if err := vm.signableAt(time.Now()); err != nil {
+	if err := doc.signableAt(vm, time.Now()); err != nil {
 		return nil, "", err
 	}
 	if err := EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose); err != nil {
