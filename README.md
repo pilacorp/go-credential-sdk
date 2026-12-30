@@ -821,9 +821,10 @@ states for it in `relatedResource` (VC Data Model 2.0 §5.3, "MUST compute the d
 `WithCheckRevocation`. A digest that differs or is malformed is refused with
 `vc.ErrRelatedResourceMismatch`.
 
-- When an entry states several digests, every one the SDK computes must match, and there must be
-  at least one. It computes SHA-256, SHA-384 and SHA-512, and for `digestMultibase` SHA3-256 and
-  SHA3-384 too.
+- When an entry states several digests, all must match; §5.3 does not say so, it is the SDK's
+  own rule. `digestSRI` takes SHA-256, SHA-384 and SHA-512, and any other hash in it is an
+  error. For `digestMultibase` the SDK computes SHA3-256 and SHA3-384 too, and passes over a
+  digest of another algorithm when one it computes is there and matches.
 - It covers every schema `WithSchemaValidation` reads, those reached by `$ref` too. A digest
   for a JSON Schema draft is compared only when a `credentialSchema.id` names the draft: the drafts
   are built in.
@@ -832,14 +833,31 @@ states for it in `relatedResource` (VC Data Model 2.0 §5.3, "MUST compute the d
   there without the form §5.3 gives it, such as a bare URL, is refused too. The error of either
   wraps `credentialstatus.ErrStatusVerification`; the second is not
   `vc.ErrNonConformingDocument`, which speaks of the credential you passed in.
-- An entry for something `Verify` does not read, such as an image or a render template, is yours
-  to check. So is a `digestSRI` on the `credentialSchema` entry itself.
-- v1.15.1 and earlier ignored the member. `WithLegacyDocuments` still ignores that of the
-  credential, not that of a status list.
+- `Verify` does not fetch render templates. The renderers and `RenderMethod.Dereference` hold
+  what they fetch to every digest the credential states for its URL, not only in
+  `relatedResource`, and in a VC 1.1 credential too: a file that differs is an error (see
+  [Render methods](#render-methods)). v1.15.1 and earlier checked only the `digestMultibase` of
+  the template or the method itself.
+- An entry for something the SDK does not read, such as an image, is yours to check. So is a
+  `digestSRI` on the `credentialSchema` entry itself.
+- v1.15.1 and earlier ignored `relatedResource`. Under `WithLegacyDocuments`, `Verify` still ignores
+  that of the credential, not that of a status list.
 - To issue one, take the digest of the exact bytes: the published file for a context the SDK
   bundles, what your loader returns for another context or a schema, and the response body of a
   status list with any content coding removed. Signing does not compare it: a wrong digest is
   signed and then refused at `Verify`.
+
+**Breaking change, security fix.** `ParseRenderMethods` refuses, with `vc.ErrNotCompactedForm`,
+a credential with an embedded proof other than `JwtProof2020` that states, for a render method
+the SDK renders, a `renderProperty` or `template` which its `renderMethod` entry does not have
+under that name. v1.15.1 read the entry alone, so a template could get members of the
+credential that the issuer's `renderProperty` leaves out. A render method under another name
+for `renderMethod`, next to one the SDK renders, is refused in the same way. [Render
+methods](#render-methods) says what an issuer writes. `vc.RenderMethod` has an unexported field
+now: name the fields in a literal, copy them instead of converting to or from a struct of your
+own, and give `go-cmp` an option for the field. A method that went through JSON or gob, or was
+copied field by field, keeps only the `digestMultibase` of the method and of its template, not a
+`digestSRI` there or a digest stated elsewhere: parse the credential again.
 
 **Breaking change, security fix.** `WithSchemaValidation` needs `vc.WithSchemaLoader`: the SDK no
 longer fetches schemas. The credential names the schema, so whoever wrote it chose what the
@@ -1658,15 +1676,30 @@ These name no signer either and are left in place, so do not read one from them.
 Experimental: this API follows the W3C VC Render Method Working Draft
 WD-20261013 and changes when the draft does. Under a Data Integrity proof,
 `Verify` refuses a `@context` that is neither bundled, nor answered by your
-`vc.WithContextLoader`, nor approved with `vc.WithKnownContexts`, but a holder can still drop the context that defined a
-render-method term and write it under its full IRI (see the context
-validation notes above): read such a term by its IRI.
+`vc.WithContextLoader`, nor approved with `vc.WithKnownContexts`. The proof does
+not cover which context names a term, so a render-method term can stand under its
+full IRI (see the context validation notes above): when you read the JSON
+yourself, read such a term by its IRI.
 
 Render methods are signed JSON-LD VC metadata. The SDK does not add a JSON-LD
 context automatically; provide a context that defines the render-method terms.
-Create methods with the common `vc.RenderMethod` model and attach them before
-signing. With ecdsa-sd-2023, pass `/renderMethod` as a mandatory pointer, or the
-holder can drop or trim methods and the derived proof still verifies.
+In a VC 1.1 credential with a proof over the RDF, that context can only be
+`undefined-terms/v2` or `examples/v2`: `Verify` refuses a `renderMethod` that
+another context defines. Create methods with the common `vc.RenderMethod` model
+and attach them before signing. When you issue one:
+
+- Write every render method under `renderMethod`, and `renderProperty` and
+  `template` in its entry, under those names.
+- Give it an `id` for which no other object in the credential states a
+  `renderProperty` or `template`, or none when it has a `template`.
+- State the digest of a file to be fetched on the template or method itself, as
+  a `digestMultibase` with SHA-256 in base64url multibase (`u…`; the draft allows
+  no other there, and `z…` is refused), or in `relatedResource`.
+- With `ecdsa-sd-2023`, make `/renderMethod` mandatory, and `/relatedResource`
+  or any other object that has such a digest. In a `vc+sd-jwt`, make none of
+  these selectively disclosable. A holder can leave out the rest: without
+  `renderProperty` the template gets the whole credential, and without a digest
+  any file is accepted.
 
 `Verify` runs the context validation of VC Data Integrity 1.0 §4.6 for a Data
 Integrity proof: `@context` names only contexts that are bundled or that the
@@ -1680,11 +1713,29 @@ the credential names a context the SDK does not bundle.
 `WrapHTMLTemplate` returns a `SrcDoc` that the host must load in an iframe with
 `sandbox="allow-scripts"`, never `allow-same-origin`, on a page whose CSP
 includes `frame-src 'none'` (WD-20261013 §2.2.2.2),
-and `ResolveStatic` returns the static bytes, checked against
-`digestMultibase` when the template has one. All three accept
+and `ResolveStatic` returns the static bytes. All three accept
 `vc.RenderOptions` for template retrieval. External templates require an
-injected `Fetcher`; when `digestMultibase` is present, SHA-256 multihash
-verification is performed before the template is parsed. Referenced templates
+injected `Fetcher`.
+
+A fetched template or render method is held to every `digestSRI` and
+`digestMultibase` the credential states for its URL, the fragment left out. VC
+Data Model 2.0 §5.3 requires that for those in `relatedResource`. That the
+digests in any other object count, a carried credential included, and those of
+a VC 1.1 credential or one without an embedded proof, are rules of the SDK:
+otherwise whoever serves the URL could answer with another file than the one the
+issuer stated a digest of. What a proof of the credential states does not count.
+
+All must match; this too is the SDK's rule. `digestSRI` takes only SHA-256,
+SHA-384 and SHA-512. A `digestMultibase` of an algorithm the SDK does not
+compute is passed over when another digest matches. The error wraps
+`vc.ErrRelatedResourceMismatch`, except for the `digestMultibase` of the
+template or method itself, which must be SHA-256 in base64url multibase and is
+compared first. Render the value `ParseRenderMethods` returned: of these digests
+its JSON has only the `digestMultibase` of the method and of its template. Of the
+digests that a fetched render method states itself, only a `digestMultibase` is
+compared.
+
+A template for which the credential states no digest is accepted. Referenced templates
 are then validated with the same rules as embedded ones; when a fetched
 reference omits `mediaType`, the suite's default media type is assumed. A
 `data:` URL in `template.id` carries its own media type, read with the steps
@@ -1693,19 +1744,61 @@ none. Unlike Fetch, a malformed media type parameter is an error.
 `ParseRenderMethods` skips render method types and suites the SDK does not
 support, and returns an error for an entry without a `type`, or a
 `SuiteRenderMethod` without a string `renderSuite`; member names are
-case-sensitive. Each renderer accepts only its own suite. It checks the format of each entry; template content is
-checked when a method is rendered, and by `Validate` before signing.
+case-sensitive. It checks the format of each entry; template content is checked
+when a method is rendered, and by `Validate` before signing. Each renderer
+accepts only its own suite.
+
+Under an embedded proof other than `JwtProof2020`, which signs members by name,
+`ParseRenderMethods` returns an error that wraps `vc.ErrNotCompactedForm`, and
+no methods, when the credential states for one the SDK renders a
+`renderProperty` or `template` that its entry does not have under that name: in
+the entry under another name, or in another object with its `id`, a named graph
+excepted. A render method under another name for `renderMethod` is refused in
+the same way. This is a rule of the SDK: such a proof covers the values, not the
+object or the name they are written under. An entry with neither `template` nor
+`id` under those names is skipped, not refused. Other members, such as the
+`mediaType` of a template, are read from the entry only.
+
+In a credential that embeds a proof, both checks know `renderProperty`,
+`template`, `digestSRI` and `digestMultibase` by the last part of their IRI, in
+any vocabulary, and `renderMethod` too in a VC 1.1 credential, whose context
+does not define it. One with another ending is not compared, nor do these checks
+look inside an `@json` value, so check these IRIs in a context you approve. The
+entry itself is read by name: approve only contexts that agree on the IRI of
+`renderProperty` and of `template`. Without an embedded proof only the digests
+are checked, by the last part of their name in the JSON.
+
+A member of your own vocabulary with such an ending can be taken for the SDK's.
+Under an embedded proof other than `JwtProof2020`, a `renderProperty` or
+`template` of your own in a `renderMethod` entry is accepted only when the entry
+has the SDK's member by name, and not when it has all the values of that member
+and more; in another object, only when that object does not have the `id` of a
+render method. Under such a proof, a `renderMethod` of your own at the root is
+accepted in a VC 2.0 credential, not in a VC 1.1 one. Give a member that is
+refused another ending.
 
 A referenced template or render method is a network request to an address the
 issuer chose, so the issuer can see when and from where a credential is shown.
 `HTTPFetcher` does not check that address and follows redirects, so it can
 reach internal hosts; for credentials from issuers you do not trust, pass a
 `Fetcher` that limits schemes and hosts, and refuses an empty
-`DigestMultibase` if the template must be covered by the signature.
+`DigestMultibase` if the template must be covered by the signature. That also
+refuses a template whose digest is a `digestSRI` or stands elsewhere.
 
 `renderProperty` holds JSON Pointers (RFC 6901). When it is absent the whole
-credential is passed to the template; `[]` passes nothing; `[""]` is the
-pointer to the whole document and passes everything.
+credential is passed to the template; `[]` passes nothing; `[""]` is the pointer
+to the whole document and passes everything.
+
+A proof over the RDF, such as `ecdsa-rdfc-2019`, covers `[]`, and the order of
+an array, only when the `@context` defines the term as a list or as JSON. To
+limit what a template gets under such a proof, sign a pointer to a member that
+is no claim, such as `["/type"]`, instead of `[]`. Do not select by index, here
+or in a summary template: `/credentialSubject/0/name` can name another subject
+than you meant. Point to the whole array, or give the value a member of its own.
+A pointer to an object with an `id` can give the template anything the
+credential states of that `id`, in any object, since such a proof does not cover
+in which one it stands: to limit it, point to a single plain value. A pointer
+reads a member by its name (see the context validation notes above).
 
 `RenderMethod.ID` is an optional reference to a complete remote render method.
 Rendering uses `Template`, even when `ID` is present. To render from `ID`, call

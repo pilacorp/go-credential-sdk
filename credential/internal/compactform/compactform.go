@@ -255,14 +255,19 @@ func restated(known map[string]interface{}, rules Rules) (string, bool) {
 	return "", false
 }
 
+// LocalName returns the last part of a member's IRI, after "#", "/" or ":", or the
+// member itself when it is a plain name.
+func LocalName(member string) string {
+	return member[strings.LastIndexAny(member, "#/:")+1:]
+}
+
 // passedOver returns the path of a member in names (Rules.Defaulted) that the
 // document states of a value of property, or of itself when property is "", and
 // that a reader of that node does not find by its name: in another node object with
 // its id, the root included, or in the node under an IRI.
 func passedOver(body, known map[string]interface{}, property string, names []string) (string, bool) {
 	named := func(member string) string { // the name in names member stands for, if any
-		local := member[strings.LastIndexAny(member, "#/:")+1:]
-		if slices.Contains(names, local) {
+		if local := LocalName(member); slices.Contains(names, local) {
 			return local
 		}
 		return ""

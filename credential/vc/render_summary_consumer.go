@@ -100,6 +100,9 @@ func templateBytes(ctx context.Context, method RenderMethod, fetcher Fetcher) ([
 			return nil, "", fmt.Errorf("verify %s template digest: %w", method.RenderSuite, err)
 		}
 	}
+	if err := method.stated.Check(ref.ID, data); err != nil {
+		return nil, "", fmt.Errorf("verify %s template digest: %w", method.RenderSuite, err)
+	}
 	// A referenced template is not covered by the credential signature, so it
 	// must pass the same content rules as an embedded one before use.
 	if err := method.validateFetchedTemplate(ref, data); err != nil {

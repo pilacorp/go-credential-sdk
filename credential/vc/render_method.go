@@ -13,10 +13,14 @@ import (
 	"strings"
 
 	whatwgurl "github.com/nlnwa/whatwg-url/url"
+	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/relatedresource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/urlx"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 // RenderMethod is a SuiteRenderMethod entry of W3C VC Rendering Methods,
@@ -29,7 +33,18 @@ import (
 // RenderProperty lists RFC 6901 JSON Pointers to the data a template sees: nil
 // passes the whole credential, an empty list passes nothing, and the pointer ""
 // selects the whole document. omitzero keeps an empty list on the wire, so it
-// does not read back as nil.
+// does not read back as nil. A proof over the RDF, such as ecdsa-rdfc-2019,
+// covers an empty list, and the order of an array, only when the @context defines
+// the term as a list or as JSON. To limit what a template sees under such a
+// proof, sign a pointer to a member that is no claim, such as "/type", and do not
+// select by array index. A pointer to an object with an id can give the template
+// anything the credential states of that id, in any object, since the proof does
+// not cover in which one it stands: to limit it, point to a single plain value.
+//
+// A value ParseRenderMethods returned also holds every digest the credential
+// states for what the method fetches. Its JSON, and a copy made field by field,
+// have only the DigestMultibase of the method and of its template: not a digestSRI
+// there, nor a digest stated elsewhere.
 type RenderMethod struct {
 	// ID is the optional renderMethod.id (WD-20261013 §2.2). Rendering uses
 	// Template, even when ID is present. To render from ID, call Dereference and
@@ -44,6 +59,10 @@ type RenderMethod struct {
 	DigestMultibase  string            `json:"digestMultibase,omitempty"`
 	OutputPreference *OutputPreference `json:"outputPreference,omitempty"`
 	DeliveryMode     string            `json:"deliveryMode,omitempty"`
+
+	// stated holds every digest the credential states, in any object and for any
+	// URL. ParseRenderMethods sets it, and Dereference passes it on.
+	stated relatedresource.Digests
 }
 
 // renderMethodFields is RenderMethod without its UnmarshalJSON.
@@ -105,19 +124,52 @@ func renderMethodError(err error) error {
 // renderSuite, does not conform (WD-20261013 §2.1, §2.2) and is an error.
 // Entries of another type and suites other than summary, html and static are
 // skipped, as §2.2 requires for suites a consumer does not support; entries
-// with neither a template nor an id are skipped too, since they have nothing
+// with neither member template nor id are skipped too, since they have nothing
 // to render. A supported entry that fails to decode or has an invalid format
 // is an error. Each error names the entry's index.
 // Template content is not read here: a renderer checks it, and Validate checks
 // it before signing, so one entry with a broken template does not hide the
 // others.
 //
+// A credential can state a digest of a template or of a remote render method, as
+// digestSRI or digestMultibase. VC Data Model 2.0 §5.3 binds a verifier to those
+// in relatedResource. That one in any other object with the same id counts too,
+// and those of a VC 1.1 credential or one without an embedded proof, are rules of
+// this SDK: otherwise whoever serves the URL could answer with another file. So is
+// that all must match. What a proof of the credential states does not count. The
+// methods returned carry the digests, and a renderer and Dereference hold the
+// fetched bytes to them. A digestSRI with a hash other than SHA-256, SHA-384 or
+// SHA-512 is an error; a digestMultibase of an algorithm this SDK does not compute
+// is one unless another digest for the URL matches. The digestMultibase of the
+// template or method itself must be SHA-256 in base64url multibase. What the
+// credential states no digest for is accepted.
+//
 // When the credential embeds a proof, its JSON-LD is expanded first, and a
 // credential with a term the @context does not define is refused. This is not
 // a coverage check: a context with @vocab defines every term, and the result
 // still relies on the VC Data Integrity 1.0 §4.6 check above. A credential
 // secured outside the document, such as JOSE, has no proof member and skips
-// that step.
+// that step and the next.
+//
+// In a credential that embeds a proof other than JwtProof2020, which signs
+// members by name, ParseRenderMethods also looks for renderProperty and template
+// in the entry under another name, and in the other objects with the id of the
+// method, those of a named graph excepted. A value found there that the entry
+// does not have by name is an error that wraps ErrNotCompactedForm, for the whole
+// credential. This is a rule of this SDK. A render method under another name for
+// renderMethod is refused in the same way, when renderMethod holds a method this
+// SDK renders. An entry skipped as described above is not held to this.
+//
+// In a credential that embeds a proof, both checks know these two members and the
+// two digests by the last part of their IRI, in any vocabulary, and renderMethod
+// too in a VC 1.1 credential, whose context does not define it. Under a proof other
+// than JwtProof2020, one of these two members of another vocabulary is accepted in
+// an entry that has the member by name, unless it has all the values of that member
+// and more. One with another ending is not compared, nor do these checks look
+// inside an @json value. The entry itself is read by name, so approve only contexts
+// that agree on the IRI of renderProperty and of template. In a credential without
+// an embedded proof only the digests are checked, by the last part of their name in
+// the JSON.
 //
 // Of opts only WithContextLoader is read: it supplies the contexts that
 // expansion needs and the SDK does not bundle.
@@ -129,15 +181,31 @@ func ParseRenderMethods(data CredentialData, opts ...CredentialOpt) ([]RenderMet
 	if !ok || raw == nil {
 		return nil, nil
 	}
-	if _, embeddedProof := data["proof"]; embeddedProof {
-		// SafeMode refuses a term the @context does not define.
-		if _, err := processor.ExpandJSONLD(normalizeCredentialData(data), keptLoader{readOptions(opts).contextLoader}.jsonld()); err != nil {
-			return nil, fmt.Errorf("expand credential with renderMethod: %w", err)
-		}
-	}
 	entries, ok := raw.([]any)
 	if !ok {
 		entries = []any{raw}
+	}
+	var digests relatedresource.Digests
+	var nodes renderMethodNodes
+	if _, embeddedProof := data["proof"]; embeddedProof {
+		// SafeMode refuses a term the @context does not define.
+		expanded, err := processor.ExpandJSONLD(normalizeCredentialData(data), keptLoader{readOptions(opts).contextLoader}.jsonld())
+		if err != nil {
+			return nil, fmt.Errorf("expand credential with renderMethod: %w", err)
+		}
+		dropProofs(expanded)
+		digests = statedDigests(expanded)
+		// Nobody can move a member that every proof signs by name.
+		if canonical, err := proofset.SignsCanonicalForm((*jsonmap.JSONMap)(&data)); canonical || err != nil {
+			nodes = readRenderMethodNodes(expanded, vcdm.StartsWithV2(data["@context"]))
+		}
+	} else {
+		// Data built in Go can hold types JSON does not decode to.
+		plain, err := (*jsonmap.JSONMap)(&data).ToMap()
+		if err != nil {
+			return nil, fmt.Errorf("read the digests the credential states: %w", err)
+		}
+		digests = statedDigests(plain)
 	}
 	var methods []RenderMethod
 	for i, entry := range entries {
@@ -156,9 +224,13 @@ func ParseRenderMethods(data CredentialData, opts ...CredentialOpt) ([]RenderMet
 		if err != nil {
 			return nil, fmt.Errorf("renderMethod[%d]: %w", i, err)
 		}
+		if err := nodes.check(i, object, method, len(entries)); err != nil {
+			return nil, fmt.Errorf("renderMethod[%d]: %w", i, err)
+		}
 		if err := method.validateFormat(); err != nil {
 			return nil, fmt.Errorf("renderMethod[%d]: %w", i, err)
 		}
+		method.stated = digests
 		methods = append(methods, method)
 	}
 	return methods, nil
@@ -197,9 +269,11 @@ func isSupportedRenderMethod(entry map[string]any) (bool, error) {
 }
 
 // Dereference fetches the render method at ID with the fetcher the consumer
-// passes in, checks DigestMultibase when present, and returns the fetched method
-// to render. The fetched method must have the same type and renderSuite, and,
-// when the credential sets renderProperty, the same renderProperty.
+// passes in, checks DigestMultibase when present and every digest
+// ParseRenderMethods read for ID, and returns the fetched method to render. Of the
+// digests the fetched method states, only a DigestMultibase is compared. The
+// fetched method must have the same type and renderSuite, and, when the credential
+// sets renderProperty, the same renderProperty.
 func (m RenderMethod) Dereference(ctx context.Context, fetcher Fetcher) (RenderMethod, error) {
 	if m.ID == "" {
 		return RenderMethod{}, fmt.Errorf("renderMethod.id is required to dereference")
@@ -220,6 +294,9 @@ func (m RenderMethod) Dereference(ctx context.Context, fetcher Fetcher) (RenderM
 			return RenderMethod{}, fmt.Errorf("renderMethod.digestMultibase: %w", err)
 		}
 	}
+	if err := m.stated.Check(id, data); err != nil {
+		return RenderMethod{}, fmt.Errorf("fetched render method: %w", err)
+	}
 	var fetched RenderMethod
 	if err := json.Unmarshal(data, &fetched); err != nil {
 		return RenderMethod{}, fmt.Errorf("decode fetched render method: %w", err)
@@ -237,6 +314,8 @@ func (m RenderMethod) Dereference(ctx context.Context, fetcher Fetcher) (RenderM
 	if err := fetched.Validate(); err != nil {
 		return RenderMethod{}, fmt.Errorf("fetched render method: %w", err)
 	}
+	// The credential can state a digest for the template of the fetched method too.
+	fetched.stated = m.stated
 	return fetched, nil
 }
 

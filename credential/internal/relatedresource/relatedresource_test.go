@@ -39,6 +39,35 @@ func TestDigests_OneResourceIsHashedOnce(t *testing.T) {
 	}
 }
 
+// The URL Standard drops a space at the end of a URL and writes one before "#" as
+// %20, so the digest belongs to the resource the whole URL fetches.
+func TestDigests_AreThoseOfTheURLThatIsFetched(t *testing.T) {
+	d := Digests{}
+	d.Add(url+"/a #x", nil, []string{"not a digest"})
+	if err := d.Check(url+"/a%20", nil); !errors.Is(err, ErrMismatch) {
+		t.Errorf("/a%%20: err = %v, want ErrMismatch", err)
+	}
+	if err := d.Check(url+"/a", nil); err != nil {
+		t.Errorf("/a: err = %v, want none", err)
+	}
+	d = Digests{}
+	d.Add(url+"/a ", nil, []string{"not a digest"})
+	if err := d.Check(url+"/a", nil); !errors.Is(err, ErrMismatch) {
+		t.Errorf("/a after a trailing space: err = %v, want ErrMismatch", err)
+	}
+	d = Digests{}
+	d.Add(url+"/a\x01#x", nil, []string{"not a digest"})
+	if err := d.Check(url+"/a%01", nil); !errors.Is(err, ErrMismatch) {
+		t.Errorf("/a%%01: err = %v, want ErrMismatch", err)
+	}
+	// An id can be a fragment alone.
+	d = Digests{}
+	d.Add("#x", nil, []string{"not a digest"})
+	if err := d.Check("#x", nil); !errors.Is(err, ErrMismatch) {
+		t.Errorf("#x: err = %v, want ErrMismatch", err)
+	}
+}
+
 // vcdm.CheckRelatedResources refuses these too, but for a schema of a JOSE or
 // COSE credential only after its digest is checked.
 func TestDigests_AnEntryThatStatesNoDigest(t *testing.T) {

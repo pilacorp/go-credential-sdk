@@ -3,6 +3,8 @@ package vc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -183,6 +185,23 @@ func TestHTTPFetcherRefusesAReferenceMediaTypeThatDoesNotParse(t *testing.T) {
 		t.Fatal("Fetch() error = nil, want a mismatch")
 	}
 }
+
+// A server that ends the answer in the regular way when its client's time is up
+// leaves net/http with a body that has no error.
+func TestHTTPFetcherRefusesABodyCutOffByItsTimeout(t *testing.T) {
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		rest := readerFunc(func([]byte) (int, error) { <-r.Context().Done(); return 0, io.EOF })
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(io.MultiReader(strings.NewReader("half of the tem"), rest))}, nil
+	})}
+	fetcher := HTTPFetcher{Client: client, MaxResponseSize: 1 << 10, Timeout: 20 * time.Millisecond}
+	if data, err := fetcher.Fetch(t.Context(), TemplateReference{ID: "https://t.example/a"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Fetch() = %q, %v, want context.DeadlineExceeded", data, err)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // A long request URL must not push the reason for the failure out of the error.
 func TestHTTPFetcherErrorKeepsTheCauseOfALongURL(t *testing.T) {
