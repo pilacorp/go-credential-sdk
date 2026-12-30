@@ -1,10 +1,9 @@
 package verificationmethod
 
-import "github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
-
-// jsonWebKeyType is the type of a method that carries its key as publicKeyJwk
-// (CID 1.0 §2.2.3).
-const jsonWebKeyType = "JsonWebKey"
+import (
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/tokenkey"
+)
 
 // keyForms answers, for one document and one purpose, which methods publish a
 // key that another method publishes as well, and in what state the other one
@@ -102,9 +101,9 @@ func keyName(vm *VerificationMethodEntry) (string, bool) {
 	return pub.Curve.Params().Name + ":" + string(point), true
 }
 
-// isJWKMethod reports whether vm is a JsonWebKey with publicKeyJwk as its only
-// key material: the type and property VC-JOSE-COSE §4.2 requires of a method
-// used with it, and the single material property CID 1.0 §2.2.1 requires.
-func isJWKMethod(vm *VerificationMethodEntry) bool {
-	return vm.Type == jsonWebKeyType && vm.PublicKeyJwk != nil && vm.PublicKeyHex == "" && vm.PublicKeyMultibase == ""
+// isJWKMethod reports whether vm is a JsonWebKey as tokenkey.Method.IsJWK means it.
+func isJWKMethod(vm *VerificationMethodEntry) bool { return tokenKeyMethod(vm).IsJWK() }
+
+func tokenKeyMethod(vm *VerificationMethodEntry) tokenkey.Method {
+	return tokenkey.Method{ID: vm.ID, Type: vm.Type, HasJWK: vm.PublicKeyJwk != nil, HexKey: vm.PublicKeyHex, MultibaseKey: vm.PublicKeyMultibase}
 }

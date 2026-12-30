@@ -26,7 +26,9 @@ type SigningKey struct {
 
 // ResolveSigningKey resolves the verification method to sign a VC-JWT 1.1 with —
 // the pinned one, or by default verificationmethod.SelectDefaultSigningVM — and
-// derives the JOSE alg from the key it holds.
+// derives the JOSE alg from the key it holds. A pinnedKey that is the full URL
+// of a key of another DID returns that key; Verify refuses a token of did signed
+// with it unless the document of did lists that key for purpose.
 func ResolveSigningKey(ctx context.Context, did, purpose, pinnedKey string, resolver verificationmethod.ResolverProvider) (SigningKey, error) {
 	vm, kid, err := verificationmethod.ResolveSigningVM(ctx, did, purpose, pinnedKey, resolver)
 	if err != nil {
@@ -37,7 +39,9 @@ func ResolveSigningKey(ctx context.Context, did, purpose, pinnedKey string, reso
 
 // ResolveJOSESigningKey is ResolveSigningKey for the JOSE and COSE formats of
 // VC-JOSE-COSE: without a pinned key it takes
-// verificationmethod.SelectDefaultJOSESigningVM.
+// verificationmethod.SelectDefaultJOSESigningVM. It too returns the key of
+// another DID when pinnedKey names one. A key that is not one of did's own
+// "did:...#fragment" keys must be a JsonWebKey (verificationmethod.ResolveJOSESigningVM).
 func ResolveJOSESigningKey(ctx context.Context, did, purpose, pinnedKey string, resolver verificationmethod.ResolverProvider) (SigningKey, error) {
 	vm, kid, err := verificationmethod.ResolveJOSESigningVM(ctx, did, purpose, pinnedKey, resolver)
 	if err != nil {

@@ -366,8 +366,9 @@ func WithMaxProofs(n int) CredentialOpt {
 	}
 }
 
-// WithBaseURL sets the URL DIDs are read from over HTTP: the issuer's and, under
-// WithCheckRevocation, those of the issuers of the status lists. Of this option
+// WithBaseURL sets the URL DIDs are read from over HTTP: the issuer's, those of
+// other parties whose keys its document lists, the one whose key a proof on a JSON
+// credential names and, under WithCheckRevocation, the same for the status lists. Of this option
 // and WithResolver the later one is used. An empty baseURL, as from a setting
 // that was lost, does not replace a source given before it; when none is given,
 // every DID lookup fails with jose.ErrInvalidArgument and does not fall back to
@@ -379,7 +380,9 @@ func WithBaseURL(baseURL string) CredentialOpt {
 }
 
 // WithVerificationMethodKey sets the verification method fragment used when
-// signing — e.g. "key-2". When omitted, the SDK resolves the issuer DID and
+// signing — e.g. "key-2". A fragment that holds "://" has to be pinned as "#fragment"
+// or in the full id: without, it is read as a full URL and can name another method. When omitted,
+// the SDK resolves the issuer DID and
 // picks one listed for assertionMethod: the choice of
 // verificationmethod.SelectDefaultSigningVM, and for JOSE and COSE
 // verificationmethod.SelectDefaultJOSESigningVM.
@@ -390,7 +393,13 @@ func WithBaseURL(baseURL string) CredentialOpt {
 //
 // On a JSON credential a full DID URL may name a key of another DID, to add that
 // party's proof. Verify refuses the credential with ErrSignerNotIssuer unless the
-// issuer signs it too or the verifier passes WithIssuerMatchNotRequired.
+// issuer signs it too or the verifier passes WithIssuerMatchNotRequired. A JWT,
+// SD-JWT or COSE credential is signed by its issuer alone: Verify refuses one
+// signed with the key of another DID unless the issuer's own document lists that
+// key for assertionMethod. That key, a key of an issuer that is not a DID,
+// and one whose id has no "#" must be a JsonWebKey (VC-JOSE-COSE §4.2), or building
+// and verifying both fail with verificationmethod.ErrMethodNotFound; a VC 1.1 JWT
+// takes any type.
 //
 // For JSON credentials pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on CredentialOpt).
@@ -715,8 +724,8 @@ func WithKnownContexts(contexts ...interface{}) CredentialOpt {
 // expired key:
 //
 //	vc.WithAcceptKey(func(k didresolver.KeyInfo) bool {
-//		if k.ID == "did:web:registry.example#key-2024" && k.RevocationReason == "" {
-//			k.Revoked = time.Time{} // the registry told us it retired this key and still holds it
+//		if k.ID == "did:web:issuer.example#key-2024" && k.RevocationReason == "" {
+//			k.Revoked = time.Time{} // the issuer told us it retired this key and still holds it
 //		}
 //		return didresolver.DefaultAcceptKey(k)
 //	})
@@ -745,6 +754,13 @@ func WithKnownContexts(contexts ...interface{}) CredentialOpt {
 // key must be listed for the proof's purpose in the document of a DID that is
 // not deactivated, and a method whose revoked or expires is the zero time is
 // refused.
+//
+// For a key of a token that the issuer's document lists and another defines, accept
+// is asked about both: the method there, and the copy the issuer's may hold, under
+// the same id. KeyInfo does not say which of the two it is, so a rule by id, as
+// above, accepts both: the issuer that revoked its copy is overruled as well. Name
+// such an id only when you know of both parties that they still trust the key.
+// Neither DID may be deactivated.
 //
 // The rule holds for every format, and for the status lists WithCheckRevocation
 // reads. Of this option and WithAcceptRevokedKeys the later one is used;
@@ -965,8 +981,9 @@ func WithSchemaLoader(loader SchemaLoaderFunc) CredentialOpt {
 	}
 }
 
-// WithResolver sets the resolver DIDs are read with: the issuer's and, under
-// WithCheckRevocation, those of the issuers of the status lists. Of this option
+// WithResolver sets the resolver DIDs are read with: the issuer's, those of other
+// parties whose keys its document lists, the one whose key a proof on a JSON credential
+// names and, under WithCheckRevocation, the same for the status lists. Of this option
 // and WithBaseURL the later one is used. A nil interface changes nothing.
 func WithResolver(resolver verificationmethod.ResolverProvider) CredentialOpt {
 	return func(c *credentialOptions) {
@@ -1059,12 +1076,14 @@ var ErrSignerNotIssuer = errors.New("the credential is not signed by its issuer"
 // option: it lists the partner's public key in its own DID document, as a
 // method under its own DID with itself as controller, and that method under
 // assertionMethod (Controlled Identifiers 1.0 §2.1.2, §3.3), and the partner
-// signs with the URL of that method. Verify does not follow a reference from the
-// issuer's document to a method of the partner's DID; the proof is then by the
-// partner's DID.
+// signs with the URL of that method. On a JSON credential Verify does not follow a
+// reference from the issuer's document to a method of the partner's DID; the proof
+// is then by the partner's DID. On a JWT, vc+sd-jwt or COSE credential it does:
+// listing the partner's key lets the partner sign as the issuer.
 //
 // It changes nothing on a JWT, vc+sd-jwt or COSE credential or a JwtProof2020
-// proof: their key is looked up in the issuer's own DID document. Verify and
+// proof: the issuer's own document must list their key, and for JwtProof2020
+// define it too. Verify and
 // the Parse functions accept it on every format; a constructor or a signing
 // call refuses it with ErrOptionNotApplicable. For the credentials in a
 // presentation, pass it in vp.WithVCValidation.

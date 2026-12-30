@@ -262,11 +262,11 @@ func copyJSON(v interface{}) interface{} {
 func (m Message) Signed() bool { return len(m.raw) > 0 }
 
 // Verify checks the signature with the key the payload's signer binds under
-// the profile's purpose: the signer's DID document, the method the message's
-// kid names in it (cose.Message.Kid: protected, else unprotected), and what
-// that method must still allow (signerkey.Verify), accept being its
-// Signed.AcceptKey. A presentation that names no signer is signed by the DID of
-// its protected kid, never of an unprotected one. A payload whose type names
+// the profile's purpose: the signer's document lists the method the message's
+// kid names (cose.Message.Kid: protected, else unprotected), and that method must
+// still allow it (signerkey.Verify), accept being its Signed.AcceptKey. A
+// presentation that names no signer is signed by the document its protected kid
+// names, never of an unprotected one. A payload whose type names
 // the other kind, or both, is refused as on the JWT route.
 func (m Message) Verify(resolver verificationmethod.ResolverProvider, accept didresolver.AcceptKeyFunc) error {
 	if !m.Signed() {
@@ -293,7 +293,7 @@ func (m Message) Verify(resolver verificationmethod.ResolverProvider, accept did
 		return err
 	}
 	signed := signerkey.Signed{Format: "COSE", Claims: body, Registered: m.registered, Header: map[string]interface{}{"kid": prot.Kid},
-		Purpose: purpose, Kid: kid, AcceptKey: accept}
+		TokenKey: true, Purpose: purpose, Kid: kid, AcceptKey: accept}
 	return signerkey.Verify(context.Background(), resolver, signed, func(publicKey *ecdsa.PublicKey, alg string) error {
 		coseAlg, err := cose.COSEAlgForJOSE(alg)
 		if err != nil {

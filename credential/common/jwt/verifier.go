@@ -65,8 +65,8 @@ func NewJWTVerifier(
 //
 // It checks the signature and the signer only: aud, exp and nbf (RFC 7519
 // §4.1.3-§4.1.5) are left to the caller. vc and vp Verify check them. A
-// presentation that names neither holder nor iss is checked with the key of the
-// DID in its kid, so a caller that needs to know who signed reads that itself.
+// presentation that names neither holder nor iss is checked with the key its
+// kid names, so a caller that needs to know who signed reads that itself.
 // The disclosures of a vp+sd-jwt are not seen here: one that conceals its holder
 // passes as one without a holder. vp Verify refuses it.
 func (v *JWTVerifier) VerifyJWT(tokenString string) error {
@@ -106,8 +106,9 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	header := map[string]interface{}(jwsHeader)
 
 	// The payload is decoded once, here, and read by the purpose helpers.
-	// The DID to resolve is the body's signer for this proof purpose, not
-	// the kid prefix: a kid naming another DID must not pick the key. Only a
+	// The document resolved first is that of the body's signer for this proof
+	// purpose, not of the kid: a key of another document counts only when it
+	// lists that key. Only a
 	// presentation whose body names no signer is left to the kid.
 	// UnverifiedHeader has already refused a token that is not three parts.
 	parts := strings.SplitN(tokenString, ".", 3)
@@ -124,7 +125,8 @@ func (v *JWTVerifier) VerifyJWT(tokenString string) error {
 	// Which DID signed and which of its methods holds the key are signerkey's
 	// rules, shared with the vc+cose and vp+cose routes.
 	signed := signerkey.Signed{Format: "JWT", Claims: body, Registered: body, Header: header,
-		MatchHeaderIss: purposeFromTyp(header) == signerkey.AssertionMethod, Purpose: purpose, Kid: kid}
+		MatchHeaderIss: purposeFromTyp(header) == signerkey.AssertionMethod,
+		TokenKey:       purposeFromTyp(header) != signerkey.Unstated, Purpose: purpose, Kid: kid}
 	if v.acceptKey != nil {
 		signed.AcceptKey = *v.acceptKey
 	}
