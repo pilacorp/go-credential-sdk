@@ -39,16 +39,18 @@ type entry struct {
 	sri, multibase []string
 }
 
-// Of returns the digests doc states, in its JSON form as decoded. The caller has
-// established that doc is under the 2.0 context, which defines relatedResource.
+// Of returns the digests docs state, in the JSON form as decoded: a document, and what
+// else states digests for it. A resource is held to them all. The caller has established
+// that the document is under the 2.0 context, which defines relatedResource.
 // An entry that is no object is passed over: vcdm.CheckRelatedResources refuses
 // it, before this or later in the same Verify.
-func Of(doc map[string]interface{}) Digests {
-	if doc["relatedResource"] == nil {
-		return nil
+func Of(docs ...map[string]interface{}) Digests {
+	var items []interface{}
+	for _, doc := range docs {
+		items = append(items, list(doc["relatedResource"])...)
 	}
 	d := Digests{}
-	for _, item := range list(doc["relatedResource"]) {
+	for _, item := range items {
 		m, ok := item.(map[string]interface{})
 		if !ok {
 			continue
@@ -89,13 +91,54 @@ func (d Digests) Add(url string, sri, multibase []string) {
 func (d Digests) Check(url string, data []byte) error {
 	// One value for all entries: a document can name one resource any number of
 	// times, as "url#1", "url#2", and each hash is computed once.
-	r := resource{data: data, sums: map[string][]byte{}}
+	r := resourceOf(data)
 	for _, e := range d[key(url)] {
 		if err := r.match(e); err != nil {
 			return fmt.Errorf("%w: %q: %w", ErrMismatch, errtext.Clip(e.id), err)
 		}
 	}
 	return nil
+}
+
+// CheckAgree refuses a digest that d, the statements of a document, gives a resource
+// Verify reads, a @context used with jsonld or one of urls, and that no bytes have beside
+// those own, its relatedResource, gives: it stands in another object. Those of own, or of
+// other objects, can be alternatives and are not compared with each other. The error wraps
+// ErrMismatch. A value that cannot be read is left to Check.
+func (d Digests) CheckAgree(own Digests, jsonld processor.JSONLDOptions, urls []string) error {
+	reads := map[string]string{} // by key
+	urls = slices.Concat(urls, slices.Collect(maps.Keys(jsonld.UsedContexts())))
+	slices.Sort(urls) // each is parsed once: a document can name one list for every index
+	for _, url := range slices.Compact(urls) {
+		reads[key(url)] = url
+	}
+	for _, k := range slices.Sorted(maps.Keys(reads)) {
+		sums := map[string]bool{} // of own: each algorithm, and each digest after its algorithm
+		for i, e := range slices.Concat(own[k], d[k]) {
+			for _, v := range slices.Concat(e.sri, e.multibase) {
+				for alg, read := range sumsOf(v) {
+					if i < len(own[k]) {
+						sums[alg] = true
+						for _, s := range read {
+							sums[alg+s] = true
+						}
+					} else if sums[alg] && !slices.ContainsFunc(read, func(s string) bool { return sums[alg+s] }) {
+						return fmt.Errorf("%w: %q: no bytes match every digest the document states for it: another object with its id gives a %s digest that relatedResource does not; write the same one wherever the document names it, or put a credential that states another beside this one in a presentation", ErrMismatch, errtext.Clip(reads[k]), alg)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// sumsOf returns the digests by algorithm that v, of digestSRI or digestMultibase, gives.
+func sumsOf(v string) map[string][]string {
+	sums := map[string][]string{}
+	r := resource(func(alg string, sum []byte) bool { sums[alg] = append(sums[alg], string(sum)); return true })
+	_ = r.matchSRI(v)
+	_, _ = r.matchMultibase(v)
+	return sums
 }
 
 // CheckContexts runs Check on every @context read with jsonld, a pinned value.
@@ -155,10 +198,18 @@ func list(v interface{}) []interface{} {
 	return []interface{}{v}
 }
 
-// resource computes each digest of its bytes at most once.
-type resource struct {
-	data []byte
-	sums map[string][]byte
+// resource tells whether it has sum as its digest by the algorithm hashes has as alg.
+type resource func(alg string, sum []byte) bool
+
+// resourceOf is the resource of the bytes data. It computes each digest at most once.
+func resourceOf(data []byte) resource {
+	sums := map[string][]byte{}
+	return func(alg string, sum []byte) bool {
+		if _, ok := sums[alg]; !ok {
+			sums[alg] = hashes[alg](data)
+		}
+		return bytes.Equal(sum, sums[alg])
+	}
 }
 
 // match holds the resource to every digest of e. A digest of an algorithm this
@@ -194,16 +245,6 @@ var hashes = map[string]func(data []byte) []byte{
 	"sha3-384": func(b []byte) []byte { s := sha3.Sum384(b); return s[:] },
 }
 
-// sum returns the digest of the resource by the algorithm hashes has as alg.
-func (r resource) sum(alg string) []byte {
-	s, ok := r.sums[alg]
-	if !ok {
-		s = hashes[alg](r.data)
-		r.sums[alg] = s
-	}
-	return s
-}
-
 // matchSRI reads one digestSRI string: hash expressions with options, separated
 // by spaces and tabs (integrity-metadata of W3C Subresource Integrity, REC
 // 2016-06-23, §3.5), at least one of them, since an empty string states no
@@ -224,13 +265,12 @@ func (r resource) matchSRI(v string) error {
 		default:
 			return fmt.Errorf("digestSRI has a hash expression that is not sha256-, sha384- or sha512-: %q", errtext.Clip(expr))
 		}
-		want := r.sum(alg)
 		// The grammar allows any padding up to "==".
 		got, err := base64.RawStdEncoding.DecodeString(strings.TrimSuffix(strings.TrimSuffix(value, "="), "="))
-		if err != nil || len(got) != len(want) {
+		if err != nil || len(got) != len(hashes[alg](nil)) {
 			return fmt.Errorf("digestSRI has a malformed %s digest: %q", alg, errtext.Clip(expr))
 		}
-		if !bytes.Equal(got, want) {
+		if !r(alg, got) {
 			return fmt.Errorf("its bytes do not have the %s digest digestSRI states", alg)
 		}
 	}
@@ -259,7 +299,7 @@ func (r resource) matchMultibase(v string) (known bool, err error) {
 		return false, fmt.Errorf("digestMultibase is malformed: %w", err)
 	}
 	alg, known := multihashAlgorithms[code]
-	if known && !bytes.Equal(digest, r.sum(alg)) {
+	if known && !r(alg, digest) {
 		return true, fmt.Errorf("its bytes do not have the %s digest digestMultibase states", alg)
 	}
 	return known, nil

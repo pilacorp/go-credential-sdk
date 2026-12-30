@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -61,8 +62,9 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // without validUntil the credential does not expire. So include each of these
 // the credential has: "/validFrom" and "/validUntil" ("/issuanceDate" and
 // "/expirationDate" under VC 1.1), "/credentialStatus", "/credentialSchema",
-// "/termsOfUse", "/relatedResource" and "/renderMethod". A path to a member the
-// credential does not have is an error.
+// "/termsOfUse", "/relatedResource" and "/renderMethod", and any other object that
+// states a value for one of these again by its id. A path to a member the credential
+// does not have is an error.
 //
 // A credential with a member that is an ordered list (@list) is refused. Sign
 // it with ecdsa-rdfc-2019, or keep the order with @json, the type VC Data Model
@@ -99,7 +101,7 @@ func (e *ECDSASDCredential) AddProofByProvider(signerProvider signer.SignerProvi
 		return err
 	}
 	// The derived credential would be refused for it at Verify.
-	if err := e.base.verifyCompactedForm(vcCompactedForm, jsonld); err != nil {
+	if err := checkFormToSign(e.base.credentialData, dto.Proof{Type: jsonmap.DataIntegrityProof, Cryptosuite: jsonmap.ECDSASD2023}, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 	vm, vmURL, err := e.base.resolveSigningVMEntry(opts...)

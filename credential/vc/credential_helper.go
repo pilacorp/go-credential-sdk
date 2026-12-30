@@ -8,11 +8,16 @@ import (
 	"time"
 
 	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
+	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/relatedresource"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -361,10 +366,11 @@ func validateCredential(m CredentialData, opts *credentialOptions, form afterPro
 		}
 	}
 
-	schemas, err := credschema.New(m, opts.schemaSource(m), opts.isCheckSchemaFormat)
+	schemas, err := credschema.New(m, opts.schemaSource(m, form.signed), opts.isCheckSchemaFormat)
 	if err != nil {
 		return err
 	}
+	named := map[string]bool{}
 	for _, schema := range schemaList {
 		var schemaMap map[string]interface{}
 
@@ -393,6 +399,12 @@ func validateCredential(m CredentialData, opts *credentialOptions, form afterPro
 		if err := schemas.Validate(schemaID); err != nil {
 			return err
 		}
+		named[schemaID] = true
+	}
+	// Each entry is one node, so fewer entries than nodes means one has another
+	// name or place. Counted, since a context can shorten an id.
+	if n := len(form.signed.Nodes("credentialSchema")); n > len(named) {
+		return fmt.Errorf("%w: the proof signs %d schemas and credentialSchema names %d", ErrNotCompactedForm, n, len(named))
 	}
 
 	return nil
@@ -402,8 +414,8 @@ func validateCredential(m CredentialData, opts *credentialOptions, form afterPro
 // WithSchemaLoader. The bytes are held to the digest m states for them before
 // they are evaluated: under a digest that differs, the rules are not the ones
 // the issuer meant (VC Data Model 2.0 §5.3).
-func (o *credentialOptions) schemaSource(m CredentialData) credschema.Load {
-	digests := o.relatedDigests(m)
+func (o *credentialOptions) schemaSource(m CredentialData, signed *diproof.Node) credschema.Load {
+	digests := o.relatedDigests(m, signed)
 	return func(url string) ([]byte, error) {
 		if o.loadedSchemaLoader == nil {
 			return nil, ErrNoSchemaLoader
@@ -441,16 +453,11 @@ func checkExpiration(c CredentialData, leeway time.Duration) error {
 //
 // form names the issuer when it is not c["issuer"], and the form that secures c.
 func checkRevocation(c CredentialData, options *credentialOptions, form afterProof) error {
-	// If there's no credentialStatus at all, treat as not using revocation → no error.
-	rawStatus, ok := c["credentialStatus"]
-	if !ok || rawStatus == nil {
-		return nil
-	}
-
 	// VC Data Model v2.0 §4.10: credentialStatus is a single object or a set
 	// of one or more objects; every entry is checked.
 	var entries []interface{}
-	switch v := rawStatus.(type) {
+	switch v := c["credentialStatus"].(type) {
+	case nil: // the credential does not use revocation, unless signed says so
 	case map[string]interface{}:
 		entries = []interface{}{v}
 	case []interface{}:
@@ -462,6 +469,16 @@ func checkRevocation(c CredentialData, options *credentialOptions, form afterPro
 		return fmt.Errorf("credentialStatus must be an object or an array of objects")
 	}
 
+	// Check every entry before any list is fetched, so a malformed entry or
+	// too many lists costs no fetch.
+	reads, err := readStatusEntries(entries, form)
+	if err != nil {
+		return err
+	}
+	if reads, err = addSignedEntries(reads, form.signed); err != nil || len(reads) == 0 {
+		return err
+	}
+
 	// Extract the credential's issuer DID for the issuer-match check.
 	// For JWT VCs, VC Data Model v1.1 (W3C REC 2022-03-03) §6.3.1: when "iss"
 	// is present it sets the issuer.
@@ -469,8 +486,11 @@ func checkRevocation(c CredentialData, options *credentialOptions, form afterPro
 	if issuerDID == "" {
 		issuerDID, _ = jsonmap.DIDFromField(c["issuer"])
 	}
+	if signed := form.signed.Members("issuer")["issuer"]; signed != nil && signed != issuerDID {
+		return fmt.Errorf("%w: issuer is not the one the proof signs", ErrNotCompactedForm)
+	}
 
-	digests := options.relatedDigests(c)
+	digests := options.relatedDigests(c, form.signed)
 	clientOpts := []credentialstatus.Option{
 		credentialstatus.WithResolver(options.resolver),
 		credentialstatus.WithMaxProofs(options.maxProofs),
@@ -496,12 +516,6 @@ func checkRevocation(c CredentialData, options *credentialOptions, form afterPro
 		verified:  map[string]*credentialstatus.StatusList{},
 		remaining: map[string]int{},
 	}
-	// Check every entry before any list is fetched, so a malformed entry or
-	// too many lists costs no fetch.
-	reads, err := readStatusEntries(entries, form)
-	if err != nil {
-		return err
-	}
 	for _, r := range reads {
 		lists.remaining[r.entry.ListURL]++
 	}
@@ -511,7 +525,7 @@ func checkRevocation(c CredentialData, options *credentialOptions, form afterPro
 
 	for _, r := range reads {
 		if err := lists.check(r.entry.ListURL, r.entry.Purpose, r.position); err != nil {
-			return entryError(len(entries), r.index, fmt.Errorf("failed to check revocation: %w", err))
+			return entryError(len(entries), r, fmt.Errorf("failed to check revocation: %w", err))
 		}
 	}
 	return nil
@@ -528,7 +542,8 @@ var knownStatusTypes = []string{
 
 // readEntry is a credentialStatus entry whose list will be read.
 type readEntry struct {
-	index    int
+	index    int    // in credentialStatus; below 0 for one of addSignedEntries, which has id
+	id       string // as the proof signs it
 	entry    credentialstatus.Entry
 	position int
 }
@@ -555,24 +570,123 @@ func readStatusEntries(entries []interface{}, form afterProof) ([]readEntry, err
 		entry, err := credentialstatus.ParseEntry(statusMap)
 		if err != nil {
 			err = fmt.Errorf("credentialStatus entry of type %s: %w", errtext.Value(statusMap["type"]), err)
-			return nil, entryError(len(entries), i, err)
+			return nil, entryError(len(entries), readEntry{index: i}, err)
 		}
 		if entry.IsInformational() {
 			continue
 		}
 		position, err := entry.Position()
 		if err != nil {
-			return nil, entryError(len(entries), i, err)
+			return nil, entryError(len(entries), readEntry{index: i}, err)
 		}
 		reads = append(reads, readEntry{index: i, entry: entry, position: position})
 	}
 	return reads, nil
 }
 
-// entryError names the entry's index when credentialStatus holds several.
-func entryError(count, i int, err error) error {
+// addSignedEntries adds to reads the bits that the statements under the proof
+// give the credential's status entries and reads does not have, so each bit is
+// read once and the JSON's own entries keep their order and their errors.
+//
+// It takes an entry that states a purpose, a list and an index by IRIs the SDK
+// knows (diproof.Node); one of another vocabulary is read from the JSON alone. Every
+// value is read, also one written where the document names the entry again. An entry
+// with several values for two of these members is refused: the statements do not say
+// which belong together. An entry with informational purposes alone has no bit to read.
+func addSignedEntries(reads []readEntry, signed *diproof.Node) ([]readEntry, error) {
+	type bit struct {
+		list     string
+		position int
+	}
+	const advice = "give each entry an id of its own, with one purpose, one list and one index"
+	known, own := map[bit]bool{}, map[any]bool{}
+	for _, r := range reads {
+		known[bit{r.entry.ListURL, r.position}], own[r.entry.Purpose] = true, true
+	}
+	for _, node := range signed.Nodes("credentialStatus") {
+		id, _ := node.Members("id")["id"].(string)
+		purposes, lists, indexes := node.Values("statusPurpose"), node.Values("statusListCredential"), node.Values("statusListIndex")
+		// A set bit fails whatever the purpose, so each is read for one: the JSON's own
+		// when it has one that fails.
+		var purpose any
+		for _, v := range purposes {
+			p, _ := v.(string)
+			if !(credentialstatus.Entry{Purpose: p}).IsInformational() && !own[purpose] {
+				purpose = v
+			}
+		}
+		if purpose == nil || len(lists) == 0 || len(indexes) == 0 {
+			continue
+		}
+		if min(len(lists), len(indexes)) > 1 || len(purposes) > 1 && max(len(lists), len(indexes)) > 1 {
+			return nil, fmt.Errorf("%w: the proof signs %d statusPurpose, %d statusListCredential and %d statusListIndex for the credentialStatus entry %q, and not which belong together; %s", ErrNotCompactedForm, len(purposes), len(lists), len(indexes), errtext.Clip(id), advice)
+		}
+		// Not left to ParseEntry, which would ask for the messages of a longer entry.
+		for _, size := range node.Values("statusSize") {
+			if size != any(json.Number("1")) {
+				return nil, fmt.Errorf("credentialStatus entry %q, as the proof signs it: %w: it has statusPurpose %q and statusSize %q, and the SDK reads an entry of that purpose only when it has 1 bit; %s",
+					errtext.Clip(id), credentialstatus.ErrUnsupported, errtext.Clip(fmt.Sprint(purpose)), errtext.Clip(fmt.Sprint(size)), advice)
+			}
+		}
+		// Each value is read once: one can be long, and those of another member many.
+		stated := map[string]interface{}{"statusPurpose": purpose, "statusListIndex": "0"}
+		var positions []int
+		for _, list := range lists {
+			stated["statusListCredential"] = list
+			entry, err := credentialstatus.ParseEntry(stated)
+			for i := 0; err == nil && i < len(indexes); i++ {
+				if i == len(positions) {
+					entry.Index, _ = indexes[i].(string)
+					positions = append(positions, 0)
+					positions[i], err = entry.Position()
+				}
+				if err == nil && !known[bit{entry.ListURL, positions[i]}] {
+					reads = append(reads, readEntry{index: -1, id: id, entry: entry, position: positions[i]})
+				}
+			}
+			if err != nil {
+				return nil, fmt.Errorf("credentialStatus entry %q, as the proof signs it: %w; %s", errtext.Clip(id), err, advice)
+			}
+		}
+	}
+	return reads, nil
+}
+
+// checkFormToSign refuses a credential about to get the proof given when Verify
+// would refuse its form, or what its statements give a related resource, a status entry
+// or the subject of a status list, by the functions Verify uses. What takes a fetch to
+// know is left to Verify: one more list that does not serve the entry's purpose, a
+// digest that a resource does not have. So is a credentialStatus the SDK does not read.
+func checkFormToSign(c CredentialData, given dto.Proof, jsonld processor.JSONLDOptions) error {
+	doc, signed, err := proofset.CheckFormToSign((*jsonmap.JSONMap)(&c), "VerifiableCredential", given, vcCompactedForm, jsonld)
+	if subject, ok := doc["credentialSubject"].(map[string]interface{}); ok && err == nil && hasType(doc["type"], "BitstringStatusListCredential") {
+		list, _ := subject["encodedList"].(string)
+		err = signed.CheckListSubject(list, func(p string) bool { return hasType(subject["statusPurpose"], p) })
+	}
+	var urls []string // of the schemas and lists Verify can read
+	for _, schema := range signed.Nodes("credentialSchema") {
+		urls = append(urls, fmt.Sprint(schema.Members("id")["id"]))
+	}
+	if reads, unread := readStatusEntries(convertToArray(doc["credentialStatus"]), afterProof{}); unread == nil && err == nil {
+		reads, err = addSignedEntries(reads, signed)
+		for _, r := range reads {
+			urls = append(urls, r.entry.ListURL)
+		}
+	}
+	if err == nil {
+		err = relatedresource.Of(signed.RelatedResource()).CheckAgree(relatedresource.Of(doc), jsonld, urls)
+	}
+	return err
+}
+
+// entryError names the entry's index when credentialStatus holds several, and the id and
+// the list of one that addSignedEntries adds: another object of the document states it.
+func entryError(count int, r readEntry, err error) error {
+	if r.index < 0 {
+		return fmt.Errorf("credentialStatus entry %q, as the proof signs it, with the list %q: %w", errtext.Clip(r.id), errtext.Clip(r.entry.ListURL), err)
+	}
 	if count > 1 {
-		return fmt.Errorf("credentialStatus[%d]: %w", i, err)
+		return fmt.Errorf("credentialStatus[%d]: %w", r.index, err)
 	}
 	return err
 }

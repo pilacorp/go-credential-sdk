@@ -3,6 +3,8 @@ package vc
 import (
 	"fmt"
 	"slices"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 )
 
 // requireProofBeforeStatus refuses WithCheckRevocation without WithVerifyProof.
@@ -23,6 +25,10 @@ type afterProof struct {
 	tokenTimes func() error
 	// jose is set on the forms VC-JOSE-COSE secures (vc+jwt, vc+sd-jwt, vc+cose).
 	jose bool
+	// signed is the credential in the statements a proof over its RDF signs, nil
+	// under any other. The JSON can give a signed value another name or place and
+	// keep the proof, so each check that reads the JSON reads signed too.
+	signed *diproof.Node
 }
 
 // ignoresType reports whether a check passes over an entry of the credential,
@@ -45,7 +51,7 @@ func (f afterProof) ignoresType(t interface{}, known []string) bool {
 // expired.
 //
 // A check here that reads one more member of the credential needs that member in
-// JOSECredential.requireClaimsNotWithheld too. relatedResource is not listed
+// form.signed (diproof.Node) and in JOSECredential.requireClaimsNotWithheld too. relatedResource is not listed
 // there: when it is withheld, what the checks load is held to no digest
 // (WithContextLoader says so to the caller).
 func checkAfterProof(doc CredentialData, options *credentialOptions, form afterProof) error {
@@ -61,6 +67,9 @@ func checkAfterProof(doc CredentialData, options *credentialOptions, form afterP
 	}
 	if options.isCheckExpiration {
 		if err := checkExpiration(doc, options.leeway); err != nil {
+			return fmt.Errorf("failed to check expiration: %w", err)
+		}
+		if err := checkExpiration(form.signed.Validity(), options.leeway); err != nil {
 			return fmt.Errorf("failed to check expiration: %w", err)
 		}
 		// The proof step reads exp and nbf. Without one nothing has, so

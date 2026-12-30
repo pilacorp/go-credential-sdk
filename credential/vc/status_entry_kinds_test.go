@@ -266,7 +266,7 @@ func TestVerify_StatusEntryAsIRIs(t *testing.T) {
 
 // The size of an entry is read from the entry. A credential that states it
 // elsewhere is refused when the status is checked, before a list is fetched, and
-// only then.
+// only then. Signing refuses a size of 2 stated for the entry, and signs one of 1.
 func TestVerify_StatusSizeStatedOutsideTheEntry(t *testing.T) {
 	sp, opts := p256TestIssuer(t, entriesIssuer)
 	resolver := opts[1]
@@ -274,7 +274,7 @@ func TestVerify_StatusSizeStatedOutsideTheEntry(t *testing.T) {
 	raw, err := json.Marshal(map[string]interface{}{
 		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"},
 		"type":     []interface{}{"VerifiableCredential"}, "issuer": entriesIssuer,
-		"credentialSubject": map[string]interface{}{"id": "did:example:subject", "about": map[string]interface{}{"id": id, "type": "BitstringStatusListEntry", "statusSize": 2}},
+		"credentialSubject": map[string]interface{}{"id": "did:example:subject", "about": map[string]interface{}{"id": id, "type": "BitstringStatusListEntry", "statusSize": 1}},
 		"credentialStatus": map[string]interface{}{
 			"id": id, "type": "BitstringStatusListEntry", "statusPurpose": "revocation", "statusListIndex": "5", "statusListCredential": "https://status.example/1",
 		},

@@ -32,7 +32,8 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
-// JSONMap represents a JSON object as a map.
+// JSONMap represents a JSON object as a map. Its functions sign it as it is, also when
+// Verify in vc and vp would refuse the values its statements give one object.
 type JSONMap map[string]interface{}
 
 const (
@@ -95,12 +96,16 @@ func (m *JSONMap) LegacyHexCanonicalize(opts ...processor.JSONLDOptions) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	return m.legacyHexCanonicalize(jsonld, false)
+	form, err := m.legacyHexForm(jsonld, false)
+	if err != nil {
+		return nil, err
+	}
+	return processor.ComputeDigest(form)
 }
 
-// legacyHexCanonicalize is LegacyHexCanonicalize; lossy picks the canonical
-// form SDK v1.15.1 and earlier hashed (proofVerifyConfig.lossyLegacyHex).
-func (m *JSONMap) legacyHexCanonicalize(jsonld processor.JSONLDOptions, lossy bool) ([]byte, error) {
+// legacyHexForm returns the bytes LegacyHexCanonicalize hashes; lossy picks the
+// canonical form SDK v1.15.1 and earlier hashed (proofVerifyConfig.lossyLegacyHex).
+func (m *JSONMap) legacyHexForm(jsonld processor.JSONLDOptions, lossy bool) ([]byte, error) {
 	mCopy := make(JSONMap)
 	for k, v := range *m {
 		if k != proofField {
@@ -132,7 +137,7 @@ func (m *JSONMap) legacyHexCanonicalize(jsonld processor.JSONLDOptions, lossy bo
 		return nil, nquads.ErrEmpty
 	}
 
-	return processor.ComputeDigest(canonicalDoc)
+	return canonicalDoc, nil
 }
 
 // HasMultibaseProof reports whether the first proof carries a multibase
@@ -605,6 +610,11 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	}
 	if cfg.signedChallenge && covers != coversOptions {
 		return false, ErrChallengeUnsigned
+	}
+	// An older SDK's form can lack a statement and anyone can add a proof over it, so
+	// the standard form, the same for every proof, is stored in its place.
+	if cfg.signed != nil && (*cfg.signed == nil || !cache.hashedOld) {
+		*cfg.signed = cache.hashed
 	}
 	return true, nil
 }
@@ -1125,6 +1135,9 @@ type proofVerifyConfig struct {
 	//
 	// It also accepts a proof member of "" that nobody signed (verifyAsReceived).
 	legacyForm bool
+
+	// signed is where diproof.CollectSigned has the signed statements stored.
+	signed *[]string
 }
 
 // Only vc.WithLegacyDocuments and vp.WithLegacyDocuments turn the two old forms
@@ -1132,6 +1145,9 @@ type proofVerifyConfig struct {
 func init() {
 	legacyctx.ProofOption = func(lossyHex bool) any {
 		return ProofVerifyOpt(func(c *proofVerifyConfig) { c.lossyLegacyHex, c.legacyForm = lossyHex, true })
+	}
+	diproof.CollectSigned = func(form *[]string) any {
+		return ProofVerifyOpt(func(c *proofVerifyConfig) { c.signed = form })
 	}
 }
 

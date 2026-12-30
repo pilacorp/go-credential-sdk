@@ -19,6 +19,7 @@ import (
 	gcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/mr-tron/base58"
 
+	credentialstatus "github.com/pilacorp/go-credential-sdk/credential/common/credential-status"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
@@ -638,6 +639,42 @@ func TestVC_LegacyDocumentsChecksAHexProofOverTheStandardFormFirst(t *testing.T)
 	}
 	if _, err := vc.ParseCredential(raw, append(verify, vc.WithLegacyDocuments())...); err != nil {
 		t.Fatalf("WithLegacyDocuments: %v", err)
+	}
+}
+
+// WithLegacyDocuments reads a document of hex proofs from its JSON alone, as v1.14.0
+// did, so one that names an object again with a value Verify refuses keeps verifying.
+func TestVC_LegacyDocumentsReadsAHexDocumentFromItsJSON(t *testing.T) {
+	const did = "did:example:hex-named-again"
+	contexts := []interface{}{contextV2, "https://www.w3.org/ns/credentials/examples/v2"}
+	again := func(id string, more map[string]interface{}) map[string]interface{} {
+		more["id"] = id
+		return map[string]interface{}{"id": "urn:uuid:other", "type": "Evidence", "about": more}
+	}
+	entry := map[string]interface{}{"id": "urn:uuid:s", "type": "BitstringStatusListEntry", "statusPurpose": "refresh", "statusListCredential": "https://status.example/1", "statusListIndex": "5"}
+	raw, resolver := signedHexVC(t, did, map[string]interface{}{"@context": contexts, "id": "urn:uuid:c", "type": []interface{}{"VerifiableCredential"},
+		"issuer": did, "validFrom": "2025-01-01T00:00:00Z", "credentialSubject": map[string]interface{}{"id": "did:example:s"},
+		"credentialStatus": entry, "evidence": again("urn:uuid:s", map[string]interface{}{"statusPurpose": "other"})})
+	verify := []vc.CredentialOpt{vc.WithVerifyProof(), vc.WithResolver(resolver), vc.WithCheckRevocation()}
+	if _, err := vc.ParseCredential(raw, verify...); !errors.Is(err, credentialstatus.ErrUnsupported) {
+		t.Errorf("credential without WithLegacyDocuments: %v", err)
+	}
+	if _, err := vc.ParseCredential(raw, append(verify, vc.WithLegacyDocuments())...); err != nil {
+		t.Errorf("credential: %v", err)
+	}
+
+	const examples = "https://www.w3.org/ns/credentials/examples#"
+	raw, resolver = signedHex(t, did, "authentication", map[string]interface{}{"@context": []interface{}{contextV2}, "id": "urn:uuid:p", "type": []interface{}{"VerifiablePresentation"},
+		"holder": map[string]interface{}{"id": did, examples + "about": map[string]interface{}{"id": "urn:uuid:p", examples + "validUntil": "2020-01-01T00:00:00Z"}}})
+	p, err := vp.ParseJSONPresentation(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(vp.WithResolver(resolver), vp.WithCheckExpiration()); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Errorf("presentation without WithLegacyDocuments: %v", err)
+	}
+	if err := p.Verify(vp.WithResolver(resolver), vp.WithCheckExpiration(), vp.WithLegacyDocuments()); err != nil {
+		t.Errorf("presentation: %v", err)
 	}
 }
 

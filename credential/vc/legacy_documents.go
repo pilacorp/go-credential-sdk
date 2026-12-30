@@ -28,7 +28,7 @@ import (
 // accepted. Those a status list states for its own contexts still are. The
 // signature check changes only as the two paragraphs below say. Do not rely on
 // the status of a JSON-LD credential under this option, whatever the suite of
-// its proof (see WithCheckRevocation).
+// its proof (see WithCheckRevocation). It can accept a document that nobody signed as a whole.
 //
 // On a JSON-LD credential whose every proof has the hex proofValue of SDK
 // v1.10.0 and earlier it also verifies what v1.14.0 verified, once its

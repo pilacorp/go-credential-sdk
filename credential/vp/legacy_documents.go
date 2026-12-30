@@ -37,7 +37,7 @@ import (
 // ErrNotCompactedForm, and an EcdsaSecp256k1Signature2019, multibase
 // ecdsa-rdfc-2019 or JsonWebSignature2020 proof over the form v1.8.0 to
 // v1.15.1 signed, once every @context is bundled or approved.
-// What those forms drop is then unsigned. A hex proof, and a
+// What those forms drop is then unsigned, and Verify can accept a document that nobody signed as a whole. A hex proof, and a
 // JsonWebSignature2020 proof checked that way, do not sign challenge and
 // domain either, so they are still refused with ErrChallengeUnsigned when
 // WithExpectedChallenge or WithExpectedDomain is passed: this option does not
@@ -58,7 +58,7 @@ import (
 // or, on the hex path, when a whole carried credential was moved out to the
 // presentation. Treat a member missing from such a presentation or from a
 // credential it carries, and a carried credential missing from its list, as
-// unknown: the SDK does not refuse these moves, and a verifier that sets
+// unknown: the SDK does not refuse all these moves, and a verifier that sets
 // this option takes that risk. Every @context in it is held to the bundled
 // and approved ones as WithKnownContexts says, with the same two old
 // spellings counted as bundled.

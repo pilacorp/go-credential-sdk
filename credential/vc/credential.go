@@ -635,7 +635,11 @@ func WithLeeway(d time.Duration) CredentialOpt {
 // under any proof but a JwtProof2020 is refused with ErrNotCompactedForm when it
 // states a statusSize for an entry in another object with the entry's id, or in
 // an entry without that name under an IRI whose last part, after "#", "/" or
-// ":", is statusSize.
+// ":", is statusSize. A revocation or suspension entry that such a credential names
+// again by its id is read with the values of both places; signing refuses those Verify
+// cannot read or cannot tell apart, but not a second list that does not serve
+// the purpose of the entry or cannot be fetched, which it does not know. Give
+// each entry its own id, one purpose, one list and one index.
 //
 // With WithLegacyDocuments, do not rely on this check for a JSON-LD credential:
 // values read under that option may be unsigned, the status among them, whatever
@@ -686,6 +690,9 @@ func WithLegacyStatusList() CredentialOpt {
 // only if you trust what it defines. It approves a value and supplies no
 // content: a URL in it that the SDK does not bundle still needs
 // WithContextLoader. Repeated calls add values.
+// Do not approve one that gives a name the checks read, such as validUntil or
+// digestSRI, an IRI that is not of the W3C: Verify acts on that name only while
+// the document spells it so, whatever the proof signs.
 // Pass the @context as signed: a proof suite may add its own context when it
 // signs, so read it from the signed credential, not from the contents built.
 // With WithCheckRevocation the values are approved for the status lists the

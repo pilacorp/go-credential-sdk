@@ -492,13 +492,18 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 	if err := c.checkListContext(vcMap, jsonld); err != nil {
 		return nil, withKind(ErrStatusVerification, err)
 	}
-	if err := c.verifyListProofs(vcMap, jsonld); err != nil {
+	form, err := c.verifyListProofs(vcMap, jsonld)
+	if err != nil {
 		return nil, err
 	}
 	if err := c.checkListForm(vcMap, jsonld); err != nil {
 		return nil, withKind(ErrStatusVerification, err)
 	}
-	if err := checkListResources(vcMap, jsonld); err != nil {
+	signed, err := sl.checkSigned(form, vcMap)
+	if err != nil {
+		return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential: %w", err))
+	}
+	if err := checkListResources(vcMap, signed, jsonld); err != nil {
 		return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential's own relatedResource: %w", err))
 	}
 
@@ -515,15 +520,36 @@ func (c *Client) VerifyStatusList(statusListCredentialURL, entryPurpose, issuerD
 // RDF and keep the proof. So the 2.0 context, which alone defines the member,
 // counts wherever it stands, and an entry that is a bare URL is refused: its
 // digest can stand at another mention of that URL. checkListForm has refused the
-// member itself at another mention of the list.
-func checkListResources(list jsonmap.JSONMap, jsonld processor.JSONLDOptions) error {
+// member itself at another mention of the list. The digests of signed, the list in
+// the statements its proof signs, count beside them.
+func checkListResources(list jsonmap.JSONMap, signed *diproof.Node, jsonld processor.JSONLDOptions) error {
 	if !vcdm.HasType(list["@context"], vcdm.ContextV2) {
 		return nil
 	}
 	if err := vcdm.CheckRelatedResources(list); err != nil {
 		return listFault(err)
 	}
-	return relatedresource.Of(list).CheckContexts(jsonld)
+	return relatedresource.Of(list, signed.RelatedResource()).CheckContexts(jsonld)
+}
+
+// checkSigned holds what was read from the list's JSON to the statements in form,
+// which its proof signs, and returns the list's node in them. A value they do not
+// state under an IRI the SDK knows (diproof.Node) is read from the JSON alone.
+func (sl statusListView) checkSigned(form []string, list jsonmap.JSONMap) (*diproof.Node, error) {
+	signed, err := diproof.SignedDocument(form, "VerifiableCredential", list)
+	if err != nil {
+		return nil, err
+	}
+	if err := vcdm.CheckValidity("status list credential", signed.Validity(), statusListClockSkew); err != nil {
+		return nil, listFault(err)
+	}
+	if issuer := signed.Members("issuer")["issuer"]; issuer != nil && issuer != sl.issuerDID {
+		return nil, fmt.Errorf("%w: issuer is not the one the proof signs", processor.ErrNotCompactedForm)
+	}
+	if err := signed.CheckListSubject(sl.subject.EncodedList, sl.purposes.serves); err != nil {
+		return nil, err
+	}
+	return signed, nil
 }
 
 // checkListFields reads the list's status fields and runs every check on
@@ -607,19 +633,21 @@ func listFault(err error) error {
 }
 
 // verifyListProofs verifies every proof of the list (§3.2 step 4); a failure
-// is a STATUS_VERIFICATION_ERROR.
-func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOptions) error {
+// is a STATUS_VERIFICATION_ERROR. It returns the statements they sign
+// (diproof.CollectSigned).
+func (c *Client) verifyListProofs(vcMap jsonmap.JSONMap, jsonld processor.JSONLDOptions) ([]string, error) {
 	// The purpose vc.Verify expects of a credential's proof; Data Integrity
 	// 1.0 §4.4 refuses a proof that names another purpose.
 	s := c.settings()
-	ok, err := vcMap.VerifyProof(s.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(s.maxProofs), jsonmap.WithAcceptKey(s.acceptKey), jsonmap.WithJSONLDOptions(jsonld))
+	var form []string
+	ok, err := vcMap.VerifyProof(s.resolver, "", jsonmap.WithExpectedProofPurpose("assertionMethod"), jsonmap.WithDocumentKind(jsonmap.Credential), jsonmap.WithMaxProofs(s.maxProofs), jsonmap.WithAcceptKey(s.acceptKey), jsonmap.WithJSONLDOptions(jsonld), diproof.CollectSigned(&form).(jsonmap.ProofVerifyOpt))
 	if err != nil {
-		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", listFault(err)))
+		return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof verification failed: %w", listFault(err)))
 	}
 	if !ok {
-		return withKind(ErrStatusVerification, fmt.Errorf("status list credential proof is invalid"))
+		return nil, withKind(ErrStatusVerification, fmt.Errorf("status list credential proof is invalid"))
 	}
-	return nil
+	return form, nil
 }
 
 // listForm lists the properties checkListFields, readStatusList and

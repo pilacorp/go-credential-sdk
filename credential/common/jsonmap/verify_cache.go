@@ -26,6 +26,7 @@ type digestCache struct {
 	// RDFC-1.0 N-Quads of the body without proof. ecdsa-rdfc-2019 and
 	// EcdsaSecp256k1Signature2019 hash them; ecdsa-sd-2023 relabels them. One
 	// result serves every proof of either kind.
+	// On an oldForm cache they are that form, in one piece.
 	bodyNQuads    []string
 	bodyNQuadsErr error
 	bodyNQuadsOK  bool
@@ -38,6 +39,7 @@ type digestCache struct {
 	// Digests a legacy hex proof is checked against, indexed by lossy: the
 	// standard canonical form (CanonicalizeDocumentLossless) at 0, the lossy
 	// one SDK v1.15.1 and earlier hashed (LegacyCanonicalizeDocument) at 1.
+	hexForm      [2][]string
 	hexDigest    [2][]byte
 	hexDigestErr [2]error
 	hexDigestOK  [2]bool
@@ -54,6 +56,12 @@ type digestCache struct {
 	oldForm bool
 	legacy  *digestCache
 
+	// hashed is the canonical form of the body that the last check read, so,
+	// once a proof has verified, the one its signature covers. hashedOld is set
+	// when that is the form of an older SDK.
+	hashed    []string
+	hashedOld bool
+
 	// misses counts the canonical forms this cache computed. Tests use it to
 	// check that a proof set reuses them.
 	misses int
@@ -66,6 +74,7 @@ func (c *digestCache) documentDigest(m *JSONMap) ([]byte, error) {
 		c.bodyDigest, c.bodyDigestErr = c.computeDocumentDigest(m)
 		c.bodyDigestOK = true
 	}
+	c.hashed, c.hashedOld = c.bodyNQuads, c.oldForm
 	return c.bodyDigest, c.bodyDigestErr
 }
 
@@ -80,6 +89,7 @@ func (c *digestCache) computeDocumentDigest(m *JSONMap) ([]byte, error) {
 			return nil, err
 		}
 		c.misses++
+		c.bodyNQuads = oldStatements(canonical)
 		digest := sha256.Sum256(canonical)
 		return digest[:], nil
 	}
@@ -89,6 +99,18 @@ func (c *digestCache) computeDocumentDigest(m *JSONMap) ([]byte, error) {
 	}
 	digest := sha256.Sum256(canonical)
 	return digest[:], nil
+}
+
+// oldStatements returns the canonical form an older SDK signed as one piece of
+// N-Quads, or nil when it is not in the form nquads.Parse reads: json-gold v0.7.0
+// wrote an IRI that holds a space, <, >, " or \, which the standard form refuses. The checks of
+// Verify then have the JSON alone to act on, as those releases had.
+func oldStatements(canonical []byte) []string {
+	form := string(canonical)
+	if _, err := nquads.Parse(form); err != nil {
+		return nil
+	}
+	return []string{form}
 }
 
 // canonicalNQuads runs RDFC-1.0 on body the first time and returns the cached
@@ -119,12 +141,18 @@ func (c *digestCache) legacyHexDigest(m *JSONMap, lossy bool) ([]byte, error) {
 		i = 1
 	}
 	if !c.hexDigestOK[i] {
-		c.hexDigest[i], c.hexDigestErr[i] = m.legacyHexCanonicalize(c.jsonld, lossy)
 		c.hexDigestOK[i] = true
-		if c.hexDigestErr[i] == nil {
+		var form []byte
+		if form, c.hexDigestErr[i] = m.legacyHexForm(c.jsonld, lossy); c.hexDigestErr[i] == nil {
+			c.hexForm[i] = []string{string(form)}
+			if lossy {
+				c.hexForm[i] = oldStatements(form)
+			}
+			c.hexDigest[i], c.hexDigestErr[i] = processor.ComputeDigest(form)
 			c.misses++
 		}
 	}
+	c.hashed, c.hashedOld = c.hexForm[i], c.oldForm || lossy
 	return c.hexDigest[i], c.hexDigestErr[i]
 }
 
@@ -150,7 +178,11 @@ func (c *digestCache) sdCanonicalizer(m *JSONMap) (func() ([]string, error), err
 	if err != nil {
 		return nil, err
 	}
-	return func() ([]string, error) { return c.canonicalNQuads(body) }, nil
+	return func() ([]string, error) {
+		form, err := c.canonicalNQuads(body)
+		c.hashed, c.hashedOld = form, c.oldForm
+		return form, err
+	}, nil
 }
 
 // legacyView returns a cache, kept for the rest of the call, whose
@@ -191,6 +223,7 @@ func (c *digestCache) orLegacy(verify, legacy func(*digestCache) (bool, error)) 
 		return ok, err
 	}
 	lok, lerr := legacy(c.legacyView())
+	c.hashed, c.hashedOld = c.legacy.hashed, true
 	return eitherCheck(ok, err, lok, lerr)
 }
 
