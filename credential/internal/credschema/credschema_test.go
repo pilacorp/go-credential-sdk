@@ -336,9 +336,10 @@ func TestValidate_FormatAssertion(t *testing.T) {
 }
 
 // 2020-12 Core §8.1.2: the value of a vocabulary "has no impact if the
-// implementation understands the vocabulary". Except for format (Validation §7.2.2),
-// 2019-09 does not say what false means to one that does: it stays as the evaluator
-// has it. In both, one that is not listed is not in use.
+// implementation understands the vocabulary". 2019-09 Core §8.1.2 gives false a meaning
+// only for one that does not recognize it, except for format (Validation §7.2.2). In
+// both, one that is not listed is not in use, and without the core vocabulary nothing
+// changes.
 func TestValidate_VocabularyValues(t *testing.T) {
 	const metaURL = "https://schemas.invalid/meta"
 	for _, tc := range []struct{ draft, vocabulary, breaks, want string }{ // a rule of the vocabulary that the schema or the document breaks, and the error
@@ -355,9 +356,10 @@ func TestValidate_VocabularyValues(t *testing.T) {
 		{"2019-09", "meta-data", `"title":5`, `/title`},
 		{"2019-09", "content", `"contentEncoding":5`, `/contentEncoding`},
 	} {
-		for value, refused := range map[string]bool{"true": true, "false": tc.draft == "2020-12", "absent": false} {
+		for values, refused := range map[string]bool{"true true": true, "true false": tc.vocabulary != "format", "true absent": false, "false false": false} {
+			core, value, _ := strings.Cut(values, " ")
 			prefix := `"https://json-schema.org/draft/` + tc.draft + `/vocab/`
-			vocabs := prefix + `core":true`
+			vocabs := prefix + `core":` + core
 			if value != "absent" {
 				vocabs += `,` + prefix + tc.vocabulary + `":` + value
 			}
@@ -368,7 +370,7 @@ func TestValidate_VocabularyValues(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := v.Validate(rootURL); (err != nil) != refused || refused && !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("%s, %s %s: err = %v, want refused: %v, with %s", tc.draft, tc.vocabulary, value, err, refused, tc.want)
+				t.Errorf("%s, core %s, %s %s: err = %v, want refused: %v, with %s", tc.draft, core, tc.vocabulary, value, err, refused, tc.want)
 			}
 		}
 	}

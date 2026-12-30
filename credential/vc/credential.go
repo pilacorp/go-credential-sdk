@@ -433,12 +433,13 @@ var ErrSchemaMismatch = credschema.ErrMismatch
 // If a meta-schema has a $vocabulary, the keywords of a vocabulary that it does
 // not list itself are not checked, also when it refers to the meta-schema of
 // that vocabulary by $ref (JSON Schema 2020-12 Core §8.1.2.2); format with
-// WithCheckSchemaFormat is the exception. In a 2020-12 meta-schema that lists
-// the core vocabulary with true, one listed with false counts as with true: the
-// value "has no impact if the implementation understands the vocabulary" (Core
-// §8.1.2). Except for format (Validation §7.2.2), 2019-09 does not say what
-// false means to a library that knows the vocabulary; there the SDK does not
-// check its keywords: list it with true.
+// WithCheckSchemaFormat is the exception. In a meta-schema that lists the core
+// vocabulary with true, a vocabulary of its own draft listed with false counts
+// as with true, except format in 2019-09 (Validation §7.2.2): the value "has no
+// impact if the implementation understands the vocabulary" (2020-12 Core
+// §8.1.2), and 2019-09 (Core §8.1.2) gives it a meaning only for one that does
+// not recognize it. The SDK does not know any other vocabulary, nor
+// Hyper-Schema: with false it ignores it, with true the schema cannot be used.
 //
 // Keep what $ref names in definitions, or from 2019-09 on in $defs. A part with
 // its own $id and $schema that stands elsewhere, such as under components, can
