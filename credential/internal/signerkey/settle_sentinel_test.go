@@ -16,7 +16,6 @@ func TestContradictoryDocument_IsMalformed(t *testing.T) {
 	for name, claims := range map[string]map[string]interface{}{
 		"iss is not issuer":      {"iss": "did:example:a", "issuer": "did:example:b"},
 		"neither iss nor issuer": {},
-		"issuer in another case": {"iss": "did:example:a", "Issuer": "did:example:b"},
 		"vc.issuer is not iss":   {"iss": "did:example:a", "vc": map[string]interface{}{"issuer": "did:example:b"}},
 		"issuer.id is not iss":   {"iss": "did:example:a", "issuer": map[string]interface{}{"id": "did:example:b"}},
 	} {

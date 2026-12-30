@@ -59,9 +59,8 @@ func RequireProofFor(m *jsonmap.JSONMap, targetVM string) error {
 // the party's by then, when the document names one: VerifyProof looks its key up
 // in the party's DID document.
 //
-// The caller refuses a member that differs from field, or its id, only by case
-// (vcdm.RefusePartyVariant). The error wraps refusal when the party signed
-// nothing or is not named, and jose.ErrMalformed alone when field cannot be read.
+// The error wraps refusal when the party signed nothing or is not named, and
+// jose.ErrMalformed alone when field cannot be read.
 // option ends the refusal of another DID, and only that one: it names what
 // accepts such a signer, or is empty.
 func RequireSigner(doc map[string]interface{}, proofs []dto.Proof, field string, refusal error, option string) error {

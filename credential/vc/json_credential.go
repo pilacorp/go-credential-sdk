@@ -165,9 +165,6 @@ func requireV2Context(v interface{}) error {
 // limit applies. Every route that calls it checks the compacted form itself,
 // after its options.
 func requireConformingToSign(m CredentialData, jsonld processor.JSONLDOptions) error {
-	if err := vcdm.RefuseSignerVariants(m, "issuer"); err != nil {
-		return err
-	}
 	return requireConformingJSONLD(m, vcdm.Options{Sign: true}, jsonldform.Covered{CompactedForm: true}, jsonld)
 }
 
@@ -627,11 +624,6 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			if err := options.relatedDigests(e.credentialData).CheckContexts(jsonld); err != nil {
 				return fmt.Errorf("credential verification failed: %w", err)
 			}
-		}
-		// Whoever compares the issuer, Verify or the caller, a reader that
-		// ignores case would take "Issuer" for it.
-		if err := vcdm.RefusePartyVariant("the credential", e.credentialData, "issuer"); err != nil {
-			return fmt.Errorf("credential verification failed: %w", err)
 		}
 		// Last, so the option changes only what happens to a credential every
 		// check above accepts.

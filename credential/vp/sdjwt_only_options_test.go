@@ -96,7 +96,7 @@ func TestSDOptions_RefusedOnNonSDPresentations(t *testing.T) {
 // claims set (§1.1.2.1).
 func TestCustomFields_RefusesJWTClaims(t *testing.T) {
 	resolver, _ := sdOnlyHolderKey(t)
-	for _, key := range []string{"nonce", "aud", "iat", "exp", "nbf", "iss", "vc", "vp", "Nonce"} {
+	for _, key := range []string{"nonce", "aud", "iat", "exp", "nbf", "iss", "vc", "vp"} {
 		_, err := vp.NewJOSEPresentation(sdOnlyContents(map[string]interface{}{key: "x"}),
 			vp.WithVerificationMethodKey("key-1"), vp.WithResolver(resolver))
 		if err == nil || !strings.Contains(err.Error(), "reserved") {

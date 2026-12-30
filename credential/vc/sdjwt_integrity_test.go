@@ -887,24 +887,28 @@ func TestSDJWT_SecuredClaimsStayInTheSignedPayload(t *testing.T) {
 		}
 	})
 
-	// A disclosed top-level claim whose name folds to a secured one is read as
-	// it by encoding/json, so it is refused like the claim itself; so are vc and
-	// vp (vc-jose-cose §1.1.2.1) and what folds to them.
+	// vc and vp are refused also when disclosed (vc-jose-cose §1.1.2.1). A
+	// secured claim in other letters is a claim not understood, which is ignored
+	// (§5.4).
 	discloseOne := func(name string) string {
 		d := rawDisclosure(t, "c2FsdDc3c2FsdDc3c2FsdDc3", name, "did:example:victim")
 		return signJOSEByHand(t, prov, vc.TypeVCSDJWT, issuerDID+"#key-1",
 			payload(map[string]interface{}{"_sd": []interface{}{digestOf(d)}})) + "~" + d + "~"
 	}
-	t.Run("a disclosed claim named like a secured one is refused", func(t *testing.T) {
+	t.Run("a disclosed vc or vp is refused, another name is not", func(t *testing.T) {
 		for name, want := range map[string]string{
-			"iſſuer": "only by case",
-			"ISSUER": "only by case",
 			"vc":     "carries a 'vc' claim",
 			"vp":     "carries a 'vp' claim",
-			"VC":     "only by case",
-			"VP":     "only by case",
+			"iſſuer": "",
+			"ISSUER": "",
+			"VC":     "",
+			"Foo":    "",
 		} {
-			if _, err := vc.ParseCredential([]byte(discloseOne(name)), vc.WithResolver(resolver)); err == nil || !strings.Contains(err.Error(), want) {
+			_, err := vc.ParseCredential([]byte(discloseOne(name)), vc.WithResolver(resolver), vc.WithVerifyProof())
+			if want == "" && err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 				t.Errorf("%s: err = %v, want %q", name, err, want)
 			}
 		}

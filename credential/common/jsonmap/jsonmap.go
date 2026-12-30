@@ -28,7 +28,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -448,10 +447,6 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 // JwtProof2020 presentation that names no holder passes with the key of the DID
 // in its JWT's kid.
 //
-// A member that differs only by letter case from proof, or in a checked proof
-// from verificationMethod or the jwt of a JwtProof2020 proof, is refused with
-// jose.ErrMalformed.
-//
 // A Data Integrity proof's expires and a JwtProof2020 JWT's exp, nbf and aud
 // are not checked here, since they depend on the verifier's leeway and
 // identity and on the document kind: vc Verify, vp Verify and the status list
@@ -482,9 +477,6 @@ func (m *JSONMap) VerifyProof(resolver verificationmethod.ResolverProvider, targ
 	proofs, err := m.Proofs()
 	if err != nil {
 		return false, fmt.Errorf("failed to parse proof: %w", err)
-	}
-	if err := vcdm.RefuseCaseVariant("the document", *m, "proof"); err != nil {
-		return false, err
 	}
 	if len(proofs) == 0 {
 		return false, fmt.Errorf("credential has no proof")
@@ -1265,29 +1257,22 @@ func WithJSONLDOptions(jsonld processor.JSONLDOptions) ProofVerifyOpt {
 }
 
 // checkRawProof applies the rules that read the proof as received, before any
-// DID is resolved: the decoder drops or renames the members they are about.
+// DID is resolved: the decoder drops the members they are about.
 func checkRawProof(proofType string, raw interface{}) error {
 	if err := rejectPreviousProof(raw); err != nil {
 		return err
 	}
 	m, _ := raw.(map[string]interface{})
-	if err := diproof.RefuseSignerVariants(proofType, m); err != nil {
-		return err
-	}
 	return diproof.CheckDates(proofType, m)
 }
 
 // rejectPreviousProof refuses a proof chain. Data Integrity 1.0 §4.5 needs
 // the referenced proofs inside the signed input, which this SDK does not
-// build. It reads the raw proof: the decoder drops "previousProof": null. A
-// name that differs only by case is refused too, since a reader on
-// encoding/json takes it for previousProof.
+// build. It reads the raw proof: the decoder drops "previousProof": null.
 func rejectPreviousProof(raw interface{}) error {
 	m, _ := raw.(map[string]interface{})
-	for k := range m {
-		if strings.EqualFold(k, "previousProof") {
-			return fmt.Errorf("proof has previousProof: proof chains are not supported, only proof sets")
-		}
+	if _, ok := m["previousProof"]; ok {
+		return fmt.Errorf("proof has previousProof: proof chains are not supported, only proof sets")
 	}
 	return nil
 }

@@ -27,7 +27,6 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
-	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // Signed by the SDK before ecdsa-rdfc-2019 moved to multibase proofValues
@@ -79,13 +78,6 @@ func TestVC_LegacyHexProofStillVerifies(t *testing.T) {
 	if err := cred.Verify(vc.WithResolver(resolver)); err != nil {
 		t.Fatalf("verify legacy hex credential: %v", err)
 	}
-
-	// Anyone can add a member to this proof. A reader that ignores case would
-	// take this one for who signed.
-	second := strings.Replace(legacyHexVC, `"proofValue":`, `"verificationmethod": "did:example:other#key-1", "proofValue":`, 1)
-	if _, err := vc.ParseCredential([]byte(second), vc.WithResolver(resolver), vc.WithVerifyProof()); !errors.Is(err, jose.ErrMalformed) {
-		t.Fatalf("a second verificationmethod: err = %v, want ErrMalformed", err)
-	}
 }
 
 // A hex proof signs the body only: Hash and README tell the caller that these
@@ -124,6 +116,9 @@ func TestVC_LegacyHexProofMembersAreUnsignedAndChangeHash(t *testing.T) {
 	for name, edit := range map[string]func(doc, proof map[string]interface{}){
 		"created changed": func(_, proof map[string]interface{}) { proof["created"] = "2026-09-14T08:51:58Z" },
 		"nonce added":     func(_, proof map[string]interface{}) { proof["nonce"] = "x" },
+		// The resolver knows the signer alone, so the key is not looked up here.
+		"verificationmethod added": func(_, proof map[string]interface{}) { proof["verificationmethod"] = "did:example:other#key-1" },
+		"PreviousProof added":      func(_, proof map[string]interface{}) { proof["PreviousProof"] = "urn:uuid:other" },
 		"proof listed twice": func(doc, proof map[string]interface{}) {
 			doc["proof"] = []interface{}{proof, proof}
 		},
@@ -145,6 +140,47 @@ func TestVC_LegacyHexProofMembersAreUnsignedAndChangeHash(t *testing.T) {
 				t.Fatal("the hash did not change")
 			}
 		})
+	}
+}
+
+// A hex proof signs the body and a JwtProof2020 its JWT, so a member added to
+// the proof passes, in any letters and without WithLegacyDocuments. Added to the
+// body, the same name is refused: no context defines it, nor does the JWT hold it.
+func TestVerify_AnUndefinedMemberOfAProofThatSignsNone(t *testing.T) {
+	const did = "did:example:unsigned-members"
+	hexVC, hexResolver := signedHexVC(t, did, map[string]interface{}{
+		"@context": []interface{}{"https://www.w3.org/ns/credentials/v2"}, "type": []interface{}{"VerifiableCredential"},
+		"issuer": did, "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	})
+	body := map[string]interface{}{
+		"@context": []interface{}{"https://www.w3.org/2018/credentials/v1"}, "type": []interface{}{"VerifiableCredential"},
+		"issuer": expiryTestDID, "issuanceDate": "2024-01-01T00:00:00Z", "credentialSubject": map[string]interface{}{"id": "did:example:subject"},
+	}
+	token, jwtResolver := signExpiryJWT(t, map[string]interface{}{"iss": expiryTestDID, "vc": body})
+	body["proof"] = map[string]interface{}{"type": "JwtProof2020", "jwt": token}
+
+	for _, tc := range []struct {
+		proof    string
+		raw      []byte
+		resolver vmpkg.ResolverProvider
+	}{{"hex", hexVC, hexResolver}, {"JwtProof2020", mustJSON(t, body), jwtResolver}} {
+		for _, name := range []string{"foo", "verificationmethod", "Issuer"} {
+			for _, in := range []string{"proof", "body"} {
+				var doc map[string]interface{}
+				if err := json.Unmarshal(tc.raw, &doc); err != nil {
+					t.Fatal(err)
+				}
+				if in == "proof" {
+					doc["proof"].(map[string]interface{})[name] = "did:example:other#key-1"
+				} else {
+					doc[name] = "did:example:other#key-1"
+				}
+				_, err := vc.ParseCredential(mustJSON(t, doc), vc.WithResolver(tc.resolver), vc.WithVerifyProof())
+				if accepted := err == nil; accepted != (in == "proof") {
+					t.Errorf("%s, %q in the %s: err = %v", tc.proof, name, in, err)
+				}
+			}
+		}
 	}
 }
 

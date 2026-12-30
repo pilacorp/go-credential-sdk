@@ -101,7 +101,7 @@ func TestVerify_RSAStatusListOfAnAcceptedIssuer(t *testing.T) {
 	accepted := WithStatusListIssuers(builderDID, entriesIssuer)
 	for name, tc := range map[string]struct {
 		index  string
-		issuer string // a second name for the list's issuer
+		issuer string // a member beside the list's issuer
 		opts   []CredentialOpt
 		want   error
 	}{
@@ -110,7 +110,9 @@ func TestVerify_RSAStatusListOfAnAcceptedIssuer(t *testing.T) {
 		"issuer not accepted": {index: "3", want: credentialstatus.ErrStatusVerification},
 		"issuer accepted for another credential issuer": {index: "3",
 			opts: []CredentialOpt{WithStatusListIssuers("did:example:another", entriesIssuer)}, want: credentialstatus.ErrStatusVerification},
-		"Issuer beside issuer": {index: "3", issuer: "Issuer", opts: []CredentialOpt{accepted}, want: jose.ErrMalformed},
+		// The list says Issuer is the credential's issuer; its issuer is another.
+		"Issuer beside issuer":               {index: "3", issuer: "Issuer", opts: []CredentialOpt{accepted}},
+		"Issuer beside issuer, not accepted": {index: "3", issuer: "Issuer", want: credentialstatus.ErrStatusVerification},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p256URL, _, _ := serveSignedStatusList(t, 9)

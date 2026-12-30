@@ -160,12 +160,6 @@ func (s Signed) signer() (string, error) {
 		return "", err
 	}
 
-	// A reader of the header takes the signer from iss or kid, in any case.
-	for _, name := range []string{"iss", "kid"} {
-		if err := vcdm.RefuseCaseVariant("the "+s.Format+" header", s.Header, name); err != nil {
-			return "", err
-		}
-	}
 	if onlyKid {
 		if signer, err = signerOfKid(s); err != nil {
 			return "", err
@@ -483,27 +477,8 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 		doc = inner
 	}
 
-	// A fourth door, opened by the gap between how this function reads the
-	// signer and how a consumer does. A lookup matches one exact key, while
-	// encoding/json matches a struct field case-insensitively, so "Holder" is
-	// absent here and still lands in a Holder string `json:"holder"` downstream.
-	// An attacker could sign with its own key, put its own DID in iss, and name
-	// the victim under a key this function never looks at. A consumer does not
-	// know which place a format reads a name from, so a variant is refused also
-	// where the exact name says nothing: "Issuer" beside vc, "Iss" under COSE.
-	for _, name := range []string{"vc", "vp", "iss"} {
-		if err := vcdm.RefuseCaseVariant(format, claims, name); err != nil {
-			return "", err
-		}
-	}
-	for _, members := range []map[string]interface{}{claims, doc} {
-		if err := vcdm.RefusePartyVariant(format, members, field); err != nil {
-			return "", err
-		}
-	}
-
-	// Two different questions, and conflating them opened a third door to the
-	// forgery the switch below exists to stop. A field that is absent leaves the
+	// Two different questions, and conflating them let through the forgery
+	// the switch below exists to stop. A field that is absent leaves the
 	// signer to iss, which is fine. A field that is present but holds no DID,
 	// an array or an object without a string id, is a document naming a signer
 	// this function cannot compare, and treating that as absent let an attacker

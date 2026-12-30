@@ -3,7 +3,6 @@ package vp_test
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"strings"
 	"testing"
 
@@ -11,7 +10,6 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didjwtvc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
-	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // WithRequireHolderMatch holds a proof of a JSON presentation to its holder;
@@ -78,34 +76,11 @@ func TestVerify_WithRequireHolderMatch(t *testing.T) {
 		t.Errorf("another proof names the holder: err = %v, want ErrSignerNotHolder", err)
 	}
 
-	// A reader that ignores case could take "Holder" or "ID" for what is compared.
-	for variant, members := range map[string]map[string]interface{}{
-		"Holder": {"holder": signs, "Holder": other},
-		"ID":     {"holder": map[string]interface{}{"id": signs, "ID": other}},
-	} {
-		doc = jsonmap.JSONMap{"@context": []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"},
-			"type": []interface{}{"VerifiablePresentation"}}
-		maps.Copy(doc, members)
-		if err := doc.AddECDSAProof(prov, signs+"#key-1", "authentication"); err != nil {
-			t.Fatal(err)
-		}
-		if raw, err = json.Marshal(doc); err != nil {
-			t.Fatal(err)
-		}
-		// The caller may compare it when the option does not.
-		for asked, opt := range map[string]vp.PresentationOpt{"asked for": vp.WithRequireHolderMatch(), "not asked for": vp.WithVerifyProof()} {
-			_, err = vp.ParsePresentation(raw, vp.WithResolver(resolver), opt)
-			if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), `"`+variant+`"`) {
-				t.Errorf("a second %s, the holder %s: err = %v, want it refused", variant, asked, err)
-			}
-		}
-	}
 }
 
-// The proof of a JwtProof2020 presentation is by its holder without any option,
-// so a second holder, which the signer can put in the JWT, or a second jwt, which
-// anyone can write beside the first, is refused without one too.
-func TestVerify_JwtProof2020RefusesASecondNameForItsSigner(t *testing.T) {
+// A JwtProof2020 proof is by the iss of the JWT in jwt. A claim or a member of
+// the proof in other letters is another one, and names nobody.
+func TestVerify_JwtProof2020ReadsItsSignerByExactNames(t *testing.T) {
 	k := newConfK1(t, "did:example:match-jwtproof")
 	v1 := []interface{}{"https://www.w3.org/2018/credentials/v1"}
 	carried := k.sign(t, map[string]interface{}{"iss": k.did, "nbf": 1704067200, "vc": map[string]interface{}{
@@ -121,11 +96,12 @@ func TestVerify_JwtProof2020RefusesASecondNameForItsSigner(t *testing.T) {
 		docs = append(docs, d)
 	}
 	resolver := verificationmethod.NewStaticResolver(docs...)
-	for _, tc := range []struct{ in, variant string }{{"", ""}, {"body", "Holder"}, {"body", "Iss"}, {"body", "VP"}, {"proof", "Jwt"}} {
+	for _, tc := range []struct{ in, name, refused string }{{"", "", ""}, {"body", "Holder", ""}, {"body", "Iss", ""}, {"body", "VP", ""},
+		{"proof", "Jwt", ""}, {"proof", "VerificationMethod", ""}, {"proof, alone", "Jwt", "missing jwt"}} {
 		vpClaim := map[string]interface{}{"@context": append(v1, "https://w3id.org/security/data-integrity/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"), "type": []interface{}{"VerifiablePresentation"}, "verifiableCredential": []interface{}{carried}}
 		claims := map[string]interface{}{"iss": k.did, "vp": vpClaim}
 		if tc.in == "body" {
-			claims[tc.variant] = "did:example:victim"
+			claims[tc.name] = "did:example:other"
 		}
 		// did-jwt-vc copies the claims beside vp into the presentation.
 		decoded, err := didjwtvc.DecodePresentation(claims)
@@ -134,8 +110,12 @@ func TestVerify_JwtProof2020RefusesASecondNameForItsSigner(t *testing.T) {
 		}
 		doc := decoded.Form
 		proof := map[string]interface{}{"type": "JwtProof2020", "jwt": k.sign(t, claims)}
-		if tc.in == "proof" {
-			proof[tc.variant] = "e30.e30.e30"
+		switch tc.in {
+		case "proof":
+			proof[tc.name] = "e30.e30.e30"
+		case "proof, alone":
+			proof[tc.name] = proof["jwt"]
+			delete(proof, "jwt")
 		}
 		// Another proof stands first: which kind each one is decides, not the first.
 		signed := jsonmap.JSONMap(doc)
@@ -148,35 +128,37 @@ func TestVerify_JwtProof2020RefusesASecondNameForItsSigner(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = vp.ParsePresentation(raw, vp.WithResolver(resolver), vp.WithVerifyProof())
-		if tc.variant == "" {
-			if err != nil {
-				t.Fatal(err)
-			}
-			continue
+		if tc.refused == "" && err != nil {
+			t.Errorf("%s in the %s: %v", tc.name, tc.in, err)
 		}
-		if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), `"`+tc.variant+`"`) {
-			t.Errorf("a second %s: err = %v, want it refused", tc.variant, err)
+		if tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+			t.Errorf("%s in the %s: err = %v, want %q", tc.name, tc.in, err, tc.refused)
 		}
 	}
 }
 
-// What Verify can refuse for the name of the signer is not signed.
-func TestAddProof_RefusesASecondNameForItsSigner(t *testing.T) {
-	const did = "did:example:match-signing"
+// What is signed is what is verified: a term in other letters is signed where a
+// context defines it, and refused where none does (VC Data Integrity §2.4.3).
+func TestAddProof_ANameInOtherLettersIsATermLikeAnyOther(t *testing.T) {
+	const did, v2, undefinedTerms = "did:example:match-signing", `"https://www.w3.org/ns/credentials/v2"`, `"https://www.w3.org/ns/credentials/undefined-terms/v2"`
 	resolver, prov := joseVPFixture(t, did)
-	for name, holder := range map[string]string{
-		"Holder": `"holder":"` + did + `","Holder":"did:example:victim"`,
-		"Proof":  `"holder":"` + did + `","Proof":"did:example:victim"`,
-		"ID":     `"holder":{"id":"` + did + `","ID":"did:example:victim"}`,
+	for _, members := range []string{
+		`"holder":"` + did + `","Holder":"did:example:other"`,
+		`"holder":"` + did + `","Proof":"did:example:other"`,
+		`"holder":{"id":"` + did + `","ID":"did:example:other"}`,
 	} {
-		pres, err := vp.ParseJSONPresentation([]byte(`{"@context":["https://www.w3.org/ns/credentials/v2","https://www.w3.org/ns/credentials/undefined-terms/v2"],
-			"type":["VerifiablePresentation"],` + holder + `}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = pres.AddProofByProvider(prov, vp.WithResolver(resolver))
-		if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), `"`+name+`"`) {
-			t.Errorf("a second %s: err = %v, want it refused", name, err)
+		for context, defined := range map[string]bool{v2 + "," + undefinedTerms: true, v2: false} {
+			pres, err := vp.ParseJSONPresentation([]byte(`{"@context":[` + context + `],"type":["VerifiablePresentation"],` + members + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = pres.AddProofByProvider(prov, vp.WithResolver(resolver))
+			if defined && err == nil {
+				err = pres.Verify(vp.WithResolver(resolver), vp.WithRequireHolderMatch())
+			}
+			if defined != (err == nil) {
+				t.Errorf("%s under %s: err = %v", members, context, err)
+			}
 		}
 	}
 }
