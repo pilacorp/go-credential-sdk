@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 )
 
 // KeyKind identifies the key type a verification method holds, so VM selection
@@ -432,9 +433,10 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 // as FindVerificationMethod reads them, so either spelling on either side
 // names one method.
 func idInPurposeArray(vmID, did string, arr []string) bool {
-	want := documentID(did, vmID)
+	base := vmurl.At(did)
+	want := base.Resolve(vmID)
 	for _, ref := range arr {
-		if documentID(did, ref) == want {
+		if base.Is(ref, want) {
 			return true
 		}
 	}

@@ -2,6 +2,7 @@ package verificationmethod
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -27,10 +28,11 @@ func DIDFromVerificationMethodURL(verificationMethodURL string) (string, error) 
 // FindVerificationMethod returns the VerificationMethodEntry that
 // verificationMethodURL names; the entry returned carries the absolute id.
 // The URL and the listed ids are read absolute against the document id
-// ("#k1" as did#k1). An entry written as that absolute id is matched before
+// ("#k1" as did#k1, "k1" as a path, for a DID did/k1). An entry written as that absolute id is matched before
 // one that only becomes it, so when a document lists one id both ways the
 // entry written in full is the one returned, whichever spelling the caller
-// passes. Callers that hold a bare fragment should normalize it first.
+// passes. Two different methods whose ids come to that URL, one of them by a path,
+// are refused. Callers that hold a bare fragment should normalize it first.
 // Only the methods verificationMethod lists are searched; a method a
 // relationship embeds is found with MethodFor. The method may be revoked and its
 // DID deactivated: apply RequireDocumentOf to the document first.
@@ -42,18 +44,35 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 		return nil, fmt.Errorf("verification method is empty")
 	}
 
-	want := documentID(doc.ID, verificationMethodURL)
+	base := vmurl.At(doc.ID)
+	want := base.Resolve(verificationMethodURL)
+	found := -1
 	for i := range doc.VerificationMethod {
-		if doc.VerificationMethod[i].ID == want {
-			return doc.listedMethod(i), nil
+		id := doc.VerificationMethod[i].ID
+		if !base.Is(id, want) {
+			continue
+		}
+		if found >= 0 && (vmurl.IsSegment(id) || vmurl.IsSegment(doc.VerificationMethod[found].ID)) {
+			same := doc.VerificationMethod[i]
+			same.ID = doc.VerificationMethod[found].ID
+			if !reflect.DeepEqual(same, doc.VerificationMethod[found]) {
+				return nil, errTwoMethods(want)
+			}
+		}
+		if found < 0 || id == want && doc.VerificationMethod[found].ID != want {
+			found = i
 		}
 	}
-	for i := range doc.VerificationMethod {
-		if documentID(doc.ID, doc.VerificationMethod[i].ID) == want {
-			return doc.listedMethod(i), nil
-		}
+	if found >= 0 {
+		return doc.listedMethod(found), nil
 	}
 	return nil, fmt.Errorf("verification method %q not found in DID %q document: %w", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID), ErrMethodNotFound)
+}
+
+// errTwoMethods is not ErrMethodNotFound: a caller that goes on without the method
+// must not go on without its revoked or expires.
+func errTwoMethods(id string) error {
+	return fmt.Errorf("two different verification methods have the id %q: %w", errtext.Clip(id), ErrInvalidDocument)
 }
 
 // RequireDocumentOf checks that doc, which a ResolverProvider returned for

@@ -30,3 +30,33 @@ func TestDocument(t *testing.T) {
 		}
 	}
 }
+
+// The rows with a segment are RFC 3986 §5.4.1 on its base and on a DID, where §5.2.3
+// puts a segment right under the authority (DID Core §3.2.2). Every other form stays.
+func TestBase(t *testing.T) {
+	const base, did = "http://a/b/c/d;p?q", "did:example:a"
+	for _, tc := range []struct{ document, ref, want string }{
+		{base, "g", "http://a/b/c/g"}, {base, "g.", "http://a/b/c/g."}, {base, ".g", "http://a/b/c/.g"}, {base, "g..", "http://a/b/c/g.."}, {base, "..g", "http://a/b/c/..g"},
+		{base, "#s", "http://a/b/c/d;p?q#s"}, {base, "aZ09-._~", "http://a/b/c/aZ09-._~"}, {"http://a", "g", "http://a/g"}, {"http://a?q=/x/y", "g", "http://a/g"}, {"http://a/", "g", "http://a/g"},
+		{"http://a//b", "g", "http://a//g"}, {"http://a/b/", "g", "http://a/b/g"}, {"HTTPS://Uni.example/i/1", "g", "HTTPS://Uni.example/i/g"},
+		{did, "key-1", did + "/key-1"}, {did, "#key-1", did + "#key-1"}, {did, "#", did + "#"}, {did + "?v=1", "#k", did + "?v=1#k"},
+
+		{base, "", ""}, {base, ".", "."}, {base, "..", ".."}, {base, "./g", "./g"}, {base, "g/", "g/"}, {base, "/g", "/g"}, {base, "//g", "//g"}, {base, "?y", "?y"}, {base, "g?y", "g?y"},
+		{base, "g#s", "g#s"}, {base, ";x", ";x"}, {base, "g:h", "g:h"}, {did, "a%2Fb", "a%2Fb"}, {did, "a/../b", "a/../b"}, {did, "khóa", "khóa"}, {did, "a b", "a b"},
+		{did, "did:example:b#k", "did:example:b#k"}, {base, "http://a/b/c/g", "http://a/b/c/g"},
+
+		{"", "g", "g"}, {"g", "g", "g"}, {"urn:x", "g", "g"}, {"did:", "g", "g"}, {"DID:example:a", "g", "g"}, {"did://a", "g", "g"}, {"http:///b", "g", "g"}, {"://a/b", "g", "g"}, {"1http://a/b", "g", "g"},
+		{did + "/x", "g", "g"}, {did + "?v=1", "g", "g"}, {did + "#f", "g", "g"}, {"http://a/b#f", "g", "g"},
+		{"http://a/./b", "g", "g"}, {"http://a/../b", "g", "g"}, {"http://a/b/..", "g", "g"}, {"http://a/b/.", "g", "g"}, {"http://a/..", "g", "g"},
+	} {
+		b := At(tc.document)
+		if got := b.Resolve(tc.ref); got != tc.want {
+			t.Errorf("At(%q).Resolve(%q) = %q, want %q", tc.document, tc.ref, got, tc.want)
+		}
+		for _, url := range []string{tc.want, tc.want + "x", "x" + tc.want, tc.document + tc.ref, tc.document + "/" + tc.ref, tc.ref} {
+			if got := b.Is(tc.ref, url); got != (url == tc.want) {
+				t.Errorf("At(%q).Is(%q, %q) = %v, Resolve gives %q", tc.document, tc.ref, url, got, tc.want)
+			}
+		}
+	}
+}

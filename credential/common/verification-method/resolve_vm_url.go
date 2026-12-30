@@ -96,7 +96,9 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 
 	var vm *VerificationMethodEntry
 	if pinnedKid == "" {
-		vm, err = choose(doc, purpose)
+		if vm, err = choose(doc, purpose); err == nil {
+			_, err = doc.MethodFor(purpose, vm.ID) // refuses an id that names two methods
+		}
 	} else {
 		if vm, err = doc.methodForPin(purpose, pinnedKid, url); err != nil {
 			err = pinError(err, did, pinnedKid, url)

@@ -331,3 +331,81 @@ func TestVerify_OwnDIDKey(t *testing.T) {
 		t.Errorf("err = %v after resolving %q, want ErrNoSigner after none", err, r.asked)
 	}
 }
+
+// A kid of one path segment with iss is judged as the same kid written in full, and so
+// is such an id in the document (DID Core §3.2.2, RFC 3986 §5): "key-1" is not the
+// fragment "#key-1". Other relative forms are not supported.
+// Two different keys whose ids are one URL give none.
+func TestVerify_RelativeKidAndID(t *testing.T) {
+	key, other := newKey(t), newKey(t)
+	past := time.Now().Add(-time.Hour)
+	for _, tc := range []struct{ s, dir string }{
+		{"did:example:s", "did:example:s/"},
+		{"https://university.example/issuers/565049", "https://university.example/issuers/"},
+	} {
+		s := tc.s
+		method := func(id string, key *ecdsa.PrivateKey) verificationmethod.VerificationMethodEntry {
+			return jwkMethod(id, s, &key.PublicKey)
+		}
+		revoked := func(vm verificationmethod.VerificationMethodEntry) verificationmethod.VerificationMethodEntry {
+			vm.Revoked = &past
+			return vm
+		}
+		b := verificationmethod.NewDIDDocument("did:example:b", jwkMethod("did:example:b#k", "did:example:b", &key.PublicKey))
+		type methods = []verificationmethod.VerificationMethodEntry
+		for name, c := range map[string]struct {
+			kid     string
+			methods methods
+			listed  string
+			own     bool // a JwtProof2020 proof
+			want    error
+		}{
+			"the same spelling":                      {"key-1", methods{method("key-1", key)}, "key-1", false, nil},
+			"id in full":                             {"key-1", methods{method(tc.dir+"key-1", key)}, tc.dir + "key-1", false, nil},
+			"kid in full":                            {tc.dir + "key-1", methods{method("key-1", key)}, "key-1", false, nil},
+			"one key twice":                          {"key-1", methods{method("key-1", key), method(tc.dir+"key-1", key)}, "key-1", false, nil},
+			"key of another document":                {"did:example:b#k", nil, "did:example:b#k", false, nil},
+			"id is the fragment":                     {"key-1", methods{method("#key-1", key)}, "#key-1", false, verificationmethod.ErrMethodNotFound},
+			"id is the fragment in full":             {"key-1", methods{method(s+"#key-1", key)}, s + "#key-1", false, verificationmethod.ErrMethodNotFound},
+			"kid is the fragment":                    {"#key-1", methods{method("key-1", key)}, "key-1", false, verificationmethod.ErrMethodNotFound},
+			"encoded in another way":                 {"k%65y-1", methods{method("key-1", key)}, "key-1", false, verificationmethod.ErrMethodNotFound},
+			"two keys":                               {"key-1", methods{method("key-1", key), method(tc.dir+"key-1", other)}, "key-1", false, verificationmethod.ErrInvalidDocument},
+			"two keys, other order":                  {"key-1", methods{method(tc.dir+"key-1", other), method("key-1", key)}, "key-1", false, verificationmethod.ErrInvalidDocument},
+			"revoked under the segment":              {"key-1", methods{revoked(method("key-1", key)), method(tc.dir+"key-1", key)}, "key-1", false, verificationmethod.ErrInvalidDocument},
+			"revoked under the segment, other order": {"key-1", methods{method(tc.dir+"key-1", key), revoked(method("key-1", key))}, "key-1", false, verificationmethod.ErrInvalidDocument},
+			"revoked in full":                        {"key-1", methods{method("key-1", key), revoked(method(tc.dir+"key-1", key))}, "key-1", false, verificationmethod.ErrInvalidDocument},
+			"revoked in full, other order":           {"key-1", methods{revoked(method(tc.dir+"key-1", key)), method("key-1", key)}, "key-1", false, verificationmethod.ErrInvalidDocument},
+			"path of two segments":                   {"a/key-1", methods{method("a/key-1", key)}, "a/key-1", false, verificationmethod.ErrMethodNotFound},
+			"dot segments":                           {"a/../key-1", methods{method("key-1", key)}, "key-1", false, verificationmethod.ErrMethodNotFound},
+			"not listed":                             {"key-1", methods{method("key-1", key)}, "", false, verificationmethod.ErrMethodNotFound},
+			"another key":                            {"key-1", methods{method("key-1", other)}, "key-1", false, errSignature},
+			"JwtProof2020":                           {"key-1", methods{method("key-1", key)}, "key-1", true, verificationmethod.ErrMethodNotFound},
+		} {
+			doc := &verificationmethod.DIDDocument{ID: s, VerificationMethod: c.methods, AssertionMethod: []string{c.listed}}
+			for _, iss := range []bool{true, false} {
+				claims, registered, want := map[string]interface{}{"issuer": s}, map[string]interface{}{}, c.want
+				if iss {
+					registered["iss"] = s
+				} else if c.kid == "#key-1" || c.kid == "key-1" && !c.own {
+					want = jose.ErrMalformed // VC-JOSE-COSE §4.2
+				}
+				err := Verify(context.Background(), &documentResolver{docs: docs{s: doc, "did:example:b": b}}, Signed{Format: "JWT", Claims: claims, Registered: registered, Purpose: AssertionMethod, Kid: c.kid, OwnDIDKey: c.own},
+					func(pub *ecdsa.PublicKey, _ string) error {
+						if !pub.Equal(&key.PublicKey) {
+							return errSignature
+						}
+						return nil
+					})
+				if c.own && !strings.HasPrefix(s, "did:") {
+					if err == nil {
+						t.Errorf("%s, %s, iss %v: accepted", s, name, iss)
+					}
+					continue
+				}
+				if want == nil && err != nil || want != nil && !errors.Is(err, want) {
+					t.Errorf("%s, %s, iss %v: err = %v, want %v", s, name, iss, err, want)
+				}
+			}
+		}
+	}
+}

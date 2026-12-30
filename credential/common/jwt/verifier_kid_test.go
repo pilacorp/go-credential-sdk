@@ -6,15 +6,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // VC-JOSE-COSE §4.2: with no iss the kid MUST be an absolute URL. A bare
-// "key-1" is neither absolute nor "#key-1", so it names no method, even when
-// the issuer's document holds did#key-1 and the signature is good.
+// "key-1" is not absolute, so it is refused, even when the issuer's document holds
+// did#key-1 and the signature is good.
 func TestVerifyJWT_BareKidNamesNoMethod(t *testing.T) {
 	const did = "did:example:issuer1"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -49,7 +51,7 @@ func TestVerifyJWT_BareKidNamesNoMethod(t *testing.T) {
 		t.Fatalf("absolute kid: %v", err)
 	}
 	err = NewJWTVerifier(res).VerifyJWT(sign("key-1"))
-	if err == nil || !strings.Contains(err.Error(), `verification method "key-1" not found`) {
-		t.Fatalf("bare kid: err = %v, want verification method not found", err)
+	if !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), `relative kid "key-1" requires an iss claim`) {
+		t.Fatalf("bare kid: err = %v, want ErrMalformed that asks for iss", err)
 	}
 }

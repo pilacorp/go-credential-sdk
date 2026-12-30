@@ -34,6 +34,53 @@ func Document(url string) (string, error) {
 	return document, nil
 }
 
+// Base reads the relative ids and kids of one document: "#x", and one path segment
+// such as "key-1". Any other form is left as written.
+type Base struct{ document, directory string }
+
+// At returns the Base of the document with this id. A segment follows the last "/" of its path, or the DID and
+// a "/" (RFC 3986 §5.2, DID Core §3.2.2). An id with no host, a dot segment or more than the DID reads none.
+func At(document string) Base {
+	url, _, _ := strings.Cut(document, "?")
+	scheme, rest, _ := strings.Cut(url, ":")
+	after, isURL := strings.CutPrefix(rest, "//")
+	host, path, _ := strings.Cut(after+"/", "/")
+	if (scheme == "did") == isURL || !isURL && (path != "" || url != document) || host == "" || !hasScheme(url) ||
+		strings.Contains(url, "#") || strings.Contains("/"+path, "/./") || strings.Contains("/"+path, "/../") {
+		return Base{document, ""}
+	}
+	if path == "" {
+		return Base{document, url + "/"}
+	}
+	return Base{document, url[:strings.LastIndexByte(url, '/')+1]}
+}
+
+// before returns what precedes ref in its absolute form.
+func (b Base) before(ref string) string {
+	switch {
+	case strings.HasPrefix(ref, "#"):
+		return b.document
+	case IsSegment(ref):
+		return b.directory // empty when the document reads no segment
+	}
+	return ""
+}
+
+// Resolve returns ref made absolute.
+func (b Base) Resolve(ref string) string { return b.before(ref) + ref }
+
+// Is reports whether Resolve(ref) is url, without building it: a document may list thousands of ids.
+func (b Base) Is(ref, url string) bool {
+	before, ok := strings.CutSuffix(url, ref)
+	return ok && before == b.before(ref)
+}
+
+// IsSegment reports whether ref is one path segment of unreserved characters (RFC 3986 §2.3), not "." or "..".
+func IsSegment(ref string) bool {
+	const unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+	return strings.Trim(ref, unreserved) == "" && ref != "" && ref != "." && ref != ".."
+}
+
 // hasScheme reports whether url starts with a scheme (RFC 3986 §3.1) and has
 // something after it.
 func hasScheme(url string) bool {

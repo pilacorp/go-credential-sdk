@@ -585,6 +585,7 @@ func TestRequireController_AnyURL(t *testing.T) {
 			{doc + "#key-1", doc, true},
 			{"#key-1", doc, true},
 			{doc + "/keys/1", doc, true},
+			{"key-1", doc, true}, // relative: a path under the document's URL
 			{doc + "#key-1", "https://b.example/7", false},
 			{"https://b.example/7#key-1", "https://b.example/7", false},
 			{"https://b.example/7#key-1", doc, false},
@@ -595,7 +596,7 @@ func TestRequireController_AnyURL(t *testing.T) {
 				t.Errorf("document %s, method %s, controller %q: err = %v, want ok %v", doc, tc.id, tc.controller, err, tc.ok)
 			}
 		}
-		for _, id := range []string{doc, "key-1", ""} {
+		for _, id := range []string{doc, ""} {
 			if err := RequireController(&DIDDocument{ID: doc}, &VerificationMethodEntry{ID: id, Controller: doc}); !errors.Is(err, ErrMethodNotFound) {
 				t.Errorf("document %s, method %q: err = %v, want ErrMethodNotFound", doc, id, err)
 			}
@@ -847,6 +848,45 @@ func TestResolveSigningVM_FragmentThatReadsAsAURL(t *testing.T) {
 		_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", pin, resolver)
 		if !errors.Is(err, ErrMethodNotFound) || strings.Contains(err.Error(), "fragment pin") {
 			t.Errorf("pin %s: err = %v, want ErrMethodNotFound without another pin", pin, err)
+		}
+	}
+}
+
+// A method whose id is a relative path signs under the URL the id comes to, which is
+// the kid a verifier looks up; a pin of the same letters still means the fragment.
+func TestResolveSigningVM_RelativePathID(t *testing.T) {
+	for did, want := range map[string]string{"did:example:issuer": "did:example:issuer/key-1", "https://i.example/a/1": "https://i.example/a/key-1"} {
+		key := NewSecp256k1VM(did, "x", "04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")
+		key.ID = "key-1"
+		resolver := NewStaticResolver(NewDIDDocument(did, key))
+		if _, url, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", resolver); err != nil || url != want {
+			t.Errorf("%s, no pin: %s, %v; want %s", did, url, err, want)
+		}
+		if _, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "key-1", resolver); !errors.Is(err, ErrMethodNotFound) {
+			t.Errorf("%s, pin key-1: err = %v, want ErrMethodNotFound", did, err)
+		}
+	}
+}
+
+// Without a pin a method is not chosen when another one, unequal, has the same URL by a
+// path: Verify refuses that id. Two equal ones are one method.
+func TestResolveSigningVM_TwoMethodsUnderOneURL(t *testing.T) {
+	const did, url = "did:example:issuer", "did:example:issuer/key-1"
+	segment := NewSecp256k1VM(did, "x", "04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")
+	full := segment
+	other := NewSecp256k1VM(did, "x", "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798") // the generator of the curve
+	segment.ID, full.ID, other.ID = "key-1", url, url
+	for name, tc := range map[string]struct {
+		methods []VerificationMethodEntry
+		want    error
+	}{
+		"one key":               {[]VerificationMethodEntry{segment, full}, nil},
+		"two keys":              {[]VerificationMethodEntry{segment, other}, ErrInvalidDocument},
+		"two keys, other order": {[]VerificationMethodEntry{other, segment}, ErrInvalidDocument},
+	} {
+		_, got, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", NewStaticResolver(NewDIDDocument(did, tc.methods...)))
+		if !errors.Is(err, tc.want) || tc.want == nil && got != url {
+			t.Errorf("%s: %s, %v; want %v", name, got, err, tc.want)
 		}
 	}
 }
