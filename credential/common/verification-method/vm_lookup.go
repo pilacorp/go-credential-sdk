@@ -64,7 +64,7 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 		}
 	}
 	if found >= 0 {
-		return doc.listedMethod(found), nil
+		return doc.listedMethod(base, found), nil
 	}
 	return nil, fmt.Errorf("verification method %q not found in DID %q document: %w", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID), ErrMethodNotFound)
 }
@@ -122,7 +122,7 @@ func RequireController(doc *DIDDocument, vm *VerificationMethodEntry) error {
 	if doc == nil || vm == nil {
 		return fmt.Errorf("verification method controller cannot be checked without a document and a method")
 	}
-	id := documentID(doc.ID, vm.ID)
+	id := vmurl.At(doc.ID).Resolve(vm.ID)
 	owner, err := vmurl.Document(id)
 	if err != nil {
 		return fmt.Errorf("%w: %w", err, ErrMethodNotFound)

@@ -139,16 +139,20 @@ func refusalOf(t *testing.T, err error) string {
 func TestRevokedError_NamesTheOption(t *testing.T) {
 	past := time.Now().Add(-time.Hour)
 	for reason, named := range map[string]bool{ReasonSuperseded: true, "cessationOfOperation": true, "": false, ReasonKeyCompromise: false} {
-		vm := &VerificationMethodEntry{ID: "did:example:a#key-1", Revoked: &past, RevocationReason: reason}
-		if err := vm.RequireUsableToVerify(nil); err == nil || strings.Contains(err.Error(), "WithAcceptRevokedKeys") != named || strings.Contains(err.Error(), "WithAcceptKey accepts") != named {
+		vm := VerificationMethodEntry{ID: "did:example:a#key-1", Revoked: &past, RevocationReason: reason}
+		usable := func(accept didresolver.AcceptKeyFunc) error {
+			doc := DIDDocument{ID: "did:example:a", VerificationMethod: []VerificationMethodEntry{vm}}
+			return doc.RequireUsableToVerify("assertionMethod", vm.ID, accept)
+		}
+		if err := usable(nil); err == nil || strings.Contains(err.Error(), "WithAcceptRevokedKeys") != named || strings.Contains(err.Error(), "WithAcceptKey accepts") != named {
 			t.Errorf("%q: err = %v, want both options named: %v", reason, err, named)
 		}
 		// Another rule is in use: naming the option would not help.
-		if err := vm.RequireUsableToVerify(func(didresolver.KeyInfo) bool { return false }); !errors.Is(err, ErrKeyRevoked) || strings.Contains(err.Error(), "WithAcceptRevokedKeys") {
+		if err := usable(func(didresolver.KeyInfo) bool { return false }); !errors.Is(err, ErrKeyRevoked) || strings.Contains(err.Error(), "WithAcceptRevokedKeys") {
 			t.Errorf("%q, refused by the verifier's rule: err = %v, want a revocation and no option", reason, err)
 		}
 		vm.Expires = &past
-		if err := vm.RequireUsableToVerify(nil); !errors.Is(err, ErrKeyRevoked) || strings.Contains(err.Error(), "WithAcceptRevokedKeys") {
+		if err := usable(nil); !errors.Is(err, ErrKeyRevoked) || strings.Contains(err.Error(), "WithAcceptRevokedKeys") {
 			t.Errorf("%q, expired too: err = %v, want a revocation and no option", reason, err)
 		}
 	}

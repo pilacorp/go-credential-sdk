@@ -184,3 +184,18 @@ func TestRequireAllowedKey(t *testing.T) {
 		})
 	}
 }
+
+// The document is asked too: another entry of the id revokes the key.
+func TestRequireAllowedKeyRevokedInAnotherEntry(t *testing.T) {
+	vm := verificationmethod.VerificationMethodEntry{ID: purposeVM, Type: "JsonWebKey", Controller: purposeDID}
+	revoked := vm
+	revoked.ID, revoked.Revoked = "#key-1", mustTime(t, "2020-01-01T00:00:00Z")
+	doc := &verificationmethod.DIDDocument{
+		ID:                 purposeDID,
+		VerificationMethod: []verificationmethod.VerificationMethodEntry{revoked, vm},
+		AssertionMethod:    []string{purposeVM},
+	}
+	if err := RequireAllowedKey(doc, &vm, "assertionMethod", nil); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+		t.Fatalf("err = %v, want ErrKeyRevoked", err)
+	}
+}

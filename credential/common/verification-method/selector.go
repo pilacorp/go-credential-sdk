@@ -104,11 +104,12 @@ func vmMatchesKind(vm *VerificationMethodEntry, kind KeyKind) bool {
 // listed for purpose ("authentication" or "assertionMethod"), the one with the
 // highest sequential `#key-N` index, by the preference of SelectDefaultSigningVM:
 // it passes over a JsonWebKey whose key another listed method that can sign
-// publishes in another form, and takes a key that a method reports lost only
-// when nothing else is active. A method without a fragment in its id is not put last.
+// publishes in another form, and takes a key that a method of verificationMethod, authentication or assertionMethod reports lost
+// only when nothing else is active. A method without a fragment in its id is not put last.
 // Active means the method may sign now: the DID is not deactivated
 // (RequireDocumentOf says how that is read), and the method has no revoked
-// time, a future one included, no hard reason (keyCompromise) and is not expired. It may still hold a key the
+// time, a future one included, and no hard reason (keyCompromise) in any entry of its id, and is not
+// expired, in the entry read or in verificationMethod. It may still hold a key the
 // SDK cannot sign with, such as RSA, or name a controller other than the
 // document's DID, and then no proof made with it verifies.
 //
@@ -163,8 +164,9 @@ func purposeMethods(doc *DIDDocument, purpose string) ([]*VerificationMethodEntr
 	for i := range doc.VerificationMethod {
 		written[doc.VerificationMethod[i].ID] = true
 	}
+	base := vmurl.At(doc.ID) // once: it reads the whole id of the document
 	for i := range doc.VerificationMethod {
-		vm := doc.listedMethod(i)
+		vm := doc.listedMethod(base, i)
 		if embeddedIDs[vm.ID] || vm.ID != doc.VerificationMethod[i].ID && written[vm.ID] {
 			continue
 		}
@@ -172,11 +174,11 @@ func purposeMethods(doc *DIDDocument, purpose string) ([]*VerificationMethodEntr
 	}
 
 	// The relationship's references as a set of absolute ids, read the way
-	// idInPurposeArray reads them, so each candidate (whose id is absolute)
-	// costs one lookup, not a scan of the list.
+	// idInPurposeArray reads them, so to find a candidate (whose id is absolute)
+	// among them costs one lookup, not a scan of the list.
 	listed := make(map[string]bool, len(purposeArr))
 	for _, ref := range purposeArr {
-		listed[documentID(doc.ID, ref)] = true
+		listed[base.Resolve(ref)] = true
 	}
 
 	return filterVMs(candidates, func(vm *VerificationMethodEntry) bool { return listed[vm.ID] }), nil
@@ -215,13 +217,13 @@ func latestVM(doc *DIDDocument, vms []*VerificationMethodEntry) *VerificationMet
 // is the choice for JOSE and COSE.
 //
 // It takes the latest method listed for purpose (the highest `#key-N`) that can
-// sign: one that may sign now (no revoked time, a future one included, no
+// sign: one that may sign now (no revoked time in any entry of its id, a future one included, no
 // keyCompromise, not expired), whose controller is the DID, and that holds one
 // secp256k1 or P-256 key. It passes over
 //   - a JsonWebKey whose key another such method publishes in another form, so
 //     publishing a key again as a JsonWebKey does not move these signatures to
 //     it; and
-//   - a key that any method of the document reports lost (keyCompromise, or
+//   - a key that a method of verificationMethod, authentication or assertionMethod reports lost (keyCompromise, or
 //     revoked with no reason), unless nothing else can sign.
 //
 // A method whose id has no fragment signs only when no method with one can, since no JSON proof
@@ -246,8 +248,8 @@ func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMeth
 
 // SelectDefaultJOSESigningVM is SelectDefaultSigningVM for JOSE and COSE
 // (vc+jwt, vp+jwt, vc+sd-jwt, vp+sd-jwt, vc+cose, vp+cose): the latest
-// JsonWebKey that can sign and whose key no method reports lost, one with a
-// fragment in its id before one without; when there is none, what
+// JsonWebKey that can sign and whose key is not reported lost, as SelectDefaultSigningVM reads it,
+// one with a fragment in its id before one without; when there is none, what
 // SelectDefaultSigningVM gives among the methods that may sign these formats, so a
 // JsonWebKey whose key is reported lost signs when no other method may. With a controlled identifier
 // document, VC-JOSE-COSE §4.2 requires the type JsonWebKey and the key in
@@ -276,8 +278,8 @@ func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*Verificatio
 	}
 	now := time.Now()
 	if len(doc.VerificationMethod) == 1 && len(doc.embeddedFor(purpose)) == 0 {
-		vm := doc.listedMethod(0)
-		if err := vm.signableAt(now); err != nil {
+		vm := doc.listedMethod(vmurl.At(doc.ID), 0)
+		if err := doc.signableAt(vm, now); err != nil {
 			return nil, err
 		}
 		return vm, nil
@@ -336,7 +338,7 @@ func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationM
 	if match != nil {
 		matching = filterVMs(matching, match)
 	}
-	active := filterVMs(matching, func(vm *VerificationMethodEntry) bool { return vm.signableAt(now) == nil })
+	active := filterVMs(matching, func(vm *VerificationMethodEntry) bool { return doc.signableAt(vm, now) == nil })
 	if len(active) > 0 {
 		return active, nil
 	}
@@ -344,7 +346,7 @@ func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationM
 	if refused == nil {
 		return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), ErrMethodNotFound)
 	}
-	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), refused.signableAt(now))
+	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), doc.signableAt(refused, now))
 }
 
 // signableVMs returns the methods of active, in their order, that the SDK can
@@ -415,8 +417,8 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //     To look up an absolute ID from a token without interpreting it as a pin,
 //     use DIDDocument.MethodFor. The result may be revoked, its DID deactivated,
 //     and it may be a copy that RequireController refuses.
-//     Apply RequireDocumentOf, revocation timing and purpose authorization
-//     checks separately at the verifier.
+//     To sign, use ResolveSigningVM. A verifier applies RequireDocumentOf, the
+//     purpose check and RequireUsableToVerify, which reads each entry of the id.
 func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMethodEntry, error) {
 	if kid == "" {
 		return SelectLatestActiveVMForPurpose(doc, purpose)

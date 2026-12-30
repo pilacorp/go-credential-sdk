@@ -72,7 +72,7 @@ func (b Base) Resolve(ref string) string { return b.before(ref) + ref }
 // Is reports whether Resolve(ref) is url, without building it: a document may list thousands of ids.
 func (b Base) Is(ref, url string) bool {
 	before, ok := strings.CutSuffix(url, ref)
-	return ok && before == b.before(ref)
+	return ok && (before == "" || before == b.document || before == b.directory) && before == b.before(ref) // cheap first
 }
 
 // IsSegment reports whether ref is one path segment of unreserved characters (RFC 3986 §2.3), not "." or "..".

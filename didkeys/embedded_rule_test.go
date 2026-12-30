@@ -24,7 +24,8 @@ func (r rawDoc) Resolve(context.Context, string) ([]byte, error) { return r, nil
 // (didresolver), on the VC path (HTTPResolver, then DIDDocument.MethodFor)
 // and through didkeys: an embedded method is read as written for its
 // relationship (lead decision; CID 1.0 §3.4 leaves two methods of one id
-// undefined), and two different methods of one id within one relationship
+// undefined; a revocation counts for the id, see
+// TestKeysRefusesAnIDRevokedInAnyEntry), and two different methods of one id within one relationship
 // refuse the document on every path.
 func TestEmbeddedMethodsReadOneWayOnEveryPath(t *testing.T) {
 	const did = "did:example:emb"
@@ -60,11 +61,11 @@ func TestEmbeddedMethodsReadOneWayOnEveryPath(t *testing.T) {
 		doc  map[string]any
 		want []byte // the assertionMethod key of did#k1; nil for none
 	}{
-		{"listed A revoked, assertionMethod embeds B", map[string]any{
-			"id": did, "verificationMethod": []any{method(did+"#k1", a, "revoked", "2020-01-01T00:00:00Z", "revocationReason", "keyCompromise")},
+		{"listed A, assertionMethod embeds B", map[string]any{
+			"id": did, "verificationMethod": []any{method(did+"#k1", a)},
 			"assertionMethod": []any{method(did+"#k1", b)}}, bPt},
-		{"listed A revoked, assertionMethod embeds B by a relative id", map[string]any{
-			"id": did, "verificationMethod": []any{method(did+"#k1", a, "revoked", "2020-01-01T00:00:00Z", "revocationReason", "keyCompromise")},
+		{"listed A, assertionMethod embeds B by a relative id", map[string]any{
+			"id": did, "verificationMethod": []any{method(did+"#k1", a)},
 			"assertionMethod": []any{method("#k1", b)}}, bPt},
 		{"authentication embeds A, assertionMethod embeds B", map[string]any{
 			"id": did, "authentication": []any{method(did+"#k1", a)},
