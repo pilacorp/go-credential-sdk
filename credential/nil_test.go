@@ -171,10 +171,6 @@ func TestNilOptionIsAnError(t *testing.T) {
 			_, err := credentialstatus.NewClient(opt...).VerifyStatusList("https://status.example", "revocation", "did:example:a")
 			return err
 		},
-		"credentialstatus.NewClient, unverified": func(opt ...credentialstatus.Option) error {
-			_, err := credentialstatus.NewClient(opt...).FetchStatusListCredential("https://status.example")
-			return err
-		},
 	}
 	sd, err := vc.ParseECDSASDCredential([]byte(`{"@context":["https://www.w3.org/ns/credentials/v2"],"type":["VerifiableCredential"],` +
 		`"issuer":"did:example:a","credentialSubject":{"id":"did:example:b"}}`))

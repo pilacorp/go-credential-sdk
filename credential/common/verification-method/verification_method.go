@@ -386,7 +386,7 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	dropCaseVariants(obj)
-	obj["@context"], _ = vcdm.ContextStrings(obj["@context"]) // its form is not checked
+	obj["@context"] = vcdm.ContextStrings(obj["@context"]) // its form is not checked
 	if data, err = marshalUnescaped(obj); err != nil {
 		return err
 	}

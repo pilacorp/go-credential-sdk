@@ -63,8 +63,9 @@ func TestBodyCutOffByTheDeadlineIsAnError(t *testing.T) {
 		"template, the shorter of two": func() error { return fetch(t.Context(), vc.HTTPFetcher{Client: timed, Timeout: time.Hour}) },
 		"template, context":            func() error { return fetch(soon(), vc.HTTPFetcher{Client: client}) },
 		"status list, client timeout": func() error {
-			_, err := credentialstatus.NewClient(credentialstatus.WithHTTPClient(timed)).
-				FetchStatusListCredential("https://status.example")
+			_, err := credentialstatus.NewClient(credentialstatus.WithHTTPClient(timed),
+				credentialstatus.WithResolver(verificationmethod.NewStaticResolver(&verificationmethod.DIDDocument{ID: "did:example:a"}))).
+				VerifyStatusList("https://status.example", "revocation", "did:example:a")
 			return err
 		},
 	} {
