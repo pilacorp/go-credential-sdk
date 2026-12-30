@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -147,8 +146,7 @@ func WithHTTPClient(client *http.Client) Option {
 // WithResolver sets the DID resolver used to verify the status list
 // credential's proof. A non-nil resolver is required for
 // VerifyAndCheckStatus; passing nil (or omitting the option) causes
-// VerifyAndCheckStatus to return an error. The deprecated
-// FetchAndCheckRevocation path does not require a resolver.
+// VerifyAndCheckStatus to return an error.
 func WithResolver(resolver verificationmethod.ResolverProvider) Option {
 	return verifyOption(func(s *verifySettings) { s.resolver = resolver })
 }
@@ -283,59 +281,6 @@ func (c *Client) usable() error {
 	return nil
 }
 
-// FetchAndCheckRevocation fetches the status list credential from the given
-// statusListCredential URL and checks whether the credential at the given
-// position is revoked.
-//
-// Deprecated: use Client.VerifyAndCheckStatus which also verifies the status
-// list credential's proof, issuer and validity period.
-func FetchAndCheckRevocation(statusListCredentialURL string, position int) (bool, error) {
-	client := NewClient()
-	resp, err := client.FetchStatusListCredential(statusListCredentialURL)
-	if err != nil {
-		return false, err
-	}
-
-	return IsRevoked(position, resp.Data.CredentialSubject)
-}
-
-// FetchStatusListCredential fetches and parses the status list credential
-// located at the given statusListCredential URL.
-func (c *Client) FetchStatusListCredential(statusListCredentialURL string) (*StatusListCredentialResponse, error) {
-	if err := c.usable(); err != nil {
-		return nil, err
-	}
-	if statusListCredentialURL == "" {
-		return nil, withKind(ErrMalformedValue, fmt.Errorf("statusListCredential URL is empty"))
-	}
-
-	body, err := c.fetchStatusListBody(statusListCredentialURL)
-	if err != nil {
-		return nil, withKind(ErrStatusRetrieval, err)
-	}
-
-	// @context is read apart from the type, which has no UnmarshalJSON: a struct
-	// that embeds it would take that method over and lose its own fields.
-	type dataWithContext struct {
-		StatusListCredential
-		Context any `json:"@context"`
-	}
-	type statusListResponse struct {
-		Data dataWithContext `json:"data"`
-	}
-	var result statusListResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, withKind(ErrStatusRetrieval, fmt.Errorf("failed to unmarshal status list credential JSON: %w", clippedError{err}))
-	}
-	credential := result.Data.StatusListCredential
-	var ok bool
-	if credential.Context, ok = vcdm.ContextStrings(result.Data.Context); !ok {
-		return nil, withKind(ErrStatusRetrieval, errors.New("failed to unmarshal status list credential JSON: @context is not a string, an object, null or an array of those"))
-	}
-
-	return &StatusListCredentialResponse{Data: credential}, nil
-}
-
 // fetchStatusListBody fetches the status list credential body from the given
 // URL. The HTTP response body is capped at maxResponseBodySize.
 func (c *Client) fetchStatusListBody(url string) ([]byte, error) {
@@ -382,8 +327,7 @@ func (e clippedError) Unwrap() error { return e.err }
 // before the fetch. vc.Verify skips refresh and message entries itself.
 //
 // A resolver must be set via WithResolver; calling this method without one
-// returns an error. The deprecated FetchAndCheckRevocation path does not
-// require a resolver.
+// returns an error.
 //
 // The status list credential response may be served as the credential itself
 // (has @context) or wrapped as {"data": <credential>}.
@@ -853,6 +797,9 @@ const statusListClockSkew = time.Minute
 //
 // entryPurpose is the statusPurpose from the VC's credentialStatus entry.
 // If subject.StatusPurpose does not match entryPurpose, an error is returned.
+//
+// It does not check the list's proof, issuer or validity period:
+// Client.VerifyStatusList does.
 func CheckBitStatus(position int, subject StatusListCredentialSubject, entryPurpose string) (bool, error) {
 	if subject.StatusPurpose != entryPurpose {
 		var listPurpose purposeSet
@@ -926,6 +873,9 @@ func (l *StatusList) IsSet(position int) (bool, error) {
 
 // IsRevoked checks whether a credential is revoked based on the encoded list
 // and a given status position (index in the bitstring).
+//
+// It does not check the list's proof, issuer or validity period:
+// Client.VerifyStatusList does.
 //
 // Deprecated: use CheckBitStatus which handles both W3C and legacy encodings
 // and compares the entry's statusPurpose. IsRevoked hard-codes the purpose to

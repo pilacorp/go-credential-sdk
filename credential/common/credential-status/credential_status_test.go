@@ -679,51 +679,6 @@ func TestVerifyAndCheckStatus_JwtProofSignerFromJWT(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Legacy FetchAndCheckRevocation test (unchanged)
-// ---------------------------------------------------------------------------
-
-func TestFetchAndCheckRevocation(t *testing.T) {
-	// Allow the deprecated path to reach the httptest server on 127.0.0.1.
-	SetDefaultHTTPClient(testHTTPClient())
-	t.Cleanup(func() { SetDefaultHTTPClient(nil) })
-
-	// Prepare encoded list where position 0 is revoked (bit 1).
-	raw := []byte{0x01}
-	encoded, err := util.CompressToBase64URL(raw)
-	require.NoError(t, err)
-
-	// Build a fake status list credential response.
-	respBody := StatusListCredentialResponse{
-		Data: StatusListCredential{
-			CredentialSubject: StatusListCredentialSubject{
-				EncodedList:   encoded,
-				StatusPurpose: "revocation",
-				ID:            "did:example:status/0#list",
-				Type:          "BitstringStatusList",
-			},
-			ID:         "did:example:status/0",
-			Issuer:     "did:example:issuer",
-			Proof:      map[string]interface{}{},
-			Type:       []string{"VerifiableCredential", "BitstringStatusListCredential"},
-			ValidFrom:  "2025-01-01T00:00:00Z",
-			ValidUntil: "2025-01-02T00:00:00Z",
-		},
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(respBody)
-	}))
-	defer server.Close()
-
-	url := server.URL
-
-	revoked, err := FetchAndCheckRevocation(url, 0)
-	require.NoError(t, err)
-	assert.True(t, revoked, "credential at position 0 should be revoked")
-}
-
-// ---------------------------------------------------------------------------
 // Client option tests
 // ---------------------------------------------------------------------------
 
@@ -743,7 +698,7 @@ func TestDefaultHTTPClient_RefusesLoopback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := NewClient().FetchStatusListCredential(srv.URL)
+	_, err := NewClient(WithResolver(verificationmethod.NewStaticResolver(&verificationmethod.DIDDocument{ID: "did:example:issuer"}))).VerifyStatusList(srv.URL, "revocation", "did:example:issuer")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, safehttp.ErrNonPublicAddress)
 	assert.Zero(t, hits, "the request must not reach the server")
@@ -774,8 +729,8 @@ func TestFetchStatusList_ErrorsStayShortAndOnOneLine(t *testing.T) {
 	} {
 		client := NewClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
 			return resp, nil
-		})}))
-		_, err := client.FetchStatusListCredential("https://status.example.test/1")
+		})}), WithResolver(verificationmethod.NewStaticResolver(&verificationmethod.DIDDocument{ID: "did:example:issuer"})))
+		_, err := client.VerifyStatusList("https://status.example.test/1", "revocation", "did:example:issuer")
 		require.ErrorIs(t, err, ErrStatusRetrieval, name)
 		assert.Less(t, len(err.Error()), 1<<10, name)
 		assert.NotContains(t, err.Error(), "\n", name)
@@ -787,8 +742,8 @@ func TestFetchStatusList_ErrorsStayShortAndOnOneLine(t *testing.T) {
 	refused := errors.New("proxy said\nlevel=error " + long)
 	client := NewClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
 		return nil, refused
-	})}))
-	_, err := client.FetchStatusListCredential("https://status.example.test/1")
+	})}), WithResolver(verificationmethod.NewStaticResolver(&verificationmethod.DIDDocument{ID: "did:example:issuer"})))
+	_, err := client.VerifyStatusList("https://status.example.test/1", "revocation", "did:example:issuer")
 	require.ErrorIs(t, err, refused)
 	assert.Less(t, len(err.Error()), 1<<10)
 	assert.NotContains(t, err.Error(), "\n")
@@ -800,58 +755,12 @@ func TestFetchStatusList_ErrorsStayShortAndOnOneLine(t *testing.T) {
 			body := `{"@context":["x"],"data":{"proof":` + value + `}}`
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})}), WithResolver(verificationmethod.NewStaticResolver(&verificationmethod.DIDDocument{ID: "did:example:issuer"})))
-		_, fetchErr := client.FetchStatusListCredential("https://status.example.test/1")
-		_, verifyErr := client.VerifyStatusList("https://status.example.test/1", "revocation", "did:example:issuer")
-		for name, err := range map[string]error{"FetchStatusListCredential": fetchErr, "VerifyStatusList": verifyErr} {
-			require.ErrorIs(t, err, ErrStatusRetrieval, name)
-			require.ErrorContains(t, err, "failed to unmarshal", name)
-			assert.Less(t, len(err.Error()), 1<<10, name)
-			assert.NotContains(t, err.Error(), "\n", name)
-			assert.NotContains(t, err.Error(), "\x1b", name)
-		}
-	}
-}
-
-// FetchStatusListCredential takes the forms of @context JSON-LD 1.1 §9.2 allows,
-// and refuses any other.
-func TestFetchStatusListCredential_Context(t *testing.T) {
-	const v2 = "https://www.w3.org/ns/credentials/v2"
-	for _, tc := range []struct {
-		name, context string // the member with its comma
-		want          []string
-		refused       bool
-	}{
-		{"no member", ``, nil, false},
-		{"null", `"@context":null,`, nil, false},
-		{"a string", `"@context":"https://www.w3.org/ns/credentials/v2",`, []string{v2}, false},
-		{"an object", `"@context":{"a":"urn:a"},`, nil, false},
-		{"an empty list", `"@context":[],`, []string{}, false},
-		{"a list of strings", `"@context":["https://www.w3.org/ns/credentials/v2","urn:next"],`, []string{v2, "urn:next"}, false},
-		{"a list holding an object", `"@context":["https://www.w3.org/ns/credentials/v2",{"a":"urn:a"}],`, []string{v2}, false},
-		{"a list holding null", `"@context":["https://www.w3.org/ns/credentials/v2",null],`, []string{v2}, false},
-		{"a number", `"@context":7,`, nil, true},
-		{"a boolean", `"@context":true,`, nil, true},
-		{"a list holding a number", `"@context":["https://www.w3.org/ns/credentials/v2",7],`, nil, true},
-		{"a list in a list", `"@context":[["https://www.w3.org/ns/credentials/v2"]],`, nil, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := `{"data":{` + tc.context + `"id":"https://status.example.test/1","issuer":"did:example:issuer",` +
-				`"credentialSubject":{"encodedList":"uH4sI","statusPurpose":"revocation"}}}`
-			client := NewClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-			})}))
-			got, err := client.FetchStatusListCredential("https://status.example.test/1")
-			if tc.refused {
-				require.ErrorIs(t, err, ErrStatusRetrieval)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got.Data.Context)
-			assert.Equal(t, "https://status.example.test/1", got.Data.ID)
-			assert.Equal(t, "did:example:issuer", got.Data.Issuer)
-			assert.Equal(t, "uH4sI", got.Data.CredentialSubject.EncodedList)
-			assert.Equal(t, "revocation", got.Data.CredentialSubject.StatusPurpose)
-		})
+		_, err := client.VerifyStatusList("https://status.example.test/1", "revocation", "did:example:issuer")
+		require.ErrorIs(t, err, ErrStatusRetrieval)
+		require.ErrorContains(t, err, "failed to unmarshal")
+		assert.Less(t, len(err.Error()), 1<<10)
+		assert.NotContains(t, err.Error(), "\n")
+		assert.NotContains(t, err.Error(), "\x1b")
 	}
 }
 
@@ -1144,31 +1053,6 @@ func (m *multiResolver) ResolveDocument(ctx context.Context, did string) (*verif
 		return nil, fmt.Errorf("resolver: DID %q not found", did)
 	}
 	return r.ResolveDocument(ctx, did)
-}
-
-// ---------------------------------------------------------------------------
-// Regression: Finding 4 — FetchStatusListCredential body limit
-// ---------------------------------------------------------------------------
-
-func TestFetchStatusListCredential_ResponseBodyLimit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":`))
-		padding := make([]byte, 1024)
-		for i := range padding {
-			padding[i] = ' '
-		}
-		for i := 0; i < 17*1024; i++ {
-			_, _ = w.Write(padding)
-		}
-		_, _ = w.Write([]byte(`{}}`))
-	}))
-	t.Cleanup(server.Close)
-
-	client := NewClient(WithHTTPClient(testHTTPClient()))
-	_, err := client.FetchStatusListCredential(server.URL)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "exceeds")
 }
 
 // ---------------------------------------------------------------------------
