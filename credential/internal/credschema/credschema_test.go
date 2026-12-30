@@ -100,8 +100,8 @@ func TestValidate_WhatTheLoaderIsAsked(t *testing.T) {
 		t.Errorf("asked for %q, want the id as written, then the $ref, once each", asked)
 	}
 	// Another fragment is another id, whatever the evaluator makes of it: it reads
-	// /allOf/00 as /allOf/0.
-	for _, next := range []string{rootURL + "#/allOf/0", rootURL + "#/allOf/00", rootURL + "#"} {
+	// /%61llOf/0 as /allOf/0. One with a wrong index is asked for before it is refused.
+	for _, next := range []string{rootURL + "#/allOf/0", rootURL + "#/%61llOf/0", rootURL + "#/allOf/00", rootURL + "#"} {
 		asked = nil
 		v, _ := New(nil, serve(map[string]string{rootURL: `{"allOf":[{}]}`}, &asked))
 		if err := v.Validate(rootURL); err != nil {
@@ -139,6 +139,81 @@ func TestValidate_APublishedDraftIsAskedForToo(t *testing.T) {
 	v, _ := New(map[string]interface{}{"type": 1}, serve(map[string]string{draft: `{}`}, nil))
 	if err := v.Validate(draft); !errors.Is(err, ErrMismatch) {
 		t.Errorf("a draft the loader answers for: err = %v, want ErrMismatch", err)
+	}
+}
+
+// RFC 6901 §4: array-index = %x30 / ( %x31-39 *(%x30-39) ).
+func TestValidate_ArrayIndex(t *testing.T) {
+	schema := `{"allOf":[` + strings.Repeat(`{},`, 10) + `{"required":["last"]}],"items":[{"allOf":[{}]}],
+		"definitions":{"00":{"required":["zeros"]},"+1":{"required":["plus"]},"a/b~1":{"allOf":[{}]},"named":{"$id":"#name","required":["anchored"]},"ref":{"$ref":"#/allOf/010"}}}`
+	const noIndex, notFound = "is no array index (RFC 6901 §4)", "not found"
+	for fragment, want := range map[string]string{
+		"/allOf/0":                      "",
+		"/%61llOf/%30":                  "",
+		"/allOf/10":                     `required "last"`,
+		"/definitions/00":               `required "zeros"`,
+		"/definitions/+1":               `required "plus"`,
+		"/definitions/a~1b~01/allOf/0":  "",
+		"/definitions/ref":              `required "last"`,     // what a schema refers to is its author's
+		"name":                          `required "anchored"`, // no pointer
+		"/allOf/00":                     `"00" ` + noIndex,
+		"/allOf/010":                    `"010" ` + noIndex,
+		"/allOf/%300":                   `"00" ` + noIndex,
+		"%2FallOf%2F00":                 `"00" ` + noIndex,
+		"/allOf/+0":                     `"+0" ` + noIndex,
+		"/allOf/-0":                     `"-0" ` + noIndex,
+		"/items/0/allOf/00":             `"00" ` + noIndex,
+		"/items/00/allOf/0":             `"00" ` + noIndex,
+		"/definitions/a~1b~01/allOf/00": `"00" ` + noIndex,
+		"/allOf/-":                      notFound,
+		"/allOf/":                       notFound,
+		"/allOf/٠":                      notFound,
+		"/allOf/11":                     notFound,
+		"/allOf/99999999999999999999":   notFound,
+		"/allOf/099999999999999999999":  notFound,
+		"/nowhere/00":                   notFound,
+	} {
+		id := rootURL + "#" + fragment
+		v, _ := New(map[string]interface{}{}, serve(map[string]string{id: schema}, new([]string)))
+		if err := v.Validate(id); want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: err = %v, want %q", fragment, err, want)
+		}
+	}
+	// The sender writes the index, so the error does not repeat a long one whole.
+	id := rootURL + "#/allOf/" + strings.Repeat("0", 5000)
+	v, _ := New(map[string]interface{}{}, serve(map[string]string{id: schema}, new([]string)))
+	if err := v.Validate(id); err == nil || !strings.Contains(err.Error(), noIndex) || len(err.Error()) > 1000 {
+		t.Errorf("a long index: err = %.300v, want it cut", err)
+	}
+}
+
+// The index is held against the document that the evaluator uses: its own copy
+// of a published draft, or else the first one returned for the URL, also when a
+// $ref asked for it.
+func TestValidate_ArrayIndexInTheDocumentInUse(t *testing.T) {
+	const refURL, draft = "https://schemas.invalid/other.json", "http://json-schema.org/draft-07/schema#/properties/type/anyOf/"
+	const array, object = `{"allOf":[{}]}`, `{"allOf":{"00":{}}}`
+	for title, tc := range map[string]struct {
+		schemas map[string]string
+		first   string
+		id      string
+		refused bool
+	}{
+		"a draft":                        {map[string]string{draft + "00": `{}`}, "", draft + "00", true},
+		"a draft, an index":              {map[string]string{draft + "0": `[]`}, "", draft + "0", false},
+		"an array first":                 {map[string]string{rootURL: array, rootURL + "#/allOf/00": object}, rootURL, rootURL + "#/allOf/00", true},
+		"an array first, asked by $ref":  {map[string]string{rootURL: `{"$ref":"` + refURL + `"}`, refURL: array, refURL + "#/allOf/00": object}, rootURL, refURL + "#/allOf/00", true},
+		"an object first":                {map[string]string{rootURL: object, rootURL + "#/allOf/00": array}, rootURL, rootURL + "#/allOf/00", false},
+		"an object first, asked by $ref": {map[string]string{rootURL: `{"$ref":"` + refURL + `"}`, refURL: object, refURL + "#/allOf/00": array}, rootURL, refURL + "#/allOf/00", false},
+	} {
+		v, _ := New(map[string]interface{}{}, serve(tc.schemas, new([]string)))
+		if tc.first != "" {
+			_ = v.Validate(tc.first) // allOf that is no array makes the whole unusable
+		}
+		err := v.Validate(tc.id)
+		if refused := err != nil && strings.Contains(err.Error(), "is no array index"); refused != tc.refused {
+			t.Errorf("%s: err = %v, want the index refused: %v", title, err, tc.refused)
+		}
 	}
 }
 
