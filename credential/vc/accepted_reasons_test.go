@@ -12,7 +12,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -70,14 +70,14 @@ func TestVerify_RevokedKeyAndAcceptedReasons(t *testing.T) {
 	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
 	superseded := vc.WithAcceptRevokedKeys(vmpkg.ReasonSuperseded)
 	// The example of WithAcceptKey: one method revoked with no reason.
-	unexplained := vc.WithAcceptKey(func(k didresolver.KeyInfo) bool {
+	unexplained := vc.WithAcceptKey(func(k didcore.KeyInfo) bool {
 		if k.ID == did+"#key-1" && k.RevocationReason == "" {
 			k.Revoked = time.Time{}
 		}
-		return didresolver.DefaultAcceptKey(k)
+		return didcore.DefaultAcceptKey(k)
 	})
 	answers := func(accept bool) vc.CredentialOpt {
-		return vc.WithAcceptKey(func(didresolver.KeyInfo) bool { return accept })
+		return vc.WithAcceptKey(func(didcore.KeyInfo) bool { return accept })
 	}
 
 	for _, tc := range []struct {
@@ -105,7 +105,7 @@ func TestVerify_RevokedKeyAndAcceptedReasons(t *testing.T) {
 		{"no reason, own rule, expired", &past, &past, "", []vc.CredentialOpt{unexplained}, false, true},
 		{"keyCompromise, own rule for no reason", &past, nil, vmpkg.ReasonKeyCompromise, []vc.CredentialOpt{unexplained}, false, false},
 		{"superseded, own rule for no reason", &past, nil, vmpkg.ReasonSuperseded, []vc.CredentialOpt{unexplained}, false, false},
-		{"superseded, the default as own rule", &past, nil, vmpkg.ReasonSuperseded, []vc.CredentialOpt{vc.WithAcceptKey(didresolver.DefaultAcceptKey)}, false, false},
+		{"superseded, the default as own rule", &past, nil, vmpkg.ReasonSuperseded, []vc.CredentialOpt{vc.WithAcceptKey(didcore.DefaultAcceptKey)}, false, false},
 		{"own rule that accepts every key", &past, &past, vmpkg.ReasonKeyCompromise, []vc.CredentialOpt{answers(true)}, true, false},
 		{"own rule, then nil", &past, nil, "", []vc.CredentialOpt{unexplained, vc.WithAcceptKey(nil)}, true, false},
 		{"own rule after the reasons", &past, nil, vmpkg.ReasonSuperseded, []vc.CredentialOpt{superseded, answers(false)}, false, false},
@@ -166,7 +166,7 @@ func TestWithAcceptKey_AskedOnceTheSignatureHolds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = cred.Verify(resolver, vc.WithAcceptKey(func(didresolver.KeyInfo) bool { asked++; return true }))
+			err = cred.Verify(resolver, vc.WithAcceptKey(func(didcore.KeyInfo) bool { asked++; return true }))
 			if err == nil || asked != 0 {
 				t.Errorf("err = %v after asking %d times, want a refusal and no question", err, asked)
 			}

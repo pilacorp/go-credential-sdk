@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -17,13 +17,13 @@ import (
 // later one is used, as of WithResolver and WithBaseURL. The zero Rule leaves
 // the default of verificationmethod.VerificationMethodEntry.RequireUsableToVerify.
 type Rule struct {
-	accept  didresolver.AcceptKeyFunc
+	accept  didcore.AcceptKeyFunc
 	reasons []string // what accept was made of, when the short form is in use
 	err     error
 }
 
 // UseAcceptKey is WithAcceptKey; nil changes nothing.
-func (r *Rule) UseAcceptKey(accept didresolver.AcceptKeyFunc) {
+func (r *Rule) UseAcceptKey(accept didcore.AcceptKeyFunc) {
 	if accept != nil {
 		r.accept, r.reasons = accept, nil
 	}
@@ -35,7 +35,7 @@ func (r *Rule) AddReasons(reasons ...string) {
 	err := checkReasons(reasons)
 	if err == nil {
 		r.reasons = append(slices.Clip(r.reasons), reasons...)
-		r.accept, err = didresolver.AcceptRevokedKeys(r.reasons...)
+		r.accept, err = didcore.AcceptRevokedKeys(r.reasons...)
 	}
 	if r.err == nil {
 		r.err = err
@@ -50,7 +50,7 @@ func (r *Rule) IsSet() bool { return r.accept != nil || r.err != nil }
 func (r *Rule) Err() error { return r.err }
 
 // AcceptKey returns the rule, nil for the default.
-func (r *Rule) AcceptKey() didresolver.AcceptKeyFunc { return r.accept }
+func (r *Rule) AcceptKey() didcore.AcceptKeyFunc { return r.accept }
 
 func checkReasons(reasons []string) error {
 	if len(reasons) == 0 {

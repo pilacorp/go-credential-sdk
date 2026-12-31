@@ -9,7 +9,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -78,11 +78,11 @@ func TestVerify_RevokedKeysAndAcceptedReasons(t *testing.T) {
 	const inForce, superseded, compromised = "in force", vmpkg.ReasonSuperseded, vmpkg.ReasonKeyCompromise
 	both := vp.WithAcceptRevokedKeys(superseded)
 	issuers := vp.WithVCValidation(vc.WithAcceptRevokedKeys(superseded))
-	holdersKey := vp.WithAcceptKey(func(k didresolver.KeyInfo) bool { return strings.HasPrefix(k.ID, holder+"#") })
-	everyKey := vp.WithAcceptKey(func(didresolver.KeyInfo) bool { return true })
-	issuersByRule := vp.WithVCValidation(vc.WithAcceptKey(func(k didresolver.KeyInfo) bool { return strings.HasPrefix(k.ID, issuer+"#") }))
-	theDefault := vp.WithAcceptKey(didresolver.DefaultAcceptKey)
-	issuersByDefault := vp.WithVCValidation(vc.WithAcceptKey(didresolver.DefaultAcceptKey))
+	holdersKey := vp.WithAcceptKey(func(k didcore.KeyInfo) bool { return strings.HasPrefix(k.ID, holder+"#") })
+	everyKey := vp.WithAcceptKey(func(didcore.KeyInfo) bool { return true })
+	issuersByRule := vp.WithVCValidation(vc.WithAcceptKey(func(k didcore.KeyInfo) bool { return strings.HasPrefix(k.ID, issuer+"#") }))
+	theDefault := vp.WithAcceptKey(didcore.DefaultAcceptKey)
+	issuersByDefault := vp.WithVCValidation(vc.WithAcceptKey(didcore.DefaultAcceptKey))
 	presentations := map[string]vp.Presentation{"JSON": jsonPres, "vp+jwt": josePres, "vp+cose": cosePres, "VP 1.1 JWT": jwtPres}
 	for _, tc := range []struct {
 		name           string

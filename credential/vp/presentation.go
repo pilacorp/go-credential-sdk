@@ -18,7 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/kbjwt"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/keyrule"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -271,10 +271,10 @@ func WithMaxProofs(n int) PresentationOpt {
 // accepting a revoked one gives up. It holds for the presentation, for every
 // credential verified in it and for their status lists. To give the credentials
 // another rule, or to set one for them alone, pass the vc option through
-// WithVCValidation; vc.WithAcceptKey(didresolver.DefaultAcceptKey) there keeps the
+// WithVCValidation; vc.WithAcceptKey(didcore.DefaultAcceptKey) there keeps the
 // default for them, while nil leaves this rule in force. Of this option and
 // WithAcceptRevokedKeys the later one is used; nil changes nothing.
-func WithAcceptKey(accept didresolver.AcceptKeyFunc) PresentationOpt {
+func WithAcceptKey(accept didcore.AcceptKeyFunc) PresentationOpt {
 	return func(p *presentationOptions) { p.keyRule.UseAcceptKey(accept) }
 }
 

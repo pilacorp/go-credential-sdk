@@ -28,7 +28,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -1075,7 +1075,7 @@ type proofVerifyConfig struct {
 	// maxProofs caps the proofs a document may carry; 0 means no cap.
 	maxProofs int
 	// acceptKey is the rule for a key's revoked and expires; nil accepts neither.
-	acceptKey didresolver.AcceptKeyFunc
+	acceptKey didcore.AcceptKeyFunc
 	// signedChallenge refuses a proof that does not sign its challenge and
 	// domain.
 	signedChallenge bool
@@ -1145,7 +1145,7 @@ func WithExpectedProofPurpose(purpose string) ProofVerifyOpt {
 
 // WithAcceptKey sets the rule for the revoked and the expires of each key that
 // signed, as vc.WithAcceptKey says. nil is the default: neither.
-func WithAcceptKey(accept didresolver.AcceptKeyFunc) ProofVerifyOpt {
+func WithAcceptKey(accept didcore.AcceptKeyFunc) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) { cfg.acceptKey = accept }
 }
 

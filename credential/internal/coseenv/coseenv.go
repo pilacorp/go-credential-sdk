@@ -21,7 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/joseenv"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // Profile is what differs between the credential and the presentation path.
@@ -268,7 +268,7 @@ func (m Message) Signed() bool { return len(m.raw) > 0 }
 // Signed.AcceptKey. A presentation that names no signer is signed by the DID of
 // its protected kid, never of an unprotected one. A payload whose type names
 // the other kind, or both, is refused as on the JWT route.
-func (m Message) Verify(resolver verificationmethod.ResolverProvider, accept didresolver.AcceptKeyFunc) error {
+func (m Message) Verify(resolver verificationmethod.ResolverProvider, accept didcore.AcceptKeyFunc) error {
 	if !m.Signed() {
 		return fmt.Errorf("%s is not signed", m.profile.Kind)
 	}

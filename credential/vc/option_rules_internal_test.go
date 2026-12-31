@@ -12,7 +12,7 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules/optrulestest"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // Every exported option either has rows in credentialRules or is listed here
@@ -41,7 +41,7 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithProofVerificationMethod": getOptions(WithProofVerificationMethod("did:example:issuer#key-1")),
 		"WithExpectedProofPurpose":    getOptions(WithExpectedProofPurpose("authentication")),
 		"WithLegacyDocuments":         getOptions(WithLegacyDocuments()),
-		"WithAcceptKey":               getOptions(WithAcceptKey(didresolver.DefaultAcceptKey)),
+		"WithAcceptKey":               getOptions(WithAcceptKey(didcore.DefaultAcceptKey)),
 		"WithAcceptRevokedKeys":       getOptions(WithAcceptRevokedKeys("superseded")),
 		"WithKnownContexts":           getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
 	}

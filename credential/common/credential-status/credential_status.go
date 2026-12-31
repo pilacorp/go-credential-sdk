@@ -31,7 +31,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -81,7 +81,7 @@ type verifySettings struct {
 	resolver         verificationmethod.ResolverProvider
 	acceptLegacyList bool
 	maxProofs        int
-	acceptKey        didresolver.AcceptKeyFunc
+	acceptKey        didcore.AcceptKeyFunc
 	audience         string
 	// acceptedLists is what WithAcceptedListIssuers named, last call first.
 	acceptedLists *acceptedLists
@@ -209,7 +209,7 @@ func WithMaxProofs(n int) Option {
 // WithAcceptKey sets the rule for the revoked and the expires of the key that
 // signed a status list, as vc.WithAcceptKey does for a credential; vc Verify
 // passes its own rule here. nil is the default: neither.
-func WithAcceptKey(accept didresolver.AcceptKeyFunc) Option {
+func WithAcceptKey(accept didcore.AcceptKeyFunc) Option {
 	return verifyOption(func(s *verifySettings) { s.acceptKey = accept })
 }
 

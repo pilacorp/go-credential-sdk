@@ -7,7 +7,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules/optrulestest"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // Every exported option either has rows in presentationRules or is listed
@@ -28,7 +28,7 @@ func TestEveryPresentationOptionIsDecided(t *testing.T) {
 		"WithProofVerificationMethod": getOptions(WithProofVerificationMethod("did:example:holder#key-1")),
 		"WithExpectedProofPurpose":    getOptions(WithExpectedProofPurpose("assertionMethod")),
 		"WithLegacyDocuments":         getOptions(WithLegacyDocuments()),
-		"WithAcceptKey":               getOptions(WithAcceptKey(didresolver.DefaultAcceptKey)),
+		"WithAcceptKey":               getOptions(WithAcceptKey(didcore.DefaultAcceptKey)),
 		"WithAcceptRevokedKeys":       getOptions(WithAcceptRevokedKeys("superseded")),
 		"WithKnownContexts":           getOptions(WithKnownContexts([]string{"https://www.w3.org/ns/credentials/v2"})),
 		"WithAcceptUnsignedChallenge": getOptions(WithAcceptUnsignedChallenge()),

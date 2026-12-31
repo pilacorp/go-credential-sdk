@@ -14,7 +14,7 @@ import (
 	pilacrpto "github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 const e2ePrivHex = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
@@ -360,7 +360,7 @@ func TestVerifyProof_RevokedKey_AcceptedByReason(t *testing.T) {
 	if ok, err := m.VerifyProof(resolver, ""); ok || !errors.Is(err, verificationmethod.ErrKeyRevoked) {
 		t.Fatalf("ok = %v, err = %v, want ErrKeyRevoked", ok, err)
 	}
-	if ok, err := m.VerifyProof(resolver, "", jsonmap.WithAcceptKey(func(k didresolver.KeyInfo) bool { return k.RevocationReason == verificationmethod.ReasonSuperseded })); !ok || err != nil {
+	if ok, err := m.VerifyProof(resolver, "", jsonmap.WithAcceptKey(func(k didcore.KeyInfo) bool { return k.RevocationReason == verificationmethod.ReasonSuperseded })); !ok || err != nil {
 		t.Fatalf("superseded accepted: ok = %v, err = %v", ok, err)
 	}
 }

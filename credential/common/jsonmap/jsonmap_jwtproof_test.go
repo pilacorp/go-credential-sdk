@@ -17,7 +17,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didjwtvc"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -298,7 +298,7 @@ func TestJwtProof2020_RevokedKeyJudgedAtNow(t *testing.T) {
 		name    string
 		reason  string
 		claims  map[string]interface{}
-		accept  didresolver.AcceptKeyFunc
+		accept  didcore.AcceptKeyFunc
 		revoked bool
 	}{
 		{"superseded, iat before", verificationmethod.ReasonSuperseded, map[string]interface{}{"iat": before}, nil, true},
