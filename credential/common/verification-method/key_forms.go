@@ -13,7 +13,7 @@ type keyForms struct {
 	// repeated holds the keys a signable method listed for the purpose
 	// publishes in another form than a JsonWebKey.
 	repeated map[string]bool
-	// lost holds the keys a method anywhere in the document reports lost.
+	// lost holds the keys that a method of verificationMethod, authentication or assertionMethod reports lost.
 	lost map[string]bool
 }
 
@@ -60,8 +60,7 @@ func (f keyForms) isRepeat(vm *VerificationMethodEntry) bool {
 	return ok && f.repeated[key]
 }
 
-// isCompromised reports whether a method of the document reports the key of vm
-// lost. vm itself never does: it is active, and signableAt refuses every method
+// isCompromised reports whether the key of vm is in lost. vm itself never does: it is active, and signableAt refuses every method
 // isLost accepts.
 func (f keyForms) isCompromised(vm *VerificationMethodEntry) bool {
 	if len(f.lost) == 0 {

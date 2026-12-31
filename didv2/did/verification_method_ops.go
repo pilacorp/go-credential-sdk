@@ -50,10 +50,10 @@ func (doc *DIDDocument) indexOfMethod(idOrFragment string) int {
 		return -1
 	}
 
-	target := canonicalVMID(doc.Id, idOrFragment)
+	target := vmid.Short(doc.Id, idOrFragment)
 
 	return slices.IndexFunc(doc.VerificationMethod, func(vm VerificationMethod) bool {
-		return canonicalVMID(doc.Id, vm.Id) == target
+		return vmid.Short(doc.Id, vm.Id) == target
 	})
 }
 
@@ -146,7 +146,7 @@ func (doc *DIDDocument) AddVerificationMethod(vm VerificationMethod, purposes []
 	if doc.FindVerificationMethod(vm.Id) != nil {
 		return "", fmt.Errorf("verification method already exists: %s", errtext.Quote(vm.Id))
 	}
-	for _, p := range doc.purposesListing(map[string]struct{}{vm.Id: {}}) {
+	for _, p := range doc.purposesListing(map[string]struct{}{vmid.Short(doc.Id, vm.Id): {}}) {
 		if !slices.Contains(purposes, p) {
 			return "", fmt.Errorf("%s already names %s, which no verification method has: ask for that purpose too, or delete the entry from the document's %s list, and set the list to nil when that was its only entry",
 				p, errtext.Quote(vm.Id), p)
@@ -541,19 +541,18 @@ func (doc *DIDDocument) removePurpose(p VerificationPurpose, kid string) error {
 // addRefNormalized rewrites every entry in arr to canonical form, dedupes,
 // then appends `kid` (also canonicalised) if not already present.
 func addRefNormalized(arr []string, kid, did string) []string {
-	target := canonicalVMID(did, kid)
 	seen := make(map[string]struct{}, len(arr)+1)
 	out := make([]string, 0, len(arr)+1)
 	for _, x := range arr {
-		c := canonicalVMID(did, x)
-		if _, dup := seen[c]; dup {
+		id := vmid.Short(did, x)
+		if _, dup := seen[id]; dup {
 			continue
 		}
-		seen[c] = struct{}{}
-		out = append(out, c)
+		seen[id] = struct{}{}
+		out = append(out, canonicalVMID(did, x))
 	}
-	if _, dup := seen[target]; !dup {
-		out = append(out, target)
+	if _, dup := seen[vmid.Short(did, kid)]; !dup {
+		out = append(out, canonicalVMID(did, kid))
 	}
 
 	return out
@@ -568,19 +567,15 @@ func removeRefNormalized(arr []string, kid, did string) []string {
 		return arr
 	}
 
-	target := canonicalVMID(did, kid)
-	seen := make(map[string]struct{}, len(arr))
+	seen := map[string]struct{}{vmid.Short(did, kid): {}}
 	out := make([]string, 0, len(arr))
 	for _, x := range arr {
-		c := canonicalVMID(did, x)
-		if c == target {
+		id := vmid.Short(did, x)
+		if _, drop := seen[id]; drop {
 			continue
 		}
-		if _, dup := seen[c]; dup {
-			continue
-		}
-		seen[c] = struct{}{}
-		out = append(out, c)
+		seen[id] = struct{}{}
+		out = append(out, canonicalVMID(did, x))
 	}
 
 	return out
@@ -591,18 +586,18 @@ func removeRefNormalized(arr []string, kid, did string) []string {
 func (doc *DIDDocument) purposesOf(indexes []int) []VerificationPurpose {
 	ids := make(map[string]struct{}, len(indexes))
 	for _, i := range indexes {
-		ids[canonicalVMID(doc.Id, doc.VerificationMethod[i].Id)] = struct{}{}
+		ids[vmid.Short(doc.Id, doc.VerificationMethod[i].Id)] = struct{}{}
 	}
 
 	return doc.purposesListing(ids)
 }
 
 // purposesListing returns the purposes whose list names any of ids, which are in
-// the full form canonicalVMID gives.
+// the form vmid.Short gives.
 func (doc *DIDDocument) purposesListing(ids map[string]struct{}) []VerificationPurpose {
 	lists := func(refs []string) bool {
 		return slices.ContainsFunc(refs, func(ref string) bool {
-			_, ok := ids[canonicalVMID(doc.Id, ref)]
+			_, ok := ids[vmid.Short(doc.Id, ref)]
 			return ok
 		})
 	}

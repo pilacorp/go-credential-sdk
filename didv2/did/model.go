@@ -11,6 +11,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/didv2/did/jsoncanonicalizer"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/didv2/internal/vmid"
 )
 
 // DIDType represents the type of DID being issued.
@@ -183,7 +184,7 @@ func (doc *DIDDocument) Validate() error {
 		return fmt.Errorf("controller %w: set it to the DID of the issuer that registered the document, or to the document's id when the DID is its own issuer (DID Core 1.0 §5.1.2)", err)
 	}
 
-	seen := make(map[string]struct{}, len(doc.VerificationMethod)) // full ids
+	seen := make(map[string]struct{}, len(doc.VerificationMethod)) // vmid.Short
 	jwks := make(map[keyID]string)                                 // the id of the JsonWebKey method of each key
 	for i, vm := range doc.VerificationMethod {
 		if vm.Id == "" {
@@ -191,17 +192,19 @@ func (doc *DIDDocument) Validate() error {
 		}
 		// "#key-1" and "<did>#key-1" name one resource (DID Core 1.0 §3.2.2), and
 		// several methods with one id are undefined (CID 1.0 §3.4).
-		id := canonicalVMID(doc.Id, vm.Id)
+		id := vmid.Short(doc.Id, vm.Id)
 		if _, dup := seen[id]; dup {
-			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1 is reserved by GenerateDID)", errtext.Quote(id))
+			return fmt.Errorf("verificationMethod: duplicate id %s (#key-1 is reserved by GenerateDID)", errtext.Quote(canonicalVMID(doc.Id, id)))
 		}
 		seen[id] = struct{}{}
 		// A revoked method is not held to checkMethodID and checkPublished:
 		// did-registrar refuses a document that drops it, so the DID could
 		// never be updated again.
 		if vm.Revoked == nil {
-			if err := checkMethodID(id); err != nil {
-				return fmt.Errorf("verificationMethod[%d]: %w", i, err)
+			// checkDID holds the DID to characters a DID URL may have, so the
+			// short id fails exactly when the full one does, which the error names.
+			if checkMethodID(id) != nil {
+				return fmt.Errorf("verificationMethod[%d]: %w", i, checkMethodID(canonicalVMID(doc.Id, id)))
 			}
 		}
 		if err := checkDID(vm.Controller); err != nil {
@@ -242,7 +245,7 @@ func (doc *DIDDocument) Validate() error {
 			return fmt.Errorf("%s lists no verification method: set the list to nil, or give the purpose to a method (CID 1.0 %s)", rel.name, rel.section)
 		}
 		for _, ref := range rel.refs {
-			if _, ok := seen[canonicalVMID(doc.Id, ref)]; !ok {
+			if _, ok := seen[vmid.Short(doc.Id, ref)]; !ok {
 				return fmt.Errorf("%s references unknown verification method %s", rel.name, errtext.Quote(ref))
 			}
 		}

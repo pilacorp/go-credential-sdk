@@ -220,9 +220,17 @@ func TestDIDDocument_RemovedEntryDoesNotRevoke(t *testing.T) {
 	if err := d.RequireUsableToVerify("assertionMethod", "#k", nil); !errors.Is(err, ErrKeyRevoked) {
 		t.Errorf("while it is listed: err = %v, want ErrKeyRevoked", err)
 	}
+	d.Authentication = []string{"#j", "#k"}
+	if err := d.RequireUsableToVerify("assertionMethod", d.VerificationMethod[0].ID, nil); !errors.Is(err, ErrKeyRevoked) {
+		t.Errorf("listed at another place: err = %v, want ErrKeyRevoked", err)
+	}
 	d.Authentication = []string{"#j"}
 	if err := d.RequireUsableToVerify("assertionMethod", "#k", nil); err != nil {
 		t.Errorf("once it is not: %v", err)
+	}
+	d.Authentication = []string{}
+	if err := d.RequireUsableToVerify("assertionMethod", d.VerificationMethod[0].ID, nil); err != nil {
+		t.Errorf("the list emptied: err = %v, want nil", err)
 	}
 }
 
@@ -417,5 +425,19 @@ func TestDecode_RelationshipsAreSets(t *testing.T) {
 				t.Errorf("%s: err = %v, want %q", body, err, want)
 			}
 		}
+	}
+}
+
+// The selectors judge many methods at once and keep only some entries of each id: an expired
+// one must not hide a revoked one listed after it.
+func TestSelectSigningVM_ExpiredThenRevokedReadsAsRevoked(t *testing.T) {
+	const did, id = "did:example:a", "did:example:a#k"
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	entry := VerificationMethodEntry{ID: id, Type: "JsonWebKey", Controller: did}
+	expired, revoked := entry, entry
+	expired.Expires, revoked.Revoked = &past, &past
+	doc := &DIDDocument{ID: did, VerificationMethod: []VerificationMethodEntry{expired, expired, revoked}, AssertionMethod: []string{id}}
+	if _, err := SelectLatestActiveVMForPurpose(doc, "assertionMethod"); !errors.Is(err, ErrKeyRevoked) {
+		t.Errorf("err = %v, want ErrKeyRevoked", err)
 	}
 }

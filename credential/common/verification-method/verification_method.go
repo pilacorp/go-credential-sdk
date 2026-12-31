@@ -309,14 +309,56 @@ type DIDDocument struct {
 	DIDDocumentMetadata map[string]interface{}    `json:"didDocumentMetadata"`
 
 	// embedded holds, per relationship name, the methods that relationship
-	// embeds, as written, by embeddedKey: within one relationship an id has
-	// one meaning (UnmarshalJSON), so the entry survives any edit of the list
-	// that keeps its id.
-	embedded map[string]map[string]VerificationMethodEntry
+	// embeds, as written: within one relationship an id has one meaning
+	// (UnmarshalJSON), so the entry survives any edit of the list that keeps
+	// its id.
+	embedded map[string]embeddedMethods
 	// others holds what MarshalJSON writes of the relationships with no field here, by name: the methods they revoke.
 	others map[string][]any
 	// elsewhere holds, by id as written, the id and times of each of those methods.
 	elsewhere map[string][]VerificationMethodEntry
+}
+
+// embeddedMethods holds the methods one relationship embeds, by vmurl.Fragment:
+// "#k" and did#k are one entry, "k1" and did/k1 are two, which MethodFor compares.
+type embeddedMethods struct {
+	document string // the document id the methods were read under
+	byID     map[string]embeddedMethod
+}
+
+// embeddedMethod is a method and its place in the relationship as read, where an unedited list still has it.
+type embeddedMethod struct {
+	VerificationMethodEntry
+	at int
+}
+
+// get returns the method of id, which is absolute or a path segment.
+func (e embeddedMethods) get(id string) (embeddedMethod, bool) {
+	if fragment, ok := vmurl.CutDocument(e.document, id); ok {
+		id = fragment
+	} else if strings.HasPrefix(id, "#") {
+		return embeddedMethod{}, false // relative, so no key by itself
+	}
+	vm, ok := e.byID[id]
+	return vm, ok
+}
+
+// listed returns the method of id, as a list of the document writes it. "#k" is read
+// against document, the id the document has now, so once a caller edits that id
+// it no longer names a method read under the old one.
+func (e embeddedMethods) listed(document, id string) (VerificationMethodEntry, bool) {
+	if len(e.byID) == 0 {
+		return VerificationMethodEntry{}, false
+	}
+	if strings.HasPrefix(id, "#") {
+		if e.document == document { // as decoded: nothing to join, however long the list
+			vm, ok := e.byID[id]
+			return vm.VerificationMethodEntry, ok
+		}
+		id = document + id
+	}
+	vm, ok := e.get(id)
+	return vm.VerificationMethodEntry, ok
 }
 
 // relationship returns the id list of the relationship name, or nil.
@@ -333,15 +375,16 @@ func (d *DIDDocument) relationship(name string) []string {
 // embeddedFor returns the methods relationship name embeds, each with its id
 // made absolute against the document id.
 func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
-	if d == nil || len(d.embedded[name]) == 0 {
+	if d == nil || len(d.embedded[name].byID) == 0 {
 		return nil
 	}
-	out := make([]VerificationMethodEntry, 0, len(d.embedded[name]))
+	embedded := d.embedded[name]
+	out := make([]VerificationMethodEntry, 0, len(embedded.byID))
 	seen := map[string]bool{}
 	base := vmurl.At(d.ID) // once: it reads the whole id of the document
 	for _, id := range d.relationship(name) {
-		key := embeddedKey(d.ID, id)
-		vm, ok := d.embedded[name][key]
+		vm, ok := embedded.listed(d.ID, id)
+		key := vmurl.Fragment(d.ID, id)
 		if !ok || seen[key] {
 			continue // listed by reference, or already taken
 		}
@@ -364,8 +407,8 @@ func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, 
 	if d == nil {
 		return nil, fmt.Errorf("did document is nil")
 	}
-	base := vmurl.At(d.ID)
-	abs := base.Resolve(url)
+	name := vmurl.At(d.ID).Name(url)
+	abs := name.URL
 	listed, err := FindVerificationMethod(d, url)
 	if err != nil && !errors.Is(err, ErrMethodNotFound) {
 		return nil, err
@@ -373,13 +416,11 @@ func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, 
 	var found *VerificationMethodEntry
 	seen := map[bool]bool{} // a repeated id is not compared again: "k1" is one entry, every other form the other
 	for _, id := range d.relationship(purpose) {
-		// seen first: it reads id alone, and Is compares the whole id of the document each
-		// time a long list repeats the reference.
-		if seen[vmurl.IsSegment(id)] || !base.Is(id, abs) {
+		if seen[vmurl.IsSegment(id)] || !name.Is(id) {
 			continue
 		}
 		seen[vmurl.IsSegment(id)] = true
-		vm, embeds := d.embedded[purpose][embeddedKey(d.ID, id)]
+		vm, embeds := d.embedded[purpose].listed(d.ID, id)
 		if !embeds && err != nil {
 			continue
 		}
@@ -458,12 +499,12 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 				return nil, fmt.Errorf("%s entry %d: %w", name, i, err)
 			}
 			if doc.embedded == nil {
-				doc.embedded = map[string]map[string]VerificationMethodEntry{}
+				doc.embedded = map[string]embeddedMethods{}
 			}
-			if doc.embedded[name] == nil {
-				doc.embedded[name] = map[string]VerificationMethodEntry{}
+			if doc.embedded[name].byID == nil {
+				doc.embedded[name] = embeddedMethods{doc.ID, map[string]embeddedMethod{}}
 			}
-			doc.embedded[name][embeddedKey(doc.ID, vm.ID)] = vm
+			doc.embedded[name].byID[vmurl.Fragment(doc.ID, vm.ID)] = embeddedMethod{vm, i}
 			ids = append(ids, vm.ID)
 		}
 		return ids, nil
@@ -595,9 +636,9 @@ func (d DIDDocument) MarshalJSON() ([]byte, error) {
 		if ids == nil {
 			return nil
 		}
-		list := make([]any, len(ids))
+		list, embedded := make([]any, len(ids)), d.embedded[name]
 		for i, id := range ids {
-			if vm, ok := d.embedded[name][embeddedKey(d.ID, id)]; ok {
+			if vm, ok := embedded.listed(d.ID, id); ok {
 				list[i] = vm
 			} else {
 				list[i] = id
@@ -629,12 +670,4 @@ func (d *DIDDocument) listedMethod(base vmurl.Base, i int) *VerificationMethodEn
 		return &cp
 	}
 	return vm
-}
-
-// embeddedKey is the absolute id, but a path segment as written: "k1" and did/k1 stay two entries, which MethodFor compares.
-func embeddedKey(did, id string) string {
-	if strings.HasPrefix(id, "#") {
-		return did + id
-	}
-	return id
 }

@@ -233,22 +233,23 @@ func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptK
 		if pub == nil {
 			continue
 		}
-		info, ok := keyInfo(r.vm, r.id, now)
+		kid := did + r.id // a "#fragment" of did, as belongs says
+		info, ok := keyInfo(r.vm, kid, now)
 		ok = ok && accept(info)
 		for _, other := range ended[r.id] {
 			if ok && !sameMethod(other, r.vm) {
-				info, ok = keyInfo(other, r.id, now)
+				info, ok = keyInfo(other, kid, now)
 				ok = ok && accept(info)
 			}
 		}
 		if ok {
-			keys = append(keys, issuerkey.PublicKey{KID: r.id, Public: pub})
+			keys = append(keys, issuerkey.PublicKey{KID: kid, Public: pub})
 		}
 	}
 	return keys, nil
 }
 
-// endedEntries returns, by absolute id, the entries of doc that end their id by now: those
+// endedEntries returns, by shortID, the entries of doc that end their id by now: those
 // revoked, listed or under any relationship of CID 1.0 §2.3, and those expired in
 // verificationMethod, which defines the key. A revoked that is no time counts as revoked.
 // DIDDocument of the root module holds the same rule.
@@ -260,7 +261,7 @@ func endedEntries(doc map[string]any, did string, now time.Time) map[string][]ma
 			vm, _ := e.(map[string]any) // nil for a reference
 			if past(vm, "revoked", now) || name == "verificationMethod" && past(vm, "expires", now) {
 				id, _ := vm["id"].(string)
-				id = absoluteID(id, did)
+				id = shortID(id, did)
 				ended[id] = append(ended[id], vm)
 			}
 		}
@@ -302,12 +303,12 @@ func CheckDocument(doc map[string]any, did string) error {
 }
 
 type assertionRef struct {
-	id string
+	id string // shortID
 	vm map[string]any
 }
 
 // index checks doc as CheckDocument says and returns assertionMethod's
-// methods in order, each with its absolute id; a reference to no method is
+// methods in order, each with its shortID; a reference to no method is
 // left out.
 func index(doc map[string]any, did string) ([]assertionRef, error) {
 	methods := map[string]map[string]any{}
@@ -321,7 +322,7 @@ func index(doc map[string]any, did string) ([]assertionRef, error) {
 			return nil, errors.New("verificationMethod has an entry that is not an object")
 		}
 		id, _ := vm["id"].(string)
-		if err := define(methods, absoluteID(id, did), vm); err != nil {
+		if err := define(methods, shortID(id, did), vm); err != nil {
 			return nil, err
 		}
 	}
@@ -373,7 +374,7 @@ func relationship(doc map[string]any, name, did string, methods map[string]map[s
 		var r assertionRef
 		switch e := e.(type) {
 		case string:
-			r.id = absoluteID(e, did)
+			r.id = shortID(e, did)
 			if r.vm = methods[r.id]; r.vm == nil {
 				continue
 			}
@@ -385,7 +386,7 @@ func relationship(doc map[string]any, name, did string, methods map[string]map[s
 			}
 		case map[string]any:
 			id, _ := e["id"].(string)
-			r.id = absoluteID(id, did)
+			r.id = shortID(id, did)
 			r.vm = e
 			if err := define(set, r.id, e); err != nil {
 				return nil, err
@@ -541,10 +542,10 @@ func stringsOrAbsent(m map[string]any, of string, names ...string) error {
 	return nil
 }
 
-// sameMethod reports whether a and b, two methods filed under one absolute
-// id, are one method. Their id members name that id already, relative or
-// absolute, so only the other members are compared, one by one: a small copy
-// of a large method costs the size of the small one.
+// sameMethod reports whether a and b, two methods filed under one shortID,
+// are one method. Their id members name that id already, relative or absolute,
+// so only the other members are compared, one by one: a small copy of a large
+// method costs the size of the small one.
 func sameMethod(a, b map[string]any) bool {
 	if len(a) != len(b) {
 		return false
@@ -561,11 +562,13 @@ func sameMethod(a, b map[string]any) bool {
 	return true
 }
 
-// absoluteID resolves a relative DID URL "#fragment" against the document
-// (DID Core 1.0 §3.2.2); an absolute one stays as it is.
-func absoluteID(id, did string) string {
-	if strings.HasPrefix(id, "#") {
-		return did + id
+// shortID returns id as "#fragment" when it is a DID URL of did, written so or in
+// full (DID Core 1.0 §3.2.2), and as written when it is not. Two ids have one shortID
+// exactly when they name one resource. It cuts id and never joins it to did: a
+// document can write thousands of ids of a few bytes beside a DID of any length.
+func shortID(id, did string) string {
+	if n := len(did); len(id) > n && id[n] == '#' && id[0] != '#' && id[:n] == did {
+		return id[n:]
 	}
 	return id
 }
@@ -573,11 +576,10 @@ func absoluteID(id, did string) string {
 // belongs applies the binding of CID §3.3: the method lives in this document
 // and names it as controller. A method of another document would have to be
 // fetched from there, which this resolver does not do, so it is not trusted
-// on this document's word.
+// on this document's word. id is a shortID.
 func belongs(vm map[string]any, id, did string) bool {
-	fragment, ok := strings.CutPrefix(id, did+"#")
 	controller, _ := vm["controller"].(string)
-	return ok && fragment != "" && controller == did
+	return strings.HasPrefix(id, "#") && id != "#" && controller == did
 }
 
 // keyInfo reads what vm says of its key's lifetime (CID §2.2). CheckMethod
