@@ -1,7 +1,6 @@
 package crypto
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"encoding/hex"
 	"fmt"
@@ -62,15 +61,7 @@ func VerifyKeyPair(privateKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey) boo
 	if privateKey == nil {
 		return false
 	}
-	derived, err := eckey.UncompressedBytes(&privateKey.PublicKey)
-	if err != nil {
-		return false
-	}
-	given, err := eckey.UncompressedBytes(publicKey)
-	if err != nil {
-		return false
-	}
-	return bytes.Equal(derived, given)
+	return eckey.SamePublicKey(&privateKey.PublicKey, publicKey)
 }
 
 // VerifyKeyPairFromHex verifies if a private key (hex) and public key (hex) match.
