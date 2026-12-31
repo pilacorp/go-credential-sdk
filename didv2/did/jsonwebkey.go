@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
 
 // jsonWebKeyVMType is the type of a method that carries its key as publicKeyJwk
@@ -32,17 +33,11 @@ const (
 )
 
 // jwkAlg returns the alg of a key on crv: ES256K for secp256k1 (RFC 8812 §3.2),
-// ES256 for P-256 (RFC 7518 §3.1). It returns false for any other curve.
-func jwkAlg(crv string) (string, bool) {
-	switch crv {
-	case jwkCurveSecp256k1:
-		return "ES256K", true
-	case jwkCurveP256:
-		return "ES256", true
-	default:
-		return "", false
-	}
-}
+// ES256 for P-256 (RFC 7518 §3.4). It returns false for any other curve.
+//
+// The mapping lives in jose/jwk, which the JOSE code of this SDK reads too, so
+// a curve added there reaches this module as well.
+func jwkAlg(crv string) (string, bool) { return jwk.AlgForCurve(crv) }
 
 // PublicKeyJwk returns the publicKeyJwk of a JsonWebKey method for the point
 // (x, y) on crv, secp256k1 or P-256, each coordinate as 43 characters of
