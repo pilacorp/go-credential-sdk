@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/allowlist"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
@@ -95,7 +96,7 @@ func (h *httpResolver) Resolve(ctx context.Context, did string) ([]byte, error) 
 	var status *safehttp.StatusError
 	if errors.As(err, &status) {
 		if a := StatusAnswer(status.Code); a != AnswerDocument && a != AnswerNone {
-			return nil, answerError(a, fmt.Sprintf("status %d", status.Code))
+			return nil, didcore.AnswerError(faults, a, fmt.Sprintf("status %d", status.Code))
 		}
 	}
 	return nil, fmt.Errorf("didresolver: resolver request failed: %w", err)
