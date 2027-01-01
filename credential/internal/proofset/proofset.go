@@ -118,7 +118,7 @@ func CheckFormToSign(m *jsonmap.JSONMap, kind string, given dto.Proof, rules com
 	// On an error form is nil. Signing here reports it; an old-form proof that
 	// AddCustomProof attaches can still be good for such a document.
 	form, _ := processor.ToRDFNQuads(body, jsonld)
-	signed, err := diproof.SignedDocument(form, kind, body)
+	signed, err := diproof.SignedDocument(form, kind, body, given.Cryptosuite == jsonmap.ECDSASD2023)
 	return body, signed, err
 }
 

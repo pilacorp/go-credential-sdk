@@ -33,7 +33,8 @@ import (
 )
 
 // JSONMap represents a JSON object as a map. Its functions sign it as it is, also when
-// Verify in vc and vp would refuse the values its statements give one object.
+// Verify in vc and vp would refuse the values its statements give one object, or a
+// document it embeds that leads back to it.
 type JSONMap map[string]interface{}
 
 const (

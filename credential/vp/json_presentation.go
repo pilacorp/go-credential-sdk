@@ -270,7 +270,8 @@ func (e *JSONPresentation) resolveSigningVMEntry(opts ...PresentationOpt) (*veri
 // body. For an ecdsa-rdfc-2019 proof, pass it to CreateProofSigning to obtain
 // the digest the external signer signs.
 //
-// It does not hold the presentation to its data model; AddCustomProof does,
+// It does not hold the presentation to its data model, nor refuse one that embeds
+// another which leads back to it when no proof tells them apart; AddCustomProof does,
 // after the external signer has signed. A presentation NewJSONPresentation
 // built conforms already, less its compacted form; one that was parsed may not.
 func (e *JSONPresentation) GetSigningInput() ([]byte, error) {
@@ -576,7 +577,7 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 // signs, and refuses one that carries more credentials there than m does: each
 // credential of m is verified, and one that is not in it would go unread.
 func signedPresentation(form []string, m PresentationData) (*diproof.Node, error) {
-	signed, err := diproof.SignedDocument(form, "VerifiablePresentation", m)
+	signed, err := diproof.SignedDocument(form, "VerifiablePresentation", m, false)
 	if err != nil {
 		return nil, err
 	}
@@ -601,7 +602,8 @@ var vpCompactedForm = compactform.Rules{
 // ErrNotCompactedForm is returned, wrapped with the property path, when the
 // JSON of a JSON-LD document does not say what its signed meaning says for a
 // property the SDK reads by name, or holds fewer carried credentials than the proof
-// signs. It is processor.ErrNotCompactedForm.
+// signs, or when the presentation embeds another one that leads back to it and the
+// proofs do not tell which is the document. It is processor.ErrNotCompactedForm.
 var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a presentation whose proof

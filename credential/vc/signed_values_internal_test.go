@@ -22,7 +22,7 @@ func signedCredential(t *testing.T, more ...string) afterProof {
 	for _, quad := range more {
 		form = append(form, quad+" .\n")
 	}
-	signed, err := diproof.SignedDocument(form, "VerifiableCredential", nil)
+	signed, err := diproof.SignedDocument(form, "VerifiableCredential", nil, false)
 	require.NoError(t, err)
 	return afterProof{signed: signed}
 }

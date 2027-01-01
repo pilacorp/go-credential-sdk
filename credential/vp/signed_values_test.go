@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -330,6 +331,20 @@ func exchanged(t testing.TB, m node, a, b []string, names ...string) node {
 	return m
 }
 
+// swapped writes the document m carries at outer, which names m back, as the
+// outer object. The statements are the same.
+func swapped(m node, name string) node {
+	inner, root := node{}, maps.Clone(m[name].(node))
+	for k, v := range m {
+		if k != "@context" && k != "proof" && k != name {
+			inner[k] = v
+		}
+	}
+	inner[name] = node{"id": root["id"]}
+	root[name], root["@context"], root["proof"] = inner, m["@context"], m["proof"]
+	return root
+}
+
 // proofsOverStatements is one attached proof of each suite that signs statements, and of
 // one the SDK does not know.
 var proofsOverStatements = []dto.Proof{
@@ -377,6 +392,134 @@ func (f *signedFixture) signedUnchecked(t *testing.T, m node, purpose string) no
 	return decoded(t, encoded(t, node(doc)))
 }
 
+// A document that embeds another of its kind which leads back to it is refused, written
+// either way, unless that one shows its own proof.
+func TestRefusesTwoNodesThatCanBeTheDocument(t *testing.T) {
+	both := func(t *testing.T, verify func(node) error, m node, name string) {
+		t.Helper()
+		assert.ErrorIs(t, verify(m), vc.ErrNotCompactedForm)
+		assert.ErrorIs(t, verify(swapped(m, name)), vc.ErrNotCompactedForm)
+	}
+	t.Run("credential", func(t *testing.T) {
+		f := newSignedFixture(t)
+		back := node{"id": "urn:uuid:c1", "type": "VerifiableCredential"}
+		m := f.signedAsIs(t, credentialOf(nodes{signedV2}, node{"validUntil": signedPast,
+			"evidence": node{"id": "urn:uuid:c0", "type": nodes{"VerifiableCredential"}, "issuer": signedDID, "credentialSubject": node{"id": "did:example:other"}, "evidence": back}}), "assertionMethod", vc.ErrNotCompactedForm, "do not say that this")
+		both(t, func(m node) error { return f.verifyCredential(t, m, vc.WithCheckExpiration()) }, m, "evidence")
+	})
+	t.Run("presentation", func(t *testing.T) {
+		f := newSignedFixture(t)
+		back := node{"id": "urn:uuid:p1"}
+		m := f.signedAsIs(t, presentationOf(nodes{signedV2, signedExamples}, node{"validUntil": signedPast,
+			"replaces": node{"id": "urn:uuid:p0", "type": nodes{"VerifiablePresentation"}, "holder": signedDID, "issuer": "did:example:other", "replaces": back}}), "authentication", vc.ErrNotCompactedForm, "do not say that this")
+		both(t, func(m node) error { return f.verifyPresentation(t, m, vp.WithCheckExpiration()) }, m, "replaces")
+	})
+	t.Run("status list", func(t *testing.T) {
+		f := newSignedFixture(t)
+		m := f.credential(t, credentialOf(nodes{signedV2}, node{"credentialStatus": entryOf(signedListURL+"#5", "revocation", signedListURL, "5")}))
+		older := statusListOf(t, signedListURL+"/old", "revocation")
+		delete(older, "@context")
+		older["evidence"] = node{"id": signedListURL, "type": "VerifiableCredential"}
+		check := func(status node) error {
+			f.pages[signedListURL] = encoded(t, status)
+			return f.verifyCredential(t, m, vc.WithCheckRevocation())
+		}
+		proven := plus(older, node{"proof": f.credential(t, plus(older, node{"@context": signedV2}))["proof"]})
+		assert.NoError(t, check(f.credential(t, plus(statusListOf(t, signedListURL, "revocation", 6), node{"evidence": proven}))), "an older one with its proof")
+		status := f.signedAsIs(t, plus(statusListOf(t, signedListURL, "revocation", 5), node{"evidence": older}), "assertionMethod", vc.ErrNotCompactedForm, "do not say that this")
+		both(t, check, status, "evidence")
+	})
+	t.Run("beside one that does not lead back", func(t *testing.T) {
+		f := newSignedFixture(t)
+		plain := node{"type": "VerifiableCredential", "issuer": signedDID, "credentialSubject": node{"id": "did:example:other"}}
+		back := plus(plain, node{"id": "urn:uuid:c0", "evidence": node{"id": "urn:uuid:c1", "type": "VerifiableCredential"}})
+		back["proof"] = f.credential(t, plus(back, node{"@context": signedV2}))["proof"]
+		m := f.credential(t, credentialOf(nodes{signedV2}, node{"evidence": nodes{back, plus(plain, node{"id": "urn:uuid:c2"})}}))
+		assert.NoError(t, f.verifyCredential(t, m))
+	})
+}
+
+// Open Badges 3.0 lets a badge embed an endorsement of itself, whose subject is then the
+// badge (§B.1.8). Its proof, which §B.1.7 asks for, tells the two apart.
+func TestBadgeThatEmbedsItsEndorsement(t *testing.T) {
+	const ob, other = "https://badge.example/vocab#", "did:example:endorser"
+	contexts := nodes{signedV2, node{"AchievementCredential": ob + "AchievementCredential", "EndorsementCredential": ob + "EndorsementCredential",
+		"EndorsementSubject": node{"@id": ob + "EndorsementSubject", "@context": node{"id": "@id", "type": "@type", "endorsementComment": ob + "endorsementComment",
+			"proof": node{"@id": "https://w3id.org/security#proof", "@type": "@id", "@container": "@graph"}}},
+		"endorsement": node{"@id": ob + "endorsement", "@container": "@set"}}}
+	f := newSignedFixture(t)
+	known := vc.WithKnownContexts(contexts)
+	verify := func(m node, opts ...vc.CredentialOpt) error {
+		return f.verifyCredential(t, m, append(opts, known, vc.WithCheckExpiration())...)
+	}
+	// badge is one that endorser endorsed, in an endorsement with its own proof or none.
+	badge := func(endorser string, proof bool) node {
+		e := node{"id": "urn:uuid:e1", "type": nodes{"VerifiableCredential", "EndorsementCredential"}, "issuer": endorser,
+			"credentialSubject": node{"id": "urn:uuid:c1", "type": nodes{"EndorsementSubject"}, "endorsementComment": "good"}}
+		if proof {
+			e["proof"] = f.credential(t, plus(e, node{"@context": contexts, "issuer": signedDID}))["proof"]
+		}
+		return credentialOf(contexts, node{"type": nodes{"VerifiableCredential", "AchievementCredential"}, "endorsement": nodes{e}})
+	}
+	// turned is m with the endorsement as the outer object.
+	turned := func(m node) node {
+		e := maps.Clone(m["endorsement"].(nodes)[0].(node))
+		inner := plus(m, node{"type": nodes{"VerifiableCredential", "AchievementCredential", "EndorsementSubject"}, "endorsementComment": "good",
+			"endorsement": nodes{node{"id": e["id"], "type": "VerifiableCredential"}}})
+		if e["proof"] != nil {
+			inner["endorsement"].(nodes)[0].(node)["proof"] = e["proof"]
+		}
+		delete(inner, "@context")
+		delete(inner, "proof")
+		return plus(e, node{"@context": m["@context"], "proof": m["proof"], "credentialSubject": inner})
+	}
+	for name, m := range map[string]node{
+		"another issuer":            badge(other, true),
+		"the same issuer":           badge(signedDID, true),
+		"the same, as an object":    plus(badge(signedDID, true), node{"issuer": node{"id": signedDID, "name": "x"}}),
+		"another issuer, no proof":  badge(other, false),
+		"the same issuer, no proof": badge(signedDID, false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			proof := !strings.Contains(name, "no proof")
+			if proof {
+				m = f.credential(t, m)
+				assert.NoError(t, verify(m))
+				p := f.presentation(t, presentationOf(contexts, node{"verifiableCredential": nodes{m}}))
+				assert.NoError(t, f.verifyPresentation(t, p, vp.WithKnownContexts(contexts), vp.WithVCValidation(known)))
+				assert.ErrorContains(t, verify(f.credential(t, plus(m, node{"proof": nil, "validUntil": signedPast}))), "expired")
+			} else {
+				m = f.signedAsIs(t, m, "assertionMethod", vc.ErrNotCompactedForm, "Embed every other one with its own proof")
+				assert.ErrorIs(t, verify(m), vc.ErrNotCompactedForm)
+				assert.ErrorIs(t, verify(m, vc.WithLegacyDocuments()), vc.ErrNotCompactedForm)
+			}
+			assert.ErrorIs(t, verify(turned(m), vc.WithIssuerMatchNotRequired()), vc.ErrNotCompactedForm)
+
+			// Whoever holds a derived credential can leave the proof of the endorsement out.
+			c, err := vc.ParseECDSASDCredential(encoded(t, plus(m, node{"proof": nil})))
+			require.NoError(t, err)
+			assert.ErrorIs(t, c.AddProofByProvider(f.key, []string{"/issuer"}, vc.WithVerificationMethodKey("key-1"), vc.WithResolver(f.resolver)), vc.ErrNotCompactedForm)
+			for _, p := range proofsOverStatements {
+				parsed, err := vc.ParseJSONCredential(encoded(t, plus(m, node{"proof": nil})))
+				require.NoError(t, err)
+				if err = parsed.AddCustomProof(&p); proof && p.Cryptosuite != jsonmap.ECDSASD2023 {
+					assert.NoError(t, err, "%+v", p)
+				} else {
+					assert.ErrorIs(t, err, vc.ErrNotCompactedForm, "%+v", p)
+				}
+			}
+		})
+	}
+	// An endorsement that quotes the badge with an earlier proof of it.
+	t.Run("a proof of the badge shown", func(t *testing.T) {
+		for _, proof := range []bool{false, true} {
+			m := badge(other, proof)
+			m["endorsement"].(nodes)[0].(node)["credentialSubject"].(node)["proof"] = f.credential(t, badge(other, true))["proof"]
+			assert.ErrorIs(t, verify(f.signedAsIs(t, m, "assertionMethod", vc.ErrNotCompactedForm, "")), vc.ErrNotCompactedForm)
+		}
+	})
+}
+
 // The values held to the statements are those of the document, not of one it embeds, also
 // when that one leads back to it.
 func TestVerify_ValuesOfTheDocumentNotOfOneItEmbeds(t *testing.T) {
@@ -394,11 +537,15 @@ func TestVerify_ValuesOfTheDocumentNotOfOneItEmbeds(t *testing.T) {
 					}
 				}
 				contexts := nodes{signedV2, signedExamples}
+				proven := func(inner node) node { // which tells it from the document
+					by := f.credential(t, credentialOf(contexts, node{"id": "urn:uuid:by"}))["proof"]
+					return plus(inner, node{"proof": by})
+				}
 				inner := node{"id": "urn:uuid:inner", "type": "VerifiableCredential", "issuer": signedDID, "validUntil": c.inner,
 					"credentialSubject": plus(node{"id": "did:example:x"}, back)}
-				held(f.verifyCredential(t, f.credential(t, credentialOf(contexts, node{"id": "urn:uuid:outer", "validUntil": c.outer, "evidence": inner})), vc.WithCheckExpiration()))
+				held(f.verifyCredential(t, f.credential(t, credentialOf(contexts, node{"id": "urn:uuid:outer", "validUntil": c.outer, "evidence": proven(inner)})), vc.WithCheckExpiration()))
 
-				p := presentationOf(contexts, node{"id": "urn:uuid:outer", "validUntil": c.outer, "about": plus(node{"id": "urn:uuid:inner", "type": "VerifiablePresentation", "validUntil": c.inner}, back)})
+				p := presentationOf(contexts, node{"id": "urn:uuid:outer", "validUntil": c.outer, "about": proven(plus(node{"id": "urn:uuid:inner", "type": "VerifiablePresentation", "validUntil": c.inner}, back))})
 				held(f.verifyPresentation(t, f.presentation(t, p), vp.WithCheckExpiration()))
 
 				status := statusListOf(t, signedListURL, "revocation")
@@ -406,7 +553,7 @@ func TestVerify_ValuesOfTheDocumentNotOfOneItEmbeds(t *testing.T) {
 				if back != nil {
 					inner["credentialSubject"].(node)["about"] = node{"id": signedListURL}
 				}
-				f.pages[signedListURL] = encoded(t, f.credential(t, plus(status, node{"evidence": inner})))
+				f.pages[signedListURL] = encoded(t, f.credential(t, plus(status, node{"evidence": proven(inner)})))
 				held(f.verifyCredential(t, f.credential(t, credentialOf(nodes{signedV2}, node{"credentialStatus": entryOf("urn:uuid:s", "revocation", signedListURL, "5")})), vc.WithCheckRevocation()))
 			})
 		}
