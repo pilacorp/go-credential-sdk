@@ -222,24 +222,24 @@ func (v *Validator) document(url string) (any, error) {
 	return doc, nil
 }
 
-// requireVocabularies sets the vocabularies of 2020-12 that doc, a meta-schema,
-// lists with false to true, since the evaluator skips those with false: the value
-// "has no impact if the implementation understands the vocabulary" (2020-12 Core
-// §8.1.2). One that is not listed stays out. Except for format (Validation §7.2.2),
-// 2019-09 does not say what false means to one that understands the vocabulary, and
-// stays as the evaluator has it. Without the core vocabulary of 2020-12 nothing
-// changes: §8 leaves the behaviour undefined. In a document that is no meta-schema
-// nothing reads $vocabulary.
+// requireVocabularies sets the vocabularies that doc, a meta-schema, lists with false
+// to true, since the evaluator skips those with false: the value "has no impact if the
+// implementation understands the vocabulary" (2020-12 Core §8.1.2), and 2019-09 (Core
+// §8.1.2) uses it only for one that does not recognize it. Format of 2019-09 stays: there
+// false means no check by default (Validation §7.2.2). One that is not listed stays out.
+// Without the core vocabulary nothing changes: §8 leaves the behaviour undefined. In a
+// document that is no meta-schema nothing reads $vocabulary.
 func requireVocabularies(doc any) {
-	const prefix = "https://json-schema.org/draft/2020-12/vocab/"
 	schema, _ := doc.(map[string]any)
 	vocabs, _ := schema["$vocabulary"].(map[string]any)
-	if vocabs[prefix+"core"] != true {
-		return
-	}
-	for _, name := range []string{"applicator", "unevaluated", "validation", "meta-data", "format-annotation", "format-assertion", "content"} {
-		if vocabs[prefix+name] == false {
-			vocabs[prefix+name] = true
+	for prefix, names := range map[string][]string{
+		"https://json-schema.org/draft/2019-09/vocab/": {"applicator", "validation", "meta-data", "content"},
+		"https://json-schema.org/draft/2020-12/vocab/": {"applicator", "unevaluated", "validation", "meta-data", "format-annotation", "format-assertion", "content"},
+	} {
+		for _, name := range names {
+			if vocabs[prefix+"core"] == true && vocabs[prefix+name] == false {
+				vocabs[prefix+name] = true
+			}
 		}
 	}
 }
