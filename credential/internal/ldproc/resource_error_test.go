@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/pilacorp/json-gold/ld"
+	legacyld "github.com/piprate/json-gold/ld"
 )
 
 // NotWellFormed tells a document that is not well-formed JSON-LD from a
@@ -147,5 +148,43 @@ func TestLegacyCanonicalizeDocument_TheRefusedValueIsClipped(t *testing.T) {
 	}
 	if text := err.Error(); len(text) > 1024 || strings.Contains(text, "\n") {
 		t.Errorf("error text of %d bytes: %.200q", len(text), text)
+	}
+}
+
+// So do the Details of its errors. The error errors.As finds for an old form has
+// the code of that library, piprate v0.7.0, and bounded Details.
+func TestLegacyCanonicalize_DetailsAreBounded(t *testing.T) {
+	type m = map[string]interface{}
+	for name, v := range map[string]string{
+		"long":        strings.Repeat("a", 200<<10),
+		"line breaks": strings.Repeat("\n", 20_000),
+		"short":       "a",
+	} {
+		for where, tc := range map[string]struct {
+			ctx      m
+			code     legacyld.ErrorCode
+			isString bool
+		}{
+			"version":         {m{"@version": v}, legacyld.InvalidVersionValue, true},
+			"term definition": {m{"t": []interface{}{v}}, legacyld.InvalidTermDefinition, false},
+		} {
+			for form, canonicalize := range legacyCanonicalizers {
+				_, err := canonicalize(m{"@context": tc.ctx, "@id": "urn:x"})
+				var found *legacyld.JsonLdError
+				if !errors.As(err, &found) || found.Code != tc.code || !errors.Is(err, found) {
+					t.Errorf("%s, %s, %s: err = %.200v, found %.200v, want code %q", form, name, where, err, found, tc.code)
+					continue
+				}
+				if text := fmt.Sprint(found.Details); len(text) > 1024 || strings.Contains(text, "\n") {
+					t.Errorf("%s, %s, %s: Details of %d bytes: %.200q", form, name, where, len(text), text)
+				}
+				if _, isString := found.Details.(string); isString != tc.isString {
+					t.Errorf("%s, %s, %s: Details is a %T", form, name, where, found.Details)
+				}
+				if list, isList := found.Details.([]interface{}); name == "short" && !tc.isString && (!isList || len(list) != 1 || list[0] != "a") {
+					t.Errorf("%s: Details = %#v, want the value the library gave", form, found.Details)
+				}
+			}
+		}
 	}
 }

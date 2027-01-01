@@ -6,10 +6,8 @@ package typemeta
 import (
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
-	"unicode/utf8"
 
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/pathtext"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/sdjwt"
 )
@@ -67,7 +65,7 @@ func (m *Metadata) ValidateClaims(issued *sdjwt.Node, opts ValidateOptions) erro
 			return fmt.Errorf("%w: typemeta: checking the payload against the claim metadata needs over %d units (one per value read, one more per 64 bytes of a key), the SDK's limit; smaller arrays, fewer claims over them or shorter keys in the claim metadata fit", ErrClaims, maxClaimVisits)
 		}
 		if err != nil {
-			return fmt.Errorf("%w: typemeta: claims[%d] with path %s: %v", ErrViolated, i, formatPath(c.Path), err)
+			return fmt.Errorf("%w: typemeta: claims[%d] with path %s: %v", ErrViolated, i, pathtext.Format(c.Path), err)
 		}
 	}
 	return nil
@@ -226,46 +224,16 @@ func disclosed(root *sdjwt.Node, p sdjwt.Path) (*sdjwt.Node, error) {
 		switch el := el.(type) {
 		case string:
 			if n = n.Fields[el]; n == nil {
-				return nil, fmt.Errorf("path %s names no claim of the payload", p)
+				return nil, fmt.Errorf("path %s names no claim of the payload", pathtext.Format(p))
 			}
 		case int:
 			if el < 0 || el >= len(n.Elems) {
-				return nil, fmt.Errorf("path %s names no claim of the payload", p)
+				return nil, fmt.Errorf("path %s names no claim of the payload", pathtext.Format(p))
 			}
 			n = n.Elems[el]
 		default:
-			return nil, fmt.Errorf("path %s has an element of type %T, want string or int", p, el)
+			return nil, fmt.Errorf("path %s has an element of type %T, want string or int", pathtext.Format(p), el)
 		}
 	}
 	return n, nil
-}
-
-// formatPath writes a path of claim metadata as JSON, each key cut to 32
-// bytes: the path comes from the publisher's document, never from the
-// credential.
-func formatPath(p []any) string {
-	var b strings.Builder
-	b.WriteByte('[')
-	for i, el := range p {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		switch v := el.(type) {
-		case string:
-			if len(v) > 32 {
-				cut := 32
-				for cut > 0 && !utf8.RuneStart(v[cut]) {
-					cut--
-				}
-				v = v[:cut] + "…"
-			}
-			b.WriteString(strconv.QuoteToASCII(v))
-		case int:
-			b.WriteString(strconv.Itoa(v))
-		default:
-			b.WriteString("null")
-		}
-	}
-	b.WriteByte(']')
-	return b.String()
 }

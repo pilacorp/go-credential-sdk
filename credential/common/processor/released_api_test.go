@@ -106,8 +106,25 @@ func TestJSONLDErrors_DetailsAreBounded(t *testing.T) {
 		} {
 			doc := m{"@context": tc.ctx, "@id": "urn:x", "t": "v"}
 			_, canonErr := processor.CanonicalizeDocument(doc)
+			_, losslessErr := processor.CanonicalizeDocumentLossless(doc)
+			_, _, idMapErr := processor.CanonicalizeWithIdMap(doc)
+			_, linesErr := processor.CanonicalizeNQuads(doc)
+			_, bytesErr := processor.Canonicalize(doc)
 			_, expandErr := processor.ExpandJSONLD(doc) // translates the error twice
-			for call, err := range map[string]error{"CanonicalizeDocument": canonErr, "ExpandJSONLD": expandErr} {
+			_, compactErr := processor.CompactJSONLD([]interface{}{m{"@id": "urn:x", "urn:p": []interface{}{m{"@value": "v"}}}}, tc.ctx)
+			_, rdfErr := processor.ToRDFNQuads(doc)
+			_, nquadsErr := processor.ToNQuads(doc)
+			for call, err := range map[string]error{
+				"CanonicalizeDocument":         canonErr,
+				"CanonicalizeDocumentLossless": losslessErr,
+				"CanonicalizeWithIdMap":        idMapErr,
+				"CanonicalizeNQuads":           linesErr,
+				"Canonicalize":                 bytesErr,
+				"ExpandJSONLD":                 expandErr,
+				"CompactJSONLD":                compactErr,
+				"ToRDFNQuads":                  rdfErr,
+				"ToNQuads":                     nquadsErr,
+			} {
 				var found *ld.JsonLdError
 				if !errors.As(err, &found) {
 					t.Fatalf("%s, %s, %s: no released error in %v", call, name, where, err)
@@ -118,6 +135,14 @@ func TestJSONLDErrors_DetailsAreBounded(t *testing.T) {
 				if text := found.Error(); len(text) > 1100 || strings.ContainsAny(text, "\n\x1b") {
 					t.Errorf("%s, %s, %s: text of %d bytes: %.80q", call, name, where, len(text), text)
 				}
+			}
+			// ValidateContext refuses the object before the library reads it.
+			err := processor.ValidateContext(tc.ctx, nil)
+			if !errors.Is(err, processor.ErrUnknownContext) {
+				t.Fatalf("ValidateContext, %s, %s: %.200v, want ErrUnknownContext", name, where, err)
+			}
+			if text := err.Error(); len(text) > 1100 || strings.ContainsAny(text, "\n\x1b") {
+				t.Errorf("ValidateContext, %s, %s: text of %d bytes: %.80q", name, where, len(text), text)
 			}
 		}
 	}

@@ -3,8 +3,10 @@ package vc
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/piprate/json-gold/ld"
 	"github.com/stretchr/testify/require"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
@@ -83,6 +85,24 @@ func TestLegacyHash_RefusesAWrappedCredential(t *testing.T) {
 	require.NoError(t, err)
 	_, err = LegacyHash(struct{ Credential }{c})
 	require.ErrorContains(t, err, "is not a credential type of this SDK")
+}
+
+// The error can repeat the sender's context, so its text and the Details of the
+// JSON-LD error in it are one bounded line.
+func TestLegacyHash_BoundsTheError(t *testing.T) {
+	for name, v := range map[string]string{"long": strings.Repeat("a", 200_000), "line breaks": strings.Repeat("\n", 20_000)} {
+		c, err := ParseCredential([]byte(hexSignedCredential))
+		require.NoError(t, err)
+		c.(*JSONCredential).credentialData["@context"] = map[string]interface{}{"t": []interface{}{v}}
+		_, err = LegacyHash(c)
+		var found *ld.JsonLdError
+		require.ErrorAs(t, err, &found, name)
+		require.Equal(t, ld.InvalidTermDefinition, found.Code, name)
+		for _, text := range []string{err.Error(), found.Error()} {
+			require.LessOrEqual(t, len(text), 1024, name)
+			require.NotContains(t, text, "\n", name)
+		}
+	}
 }
 
 func TestLegacyHash_StopsAtMaxValues(t *testing.T) {
