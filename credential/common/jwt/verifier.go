@@ -10,7 +10,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
@@ -21,7 +21,7 @@ type JWTVerifier struct {
 	docResolver verificationmethod.ResolverProvider
 	// acceptKey is nil when no rule is set. It is a pointer because a struct
 	// that holds a func cannot be compared with ==, as a released JWTVerifier can.
-	acceptKey *didresolver.AcceptKeyFunc
+	acceptKey *didcore.AcceptKeyFunc
 	// err is a nil option NewJWTVerifier was given; VerifyJWT returns it.
 	err error
 }
@@ -31,7 +31,7 @@ type VerifierOption func(*JWTVerifier)
 
 // WithAcceptKey sets the rule for the revoked and the expires of the key that
 // signed, as vc.WithAcceptKey says. nil is the default: neither.
-func WithAcceptKey(accept didresolver.AcceptKeyFunc) VerifierOption {
+func WithAcceptKey(accept didcore.AcceptKeyFunc) VerifierOption {
 	return func(v *JWTVerifier) {
 		v.acceptKey = nil
 		if accept != nil {

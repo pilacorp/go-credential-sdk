@@ -24,7 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 const entriesIssuer = "did:example:status-issuer"
@@ -288,8 +288,8 @@ func TestCheckRevocation_ListSignedByARevokedKey(t *testing.T) {
 	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "3")}
 	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver)), afterProof{}), verificationmethod.ErrKeyRevoked)
 	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded)), afterProof{}))
-	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(k didresolver.KeyInfo) bool { return k.ID == doc.VerificationMethod[0].ID })), afterProof{}))
-	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(didresolver.KeyInfo) bool { return false })), afterProof{}), verificationmethod.ErrKeyRevoked)
+	assert.NoError(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(k didcore.KeyInfo) bool { return k.ID == doc.VerificationMethod[0].ID })), afterProof{}))
+	assert.ErrorIs(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptKey(func(didcore.KeyInfo) bool { return false })), afterProof{}), verificationmethod.ErrKeyRevoked)
 	data["credentialStatus"] = revocationEntry(url, "9")
 	assert.ErrorContains(t, checkRevocation(data, getOptions(WithResolver(resolver), WithAcceptRevokedKeys(verificationmethod.ReasonSuperseded)), afterProof{}), "credential status is set")
 }

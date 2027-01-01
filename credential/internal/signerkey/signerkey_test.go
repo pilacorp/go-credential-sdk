@@ -15,7 +15,7 @@ import (
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -303,7 +303,7 @@ func TestVerify_IatIsCheckedButDoesNotJudgeTheKey(t *testing.T) {
 			if tc.iat != nil {
 				claims["iat"] = tc.iat
 			}
-			signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod, Kid: did + "#key-1", AcceptKey: func(k didresolver.KeyInfo) bool { return k.RevocationReason == "cessationOfOperation" }}
+			signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod, Kid: did + "#key-1", AcceptKey: func(k didcore.KeyInfo) bool { return k.RevocationReason == "cessationOfOperation" }}
 			err := Verify(context.Background(), verificationmethod.NewStaticResolver(doc), signed, check)
 			if !tc.wantErr(err) {
 				t.Fatalf("err = %v", err)
@@ -380,7 +380,7 @@ func TestVerify_SignerFromKid(t *testing.T) {
 			claims := tc.claims
 			err := Verify(context.Background(), resolver, Signed{Format: "JWT", Claims: claims, Registered: claims, Header: tc.header, Purpose: tc.purpose, Kid: did + "#key-1"},
 				func(pub *ecdsa.PublicKey, _ string) error {
-					if !key.PublicKey.Equal(pub) {
+					if !eckey.SamePublicKey(&key.PublicKey, pub) {
 						t.Errorf("checked with a key that is not the one of kid")
 					}
 					return nil

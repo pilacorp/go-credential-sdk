@@ -3,14 +3,14 @@ module github.com/pilacorp/go-credential-sdk
 go 1.27.0
 
 require (
-	github.com/btcsuite/btcd/btcec/v2 v2.3.5
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.0
 	github.com/ethereum/go-ethereum v1.17.0
 	github.com/fxamacker/cbor/v2 v2.7.0
 	github.com/mr-tron/base58 v1.3.0
 	github.com/nlnwa/whatwg-url v0.6.2
+	github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20270101054930-bab3d2ec29e4
 	github.com/pilacorp/go-credential-sdk/digitalcredential v0.2.2-0.20261226101115-c700e01091a1
-	github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261224141254-3ea21784828a
+	github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261231185143-8db61c319cdc
 	github.com/pilacorp/json-gold v0.9.1-pila.9
 	github.com/piprate/json-gold v0.7.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3

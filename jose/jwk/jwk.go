@@ -87,7 +87,8 @@ func ToPublicKey(m map[string]any) (crypto.PublicKey, error) {
 	}
 	p.Kind = kind
 	if kind == ec.Secp256k1 {
-		if err := checkVerifies(m, crv, algES256K); err != nil {
+		alg, _ := AlgForCurve(crv) // crv is secp256k1, so AlgForCurve has it
+		if err := checkVerifies(m, crv, alg); err != nil {
 			return nil, err
 		}
 	}
@@ -119,7 +120,8 @@ func ToVerificationKey(m map[string]any) (crypto.PublicKey, error) {
 	}
 	// ToPublicKey has made these checks on secp256k1.
 	if m["crv"] == crvP256 {
-		if err := checkVerifies(m, crvP256, algES256); err != nil {
+		alg, _ := AlgForCurve(crvP256)
+		if err := checkVerifies(m, crvP256, alg); err != nil {
 			return nil, err
 		}
 	}
@@ -186,7 +188,8 @@ func CheckMembers(m map[string]any) error {
 		return err
 	}
 	if m["crv"] == crvSecp256k1 {
-		return checkVerifies(m, crvSecp256k1, algES256K)
+		alg, _ := AlgForCurve(crvSecp256k1)
+		return checkVerifies(m, crvSecp256k1, alg)
 	}
 	return nil
 }

@@ -3,7 +3,7 @@ package jwt
 import (
 	"testing"
 
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // v1.15.1 released JWTVerifier as a type == works on, and two verifiers with
@@ -17,7 +17,7 @@ func TestJWTVerifier_Comparable(t *testing.T) {
 		t.Error("verifiers with different resolvers are equal")
 	}
 	// A verifier with a rule for keys compares without a panic.
-	accept := WithAcceptKey(didresolver.DefaultAcceptKey)
+	accept := WithAcceptKey(didcore.DefaultAcceptKey)
 	if *NewJWTVerifier(a, accept) == *NewJWTVerifier(a) {
 		t.Error("a verifier with a rule equals one without")
 	}

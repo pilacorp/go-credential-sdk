@@ -8,6 +8,8 @@ require (
 	github.com/ethereum/go-ethereum v1.17.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/mr-tron/base58 v1.3.0
+	github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20270101054930-bab3d2ec29e4
+	github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261231185143-8db61c319cdc
 )
 
 require (
@@ -19,7 +21,7 @@ require (
 	github.com/consensys/gnark-crypto v0.18.1 // indirect
 	github.com/crate-crypto/go-eth-kzg v1.4.0 // indirect
 	github.com/deckarep/golang-set/v2 v2.6.0 // indirect
-	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.0.1 // indirect
+	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.0 // indirect
 	github.com/ethereum/c-kzg-4844/v2 v2.1.5 // indirect
 	github.com/fsnotify/fsnotify v1.6.0 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect

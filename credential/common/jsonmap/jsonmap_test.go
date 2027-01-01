@@ -25,6 +25,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 )
 
 type testSigner struct {
@@ -2084,7 +2085,7 @@ func TestAddCustomProof_AttachesLowS_OtherForms(t *testing.T) {
 			lowHalf(t, k1N, got[32:64])
 			if len(got) == 65 {
 				pub, err := ethcrypto.SigToPub(digest[:], got)
-				if err != nil || !pub.Equal(&key.PublicKey) {
+				if err != nil || !eckey.SamePublicKey(pub, &key.PublicKey) {
 					t.Fatalf("folded signature recovers another key: %v", err)
 				}
 			}

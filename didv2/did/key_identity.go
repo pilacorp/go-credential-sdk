@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/ecpoint"
 )
 
@@ -56,8 +57,8 @@ func keyOf(vm VerificationMethod) keyID {
 
 		return keyID{formHex, bareHex(vm.PublicKeyHex)}
 	case formMultibase:
-		if k, ok := multikeyPoint(vm.PublicKeyMultibase); ok {
-			return k
+		if curve, point, ok := didcore.MultikeyPoint(vm.PublicKeyMultibase); ok {
+			return keyID{curve, string(point)}
 		}
 
 		// base58btc is case-sensitive.

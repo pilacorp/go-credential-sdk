@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuermeta"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/statuslist"
@@ -65,16 +66,16 @@ const draft19Fig10 = "" +
 	"cnkiOiAiVVMifV0~"
 
 // keysOf is a Resolver over a fixed map of issuers.
-type keysOf map[string][]issuerkey.PublicKey
+type keysOf map[string][]didcore.PublicKey
 
-func (k keysOf) Keys(_ context.Context, iss string) ([]issuerkey.PublicKey, error) {
+func (k keysOf) Keys(_ context.Context, iss string) ([]didcore.PublicKey, error) {
 	return k[iss], nil
 }
 
 // failingResolver answers every iss with err.
 type failingResolver struct{ err error }
 
-func (r failingResolver) Keys(context.Context, string) ([]issuerkey.PublicKey, error) {
+func (r failingResolver) Keys(context.Context, string) ([]didcore.PublicKey, error) {
 	return nil, r.err
 }
 
@@ -774,7 +775,7 @@ func splitJWS(t *testing.T, compact string) (header, payload, sig string) {
 // generated issuer key; set verifies them.
 type ownTokens struct {
 	set          func(*setting)
-	keys         []issuerkey.PublicKey                                    // the issuer's
+	keys         []didcore.PublicKey                                      // the issuer's
 	issue        func(claims map[string]any, conceal []sdjwt.Path) string // signs an SD-JWT
 	withAud      string                                                   // aud "https://verifier.example", no cnf
 	noStatus     string                                                   // no cnf, no status
@@ -828,7 +829,7 @@ func ownCredentials(t *testing.T) (string, ownTokens) {
 		t.Helper()
 		return issue(map[string]any{"iss": req.Issuer, "vct": req.VCT, "cnf": cnf}, conceal)
 	}
-	keys := []issuerkey.PublicKey{{KID: key.KID, Public: key.Public}}
+	keys := []didcore.PublicKey{{KID: key.KID, Public: key.Public}}
 	bound := credential(map[string]any{"jwk": holderJWK}, nil)
 	kb := sign(holderSigner, &holder.PublicKey, "kb+jwt", map[string]any{
 		"aud": []any{"https://verifier.example"}, "nonce": "n-1", "iat": now.Unix(), "sd_hash": sdjwt.SDHash(bound),

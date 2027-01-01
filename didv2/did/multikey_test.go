@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/mr-tron/base58"
+
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // The public keys CID 1.0 prints as Multikey: Ed25519, P-256, P-384, SM2 and
@@ -191,7 +193,7 @@ func TestPrivateOrMalformedKeyTextIsRefused(t *testing.T) {
 // Base58 decoding is quadratic: text longer than any key is refused undecoded.
 func TestLongMultikeyIsNotDecoded(t *testing.T) {
 	// "0" is no base58 character, which only decoding would report.
-	err := checkPublicMultikey("z" + strings.Repeat("0", maxPublicMultikeyLen))
+	err := didcore.CheckPublicMultikey("z" + strings.Repeat("0", 135)) // 135: the longest Multikey a BLS12-381 key makes
 	if err == nil || strings.Contains(err.Error(), "is not base58btc text") {
 		t.Errorf("error %v, want the one about length", err)
 	}

@@ -3,7 +3,8 @@
 //
 // The signing side is SigningKey: the issuer's jws.Signer and its public key,
 // which dc.Issue and statuslist's IssueToken sign with. The verifying side is
-// PublicKey and Resolver: a Resolver returns the keys an issuer publishes
+// Resolver: a Resolver returns the keys an issuer publishes as
+// didcore.PublicKey
 // (draft 19 §2.5), and Select picks the one that verifies a JWS by its kid
 // (RFC 7515 §4.1.4, RFC 7517 §4.5). draft 21 §11.3 lets a Status List Token
 // use the key resolution of the credential, so one Resolver serves both.
@@ -19,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
@@ -30,12 +32,6 @@ type SigningKey struct {
 	Signer jws.Signer
 	Public crypto.PublicKey
 	KID    string
-}
-
-// PublicKey is one key an issuer publishes for verifying its signatures.
-type PublicKey struct {
-	KID    string           // its kid (RFC 7517 §4.5); may be empty
-	Public crypto.PublicKey // the curve decides the alg (RFC 8725 §3.1)
 }
 
 // ErrIssuerNotSupported is what a Resolver wraps when it does not accept iss
@@ -74,7 +70,7 @@ type Resolver interface {
 	// iss comes from a token whose signature is not verified yet, so anyone
 	// can write it. It may be "" (iss is OPTIONAL in draft 19 §2.2.2.3) and
 	// can be long; an error should not quote it whole.
-	Keys(ctx context.Context, iss string) ([]PublicKey, error)
+	Keys(ctx context.Context, iss string) ([]didcore.PublicKey, error)
 }
 
 // Select returns the key in keys that the JWS header h names. When h has kid,
@@ -85,7 +81,7 @@ type Resolver interface {
 // This is stricter than RFC 7517 §4.5 (distinct kid values SHOULD) and draft
 // 19 §4.2 (kid RECOMMENDED), so that the key is deterministic and a token cannot
 // make the verifier try many keys. h is untrusted; Select reads only kid.
-func Select(keys []PublicKey, h jws.Header) (crypto.PublicKey, error) {
+func Select(keys []didcore.PublicKey, h jws.Header) (crypto.PublicKey, error) {
 	if len(keys) == 0 {
 		return nil, errors.New("issuerkey: the resolver returned no key for this issuer")
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -125,7 +126,7 @@ func metadata(issuer, jwks string) response {
 	return response{"application/json", "max-age=3600", `{"issuer":"` + issuer + `","jwks":` + jwks + `}`}
 }
 
-func ecKey(t *testing.T, k issuerkey.PublicKey) *ecdsa.PublicKey {
+func ecKey(t *testing.T, k didcore.PublicKey) *ecdsa.PublicKey {
 	t.Helper()
 	pub, ok := k.Public.(*ecdsa.PublicKey)
 	if !ok {

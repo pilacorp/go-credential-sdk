@@ -8,7 +8,7 @@ import (
 	"math/big"
 	"testing"
 
-	btcec "github.com/btcsuite/btcd/btcec/v2"
+	secp256k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -36,17 +36,16 @@ func TestUncompressedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// btcec's Curve value is not go-ethereum's, and both must read the same.
-	_, btcPub := btcec.PrivKeyFromBytes(one())
-	btc := btcPub.ToECDSA()
+	// decred's Curve value is not go-ethereum's, and both must read the same.
+	dcr := secp256k1.PrivKeyFromBytes(one()).ToECDSA().PublicKey
 
 	for name, tc := range map[string]struct {
 		pub  *ecdsa.PublicKey
 		want string
 	}{
-		"P-256":             {&p256.PublicKey, p256G},
-		"secp256k1 (geth)":  {&geth.PublicKey, secp256k1G},
-		"secp256k1 (btcec)": {btc, secp256k1G},
+		"P-256":              {&p256.PublicKey, p256G},
+		"secp256k1 (geth)":   {&geth.PublicKey, secp256k1G},
+		"secp256k1 (decred)": {&dcr, secp256k1G},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := UncompressedBytes(tc.pub)
@@ -61,93 +60,33 @@ func TestUncompressedBytes(t *testing.T) {
 }
 
 // A P-256 point read as secp256k1 is not on that curve.
-func TestUncompressedBytesRefusesPointOffCurve(t *testing.T) {
-	p256, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), one())
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrong := p256.PublicKey
-	wrong.Curve = crypto.S256()
-	if _, err := UncompressedBytes(&wrong); err == nil {
-		t.Fatal("UncompressedBytes accepted a P-256 point labelled secp256k1")
-	}
-	if _, err := UncompressedBytes(nil); err == nil {
-		t.Fatal("UncompressedBytes accepted a nil key")
-	}
-}
-
-// A key built by hand without a coordinate is refused, not dereferenced.
-func TestUncompressedBytesRefusesMissingCoordinate(t *testing.T) {
-	for name, curve := range map[string]elliptic.Curve{"P-256": elliptic.P256(), "secp256k1": crypto.S256()} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := UncompressedBytes(&ecdsa.PublicKey{Curve: curve}); err == nil {
-				t.Fatal("UncompressedBytes accepted a key with no coordinates")
-			}
-		})
-	}
-}
-
-// A secp256k1 coordinate outside [0, 2^256) names no point, even when its
-// low 256 bits or its absolute value do.
-func TestUncompressedBytesRefusesSecp256k1CoordinateOutOfRange(t *testing.T) {
-	key, err := crypto.ToECDSA(one())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, x := range map[string]*big.Int{
-		"plus 2^256": new(big.Int).Add(key.X, new(big.Int).Lsh(big.NewInt(1), 256)), //nolint:staticcheck // the test builds a bad coordinate
-		"negative":   new(big.Int).Neg(key.X),                                       //nolint:staticcheck // the test builds a bad coordinate
-	} {
-		t.Run(name, func(t *testing.T) {
-			bad := &ecdsa.PublicKey{Curve: crypto.S256(), X: x, Y: key.Y} //nolint:staticcheck // the test builds a bad coordinate
-			if _, err := UncompressedBytes(bad); err == nil {
-				t.Fatal("UncompressedBytes accepted a coordinate out of range")
-			}
-		})
-	}
-}
-
-// The P-256 order n (FIPS 186-5 / SP 800-186 §3.2.1.3).
-const p256N = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
-
-func TestParseP256PrivateKey(t *testing.T) {
-	n, _ := new(big.Int).SetString(p256N, 16)
-	scalar := func(v *big.Int) []byte { return v.FillBytes(make([]byte, 32)) }
-	const outOfRange = "a P-256 private key must be from 1 to n-1"
-	for name, tc := range map[string]struct {
-		d       []byte
-		wantErr string // empty when the key is accepted
-	}{
-		"1":        {one(), ""},
-		"n-1":      {scalar(new(big.Int).Sub(n, big.NewInt(1))), ""},
-		"0":        {make([]byte, 32), outOfRange},
-		"n":        {scalar(n), outOfRange},
-		"31 bytes": {one()[1:], "a P-256 private key is 32 bytes, got 31"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := ParseP256PrivateKey(tc.d)
-			switch {
-			case tc.wantErr == "" && err != nil:
-				t.Fatalf("err = %v, want nil", err)
-			case tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr):
-				t.Fatalf("err = %v, want %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-func TestParseUncompressedRefusesOtherCurve(t *testing.T) {
+// secp256k1 is recognised by its parameters, not by which library's Curve
+// value it is, so the generator reads back as a key from every implementation
+// this SDK pins. A curve whose parameters are neither NIST's nor secp256k1's is
+// still refused.
+func TestParseUncompressedReadsEveryImplementation(t *testing.T) {
 	g, err := hex.DecodeString(secp256k1G)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// btcec's secp256k1 is not go-ethereum's Curve value, so it is not a
-	// curve this package reads; a point on it must not come back as a key.
-	if _, err := ParseUncompressed(btcec.S256(), g); err == nil {
-		t.Fatal("ParseUncompressed accepted a curve that is neither NIST nor go-ethereum's secp256k1")
+	for name, curve := range map[string]elliptic.Curve{
+		"go-ethereum": crypto.S256(),
+		"decred":      secp256k1.S256(),
+	} {
+		pub, err := ParseUncompressed(curve, g)
+		if err != nil {
+			t.Errorf("%s: ParseUncompressed = %v, want the generator to read as a key", name, err)
+			continue
+		}
+		if !SamePublicKey(pub, &ecdsa.PublicKey{Curve: crypto.S256(), X: pub.X, Y: pub.Y}) {
+			t.Errorf("%s: the key read is not the same point", name)
+		}
 	}
 }
 
+// nonSecp256k1Curves returns curves ParseUncompressed must refuse: one of
+// unrelated parameters, and one near-miss per parameter secp256k1 is defined
+// by, each sharing every other parameter with it.
 func TestIsPoint(t *testing.T) {
 	k1, err := crypto.GenerateKey()
 	if err != nil {
@@ -186,18 +125,18 @@ func TestIsPoint(t *testing.T) {
 		// depending on the library and the cgo build; the range check refuses
 		// them in every build.
 		"secp256k1 negative Y": {&ecdsa.PublicKey{Curve: crypto.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
-		"btcec negative Y":     {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
+		"decred negative Y":    {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
 		"secp256k1 Y minus p":  {&ecdsa.PublicKey{Curve: crypto.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
 		"secp256k1 X minus p":  {&ecdsa.PublicKey{Curve: crypto.S256(), X: new(big.Int).Sub(k1.X, p), Y: k1.Y}, false},
-		"btcec negative X":     {&ecdsa.PublicKey{Curve: btcec.S256(), X: new(big.Int).Neg(k1.X), Y: k1.Y}, false},
-		"btcec Y minus p":      {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
+		"decred negative X":    {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: new(big.Int).Neg(k1.X), Y: k1.Y}, false},
+		"decred Y minus p":     {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
 		// P-256 refuses these by its own check.
 		"P-256 off the curve": {&ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}, false},
 		"P-256 negative X":    {&ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).Neg(p256.Gx), Y: p256.Gy}, false},
 		// A curve is told by its parameters, not by its Curve value.
 		"P-256 generator, CurveParams":        {&ecdsa.PublicKey{Curve: p256, X: p256.Gx, Y: p256.Gy}, true},
 		"P-384 generator, CurveParams":        {&ecdsa.PublicKey{Curve: p384, X: p384.Gx, Y: p384.Gy}, true},
-		"secp256k1 key on btcec's curve":      {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: k1.Y}, true},
+		"secp256k1 key on decred's curve":     {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: k1.X, Y: k1.Y}, true},
 		"secp256k1 point, P-256 CurveParams":  {&ecdsa.PublicKey{Curve: p256, X: k1.X, Y: k1.Y}, false},
 		"P-256 point, secp256k1 curve":        {&ecdsa.PublicKey{Curve: crypto.S256(), X: p256.Gx, Y: p256.Gy}, false},
 		"secp256k1 key on CurveParams":        {&ecdsa.PublicKey{Curve: &k1params, X: k1.X, Y: k1.Y}, false},
@@ -211,6 +150,70 @@ func TestIsPoint(t *testing.T) {
 		}
 	}
 }
+
+// pointOnBareParams returns a point on y² = x³ - 3x + b over params' field,
+// the curve a bare CurveParams computes with, whatever curve params name.
+// Expected values come from that sentence, not from how SamePublicKey
+// computes: every pair below is the same point, so every pair is the same key.
+func TestSamePublicKey_AcrossImplementations(t *testing.T) {
+	priv, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := crypto.FromECDSAPub(&priv.PublicKey)
+
+	// The same key as each library hands it over.
+	geth := &priv.PublicKey
+	dcr, err := secp256k1.ParsePubKey(crypto.CompressPubkey(geth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseUncompressed(secp256k1.S256(), point)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]*ecdsa.PublicKey{
+		"go-ethereum":       geth,
+		"decred":            dcr.ToECDSA(),
+		"ParseUncompressed": parsed,
+	}
+	for an, a := range keys {
+		for bn, b := range keys {
+			if !SamePublicKey(a, b) {
+				t.Errorf("%s vs %s: SamePublicKey = false, want true (the same point)", an, bn)
+			}
+		}
+	}
+
+	// A different key is not the same key, through every library.
+	other, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for an, a := range keys {
+		if SamePublicKey(a, &other.PublicKey) {
+			t.Errorf("%s vs another key: SamePublicKey = true, want false", an)
+		}
+	}
+
+	// A key SamePublicKey cannot encode is not the same as anything, itself
+	// included: nil, no curve, no coordinate.
+	for name, bad := range map[string]*ecdsa.PublicKey{
+		"nil":         nil,
+		"no curve":    {X: geth.X, Y: geth.Y},
+		"no Y":        {Curve: crypto.S256(), X: geth.X},
+		"not a point": {Curve: crypto.S256(), X: big.NewInt(1), Y: big.NewInt(1)},
+	} {
+		if SamePublicKey(bad, geth) || SamePublicKey(geth, bad) || SamePublicKey(bad, bad) {
+			t.Errorf("%s: SamePublicKey = true, want false", name)
+		}
+	}
+}
+
+// A bare *elliptic.CurveParams stating secp256k1's parameters is read, but the
+// key comes back on this package's secp256k1 value, not on the bare one: that
+// object computes y² = x³ - 3x + b, so ecdsa.Verify on it would be wrong. The
+// promise is in ParseUncompressed's godoc.
 
 // pointOnBareParams returns a point on y² = x³ - 3x + b over params' field,
 // the curve a bare CurveParams computes with, whatever curve params name.

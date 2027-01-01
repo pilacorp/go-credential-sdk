@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -38,7 +39,7 @@ func Multi(resolvers ...Resolver) (Resolver, error) {
 
 type multi []Resolver
 
-func (m multi) Keys(ctx context.Context, iss string) ([]PublicKey, error) {
+func (m multi) Keys(ctx context.Context, iss string) ([]didcore.PublicKey, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: issuerkey: nil context", jose.ErrInvalidArgument)
 	}

@@ -24,7 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/keyrule"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcknown"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -702,15 +702,15 @@ func WithKnownContexts(contexts ...interface{}) CredentialOpt {
 // WithAcceptKey makes accept decide, at Verify, over both the revoked and the
 // expires of the key that signed, in place of the default, which refuses the key
 // from either time on. It is the verifier's own rule, the same function
-// didresolver.Config.AcceptKey takes for digitalcredential. To change only what
-// revoked does, end with didresolver.DefaultAcceptKey, which still refuses an
+// didcore.Config.AcceptKey takes for digitalcredential. To change only what
+// revoked does, end with didcore.DefaultAcceptKey, which still refuses an
 // expired key:
 //
-//	vc.WithAcceptKey(func(k didresolver.KeyInfo) bool {
+//	vc.WithAcceptKey(func(k didcore.KeyInfo) bool {
 //		if k.ID == "did:web:registry.example#key-2024" && k.RevocationReason == "" {
 //			k.Revoked = time.Time{} // the registry told us it retired this key and still holds it
 //		}
-//		return didresolver.DefaultAcceptKey(k)
+//		return didcore.DefaultAcceptKey(k)
 //	})
 //
 // Name the method, not the DID: a document that gives no reason does not tell a
@@ -743,7 +743,7 @@ func WithKnownContexts(contexts ...interface{}) CredentialOpt {
 // nil changes nothing. Build, sign and attach calls refuse it with
 // ErrOptionNotApplicable: it is a verifier's rule and never decides which key
 // may sign.
-func WithAcceptKey(accept didresolver.AcceptKeyFunc) CredentialOpt {
+func WithAcceptKey(accept didcore.AcceptKeyFunc) CredentialOpt {
 	return func(c *credentialOptions) { c.keyRule.UseAcceptKey(accept) }
 }
 

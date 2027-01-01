@@ -21,7 +21,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -83,7 +83,7 @@ type Signed struct {
 	Budget *KeyBudget
 	// AcceptKey is the verifier's rule for the key's revoked and expires, nil for
 	// the default (VerificationMethodEntry.RequireUsableToVerify).
-	AcceptKey didresolver.AcceptKeyFunc
+	AcceptKey didcore.AcceptKeyFunc
 }
 
 // Check verifies the format's signature with the public key of the
@@ -312,7 +312,10 @@ func sameKeyAllowed(doc *verificationmethod.DIDDocument, s Signed, ids []string,
 		return nil, ""
 	}
 	sameKey := func(publicKey *ecdsa.PublicKey, _ string) error {
-		if !want.Equal(publicKey) {
+		// By the point, not by the Curve value: the SDK reads secp256k1 keys
+		// through more than one library, and ecdsa.PublicKey.Equal compares
+		// Curve by identity (eckey.SamePublicKey).
+		if !eckey.SamePublicKey(want, publicKey) {
 			return errors.New("another key")
 		}
 		return nil
@@ -560,7 +563,7 @@ func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
 // verifies: the key usable at the current time (RequireUsableToVerify, which
 // says what accept does), and listed by doc for purpose, whatever accept says.
 // The key is not judged by a time the signer writes, such as proof.created or iat.
-func RequireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string, accept didresolver.AcceptKeyFunc) error {
+func RequireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string, accept didcore.AcceptKeyFunc) error {
 	if err := vm.RequireUsableToVerify(accept); err != nil {
 		return err
 	}

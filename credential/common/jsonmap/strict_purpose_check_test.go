@@ -15,7 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // A good signature is not a licence: every suite whose proof names its key ends
@@ -75,8 +75,8 @@ func TestEverySuite_RefusesAKeyThatMayNotSign(t *testing.T) {
 }
 
 // only is a verifier's rule that accepts a key in force, or revoked for reason.
-func only(reason string) didresolver.AcceptKeyFunc {
-	return func(k didresolver.KeyInfo) bool { return k.Revoked.IsZero() || k.RevocationReason == reason }
+func only(reason string) didcore.AcceptKeyFunc {
+	return func(k didcore.KeyInfo) bool { return k.Revoked.IsZero() || k.RevocationReason == reason }
 }
 
 // A suiteCase signs a credential in one suite with key-1 of a DID.

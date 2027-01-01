@@ -7,7 +7,7 @@ import (
 	"time"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 const (
@@ -38,7 +38,7 @@ func TestRequireAllowedKey(t *testing.T) {
 		revoked         string
 		expires         string
 		reason          string
-		accept          didresolver.AcceptKeyFunc
+		accept          didcore.AcceptKeyFunc
 		proofPurpose    string
 		wantErr         string
 	}{
@@ -102,7 +102,7 @@ func TestRequireAllowedKey(t *testing.T) {
 			assertionMethod: []string{"#key-1"},
 			revoked:         "2026-06-01T00:00:00Z",
 			reason:          verificationmethod.ReasonSuperseded,
-			accept:          func(didresolver.KeyInfo) bool { return true },
+			accept:          func(didcore.KeyInfo) bool { return true },
 			proofPurpose:    "assertionMethod",
 		},
 		{
@@ -111,7 +111,7 @@ func TestRequireAllowedKey(t *testing.T) {
 			authentication: []string{"#key-1"},
 			revoked:        "2026-06-01T00:00:00Z",
 			reason:         verificationmethod.ReasonSuperseded,
-			accept:         func(didresolver.KeyInfo) bool { return true },
+			accept:         func(didcore.KeyInfo) bool { return true },
 			proofPurpose:   "assertionMethod",
 			wantErr:        "is not granted purpose \"assertionMethod\"",
 		},

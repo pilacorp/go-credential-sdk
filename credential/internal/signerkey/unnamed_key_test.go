@@ -13,6 +13,7 @@ import (
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 )
 
 // The key that verified a signature naming no kid is tried first for the next
@@ -42,7 +43,7 @@ func TestUnnamedKey_KeyThatVerifiedIsTriedFirst(t *testing.T) {
 	checks := 0
 	check := func(pub *ecdsa.PublicKey, _ string) error {
 		checks++
-		if !pub.Equal(&signer.PublicKey) {
+		if !eckey.SamePublicKey(pub, &signer.PublicKey) {
 			return errors.New("signature does not verify")
 		}
 		return nil
@@ -94,7 +95,7 @@ func TestUnnamedKey_RememberedKeyNotListedIsNotTried(t *testing.T) {
 	checks := 0
 	check := func(pub *ecdsa.PublicKey, _ string) error {
 		checks++
-		if !pub.Equal(&signer.PublicKey) {
+		if !eckey.SamePublicKey(pub, &signer.PublicKey) {
 			return errors.New("signature does not verify")
 		}
 		return nil
@@ -125,7 +126,7 @@ func TestUnnamedKey_RefusalCarriesItsCause(t *testing.T) {
 	signed := Signed{Format: "JwtProof2020", Claims: claims, Registered: claims, Purpose: AssertionMethod}
 	err1, err2 := errors.New("key 1 refused"), errors.New("key 2 refused")
 	check := func(pub *ecdsa.PublicKey, _ string) error {
-		if pub.Equal(&k1.PublicKey) {
+		if eckey.SamePublicKey(pub, &k1.PublicKey) {
 			return err1
 		}
 		return err2
@@ -192,7 +193,7 @@ func TestUnnamedKey_RevokedIDBesideOneInForce(t *testing.T) {
 	checks := 0
 	check := func(pub *ecdsa.PublicKey, _ string) error {
 		checks++
-		if !pub.Equal(&signer.PublicKey) {
+		if !eckey.SamePublicKey(pub, &signer.PublicKey) {
 			return errors.New("signature does not verify")
 		}
 		return nil

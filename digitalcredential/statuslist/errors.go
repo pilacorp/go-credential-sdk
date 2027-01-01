@@ -3,7 +3,7 @@ package statuslist
 import (
 	"errors"
 
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/didcore/safehttp"
 )
 
 // The failures Checker.Status finds in a Ref's uri or in a Status List

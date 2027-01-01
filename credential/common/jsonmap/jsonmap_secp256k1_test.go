@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	btcec "github.com/btcsuite/btcd/btcec/v2"
+	secp256k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
@@ -501,7 +501,7 @@ func TestEnsureSecp256k1SuiteContext_InsertsBeforeUndefinedTerms(t *testing.T) {
 
 // elliptic.Curve is an interface, so comparing it with != compares the dynamic
 // type and pointer. go-ethereum parses a secp256k1 key into
-// *secp256k1.BitCurve and btcec/decred into *secp256k1.KoblitzCurve — the same
+// *secp256k1.BitCurve and decred into *secp256k1.KoblitzCurve — the same
 // curve, two objects — so the curve check refused a correct key, and its message
 // read "needs a secp256k1 key, but ... holds a secp256k1 key".
 //
@@ -518,22 +518,22 @@ func TestSecp256k1Suite_AcceptsASecp256k1KeyFromAnotherLibrary(t *testing.T) {
 		t.Fatalf("provider: %v", err)
 	}
 
-	// The same public key, parsed by btcec rather than go-ethereum.
-	parsed, err := btcec.ParsePubKey(ethcrypto.CompressPubkey(&priv.PublicKey))
+	// The same public key, parsed by decred rather than go-ethereum.
+	parsed, err := secp256k1.ParsePubKey(ethcrypto.CompressPubkey(&priv.PublicKey))
 	if err != nil {
-		t.Fatalf("btcec parse: %v", err)
+		t.Fatalf("decred parse: %v", err)
 	}
-	btcPub := parsed.ToECDSA()
-	if !bytes.Equal(ethcrypto.FromECDSAPub(btcPub), ethcrypto.FromECDSAPub(&priv.PublicKey)) {
+	decPub := parsed.ToECDSA()
+	if !bytes.Equal(ethcrypto.FromECDSAPub(decPub), ethcrypto.FromECDSAPub(&priv.PublicKey)) {
 		t.Fatal("the fixture is not the same key")
 	}
-	if btcPub.Curve == ethcrypto.S256() {
-		t.Skip("btcec and go-ethereum now share one Curve value; this test has nothing to catch")
+	if decPub.Curve == ethcrypto.S256() {
+		t.Skip("decred and go-ethereum now share one Curve value; this test has nothing to catch")
 	}
 
 	m := testCredential()
 	if err := (&m).AddEcdsaSecp256k1Proof(prov, "did:example:issuer#key-1", "assertionMethod",
-		WithVMPublicKey(btcPub)); err != nil {
+		WithVMPublicKey(decPub)); err != nil {
 		t.Fatalf("a secp256k1 key from another library was refused: %v", err)
 	}
 	if _, has := m["proof"]; !has {

@@ -15,6 +15,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/internal/ec"
 	"github.com/pilacorp/go-credential-sdk/jose/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
 
 const (
@@ -395,15 +396,15 @@ func checkHeaderExtensions(h map[string]any) error {
 	return nil
 }
 
-// algOf panics on an invalid kind, like ec.Kind.Name.
+// algOf panics on an invalid kind, like ec.Kind.Name. The mapping itself lives
+// in jwk.AlgForCurve, by the JWK name of the curve, so this package and didv2
+// read one table.
 func algOf(k ec.Kind) string {
-	switch k {
-	case ec.P256:
-		return AlgES256
-	case ec.Secp256k1:
-		return AlgES256K
+	alg, ok := jwk.AlgForCurve(k.Name())
+	if !ok {
+		panic(fmt.Sprintf("jose: invalid curve kind %d", k))
 	}
-	panic(fmt.Sprintf("jose: invalid curve kind %d", k))
+	return alg
 }
 
 // supportedAlgs ends the text of every jose.ErrUnsupportedAlg of this package,

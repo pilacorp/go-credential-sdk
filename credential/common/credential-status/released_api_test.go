@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // v1.15.1 released Client as a type == works on, and two clients made with the
@@ -17,7 +17,7 @@ func TestClient_Comparable(t *testing.T) {
 	assert.False(t, *NewClient(WithHTTPClient(h)) == *NewClient(WithHTTPClient(&http.Client{Timeout: 1})))
 	assert.True(t, *NewClient() == *NewClient())
 	// A client that holds a func compares too, and equals its own copy.
-	verifies := NewClient(WithAcceptKey(didresolver.DefaultAcceptKey))
+	verifies := NewClient(WithAcceptKey(didcore.DefaultAcceptKey))
 	cp := *verifies
 	assert.True(t, cp == *verifies)
 	assert.False(t, *verifies == *NewClient())

@@ -11,10 +11,10 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/pilacorp/go-credential-sdk/didcore/safehttp"
+	"github.com/pilacorp/go-credential-sdk/didcore/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/jsonint"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/sri"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
