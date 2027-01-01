@@ -178,6 +178,7 @@ type CredentialOpt func(*credentialOptions)
 // credentialOptions holds configuration for credential processing.
 type credentialOptions struct {
 	isValidateSchema       bool
+	isCheckSchemaFormat    bool // has isValidateSchema check format under every draft
 	isVerifyProof          bool
 	isCheckExpiration      bool
 	leeway                 time.Duration
@@ -421,12 +422,33 @@ var ErrSchemaMismatch = credschema.ErrMismatch
 // credentialSchema names, at build, parse and Verify, drafts 4 to 2020-12. One
 // without $schema is read as draft-07, which ignores the keywords of later
 // drafts; VC JSON Schema §4 says that such a schema MUST NOT be processed, so
-// refuse it in the loader to follow that. format is checked under every draft.
-// A document nested deeper than 64 levels is refused. An entry is read as a JSON
+// refuse it in the loader to follow that. format is checked under drafts 4, 6
+// and 7; WithCheckSchemaFormat has it checked under the later ones too. A
+// document nested deeper than 64 levels is refused. An entry is read as a JSON
 // Schema whatever its type, except in a vc+jwt, vc+sd-jwt or vc+cose credential,
 // where one of a type other than JsonSchema and JsonSchemaValidator2018 passes
 // unread (VC-JOSE-COSE §5.4: a type that is not understood "MUST be ignored");
 // there, a verifier that requires a schema checks the types itself.
+//
+// If a meta-schema has a $vocabulary, the keywords of a vocabulary that it does
+// not list itself are not checked, also when it refers to the meta-schema of
+// that vocabulary by $ref (JSON Schema 2020-12 Core §8.1.2.2); format with
+// WithCheckSchemaFormat is the exception. In a 2020-12 meta-schema that lists
+// the core vocabulary with true, one listed with false counts as with true: the
+// value "has no impact if the implementation understands the vocabulary" (Core
+// §8.1.2). Except for format (Validation §7.2.2), 2019-09 does not say what
+// false means to a library that knows the vocabulary; there the SDK does not
+// check its keywords: list it with true.
+//
+// Keep what $ref names in definitions, or from 2019-09 on in $defs. A part with
+// its own $id and $schema that stands elsewhere, such as under components, can
+// be read under the $schema of the document around it when a $ref leads into
+// its middle, and not the same way every time. format is the exception: where
+// it applies, it follows the part's own $schema.
+//
+// pattern is a Go regular expression: a schema that uses lookahead, a
+// backreference or \u0041 is refused; for the last, write the character itself,
+// with a backslash before it if it has a meaning in a pattern.
 //
 // On a JSON-LD credential, list in required every claim a schema constrains: a
 // rule holds only for a member that is there by its name, and the proof does not
@@ -439,6 +461,87 @@ var ErrSchemaMismatch = credschema.ErrMismatch
 func WithSchemaValidation() CredentialOpt {
 	return func(c *credentialOptions) {
 		c.isValidateSchema = true
+	}
+}
+
+// WithCheckSchemaFormat has WithSchemaValidation, without which it does nothing,
+// check format under every draft. Without it, format in a schema of draft 2019-09
+// or 2020-12 is an annotation that every value passes, unless the schema names a
+// meta-schema whose $vocabulary has format with the value true (2019-09) or
+// format-assertion (2020-12) with true, or with false beside the core vocabulary:
+// JSON Schema Validation 2020-12 §7.2.1 requires that default ("MUST be disabled
+// by default"), and the meta-schema of 2019-09 has it too (§7.2.2). Drafts 4, 6
+// and 7 leave it to the implementation, and the SDK checks format under them with
+// or without this option.
+//
+// So without it a malformed value is not refused, such as the email that VC
+// JSON Schema §4.2.2 shows as a failure, and a oneOf, not, if or contains
+// cannot tell values apart by format: a oneOf over the formats ipv4 and ipv6
+// refuses every string, since each matches both.
+//
+// Pass it when a 2019-09 or 2020-12 schema you accept states a format you rely
+// on, or state the rule with a keyword that is always checked, such as pattern.
+// It holds for every schema of the credential. idn-email and idn-hostname are
+// checked only where such a $vocabulary turns the check on, not by this option. A
+// name the SDK does not know is not checked; under format-assertion a schema that
+// applies one, itself, behind a $ref or in a part with a $dynamicAnchor, cannot be
+// used (§7.2.3), with or without this option.
+//
+// No option turns the check off where the schema has it on, which 2019-09
+// (Validation §7.2.2) requires: such a schema has to leave format out. A schema
+// document reached by $ref follows its own $schema, not that of the schema that
+// names it.
+//
+// # How closely each format is checked
+//
+// Where a vocabulary has the check on, JSON Schema Validation §7.2.2 requires
+// for every format it defines a "syntactic validation" that some values fail,
+// calls that requirement "intentionally vague and permissive", and wants the
+// degree documented. Every defined format has such a check:
+//
+//   - date, ipv6, uuid, json-pointer and relative-json-pointer: we know of no
+//     malformed value that passes.
+//   - date-time and time: a sign in place of the first digit of an hour,
+//     minute, second or offset, such as +1:00:00Z, and a leap second on any
+//     day pass.
+//   - duration: a unit may be left out in the middle, as in P1Y2D.
+//   - ipv4: a number may have a sign.
+//   - hostname: ASCII only, a dot at the end allowed; what stands behind xn--
+//     is not decoded.
+//   - idn-hostname: also takes the dots U+3002, U+FF0E and U+FF61. A label may
+//     hold what RFC 5892 §2.1 counts as letter or digit, its exceptions and
+//     joiners, and code points Go does not know; its A-label has to fit in 63
+//     characters. The other rules of IDNA2008 are not applied: normal form,
+//     capitals and other disallowed letters, a mark in front, -- in third
+//     place, context and Bidi (RFC 5891 §4.2, RFC 5893). A label behind xn--
+//     that does not decode, or decodes to what no label can hold, such as a
+//     symbol, is refused here, though hostname takes it.
+//   - email: what stands before the @ may be empty, a dot may end what stands
+//     behind it, and text in quotes is not checked further.
+//   - idn-email: wants something on both sides of an @.
+//   - uri, uri-reference, iri and iri-reference: read by Go's net/url.
+//     Characters a URI has to escape, such as quotes, < and letters that are
+//     not ASCII, pass in most places, the host included, and a % that escapes
+//     nothing passes in the query and behind a scheme with no /, as in
+//     urn:%zz.
+//   - uri-template: braces have to come in pairs in the path. Behind a ?, a #
+//     or a scheme with no / they are not looked at, and what stands between
+//     them is not checked as an expression.
+//   - regex: a Go regular expression, so a value with lookahead, lookbehind, a
+//     backreference, \u0041, [] or \cA fails, and what only Go knows, such as
+//     (?i), passes.
+//
+// Where the exact form matters, add a pattern.
+//
+// Some formats also refuse valid values, wherever they are checked. You are
+// most likely to meet these: uri-template refuses most expressions with the
+// operator /, ? or #, such as {?page}, any in the host, and one with a length
+// at the start, such as {id:3} (RFC 6570 §2). email refuses a backslash in a
+// quoted local part, and the tag ipv6: in lower case (RFC 5321 §4.1.2, §4.1.3).
+// For a claim that can hold such a value, leave format out and write a pattern.
+func WithCheckSchemaFormat() CredentialOpt {
+	return func(c *credentialOptions) {
+		c.isCheckSchemaFormat = true
 	}
 }
 
@@ -832,8 +935,9 @@ func WithSDDecoyDigests(decoys []Decoy) CredentialOpt {
 // fragment of a URL: the first one returned is used for all of them.
 //
 // Whoever wrote the credential chose the id, its fragment included, which
-// selects a subschema, and the SDK does not limit how long a schema takes to
-// evaluate: one of a few hundred bytes can take longer than you will wait. So
+// selects a subschema (an array index in it is written as in RFC 6901 §4: "0",
+// not "00"), and the SDK does not limit how long a schema takes to evaluate: one
+// of a few hundred bytes can take longer than you will wait. So
 // return only schemas you trust, compare the id whole, and return an error for
 // any other. Trust none that refers to itself more than once for the same
 // member, as from two branches of anyOf, from if and then, from properties and
@@ -1000,20 +1104,56 @@ func WithConfirmationKey(pub crypto.PublicKey) CredentialOpt {
 }
 
 // WithJSONLDLimits bounds the JSON-LD work verifying a document can cause
-// (processor.JSONLDLimits). MaxValues is checked on the JSON before any
-// JSON-LD processing; MaxScopedContextUses is enforced by json-gold in the
-// proof's canonicalization, the compacted-form check, the expansion that
+// (processor.JSONLDLimits). MaxValues and MaxPathBytes are checked on the JSON
+// before any JSON-LD processing; MaxScopedContextUses is enforced by json-gold
+// in the proof's canonicalization, the compacted-form check, the expansion that
 // checks the document conforms to VC Data Model 2.0 and, on a vc+jwt, the pass
 // over its contexts that tells its claims from its terms. Each step counts
 // from zero. A document over a limit
-// is refused with processor.ErrTooManyValues or
+// is refused with processor.ErrTooManyValues, processor.ErrPathsTooLong or
 // processor.ErrTooManyScopedContextUses, never as non-conforming.
 //
 // Each status list WithCheckRevocation fetches is held to the same limits,
 // counted on its own.
 //
-// No limit is set by default. Applies to Verify and to Parse with
-// WithVerifyProof; signing calls ignore it.
+// The proof of a JSON-LD credential is over a form that Verify has to build
+// before it knows whether the signature holds. A verifier of documents from
+// unknown senders bounds the size of the request first, then sets every field:
+//
+//	err := cred.Verify(vc.WithResolver(resolver), vc.WithJSONLDLimits(processor.JSONLDLimits{
+//		MaxValues:            2000,    // JSON values: object members and array elements
+//		MaxPathBytes:         500_000, // the names and ids on the way to each value, and a byte for it, all together
+//		MaxScopedContextUses: 200,     // uses of a term's own context
+//	}))
+//
+// No limit is set by default, because only the application knows its largest
+// credential: a limit below that refuses it. Take the numbers from that
+// credential, with headroom. The paths of the credentials in this repository's
+// test data take up to about three times the size of the document, and those of
+// a presentation of ten credentials two to six times;
+// processor.CheckJSONLDLimits tries a limit on a document. An enveloped
+// credential carries its whole token in its id, so its paths take about five
+// times the token as this SDK writes it, and about three times when its
+// @context and type are strings. The godoc of processor.JSONLDLimits says what
+// each field counts.
+//
+// For a token, or a document with JwtProof2020 proofs only, the limits alone do
+// not bound the work: check its contexts before Verify as well. Parse it
+// without Verify, pass every member named @context in what GetContents returns
+// to processor.ValidateContext, whose godoc says how, and refuse the document
+// on an error. A presentation, however it is secured, can carry a credential as
+// a token: before you verify the presentation, read each entry of
+// verifiableCredential with ParseCredential and check its contexts the same
+// way.
+//
+// On a JSON-LD credential MaxValues and MaxPathBytes are checked before a DID
+// is resolved, and the paths once more after it when your loader returns a
+// context with another name for @id or @nest. WithMaxProofs limits what a
+// document with many proofs costs. Hash takes no limits: call it after Verify;
+// for a credential with JwtProof2020 proofs only, check its contexts first, as
+// the godoc of Hash says.
+//
+// Applies to Verify and to Parse with WithVerifyProof; signing calls ignore it.
 func WithJSONLDLimits(limits processor.JSONLDLimits) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.jsonldLimits = limits

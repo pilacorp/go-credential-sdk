@@ -7,11 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/nquads"
 )
 
@@ -80,9 +83,41 @@ func skolemizeCompactJsonLd(document map[string]interface{}, jsonld processor.JS
 	skolemized := skolemizeExpanded(expanded, labeler)
 	compact, err := processor.CompactJSONLD(skolemized, document["@context"], jsonld)
 	if err != nil {
+		// Skolemizing gives a list object an @id (VC DI ECDSA 1.0 §3.4.7), and a
+		// list object that has one is not valid JSON-LD (JSON-LD 1.1 §9.7).
+		if member, ok := listMember("", expanded); ok {
+			return nil, nil, fmt.Errorf("ecdsasd: %q is an ordered list (@list), which ecdsa-sd-2023 does not support here; the issuer can sign with ecdsa-rdfc-2019, or put the array inside an object, under a term of type @json with no @container: %w", errtext.Clip(member), err)
+		}
 		return nil, nil, err
 	}
 	return skolemized, compact, nil
+}
+
+// listMember returns the name of the first member, in name order, that holds a
+// list object in value, which is part of an expanded document under name. The
+// content of a literal is not looked at: "@list" is no keyword in @json.
+func listMember(name string, value interface{}) (string, bool) {
+	switch v := value.(type) {
+	case []interface{}:
+		for _, element := range v {
+			if member, ok := listMember(name, element); ok {
+				return member, true
+			}
+		}
+	case map[string]interface{}:
+		if _, isList := v["@list"]; isList {
+			return name, true
+		}
+		if _, isLiteral := v["@value"]; isLiteral {
+			return "", false
+		}
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if member, ok := listMember(key, v[key]); ok {
+				return member, true
+			}
+		}
+	}
+	return "", false
 }
 
 // deskolemizeNQuads converts `<urn:bnid:X>` IRIs back to `_:X` blank nodes.
@@ -97,8 +132,11 @@ func deskolemizeNQuads(lines []string) []string {
 }
 
 // toDeskolemizedNQuads converts a (skolemized) JSON-LD document to N-Quads with
-// blank-node labels restored.
+// blank-node labels restored. The document is a form skolemizeCompactJsonLd
+// made, which has more values and longer names than the one the caller gave;
+// that one was held to MaxValues and MaxPathBytes when it was expanded.
 func toDeskolemizedNQuads(document interface{}, jsonld processor.JSONLDOptions) ([]string, error) {
+	jsonld.MaxValues, jsonld.MaxPathBytes = 0, 0
 	lines, err := processor.ToRDFNQuads(document, jsonld)
 	if err != nil {
 		return nil, err

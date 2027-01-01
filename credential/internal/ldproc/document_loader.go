@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/pilacorp/json-gold/ld"
@@ -17,9 +18,10 @@ const maxContextBytesPerOperation = 4 << 20
 
 // Bounds on the term definitions of one JSON-LD operation. json-gold builds a
 // term's IRI by joining it to the IRI of the term it names, so a context that
-// fits the byte limits can still hold thousands of IRIs of megabytes each: its
-// memory is the number of terms times the longest IRI, and both are bounded
-// here. Bundled contexts count towards neither, having been written by hand.
+// fits the byte limits can still hold thousands of IRIs of megabytes each:
+// its memory is the number of terms times the longest of these IRIs, and both
+// are bounded here for contexts applied once. Bundled contexts count towards
+// neither, having been written by hand.
 const (
 	// maxContextTerms bounds the distinct terms of an operation. schema.org,
 	// the largest context in common use, has about 3,000.
@@ -29,8 +31,12 @@ const (
 	maxInlineContextTerms = 1000
 	// maxContextTermBytes bounds a term's name, its IRI as written and @vocab
 	// and @base, and also the bytes of all the definitions of terms that other
-	// terms expand through. So no IRI exceeds three of these. A real IRI is about
-	// a tenth of one, and a real context has no chains at all.
+	// terms expand through. So no IRI of a term, @vocab or @base exceeds three of
+	// these while each context is applied once. How contexts are used is for the
+	// caller to limit: with JSONLDLimits, with what its loader answers, and with
+	// ValidateContext where Verify does not check them. MaxPathBytes counts the
+	// @type and @index the document's own @context gives a term. A real IRI is
+	// about a tenth of one, and a real context has no chains at all.
 	maxContextTermBytes = 1 << 10
 )
 
@@ -89,6 +95,11 @@ type contextBudget struct {
 	loads int
 	bytes int
 	terms contextTerms
+	// doc is what the paths are counted in again (limits) when a context the
+	// loader answered gives a keyword another name; names is how many there are.
+	doc    interface{}
+	limits JSONLDLimits
+	names  int
 	// legacySpellings serves the spellings of legacyContextURLs from the
 	// bundled copies (JSONLDOptions.LegacyContextSpellings).
 	legacySpellings bool
@@ -98,7 +109,9 @@ func newContextBudget(o JSONLDOptions) *contextBudget {
 	o = o.Pinned()
 	return &contextBudget{
 		contexts:        o.contexts,
-		terms:           contextTerms{defs: make(map[string][]string), used: make(map[string]bool)},
+		terms:           contextTerms{defs: make(map[string][]string), used: make(map[string]bool), given: keywordNames{}},
+		doc:             o.input,
+		limits:          o.JSONLDLimits,
 		legacySpellings: o.legacyContextSpellings,
 	}
 }
@@ -135,8 +148,25 @@ func (b *contextBudget) LoadDocument(rawURL string) (*ld.RemoteDocument, error) 
 		if err := b.terms.check(maxContextTerms); err != nil {
 			return nil, &contextError{rawURL, err}
 		}
+		if err := b.checkPaths(); err != nil {
+			return nil, &contextError{rawURL, err}
+		}
 	}
 	return &ld.RemoteDocument{DocumentURL: rawURL, Document: doc}, nil
+}
+
+// checkPaths counts the paths of the document again once a loaded context has
+// given "@id" or "@nest" a name that checkInput could not know.
+func (b *contextBudget) checkPaths() error {
+	if b.doc == nil || b.limits.MaxPathBytes <= 0 {
+		return nil
+	}
+	names := len(b.terms.given.of("@id")) + len(b.terms.given.of("@nest"))
+	if names == b.names {
+		return nil
+	}
+	b.names = names
+	return checkPaths(b.doc, b.limits, b.terms.given)
 }
 
 // limitInlineContexts puts doc's own contexts on the operation's budget, before
@@ -152,12 +182,13 @@ func limitInlineContexts(opts *ld.JsonLdOptions, doc interface{}) error {
 // processes them. Which definition wins depends on the order of the contexts,
 // and the document's are read before any remote one, so this ignores order and
 // counts every definition of every term another one expands through: an IRI
-// can use each of those at most once.
+// can use each of those at most once for every time its context is applied.
 type contextTerms struct {
 	defs    map[string][]string // a term's IRIs as written
 	used    map[string]bool     // the terms other terms expand through
 	chain   int                 // the bytes of the definitions of those
 	longest int                 // the longest name or IRI as written
+	given   keywordNames        // the names terms give to keywords
 }
 
 func (c *contextTerms) check(limit int) error {
@@ -203,10 +234,11 @@ func (c *contextTerms) add(ctx interface{}) {
 				c.add(def)
 			case key == "@vocab", key == "@base":
 				if iri, ok := def.(string); ok {
+					c.given.add(key, iri)
 					c.longest = max(c.longest, len(iri))
-					c.link(iri)
+					c.link("", iri)
 				}
-			case !strings.HasPrefix(key, "@"):
+			case !keywordForm.MatchString(key):
 				c.define(key, def)
 			}
 		}
@@ -228,11 +260,13 @@ func (c *contextTerms) define(term string, def interface{}) {
 	}
 	c.longest = max(c.longest, len(term), len(iri))
 	c.defs[term] = append(c.defs[term], iri)
+	c.given.add(term, iri)
 	if c.used[term] {
-		c.link(iri)
+		c.link(term, iri)
 	}
 	if strings.Contains(iri, ":") {
-		c.use(expandsThrough(iri))
+		prefix, _ := expandsThrough(term, iri)
+		c.use(prefix)
 	}
 }
 
@@ -242,25 +276,36 @@ func (c *contextTerms) use(term string) {
 	}
 	c.used[term] = true
 	for _, iri := range c.defs[term] {
-		c.link(iri)
+		c.link(term, iri)
 	}
 }
 
-// link counts an IRI that part of a chain is written as.
-func (c *contextTerms) link(iri string) {
-	if term := expandsThrough(iri); term != "" {
+// link counts the IRI that term, which is part of a chain, is written as. The
+// term is "" for @vocab and @base.
+func (c *contextTerms) link(term, iri string) {
+	prefix, joined := expandsThrough(term, iri)
+	if joined {
 		c.chain += len(iri)
-		c.use(term)
+		c.use(prefix)
 	}
+	c.use(iri) // a term's name can be any text, one with a colon too
 }
 
-// expandsThrough returns the term json-gold may expand iri through: the part
-// before the colon of a compact IRI, or all of an alias. It returns "" for what
-// json-gold takes as it stands: a keyword, a blank node, or scheme://.
-func expandsThrough(iri string) string {
+// keywordForm is what JSON-LD keeps for keywords (JSON-LD 1.1 Processing
+// Algorithms and API §4.2.2 step 5 and §5.2.2 step 2): it ignores a term of
+// this form that is no keyword, and expands such an IRI to null. "@1" is a term.
+var keywordForm = regexp.MustCompile(`^@[a-zA-Z]+$`)
+
+// expandsThrough reports whether json-gold may join iri, the IRI a context gives
+// term, to another: that of the term it returns, which is the part before the
+// colon or an alias's whole text, or @vocab or @base. It takes a keyword, a
+// blank node and scheme:// as they stand, but not in the name of a term that has
+// no IRI of its own, nor where scheme is a path relative to @base.
+func expandsThrough(term, iri string) (prefix string, joined bool) {
 	prefix, suffix, _ := strings.Cut(iri, ":")
-	if strings.HasPrefix(iri, "@") || prefix == "_" || strings.HasPrefix(suffix, "//") {
-		return ""
+	if term != iri && (keywordForm.MatchString(iri) || prefix == "_" ||
+		strings.HasPrefix(suffix, "//") && prefix != "" && !strings.ContainsAny(prefix, "/?#")) {
+		return "", false
 	}
-	return prefix
+	return prefix, true
 }

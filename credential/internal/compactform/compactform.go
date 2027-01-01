@@ -122,8 +122,8 @@ func Check(body map[string]interface{}, rules Rules, jsonld processor.JSONLDOpti
 	// spreads an array literal's elements as values at every depth, so a
 	// literal it changes, such as [null], [[1, 2], 3] or [[], 1], is refused:
 	// closed, not open.)
-	if path, found := nullElement(body, own, ""); found {
-		return notCompacted(path)
+	if path, found := nullElement(body, own, document); found {
+		return notCompacted(path.String())
 	}
 	for _, k := range rules.Single {
 		if !sameValue(single(body[k]), single(known[k]), true) {
@@ -151,11 +151,11 @@ func Check(body map[string]interface{}, rules Rules, jsonld processor.JSONLDOpti
 		return notCompacted(k)
 	}
 	top := withoutCounts(known, rules)
-	if path, ok := boundMembers(body, top, ""); !ok {
-		return notCompacted(path)
+	if path, ok := boundMembers(body, top, document); !ok {
+		return notCompacted(path.String())
 	}
-	if path, ok := unnamed(top, "", true, rules.NamedVCDMTerms); !ok {
-		return notCompacted(path)
+	if path, ok := unnamed(top, document, true, rules.NamedVCDMTerms); !ok {
+		return notCompacted(path.String())
 	}
 	if path, ok := restated(top, rules); ok {
 		return notCompacted(path)
@@ -246,10 +246,10 @@ func restated(known map[string]interface{}, rules Rules) (string, bool) {
 		read[k] = true
 	}
 	for _, k := range sortedKeys(known) {
-		if path, ok := findStatement(known[k], k, func(id interface{}, member string) bool {
+		if path, ok := findStatement(known[k], document.member(k), func(id interface{}, member string) bool {
 			return id == root && (read[member] || namesVCDMTerm(member))
 		}); ok {
-			return path, true
+			return path.String(), true
 		}
 	}
 	return "", false
@@ -313,25 +313,23 @@ func passedOver(body, known map[string]interface{}, property string, names []str
 		root[property] = others
 		rest = root
 	}
-	return findStatement(rest, "", func(id interface{}, member string) bool {
+	stated, ok := findStatement(rest, document, func(id interface{}, member string) bool {
 		s, isString := id.(string)
 		return isString && ids[s] && named(member) != ""
 	})
+	return stated.String(), ok
 }
 
 // findStatement walks v and returns the path of the first member of a node object
 // that states, given the id of the object and the name of the member, accepts.
-func findStatement(v interface{}, path string, states func(id interface{}, member string) bool) (string, bool) {
+func findStatement(v interface{}, path *place, states func(id interface{}, member string) bool) (*place, bool) {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		if isJSONLiteral(t) {
-			return "", false // data, not nodes
+			return nil, false // data, not nodes
 		}
 		for _, k := range sortedKeys(t) {
-			sub := k
-			if path != "" {
-				sub = path + "." + k
-			}
+			sub := path.member(k)
 			if states(t["id"], k) && !noValue(t[k]) {
 				return sub, true
 			}
@@ -341,12 +339,12 @@ func findStatement(v interface{}, path string, states func(id interface{}, membe
 		}
 	case []interface{}:
 		for i, e := range t {
-			if p, ok := findStatement(e, fmt.Sprintf("%s[%d]", path, i), states); ok {
+			if p, ok := findStatement(e, path.element(i), states); ok {
 				return p, true
 			}
 		}
 	}
-	return "", false
+	return nil, false
 }
 
 // ownForm returns the first member of body that is not as its own context
@@ -410,7 +408,7 @@ var rdfKeywords = []string{"@index", "@included", "@reverse"}
 // read by name: when rdf is set, a keyword of rdfKeywords, and when vcdm is set,
 // a VCDM term as a full IRI (key or type). It does not look into a JSON literal,
 // whose keys are data.
-func unnamed(v interface{}, path string, rdf, vcdm bool) (string, bool) {
+func unnamed(v interface{}, path *place, rdf, vcdm bool) (*place, bool) {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		if isJSONLiteral(t) {
@@ -421,10 +419,7 @@ func unnamed(v interface{}, path string, rdf, vcdm bool) (string, bool) {
 			if noValue(e) {
 				continue // no triple: nothing to misread
 			}
-			sub := key
-			if path != "" {
-				sub = path + "." + key
-			}
+			sub := path.member(key)
 			if (rdf && slices.Contains(rdfKeywords, key)) || (vcdm && namesVCDMTerm(key)) {
 				return sub, false
 			}
@@ -441,7 +436,7 @@ func unnamed(v interface{}, path string, rdf, vcdm bool) (string, bool) {
 		}
 	case []interface{}:
 		for i, e := range t {
-			if p, ok := unnamed(e, fmt.Sprintf("%s[%d]", path, i), rdf, vcdm); !ok {
+			if p, ok := unnamed(e, path.element(i), rdf, vcdm); !ok {
 				return p, false
 			}
 		}
@@ -492,7 +487,7 @@ func IsVCDMIRI(s string) bool {
 // the known term lacks, so the same signed value is written differently in the
 // two forms: a value object, {"@list": ...}, a list of language values, a map
 // keyed by id. Those are compared by the values they hold, not by shape.
-func bound(raw, known interface{}, path string) (string, bool) {
+func bound(raw, known interface{}, path *place) (*place, bool) {
 	known = unwrap(known)
 	if k, ok := known.(map[string]interface{}); ok && k["@value"] != nil && isJSONLiteral(k) {
 		// A JSON literal is compared before raw is unwrapped: a one-element
@@ -547,7 +542,7 @@ func bound(raw, known interface{}, path string) (string, bool) {
 			return path, false
 		}
 		for i := range k {
-			if p, ok := bound(r[i], k[i], fmt.Sprintf("%s[%d]", path, i)); !ok {
+			if p, ok := bound(r[i], k[i], path.element(i)); !ok {
 				return p, false
 			}
 		}
@@ -560,17 +555,14 @@ func bound(raw, known interface{}, path string) (string, bool) {
 }
 
 // boundMembers is bound for the members of a node object the known form names
-// by a term. path is the node's path, empty for the root.
-func boundMembers(raw, known map[string]interface{}, path string) (string, bool) {
+// by a term. path is the node's path, document for the root.
+func boundMembers(raw, known map[string]interface{}, path *place) (*place, bool) {
 	for _, key := range sortedKeys(known) {
 		kv := known[key]
 		if isIRI(key) || strings.HasPrefix(key, "@") {
 			continue // the holder's own terms bind nothing
 		}
-		sub := key
-		if path != "" {
-			sub = path + "." + key
-		}
+		sub := path.member(key)
 		if key == "type" {
 			if !sameTypes(raw[key], kv) {
 				return sub, false
@@ -587,7 +579,7 @@ func boundMembers(raw, known map[string]interface{}, path string) (string, bool)
 // boundContainer compares a raw map that the own context reads as a language
 // map or an id map with the known values it stands for, and passes any other
 // map to boundTypeMap. handled is false when raw is not such a map.
-func boundContainer(raw map[string]interface{}, known interface{}, path string) (string, bool, bool) {
+func boundContainer(raw map[string]interface{}, known interface{}, path *place) (*place, bool, bool) {
 	items := append([]interface{}(nil), values(known)...)
 	if len(items) == 0 {
 		return path, false, false
@@ -645,7 +637,7 @@ func boundContainer(raw map[string]interface{}, known interface{}, path string) 
 				withID[k] = v
 			}
 			withID["id"] = id
-			if p, ok := bound(withID, node, path+"."+id); !ok {
+			if p, ok := bound(withID, node, path.member(id)); !ok {
 				return p, false, true
 			}
 		}
@@ -657,7 +649,7 @@ func boundContainer(raw map[string]interface{}, known interface{}, path string) 
 // boundTypeMap compares a raw map the own context reads as a type map (keys
 // are types, values nodes or node references) with the known nodes, as a
 // multiset: the map key is one more type of each node under it.
-func boundTypeMap(raw map[string]interface{}, items []interface{}, path string) (string, bool, bool) {
+func boundTypeMap(raw map[string]interface{}, items []interface{}, path *place) (*place, bool, bool) {
 	if len(raw) == 0 {
 		return path, false, false // an empty node, not a map
 	}
@@ -723,35 +715,53 @@ func sameLanguageValues(a, b []interface{}) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	key := func(v interface{}) string {
-		m := v.(map[string]interface{})
-		return fmt.Sprintf("%v\x00%v", strings.ToLower(fmt.Sprint(m["@language"])), m["@value"])
+	text := func(v interface{}) string {
+		if s, ok := v.(string); ok {
+			return s
+		}
+		return fmt.Sprint(v)
 	}
-	seen := map[string]int{}
+	// Each tag gets a number, looked up once for a run of values under it and
+	// not once for each value.
+	type tagged struct {
+		tag   int
+		value string
+	}
+	numbers := map[string]int{"": 0}
+	last, number := "", 0
+	key := func(v interface{}) tagged {
+		m := v.(map[string]interface{})
+		if tag := text(m["@language"]); tag != last {
+			lower := strings.ToLower(tag)
+			if _, ok := numbers[lower]; !ok {
+				numbers[lower] = len(numbers)
+			}
+			last, number = tag, numbers[lower]
+		}
+		return tagged{number, text(m["@value"])}
+	}
+	seen := map[tagged]int{}
 	for _, v := range a {
 		seen[key(v)]++
 	}
 	for _, v := range b {
-		if seen[key(v)] == 0 {
+		k := key(v)
+		if seen[k] == 0 {
 			return false
 		}
-		seen[key(v)]--
+		seen[k]--
 	}
 	return true
 }
 
 // nullElement returns the path of the first null array element in raw that
 // the own form does not have at that path.
-func nullElement(raw, own interface{}, path string) (string, bool) {
+func nullElement(raw, own interface{}, path *place) (*place, bool) {
 	switch t := raw.(type) {
 	case map[string]interface{}:
 		o, _ := own.(map[string]interface{})
 		for _, k := range sortedKeys(t) {
-			sub := k
-			if path != "" {
-				sub = path + "." + k
-			}
-			if p, found := nullElement(t[k], o[k], sub); found {
+			if p, found := nullElement(t[k], o[k], path.member(k)); found {
 				return p, true
 			}
 		}
@@ -768,7 +778,7 @@ func nullElement(raw, own interface{}, path string) (string, bool) {
 				if isArray && reflect.DeepEqual(t, o) {
 					return path, false
 				}
-				return fmt.Sprintf("%s[%d]", path, i), true
+				return path.element(i), true
 			}
 		}
 		for i, e := range t {
@@ -776,7 +786,7 @@ func nullElement(raw, own interface{}, path string) (string, bool) {
 			if len(o) == len(t) {
 				oe = o[i]
 			}
-			if p, found := nullElement(e, oe, fmt.Sprintf("%s[%d]", path, i)); found {
+			if p, found := nullElement(e, oe, path.element(i)); found {
 				return p, true
 			}
 		}
@@ -815,15 +825,20 @@ func single(v interface{}) interface{} {
 }
 
 // sameTypes reports whether raw has as many types as known and holds every
-// known type that is a bundled term rather than an IRI.
+// known type that is a bundled term rather than an IRI. A value that is not a
+// string names no type. raw may hold one: the walk also comes to a member named
+// type that is another property, under a context that redefines the name, or
+// that is data in a JSON literal, such as a JSON Schema.
 func sameTypes(raw, known interface{}) bool {
 	r, k := values(raw), values(known)
 	if len(r) != len(k) {
 		return false
 	}
-	have := map[interface{}]bool{}
+	have := make(map[string]bool, len(r))
 	for _, t := range r {
-		have[t] = true
+		if s, ok := t.(string); ok {
+			have[s] = true
+		}
 	}
 	for _, t := range k {
 		if s, ok := t.(string); ok && !isIRI(s) && !have[s] {

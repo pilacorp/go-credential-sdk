@@ -150,17 +150,18 @@ func TestCheckRevocation_StatusListProofCap(t *testing.T) {
 }
 
 // The JSON-LD limits of the credential bound the work of each status list it
-// fetches: values are counted before the DID of the list is resolved, scoped
-// contexts while it is canonicalized.
+// fetches: values and paths are counted before the DID of the list is resolved,
+// scoped contexts while it is canonicalized.
 func TestCheckRevocation_StatusListJSONLDLimits(t *testing.T) {
 	url, resolver, _ := serveSignedStatusList(t)
 	data := CredentialData{"issuer": entriesIssuer, "credentialStatus": revocationEntry(url, "3")}
 	check := func(r verificationmethod.ResolverProvider, limits processor.JSONLDLimits) error {
 		return checkRevocation(data, getOptions(WithResolver(r), WithJSONLDLimits(limits)), afterProof{})
 	}
-	assert.NoError(t, check(resolver, processor.JSONLDLimits{MaxValues: 100, MaxScopedContextUses: 100}))
+	assert.NoError(t, check(resolver, processor.JSONLDLimits{MaxValues: 100, MaxPathBytes: 10000, MaxScopedContextUses: 100}))
 	noDID := verificationmethod.NewStaticResolver()
 	assert.ErrorIs(t, check(noDID, processor.JSONLDLimits{MaxValues: 5}), processor.ErrTooManyValues)
+	assert.ErrorIs(t, check(noDID, processor.JSONLDLimits{MaxPathBytes: 50}), processor.ErrPathsTooLong)
 	assert.ErrorIs(t, check(resolver, processor.JSONLDLimits{MaxScopedContextUses: 1}), processor.ErrTooManyScopedContextUses)
 }
 

@@ -215,10 +215,11 @@ func WithAcceptKey(accept didcore.AcceptKeyFunc) Option {
 
 // WithJSONLDLimits bounds the JSON-LD work a fetched status list can cause, as
 // vc.WithJSONLDLimits does for a credential; vc Verify passes its own limits
-// here. The number of values is counted before any context is loaded or DID
-// resolved. A list over a limit is refused with an error wrapping
-// ErrStatusVerification and processor.ErrTooManyValues or
-// processor.ErrTooManyScopedContextUses. No limit is set by default.
+// here. The number of values and the length of their paths are checked before
+// any context is loaded or DID resolved. A list over a limit is refused with an
+// error wrapping ErrStatusVerification and processor.ErrTooManyValues,
+// processor.ErrPathsTooLong or processor.ErrTooManyScopedContextUses. No limit
+// is set by default.
 func WithJSONLDLimits(limits processor.JSONLDLimits) Option {
 	return verifyOption(func(s *verifySettings) { s.jsonldLimits = limits })
 }

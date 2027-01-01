@@ -9,8 +9,8 @@ import (
 )
 
 // releasedError is a JSON-LD error that errors.As also finds in the type v1.15.1
-// returned, piprate's. The error of the fork, which does the work now, stays on
-// the chain.
+// returned, piprate's. The error of the library that did the work, the fork or,
+// for an old canonical form, piprate, stays on the chain.
 type releasedError struct {
 	error
 	released *legacyld.JsonLdError
@@ -33,11 +33,11 @@ func (e *releasedError) As(target any) bool {
 func (e *releasedError) Is(target error) bool { return target == error(e.released) }
 
 // asReleased returns err with its text held to one line, as a releasedError when
-// it is a JSON-LD error of the fork. An answer from a context's URL that holds no
-// @context has the code InvalidRemoteContext (JSON-LD 1.1 API §4.1.2); a context
-// that could not be loaded for any other reason has the code
+// it is a JSON-LD error of the fork or of piprate. An answer from a context's URL
+// that holds no @context has the code InvalidRemoteContext (JSON-LD 1.1 API
+// §4.1.2); a context that could not be loaded for any other reason has the code
 // LoadingRemoteContextFailed. Both have the whole error as Details. Any other
-// error keeps the fork's code and, as releasedDetails says, its details.
+// error keeps its library's code and, as releasedDetails says, its details.
 func asReleased(err error) error {
 	line := errtext.OneLine(err)
 	var ctxErr *contextError
@@ -53,6 +53,8 @@ func asReleased(err error) error {
 		released = inner.released
 	case errors.As(err, &ldErr):
 		released = legacyld.NewJsonLdError(legacyld.ErrorCode(ldErr.Code), releasedDetails(ldErr.Details, err, line))
+	case errors.As(err, &released): // piprate's own, from an old canonical form
+		released = legacyld.NewJsonLdError(released.Code, releasedDetails(released.Details, err, line))
 	default:
 		return line
 	}

@@ -53,6 +53,7 @@ func TestEveryCredentialOptionIsDecided(t *testing.T) {
 		"WithMaxProofs":            verifying,
 		"WithSchemaValidation":     verifying,
 		"WithSchemaLoader":         verifying,
+		"WithCheckSchemaFormat":    verifying,
 		"WithVerifyProof":          verifying,
 		"WithCheckExpiration":      verifying,
 		"WithSkipExpirationCheck":  verifying,
@@ -166,6 +167,7 @@ func TestCredentialOptionReach(t *testing.T) {
 		"WithLegacyDocuments":     "stays: a list is issued anew each time it is served, so its issuer can sign it in a current form",
 		"WithSchemaValidation":    "stays: the client checks the form of a list itself",
 		"WithSchemaLoader":        "stays: the client checks the form of a list itself",
+		"WithCheckSchemaFormat":   "stays: the client checks the form of a list itself",
 		"WithVerifyProof":         "stays: the proof of a list is always checked",
 
 		"WithProofVerificationMethod": ownProof,

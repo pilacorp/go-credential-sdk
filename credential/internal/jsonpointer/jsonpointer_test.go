@@ -138,6 +138,7 @@ func TestResolveHandlesEscaping(t *testing.T) {
 		"a/b":  "slash",
 		"c~d":  "tilde",
 		"e~/f": "both",
+		"~1":   "tilde and 1",
 	}
 	tests := []struct {
 		pointer string
@@ -146,6 +147,7 @@ func TestResolveHandlesEscaping(t *testing.T) {
 		{"/a~1b", "slash"},
 		{"/c~0d", "tilde"},
 		{"/e~0~1f", "both"},
+		{"/~01", "tilde and 1"},
 	}
 	for _, tt := range tests {
 		got, err := Resolve(doc, tt.pointer)

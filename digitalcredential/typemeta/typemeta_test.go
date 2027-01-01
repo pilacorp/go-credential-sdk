@@ -303,6 +303,13 @@ func TestValidateClaims(t *testing.T) {
 	if err := (&typemeta.Metadata{}).ValidateClaims(object(0), typemeta.ValidateOptions{}); !errors.Is(err, jose.ErrInvalidArgument) {
 		t.Errorf("zero Metadata: got %v", err)
 	}
+
+	// The path is the publisher's: its names are cut and stay on one line.
+	hostile := meta(`{"path":["a\nb","` + strings.Repeat("n", 40) + `"],"mandatory":true}`)
+	err := hostile.ValidateClaims(object(0, "a\nb", object(0)), typemeta.ValidateOptions{})
+	if want := `path ["a\nb","` + strings.Repeat("n", 32) + `"...]`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want %s in it", err, want)
+	}
 }
 
 func TestHTTPResolver(t *testing.T) {
