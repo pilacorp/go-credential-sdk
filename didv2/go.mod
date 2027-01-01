@@ -8,7 +8,7 @@ require (
 	github.com/ethereum/go-ethereum v1.17.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/mr-tron/base58 v1.3.0
-	github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261224141254-3ea21784828a
+	github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261231185143-8db61c319cdc
 )
 
 require (
