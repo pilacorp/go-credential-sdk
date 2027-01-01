@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/regclaims"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"

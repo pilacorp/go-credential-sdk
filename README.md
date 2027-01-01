@@ -43,7 +43,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - **Verifiable Credential (VC) Package**: Create, sign, serialize, and verify W3C Verifiable Credentials in Go.
 - **Verifiable Presentation (VP) Package**: Create, sign, serialize, and verify W3C Verifiable Presentations containing one or more VCs.
 - **DIDComm Package**: A shared secret from two secp256k1 keys, and AES-GCM encryption and decryption of messages under it, in this SDK's own JSON form.
-- **DID Core (didcore) Package**: the DID document model, the W3C DID Core, DID Resolution v1.0 and Controlled Identifiers 1.0 rules, the signing-key selection, the EC key codec and the key-identity rule. The root module and `digitalcredential` both read it; `credential/common/verification-method` and `digitalcredential/didresolver` re-export every name they held before.
+- **DID Core (didcore) Package**: the DID document model, the W3C DID Core, DID Resolution v1.0 and Controlled Identifiers 1.0 rules, the signing-key selection, the EC key codec and the key-identity rule. The root module and `digitalcredential` both read it; `credential/common/verification-method` re-exports every name it held before, and `digitalcredential/issuerkey/didresolver` keeps the exported names of the former `digitalcredential/didresolver`.
 - **DID keys for digital credentials (didkeys) Package**: Turns a `verificationmethod.ResolverProvider` into the `issuerkey.Resolver` the `digitalcredential` module verifies with, reading the document by `didresolver`'s rules. A `publicKeyJwk` on P-256 or secp256k1 whose `use`, `alg` or `key_ops` does not allow verifying gives no key.
 - **On-Chain VC Verification (vccontract) Package**: Read-only client to verify that a VC hash is anchored on-chain in the Credential Registry smart contract (no private key, no gas).
 
@@ -1503,19 +1503,28 @@ does not verify a proof made now, and this one verifies an earlier proof only wi
 The W3C DID Core, DID Resolution v1.0 and Controlled Identifiers 1.0 rules, the DID document model,
 the signing-key selection, the EC key codec and the key-identity rule moved into a new module,
 `github.com/pilacorp/go-credential-sdk/didcore`, which the root module and `digitalcredential` both
-read. Before, `digitalcredential/didresolver` held half of the rules and
+read. Before, `digitalcredential`'s `didresolver` held half of the rules and
 `credential/common/verification-method` the other half, and the root module imported
 `digitalcredential` to reach the first.
 
-**Nothing to do.** `credential/common/verification-method` and `digitalcredential/didresolver` keep
-every name they exported, with the same type, through re-exports; a program that compiles against
-v1.15.1 compiles against this release unchanged, including `vc.WithAcceptKey` with a
+**Nothing to do for the root module.** `credential/common/verification-method` keeps every name it
+exported, with the same type, through re-exports; a program that compiles against v1.15.1
+compiles against this release unchanged, including `vc.WithAcceptKey` with a
 `didresolver.AcceptKeyFunc`. Every sentinel keeps its value and its text, so `errors.Is` and log
 matching are unaffected.
 
+The issuer-key adapter moved from `digitalcredential/didresolver` to
+`digitalcredential/issuerkey/didresolver`; it keeps its exported names, so update the import path.
+`didcore` also holds the HTTP(S) binding of DID Resolution §9.1: `didcore.NewHTTPResolver` is the
+default `DIDResolver` of a resolver endpoint, returning a document as it came or a
+`*didcore.ResolutionError` carrying the answer §9.1 gives its status. The SSRF-safe HTTP client
+and the RFC 3986 check are `didcore/safehttp` and `didcore/uri`. `digitalcredential`'s
+`issuerkey/didresolver` builds on `didcore.NewHTTPResolver` and keeps only the issuer-key adapter.
+
 New code should import `didcore` directly: `didcore.DIDDocument`, `didcore.ResolverProvider`,
-`didcore.ECPubFromVM`, `didcore.Config`, `didcore.AcceptKeyFunc` and the rest. The old paths stay
-and are not deprecated in this release.
+`didcore.ECPubFromVM`, `didcore.Config`, `didcore.AcceptKeyFunc` and the rest. The re-exporting paths stay
+and are not deprecated in this release; only `digitalcredential/didresolver` moved to
+`digitalcredential/issuerkey/didresolver`.
 
 Three changes, each making existing godoc true:
 

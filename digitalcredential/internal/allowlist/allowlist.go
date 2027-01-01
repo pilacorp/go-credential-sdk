@@ -25,7 +25,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/didcore/safehttp"
 )
 
 // List is the entries a caller configured. An empty List covers every URL.
@@ -178,13 +178,7 @@ func RedirectsAny() Redirects { return Redirects{any: true} }
 // Follows reports whether a retrieval that requested start follows a
 // redirect to target, both https URLs; it is a safehttp.Limits.Follow.
 func (r Redirects) Follows(start, target *url.URL) bool {
-	return r.any || sameOrigin(start, target) || r.to.Covers(target)
-}
-
-// sameOrigin reports whether a and b, both https, have one origin: the host
-// in any ASCII case, and the port, the scheme's default when absent.
-func sameOrigin(a, b *url.URL) bool {
-	return asciiLower(a.Hostname()) == asciiLower(b.Hostname()) && safehttp.Port(a) == safehttp.Port(b)
+	return r.any || safehttp.SameOrigin(start, target) || r.to.Covers(target)
 }
 
 // asciiLower maps A to Z of s to lower case and leaves every other byte, as

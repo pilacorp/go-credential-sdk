@@ -39,10 +39,10 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/didcore"
+	"github.com/pilacorp/go-credential-sdk/didcore/safehttp"
+	"github.com/pilacorp/go-credential-sdk/didcore/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/allowlist"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/httpcache"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jwk"

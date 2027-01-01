@@ -1,7 +1,7 @@
 package didresolver_test
 
 import (
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey/didresolver"
 )
 
 // Keeps what an issuer signed before it rotated its key verifying: the old key

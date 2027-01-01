@@ -4,7 +4,7 @@ github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.0 h1:NMZiJj8QnKe1LgsbDayM4UoHwbvw
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.0/go.mod h1:ZXNYxsqcloTdSy/rNShjYzMhyjf0LaoftYK0p+A3h40=
 github.com/mr-tron/base58 v1.3.0 h1:K6Y13R2h+dku0wOqKtecgRnBUBPrZzLZy5aIj8lCcJI=
 github.com/mr-tron/base58 v1.3.0/go.mod h1:2BuubE67DCSWwVfx37JWNG8emOC0sHEU4/HpcYgCLX8=
-github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20270101054930-bab3d2ec29e4 h1:nEEdEg+nVZtP0ycdaM0cCLv5lBTOGjrZl6ks27EgumU=
-github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20270101054930-bab3d2ec29e4/go.mod h1:lcsYFVTI09S1O/ILARbX19a3fcltxz5wlnjUC40zFMA=
+github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20270101104930-7dd2cfb0a32f h1:EyfGXKAefJXu8LGXbavdf/7UQN1hPFmSno7YuGABGt0=
+github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20270101104930-7dd2cfb0a32f/go.mod h1:lcsYFVTI09S1O/ILARbX19a3fcltxz5wlnjUC40zFMA=
 github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261231185143-8db61c319cdc h1:EiTv2oMK7GrybE4EdsMUdHsnxr2EZ9Hovd/RCokmHoc=
 github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261231185143-8db61c319cdc/go.mod h1:H++RuDqmQyJCTXcTiEUBzWxDhS5OVfkkLni+v4icdQI=

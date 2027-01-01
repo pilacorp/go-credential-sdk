@@ -1,9 +1,8 @@
 // Package safehttp provides an HTTP client and dialer control that refuse
 // connections to non-public (RFC 1918, loopback, link-local, etc.) addresses.
 // The status-list credential fetcher uses it.
-// digitalcredential/internal/safehttp keeps its own table because that module
-// cannot import this one: change the two tables together, no build or test
-// compares them.
+// didcore/safehttp keeps its own table because didcore cannot import the root
+// module: change the two tables together, no build or test compares them.
 package safehttp
 
 import (

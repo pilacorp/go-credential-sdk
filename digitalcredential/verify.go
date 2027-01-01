@@ -14,10 +14,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/jsonint"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/regclaims"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/sri"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/statuslist"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/typemeta"

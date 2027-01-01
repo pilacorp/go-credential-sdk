@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
+	"github.com/pilacorp/go-credential-sdk/didcore/safehttp"
 )
 
 // Get retrieves rawURL through safehttp.Get and returns the body and how

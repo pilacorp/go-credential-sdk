@@ -22,6 +22,7 @@ package didresolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -85,7 +86,7 @@ func New(cfg Config) (*Resolver, error) {
 	}
 	did := cfg.Resolver
 	if cfg.URL != "" {
-		h, err := newHTTPResolver(cfg.URL, cfg.HTTPClient)
+		h, err := didcore.NewHTTPResolver(cfg.URL, cfg.HTTPClient)
 		if err != nil {
 			return nil, err
 		}
@@ -145,6 +146,10 @@ func (r *Resolver) Keys(ctx context.Context, iss string) ([]didcore.PublicKey, e
 	}
 	body, err := r.did.Resolve(ctx, iss)
 	if err != nil {
+		var re *didcore.ResolutionError
+		if errors.As(err, &re) && re != nil {
+			return nil, didcore.AnswerError(faults, re.Answer, re.Said)
+		}
 		return nil, err
 	}
 	doc, err := didcore.ParseResolution(faults, body, iss)

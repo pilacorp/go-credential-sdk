@@ -18,8 +18,8 @@ import (
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	dc "github.com/pilacorp/go-credential-sdk/digitalcredential"
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey/didresolver"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuermeta"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/statuslist"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"

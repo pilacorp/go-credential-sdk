@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/uri"
+	"github.com/pilacorp/go-credential-sdk/didcore/uri"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jwt"
 )
