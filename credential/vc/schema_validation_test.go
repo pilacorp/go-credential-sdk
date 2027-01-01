@@ -1,6 +1,7 @@
 package vc_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -114,6 +115,34 @@ func TestSchemaValidation_NeedsALoader(t *testing.T) {
 	}
 }
 
+// The rule and the value are those of VC JSON Schema §4.2.2, which shows them as
+// a failure. JSON Schema Validation 2020-12 §7.2.1 leaves the check of format off
+// unless the caller turns it on.
+func TestWithCheckSchemaFormat(t *testing.T) {
+	is := newDigestIssuer(t)
+	const schema = `{"$schema":"https://json-schema.org/draft/2020-12/schema",
+		"properties":{"credentialSubject":{"properties":{"emailAddress":{"type":"string","format":"email"}},"required":["emailAddress"]}}}`
+	load := vc.WithSchemaLoader(func(string) ([]byte, error) { return []byte(schema), nil })
+	for name, sign := range is.sign {
+		t.Run(name, func(t *testing.T) {
+			doc := schemaDoc(schemaRootURL, related(schemaRootURL, "digestSRI", sri256(schema)))
+			doc["@context"] = []interface{}{"https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"}
+			doc["credentialSubject"] = map[string]interface{}{"id": "did:example:subject", "emailAddress": "not an email"}
+			cred := sign(t, doc)
+			if err := cred.Verify(is.resolver, is.load, vc.WithSchemaValidation(), load); err != nil {
+				t.Errorf("without the option: %v", err)
+			}
+			if err := cred.Verify(is.resolver, is.load, vc.WithCheckSchemaFormat()); err != nil {
+				t.Errorf("without WithSchemaValidation: %v", err)
+			}
+			err := cred.Verify(is.resolver, is.load, vc.WithSchemaValidation(), load, vc.WithCheckSchemaFormat())
+			if !errors.Is(err, vc.ErrSchemaMismatch) || !strings.Contains(err.Error(), "format") {
+				t.Errorf("with the option: err = %v, want ErrSchemaMismatch over format", err)
+			}
+		})
+	}
+}
+
 // Failure and Indeterminate, VC JSON Schema §4.2.
 func TestSchemaValidation_ErrSchemaMismatch(t *testing.T) {
 	is := newDigestIssuer(t)
@@ -123,5 +152,34 @@ func TestSchemaValidation_ErrSchemaMismatch(t *testing.T) {
 		if err == nil || errors.Is(err, vc.ErrSchemaMismatch) != mismatch {
 			t.Errorf("%s: err = %v, want ErrSchemaMismatch: %v", schema, err, mismatch)
 		}
+	}
+}
+
+// Every entry of credentialSchema counts, and no schema is read for a list that
+// has an entry without an id.
+func TestSchemaValidation_EveryEntry(t *testing.T) {
+	conforms := map[string]interface{}{"id": schemaRootURL, "type": "JsonSchema"}
+	fails := map[string]interface{}{"id": schemaRefURL, "type": "JsonSchema"}
+	load := vc.WithSchemaLoader(func(url string) ([]byte, error) {
+		return []byte(map[string]string{schemaRootURL: `{"required":["issuer"]}`, schemaRefURL: `{"required":["absent"]}`}[url]), nil
+	})
+	doc := schemaDoc(schemaRootURL)
+	parse := func(entries ...interface{}) error {
+		doc["credentialSchema"] = entries
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = vc.ParseCredential(raw, vc.WithSchemaValidation(), load)
+		return err
+	}
+	if err := parse(conforms, conforms); err != nil {
+		t.Errorf("both conform: %v", err)
+	}
+	if err := parse(conforms, fails); !errors.Is(err, vc.ErrSchemaMismatch) {
+		t.Errorf("the second fails: err = %v, want ErrSchemaMismatch", err)
+	}
+	if err := parse(conforms, map[string]interface{}{"type": "JsonSchema"}); err == nil || !strings.Contains(err.Error(), "credentialSchema.id is required") {
+		t.Errorf("the second has no id: err = %v, want an error over the id", err)
 	}
 }
