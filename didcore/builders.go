@@ -28,9 +28,6 @@ func NewDIDDocument(did string, vms ...VerificationMethodEntry) *DIDDocument {
 
 // NewSecp256k1VM builds an EcdsaSecp256k1VerificationKey2019 verification method
 // from an uncompressed public key hex (0x04||X||Y). Used by ecdsa-rdfc-2019.
-
-// NewSecp256k1VM builds an EcdsaSecp256k1VerificationKey2019 verification method
-// from an uncompressed public key hex (0x04||X||Y). Used by ecdsa-rdfc-2019.
 func NewSecp256k1VM(did, fragment, pubKeyHex string) VerificationMethodEntry {
 	return VerificationMethodEntry{
 		ID:           did + "#" + fragment,
@@ -41,10 +38,8 @@ func NewSecp256k1VM(did, fragment, pubKeyHex string) VerificationMethodEntry {
 }
 
 // NewRSAVM builds a JsonWebKey2020 verification method from an RSA public key.
-// Used by JsonWebSignature2020.
-
-// NewRSAVM builds a JsonWebKey2020 verification method from an RSA public key.
-// Used by JsonWebSignature2020.
+// Used by JsonWebSignature2020. pub must not be nil: NewRSAVM panics on a nil
+// key.
 func NewRSAVM(did, fragment string, pub *rsa.PublicKey) VerificationMethodEntry {
 	return VerificationMethodEntry{
 		ID:         did + "#" + fragment,
@@ -57,10 +52,6 @@ func NewRSAVM(did, fragment string, pub *rsa.PublicKey) VerificationMethodEntry 
 		},
 	}
 }
-
-// NewP256MultikeyVM builds a Multikey verification method from a P-256 public
-// key. This is the representation the W3C ecdsa-rdfc-2019 and ecdsa-sd-2023
-// suites specify; NewP256VM publishes the same key as a JWK instead.
 
 // NewP256MultikeyVM builds a Multikey verification method from a P-256 public
 // key. This is the representation the W3C ecdsa-rdfc-2019 and ecdsa-sd-2023
@@ -86,9 +77,6 @@ func NewP256MultikeyVM(did, fragment string, pub *ecdsa.PublicKey) (Verification
 		PublicKeyMultibase: mb,
 	}, nil
 }
-
-// NewP256VM builds a JsonWebKey2020 verification method from a P-256 public key.
-// Used by ecdsa-rdfc-2019 and ecdsa-sd-2023.
 
 // NewP256VM builds a JsonWebKey2020 verification method from a P-256 public key.
 // Used by ecdsa-rdfc-2019 and ecdsa-sd-2023.

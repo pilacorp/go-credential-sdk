@@ -29,9 +29,10 @@ func NewStaticResolver(docs ...*DIDDocument) *StaticResolver {
 	return r
 }
 
-// Add registers (or replaces) a DID document, keyed by its ID.
+// Add registers (or replaces) a DID document, keyed by its ID. A nil resolver
+// and a document without an ID are ignored.
 func (r *StaticResolver) Add(doc *DIDDocument) {
-	if doc == nil || doc.ID == "" {
+	if r == nil || doc == nil || doc.ID == "" {
 		return
 	}
 	r.mu.Lock()

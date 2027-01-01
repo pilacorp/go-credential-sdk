@@ -62,7 +62,8 @@ var typedMembers = jsonNames(reflect.TypeOf(JWK{}))
 func isNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "null" }
 
 // MarshalJSON encodes the typed members followed by the others the decoded
-// JWK carried.
+// JWK carried. It has a value receiver: calling it through a nil *JWK panics,
+// while encoding/json writes null for a nil *JWK.
 func (j JWK) MarshalJSON() ([]byte, error) {
 	type plain JWK
 	b, err := json.Marshal(plain(j))
@@ -242,7 +243,8 @@ func dateTimeStamp(name string, raw json.RawMessage) (*time.Time, error) {
 }
 
 // ExpiredAt reports whether the method is past its expires time at t.
-// A method is expired at exactly its expires instant.
+// A method is expired at exactly its expires instant. A nil method is not a
+// method: ExpiredAt on one panics.
 func (vm *VerificationMethodEntry) ExpiredAt(t time.Time) bool {
 	return vm.Expires != nil && !t.Before(*vm.Expires)
 }
@@ -307,8 +309,12 @@ type DIDDocument struct {
 	embedded map[string]map[string]VerificationMethodEntry
 }
 
-// relationship returns the id list of the relationship name, or nil.
+// Relationship returns the id list of the relationship name, or nil. A nil
+// document has no relationships and returns nil.
 func (d *DIDDocument) Relationship(name string) []string {
+	if d == nil {
+		return nil
+	}
 	switch name {
 	case "authentication":
 		return d.Authentication
@@ -468,7 +474,9 @@ func decodeError(err error) error {
 // list left out as null, so leaving it out does not change that hash; a hash
 // taken over the JSON itself does change. A document that conforms to CID 1.0
 // reads back what it wrote; one built in code that does not (two materials in
-// one method, say) is refused when read back, as on the DC path.
+// one method, say) is refused when read back, as on the DC path. It has a
+// value receiver: calling it through a nil *DIDDocument panics, while
+// encoding/json writes null for a nil *DIDDocument.
 func (d DIDDocument) MarshalJSON() ([]byte, error) {
 	type plain DIDDocument
 	out := struct {
