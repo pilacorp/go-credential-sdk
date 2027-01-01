@@ -130,9 +130,14 @@ func TestWithJSONLDLimits_VP_EmbeddedVC_OverLimit(t *testing.T) {
 // The presentation's own document is checked before any DID is resolved.
 func TestWithJSONLDLimits_VP_OwnLimitExceeded(t *testing.T) {
 	pres, _ := vpWithBigVC(t, 200)
-	err := pres.Verify(WithResolver(failingResolver{t}), WithJSONLDLimits(processor.JSONLDLimits{MaxValues: 50}))
-	if !errors.Is(err, processor.ErrTooManyValues) {
-		t.Fatalf("err = %v, want ErrTooManyValues", err)
+	for limit, want := range map[processor.JSONLDLimits]error{
+		{MaxValues: 50}:      processor.ErrTooManyValues,
+		{MaxPathBytes: 1000}: processor.ErrPathsTooLong,
+	} {
+		err := pres.Verify(WithResolver(failingResolver{t}), WithJSONLDLimits(limit))
+		if !errors.Is(err, want) {
+			t.Errorf("%+v: err = %v, want %v", limit, err, want)
+		}
 	}
 }
 

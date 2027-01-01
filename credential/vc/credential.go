@@ -1001,20 +1001,56 @@ func WithConfirmationKey(pub crypto.PublicKey) CredentialOpt {
 }
 
 // WithJSONLDLimits bounds the JSON-LD work verifying a document can cause
-// (processor.JSONLDLimits). MaxValues is checked on the JSON before any
-// JSON-LD processing; MaxScopedContextUses is enforced by json-gold in the
-// proof's canonicalization, the compacted-form check, the expansion that
+// (processor.JSONLDLimits). MaxValues and MaxPathBytes are checked on the JSON
+// before any JSON-LD processing; MaxScopedContextUses is enforced by json-gold
+// in the proof's canonicalization, the compacted-form check, the expansion that
 // checks the document conforms to VC Data Model 2.0 and, on a vc+jwt, the pass
 // over its contexts that tells its claims from its terms. Each step counts
 // from zero. A document over a limit
-// is refused with processor.ErrTooManyValues or
+// is refused with processor.ErrTooManyValues, processor.ErrPathsTooLong or
 // processor.ErrTooManyScopedContextUses, never as non-conforming.
 //
 // Each status list WithCheckRevocation fetches is held to the same limits,
 // counted on its own.
 //
-// No limit is set by default. Applies to Verify and to Parse with
-// WithVerifyProof; signing calls ignore it.
+// The proof of a JSON-LD credential is over a form that Verify has to build
+// before it knows whether the signature holds. A verifier of documents from
+// unknown senders bounds the size of the request first, then sets every field:
+//
+//	err := cred.Verify(vc.WithResolver(resolver), vc.WithJSONLDLimits(processor.JSONLDLimits{
+//		MaxValues:            2000,    // JSON values: object members and array elements
+//		MaxPathBytes:         500_000, // the names and ids on the way to each value, and a byte for it, all together
+//		MaxScopedContextUses: 200,     // uses of a term's own context
+//	}))
+//
+// No limit is set by default, because only the application knows its largest
+// credential: a limit below that refuses it. Take the numbers from that
+// credential, with headroom. The paths of the credentials in this repository's
+// test data take up to about three times the size of the document, and those of
+// a presentation of ten credentials two to six times;
+// processor.CheckJSONLDLimits tries a limit on a document. An enveloped
+// credential carries its whole token in its id, so its paths take about five
+// times the token as this SDK writes it, and about three times when its
+// @context and type are strings. The godoc of processor.JSONLDLimits says what
+// each field counts.
+//
+// For a token, or a document with JwtProof2020 proofs only, the limits alone do
+// not bound the work: check its contexts before Verify as well. Parse it
+// without Verify, pass every member named @context in what GetContents returns
+// to processor.ValidateContext, whose godoc says how, and refuse the document
+// on an error. A presentation, however it is secured, can carry a credential as
+// a token: before you verify the presentation, read each entry of
+// verifiableCredential with ParseCredential and check its contexts the same
+// way.
+//
+// On a JSON-LD credential MaxValues and MaxPathBytes are checked before a DID
+// is resolved, and the paths once more after it when your loader returns a
+// context with another name for @id or @nest. WithMaxProofs limits what a
+// document with many proofs costs. Hash takes no limits: call it after Verify;
+// for a credential with JwtProof2020 proofs only, check its contexts first, as
+// the godoc of Hash says.
+//
+// Applies to Verify and to Parse with WithVerifyProof; signing calls ignore it.
 func WithJSONLDLimits(limits processor.JSONLDLimits) CredentialOpt {
 	return func(c *credentialOptions) {
 		c.jsonldLimits = limits

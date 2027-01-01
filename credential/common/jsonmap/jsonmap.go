@@ -1249,7 +1249,8 @@ func WithMaxProofs(n int) ProofVerifyOpt {
 // times than jsonld.MaxScopedContextUses, with
 // processor.ErrTooManyScopedContextUses, and the processor refuses a body or a
 // proof configuration that holds more values than jsonld.MaxValues, with
-// processor.ErrTooManyValues, before json-gold runs.
+// processor.ErrTooManyValues, or longer paths than jsonld.MaxPathBytes, with
+// processor.ErrPathsTooLong, before json-gold runs.
 func WithJSONLDOptions(jsonld processor.JSONLDOptions) ProofVerifyOpt {
 	return func(cfg *proofVerifyConfig) {
 		cfg.jsonld = jsonld

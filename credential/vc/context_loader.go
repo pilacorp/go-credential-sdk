@@ -36,8 +36,8 @@ import (
 //     nil.
 //   - The holder of a vc+sd-jwt or of a derived ecdsa-sd-2023 credential can
 //     leave relatedResource out, unless the issuer kept it always disclosed.
-//   - Set WithJSONLDLimits' MaxScopedContextUses when senders are unknown: one
-//     context used on many nodes costs CPU before the signature is judged.
+//   - Set every field of WithJSONLDLimits when senders are unknown: a proof over
+//     the RDF is judged only after JSON-LD work.
 //
 // The loader gets an absolute http or https URL. It should honour ctx and stop
 // reading at 1 MiB, the most the SDK takes for one context. It may be called

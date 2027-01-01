@@ -89,7 +89,9 @@ import (
 // piprate/json-gold v0.7.0, whose time grows with the square of the values one
 // property holds, so they refuse a credential of more than
 // 10,000 values whatever WithJSONLDLimits says; such a
-// credential verifies only over the standard form.
+// credential verifies only over the standard form. MaxScopedContextUses does not
+// bound this: set it, MaxPathBytes and a lower MaxValues when you use the option on
+// credentials from issuers you do not control.
 //
 // On a VC 1.1 JWT it also accepts a type without VerifiableCredential, or no
 // type at all (releases up to v1.10.0 could issue one without), as v1.15.1

@@ -712,9 +712,10 @@ func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt 
 // WithJSONLDLimits bounds the JSON-LD work verifying the presentation can
 // cause, that of the proof and that of the conformance check, as
 // vc.WithJSONLDLimits does for a credential, and is passed on to each
-// embedded credential when WithVCValidation is set. A document over a limit is
-// refused with processor.ErrTooManyValues or
-// processor.ErrTooManyScopedContextUses.
+// embedded credential verified along with it. A document over a limit is
+// refused with processor.ErrTooManyValues, processor.ErrPathsTooLong or
+// processor.ErrTooManyScopedContextUses. The godoc of vc.WithJSONLDLimits says how to
+// choose the numbers, and which contexts to check before Verify.
 //
 // No limit is set by default; signing calls ignore it. Limits passed in
 // WithVCValidation's own options are applied after these and win.

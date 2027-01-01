@@ -19,22 +19,43 @@ type ContextLoaderFunc = ldproc.ContextLoaderFunc
 
 // JSONLDLimits bounds the JSON-LD work a document can cause when it is
 // verified. A zero or negative field sets no limit, and the zero value
-// changes nothing. The processor functions that take it enforce both fields,
-// MaxValues on their input before json-gold runs and MaxScopedContextUses
-// through json-gold, except CompactJSONLD, whose expanded input MaxValues
-// does not measure. The old canonical forms vc.LegacyHash and
-// WithLegacyDocuments read run piprate/json-gold, whose time grows with the
-// square of the values one property holds, so they also refuse more than 10,000
-// values whatever MaxValues says (ErrLegacyTooManyValues).
+// changes nothing. The processor functions that take it enforce every field,
+// MaxValues and MaxPathBytes on their input before json-gold runs and
+// MaxScopedContextUses through json-gold, except CompactJSONLD, whose expanded
+// input MaxValues and MaxPathBytes do not measure. The old canonical forms
+// vc.LegacyHash and WithLegacyDocuments read run piprate/json-gold, whose time
+// grows with the square of the values one property holds, so they also refuse
+// more than 10,000 values whatever MaxValues says (ErrLegacyTooManyValues).
 //
 // The SDK sets no default: only a consumer knows the largest credential it
 // issues, and a limit below that would stop its own credentials verifying. A
-// consumer that verifies documents from untrusted callers sets both fields
-// from that credential, with headroom.
+// consumer that verifies documents from untrusted callers sets every field
+// from that credential, with headroom. For a token, or a document with
+// JwtProof2020 proofs only, the limits alone do not bound the work: check its
+// contexts before Verify as well, as described below.
 //
 // MaxValues is the number of JSON values the document may hold: every object
 // member and every array element at any depth, inline @context bodies included.
 // It is checked on the JSON before json-gold runs.
+//
+// MaxPathBytes is how many bytes the paths of all values may take together,
+// with one byte more for each value. The path of a value is the names of the
+// members it is in, from the top, and the ids of the objects around it, with
+// the ids under "@nest" counted for the object that holds "@nest". A member
+// named "id" or "@id" is an id, and so is one under another name a context
+// gives "@id", wherever in the document it stands; the same holds for
+// "@nest". It is checked where MaxValues is, and again when a loader's
+// context brings such a name, which CheckJSONLDLimits, having no loader, does
+// not see. Of what a context adds to a value, the @type, @language and @index
+// are counted that a @context written in the document gives a term, each time
+// a member of that name outside a @context is on the path, the longest where
+// the term is defined more than once, and with them those of the property
+// that @index names. Nothing else a context adds is counted: a verifier
+// bounds that through the contexts it approves. Verify refuses any other
+// context in a document with a proof over its RDF. In a token, one a
+// presentation carries included, or a document with JwtProof2020 proofs only,
+// it does not: check every context of such a document with ValidateContext
+// before Verify.
 //
 // MaxScopedContextUses is how many times one json-gold operation may apply a
 // term's scoped context or a node's own @context. One verification runs a few
@@ -139,6 +160,10 @@ var (
 // JSONLDLimits.MaxValues.
 var ErrTooManyValues = ldproc.ErrTooManyValues
 
+// ErrPathsTooLong is returned when the paths of the document's values take more
+// bytes together than JSONLDLimits.MaxPathBytes.
+var ErrPathsTooLong = ldproc.ErrPathsTooLong
+
 // ErrTooManyScopedContextUses is returned when a JSON-LD operation would apply
 // scoped contexts more times than JSONLDLimits.MaxScopedContextUses.
 var ErrTooManyScopedContextUses = ldproc.ErrTooManyScopedContextUses
@@ -195,9 +220,9 @@ func ExpandJSONLD(doc map[string]interface{}, options ...JSONLDOptions) ([]inter
 // CompactJSONLD compacts an expanded JSON-LD document against ctx. Inline
 // contexts in ctx and in the input are held to the term limits of the other
 // entries. options, when given, bounds its scoped contexts
-// (MaxScopedContextUses). MaxValues is not counted here: it counts a compact
-// document, and the expanded input of one holds more values; it was bounded
-// when expanded.
+// (MaxScopedContextUses). MaxValues and MaxPathBytes are not checked here: they
+// measure a compact document, and the expanded input of one holds more values
+// and longer names; it was bounded when expanded.
 func CompactJSONLD(expanded []interface{}, ctx interface{}, options ...JSONLDOptions) (map[string]interface{}, error) {
 	return ldproc.CompactJSONLD(expanded, ctx, options...)
 }
@@ -236,10 +261,18 @@ func ToRDFNQuads(doc interface{}, options ...JSONLDOptions) ([]string, error) {
 //
 // It judges one @context. vc Verify, vp Verify and the status list check run
 // it on every @context of a document before they check its proof, in proofs,
-// carried credentials and @json values too; a direct caller walks the document
-// itself. An approved @context in the document's own body, outside its root
-// proof and @json values, is then still refused by the compacted form check
-// (ErrNotCompactedForm), which WithLegacyDocuments lifts for a hex proof.
+// carried credentials and @json values too. An approved @context in the
+// document's own body, outside its root proof and @json values, is then still
+// refused by the compacted form check (ErrNotCompactedForm), which
+// WithLegacyDocuments lifts for a hex proof.
+//
+// A direct caller walks the document itself: it passes every member named
+// @context, at any depth and those in its proof included, but does not look
+// inside a @context value, which is judged whole. For a context that is not
+// bundled it gives options a loader that answers only the contexts it chose. A
+// @context with inline terms passes only when it is approved whole: put the
+// value you know from its issuer, its entries in the same order, into approved
+// as one element, []interface{}{known}.
 //
 // What it leaves to others: what the loader returns for a URL is the caller's
 // to pin (§4.6, the check of each context file), and a URL inside an approved
@@ -259,12 +292,12 @@ func ValidateContext(ctx interface{}, approved []interface{}, options ...JSONLDO
 }
 
 // CheckJSONLDLimits refuses doc when it holds more values than
-// limits.MaxValues. It counts the values as json-gold reads them and stops
-// once the count passes the limit, so a caller can run it on decoded JSON
-// before any other work. A value of another Go type, such as a []string or a
-// struct, is converted whole before it is counted, and one encoding/json
-// cannot read is refused. MaxScopedContextUses needs json-gold and is not
-// checked here.
+// limits.MaxValues, or their paths take more bytes than limits.MaxPathBytes. It
+// counts the values as json-gold reads them and stops once a count passes its
+// limit, so a caller can run it on decoded JSON before any other work. A value
+// of another Go type, such as a []string or a struct, is converted whole before
+// it is counted, and one encoding/json cannot read is refused.
+// MaxScopedContextUses needs json-gold and is not checked here.
 func CheckJSONLDLimits(doc map[string]interface{}, limits JSONLDLimits) error {
 	return ldproc.CheckJSONLDLimits(doc, limits)
 }

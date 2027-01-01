@@ -64,5 +64,6 @@ func newProcessor(o JSONLDOptions) (*ld.JsonLdProcessor, *ld.JsonLdOptions) {
 	// Lossless processing: fail (don't silently drop) on terms that don't
 	// expand to an absolute IRI or keyword (W3C VC-DI DATA_LOSS_DETECTION).
 	opts.SafeMode = true
+	o.apply(opts)
 	return proc, opts
 }
