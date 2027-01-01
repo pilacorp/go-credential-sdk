@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/vmid"
 )
@@ -269,7 +270,7 @@ func NewP256MultikeyVM(did, fragment string, pub *ecdsa.PublicKey) (Verification
 		return VerificationMethod{}, fmt.Errorf("NewP256MultikeyVM requires a P-256 public key")
 	}
 
-	multibase, err := encodePubMultibase(pub)
+	multibase, err := didcore.EncodePubMultibase(pub)
 	if err != nil {
 		return VerificationMethod{}, err
 	}

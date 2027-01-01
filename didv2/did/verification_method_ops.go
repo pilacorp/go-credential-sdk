@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/didv2/internal/vmid"
 )
@@ -456,7 +457,7 @@ func checkPublished(vm VerificationMethod) error {
 	case formHex:
 		err = checkNotPrivateHex(vm.PublicKeyHex)
 	case formMultibase:
-		err = checkPublicMultikey(vm.PublicKeyMultibase)
+		err = didcore.CheckPublicMultikey(vm.PublicKeyMultibase)
 	}
 	if err != nil {
 		return fmt.Errorf("%w; a private key must never be published", err)

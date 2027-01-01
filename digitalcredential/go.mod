@@ -5,7 +5,7 @@ go 1.24.0
 toolchain go1.24.3
 
 require (
-	github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20261231185205-692d6ffc16a1
+	github.com/pilacorp/go-credential-sdk/didcore v0.0.0-20270101054930-bab3d2ec29e4
 	github.com/pilacorp/go-credential-sdk/jose v0.1.2-0.20261231185143-8db61c319cdc
 )
 
