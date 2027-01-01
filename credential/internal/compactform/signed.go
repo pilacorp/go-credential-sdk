@@ -51,12 +51,12 @@ func CheckSigned(body map[string]interface{}, rules Rules, jsonld processor.JSON
 		return notCompacted(k)
 	}
 	for _, k := range rules.Read {
-		if path, ok := bound(body[k], known[k], k); !ok {
-			return notCompacted(path)
+		if path, ok := bound(body[k], known[k], document.member(k)); !ok {
+			return notCompacted(path.String())
 		}
 	}
-	if path, ok := unnamed(withoutCounts(known, rules), "", false, rules.NamedVCDMTerms); !ok {
-		return notCompacted(path)
+	if path, ok := unnamed(withoutCounts(known, rules), document, false, rules.NamedVCDMTerms); !ok {
+		return notCompacted(path.String())
 	}
 	return nil
 }
