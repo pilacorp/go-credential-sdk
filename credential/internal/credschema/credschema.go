@@ -13,12 +13,14 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
 )
 
 const (
@@ -47,6 +49,7 @@ type Validator struct {
 	load     Load
 	doc      any
 	approved map[string]bool             // what the caller's function answered for
+	docs     map[string]any              // by URL, what the evaluator took from that function
 	passed   map[*jsonschema.Schema]bool // what doc conforms to
 }
 
@@ -59,7 +62,7 @@ func New(doc map[string]interface{}, load Load) (*Validator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the document: %w", err)
 	}
-	v := &Validator{load: load, approved: map[string]bool{}, passed: map[*jsonschema.Schema]bool{}}
+	v := &Validator{load: load, approved: map[string]bool{}, docs: map[string]any{}, passed: map[*jsonschema.Schema]bool{}}
 	if v.doc, err = decode(raw); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal the document: %w", err)
 	}
@@ -73,7 +76,11 @@ func New(doc map[string]interface{}, load Load) (*Validator, error) {
 	// published at json-schema.org, which are part of the evaluator.
 	c.UseLoader(loaderFunc(func(url string) (any, error) {
 		v.approved[url] = true
-		return v.read(url)
+		doc, err := v.read(url)
+		if err == nil {
+			v.docs[url] = doc
+		}
+		return doc, err
 	}))
 	v.compiler = c
 	return v, nil
@@ -83,11 +90,15 @@ func New(doc map[string]interface{}, load Load) (*Validator, error) {
 // fragment, if any, selects a subschema.
 func (v *Validator) Validate(schemaID string) error {
 	// The evaluator would read a relative id as a file of the working directory.
-	if u, err := url.Parse(schemaID); err != nil || !u.IsAbs() {
+	u, err := url.Parse(schemaID)
+	if err != nil || !u.IsAbs() {
 		return fmt.Errorf("schema %q is not a URL", errtext.Clip(schemaID))
 	}
 	if err := v.approve(schemaID); err != nil {
 		return fmt.Errorf("failed to load schema %q: %w", errtext.Clip(schemaID), err)
+	}
+	if err := v.checkIndexes(schemaID, u.Fragment); err != nil {
+		return fmt.Errorf("schema %q cannot be used: %w", errtext.Clip(schemaID), err)
 	}
 	schema, err := v.compiler.Compile(schemaID)
 	if err != nil {
@@ -132,7 +143,34 @@ func (v *Validator) approve(schemaID string) error {
 	if _, exists := errors.AsType[*jsonschema.ResourceExistsError](err); exists {
 		return nil // a draft, or read before: the evaluator keeps the copy it has
 	}
+	if err == nil {
+		v.docs[url] = doc
+	}
 	return err
+}
+
+// checkIndexes refuses a fragment, percent-decoded, that is a JSON Pointer and
+// names a member of an array by a number not written as RFC 6901 §4 has it:
+// digits without a leading zero. The evaluator reads "00" and "+0" as 0 too; it
+// refuses what is no number itself. What a schema refers to is its author's, and
+// is not checked.
+func (v *Validator) checkIndexes(schemaID, fragment string) error {
+	tokens, err := jsonpointer.ParseTokens(fragment)
+	if err != nil {
+		return nil // an anchor, or the evaluator reports it
+	}
+	at, _, _ := strings.Cut(schemaID, "#")
+	doc, ok := v.docs[at]
+	for _, token := range tokens {
+		_, isArray := doc.([]any)
+		isArray = isArray || !ok // a published draft, where no member has a number for a name
+		_, notRead := strconv.Atoi(token)
+		if _, isIndex := jsonpointer.ArrayIndex(token); isArray && !isIndex && notRead == nil {
+			return fmt.Errorf("%q is no array index (RFC 6901 §4)", errtext.Clip(token))
+		}
+		doc, _ = jsonpointer.Child(doc, token)
+	}
+	return nil
 }
 
 // loaderFunc is a function as the evaluator's loader.

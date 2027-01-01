@@ -832,8 +832,9 @@ func WithSDDecoyDigests(decoys []Decoy) CredentialOpt {
 // fragment of a URL: the first one returned is used for all of them.
 //
 // Whoever wrote the credential chose the id, its fragment included, which
-// selects a subschema, and the SDK does not limit how long a schema takes to
-// evaluate: one of a few hundred bytes can take longer than you will wait. So
+// selects a subschema (an array index in it is written as in RFC 6901 §4: "0",
+// not "00"), and the SDK does not limit how long a schema takes to evaluate: one
+// of a few hundred bytes can take longer than you will wait. So
 // return only schemas you trust, compare the id whole, and return an error for
 // any other. Trust none that refers to itself more than once for the same
 // member, as from two branches of anyOf, from if and then, from properties and
