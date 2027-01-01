@@ -815,15 +815,20 @@ func single(v interface{}) interface{} {
 }
 
 // sameTypes reports whether raw has as many types as known and holds every
-// known type that is a bundled term rather than an IRI.
+// known type that is a bundled term rather than an IRI. A value that is not a
+// string names no type. raw may hold one: the walk also comes to a member named
+// type that is another property, under a context that redefines the name, or
+// that is data in a JSON literal, such as a JSON Schema.
 func sameTypes(raw, known interface{}) bool {
 	r, k := values(raw), values(known)
 	if len(r) != len(k) {
 		return false
 	}
-	have := map[interface{}]bool{}
+	have := make(map[string]bool, len(r))
 	for _, t := range r {
-		have[t] = true
+		if s, ok := t.(string); ok {
+			have[s] = true
+		}
 	}
 	for _, t := range k {
 		if s, ok := t.(string); ok && !isIRI(s) && !have[s] {
