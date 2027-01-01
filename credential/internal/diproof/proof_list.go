@@ -12,7 +12,8 @@ func ProofFor(proofs []dto.Proof, targetVM string) (int, bool) {
 	return 0, false
 }
 
-// RawList normalizes the proof field into a slice of raw proof entries,
+// RawList normalizes the proof field, or any member that holds one value or
+// several, into a slice of raw entries,
 // accepting a single object, []interface{}, or []map[string]interface{}.
 func RawList(raw interface{}) []interface{} {
 	if raw == nil {

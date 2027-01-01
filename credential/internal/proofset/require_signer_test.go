@@ -48,3 +48,5 @@ func TestRequireSigner_UnreadableParty(t *testing.T) {
 		t.Errorf("err = %v, want ErrMalformed alone", err)
 	}
 }
+
+// The issuer makes a JwtProof2020, whatever that names, and the proof that names no DID.

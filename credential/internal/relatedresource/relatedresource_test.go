@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 )
 
 const url = "https://example.org/list"
@@ -36,6 +39,18 @@ func TestDigests_OneResourceIsHashedOnce(t *testing.T) {
 	}
 	if err := d.Check(url, data[1:]); !errors.Is(err, ErrMismatch) {
 		t.Errorf("other bytes: err = %v, want ErrMismatch", err)
+	}
+}
+
+// A document names one list for each of its indexes, and the URL can be long.
+func TestCheckAgree_OneURLIsParsedOnce(t *testing.T) {
+	long := url + "?" + strings.Repeat("a", 1000)
+	allocs := func(times int) float64 {
+		urls := slices.Repeat([]string{long}, times)
+		return testing.AllocsPerRun(5, func() { _ = Digests{}.CheckAgree(nil, processor.JSONLDOptions{}, urls) })
+	}
+	if one, many := allocs(1), allocs(1000); many > one+10 {
+		t.Errorf("%v allocations for one URL, %v for the same a thousand times", one, many)
 	}
 }
 

@@ -212,7 +212,7 @@ func (e *JSONPresentation) AddProofByProvider(provider signer.SignerProvider, op
 	}
 	// Verify refuses a presentation whose JSON is not in compacted form, so
 	// the SDK does not sign one.
-	if err := e.verifyCompactedForm(jsonld); err != nil {
+	if _, _, err := proofset.CheckFormToSign((*jsonmap.JSONMap)(&e.presentationData), "VerifiablePresentation", dto.Proof{Type: jsonmap.DataIntegrityProof}, vpCompactedForm, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 
@@ -373,7 +373,7 @@ func (e *JSONPresentation) AddCustomProof(proof *dto.Proof, opts ...Presentation
 	if err := e.executeOptions(handDown(signingOptions(opts), jsonld)...); err != nil {
 		return err
 	}
-	if err := e.verifyCompactedForm(jsonld); err != nil {
+	if _, _, err := proofset.CheckFormToSign((*jsonmap.JSONMap)(&e.presentationData), "VerifiablePresentation", given, vpCompactedForm, jsonld); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 
@@ -483,14 +483,17 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 
 	// Step 1: verify the proof first. The proof check works on the canonical
 	// RDF, so it accepts any equivalent JSON shape. All later checks read the
-	// raw JSON by key name, so they need the compacted form.
+	// raw JSON by key name, so they need the compacted form, and the values the proof signs.
+	var signed *diproof.Node
 	if options.isVerifyProof {
+		var form []string
 		proofOpts := append([]jsonmap.ProofVerifyOpt{
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Presentation),
 			jsonmap.WithMaxProofs(options.maxProofs),
 			jsonmap.WithAcceptKey(options.keyRule.AcceptKey()),
 			jsonmap.WithJSONLDOptions(jsonld),
+			diproof.CollectSigned(&form).(jsonmap.ProofVerifyOpt),
 		}, legacyOpts...)
 		if options.needsSignedChallenge() {
 			proofOpts = append(proofOpts, jsonmap.WithCheckSignedChallenge())
@@ -515,6 +518,9 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		if legacyHex && errors.Is(err, ErrNotCompactedForm) {
 			// Read as v1.14.0 read it, as for a legacy hex credential.
 			err = nil
+		}
+		if err == nil && !legacyHex {
+			signed, err = signedPresentation(form, e.presentationData)
 		}
 		if err != nil {
 			return fmt.Errorf("failed to verify presentation: %w", err)
@@ -551,13 +557,34 @@ func (e *JSONPresentation) executeOptions(opts ...PresentationOpt) error {
 		}
 	}
 
-	return checkAfterProof(PresentationData(e.presentationData), options, "failed to verify presentation", func() error {
+	err := checkAfterProof(PresentationData(e.presentationData), options, "failed to verify presentation", func() error {
 		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.presentationData), options.proofVerificationMethod)
 		if err != nil {
 			return err
 		}
 		return jwtproof.CheckTimes(proofs, options.leeway)
 	})
+	if err == nil && options.isCheckExpiration {
+		if err = checkExpiration(signed.Validity(), options.leeway); err != nil {
+			err = fmt.Errorf("failed to check expiration: %w", err)
+		}
+	}
+	return err
+}
+
+// signedPresentation returns the presentation in form, the statements its proof
+// signs, and refuses one that carries more credentials there than m does: each
+// credential of m is verified, and one that is not in it would go unread.
+func signedPresentation(form []string, m PresentationData) (*diproof.Node, error) {
+	signed, err := diproof.SignedDocument(form, "VerifiablePresentation", m)
+	if err != nil {
+		return nil, err
+	}
+	carried := len(diproof.RawList(m["verifiableCredential"]))
+	if n := len(signed.Nodes("verifiableCredential")); n > carried {
+		return nil, fmt.Errorf("%w: the proof signs %d carried credentials and verifiableCredential holds %d", ErrNotCompactedForm, n, carried)
+	}
+	return signed, nil
 }
 
 // vpCompactedForm lists the properties SDK checks take from a presentation by
@@ -573,7 +600,8 @@ var vpCompactedForm = compactform.Rules{
 
 // ErrNotCompactedForm is returned, wrapped with the property path, when the
 // JSON of a JSON-LD document does not say what its signed meaning says for a
-// property the SDK reads by name. It is processor.ErrNotCompactedForm.
+// property the SDK reads by name, or holds fewer carried credentials than the proof
+// signs. It is processor.ErrNotCompactedForm.
 var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a presentation whose proof

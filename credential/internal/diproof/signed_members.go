@@ -91,22 +91,16 @@ func LegacyCanonicalConfig(config map[string]interface{}, jsonld processor.JSONL
 // checkSignedMembers refuses, with processor.ErrNotCompactedForm, a proof
 // configuration whose members do not say what its canonical N-Quads say.
 func checkSignedMembers(config map[string]interface{}, canonical []byte) error {
-	dataset, err := nquads.Parse(string(canonical))
+	graph, err := readStatements(string(canonical))
 	if err != nil {
 		return err
 	}
-	statements := dataset.Graphs["@default"]
 
 	// The proof is the node that has its type. A document whose context gives
 	// the type another IRI, or that signs two such nodes, does not say which
 	// statements the members are about.
 	proofType, _ := config["type"].(string)
-	var proofs []string
-	for _, s := range statements {
-		if s.Predicate.GetValue() == ld.RDFType && ld.IsIRI(s.Object) && s.Object.GetValue() == securityVocab+proofType {
-			proofs = append(proofs, s.Subject.GetValue())
-		}
-	}
+	proofs := graph.typed(securityVocab + proofType)
 	switch len(proofs) {
 	case 0:
 		return notSigned("type")
@@ -126,8 +120,8 @@ func checkSignedMembers(config map[string]interface{}, canonical []byte) error {
 			}
 		}
 		var signed []string
-		for _, s := range statements {
-			if s.Subject.GetValue() != proofs[0] || s.Predicate.GetValue() != m.property {
+		for _, s := range graph[proofs[0]] {
+			if s.Predicate.GetValue() != m.property {
 				continue
 			}
 			if ld.IsLiteral(s.Object) == (m.iri != nil) {
@@ -140,6 +134,35 @@ func checkSignedMembers(config map[string]interface{}, canonical []byte) error {
 		}
 	}
 	return nil
+}
+
+// statements are those of a default graph, by subject.
+type statements map[string][]*ld.Quad
+
+func readStatements(canonical string) (statements, error) {
+	dataset, err := nquads.Parse(canonical)
+	if err != nil {
+		return nil, err
+	}
+	s := statements{}
+	for _, q := range dataset.Graphs["@default"] {
+		s[q.Subject.GetValue()] = append(s[q.Subject.GetValue()], q)
+	}
+	return s, nil
+}
+
+// typed returns the nodes that have the type iri, sorted.
+func (s statements) typed(iri string) []string {
+	var ids []string
+	for id, quads := range s {
+		if slices.ContainsFunc(quads, func(q *ld.Quad) bool {
+			return q.Predicate.GetValue() == ld.RDFType && ld.IsIRI(q.Object) && q.Object.GetValue() == iri
+		}) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func notSigned(name string) error {

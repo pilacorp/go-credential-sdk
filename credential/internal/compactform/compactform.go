@@ -80,7 +80,7 @@ type Rules struct {
 	// entry lists names the SDK reads alike, such as validUntil and
 	// expirationDate: a value under the VC Data Model IRI of one must be there
 	// under one of them. The own form binds nothing, so an alias can hide a
-	// date with any other IRI (undefined-terms/v2 gives it one); a
+	// date whose IRI is not one that diproof.Node reads; a
 	// presentation's freshness rests on its challenge and domain.
 	OwnSingle [][]string
 	Nodes     []string // nodes that must be objects or ids under their names

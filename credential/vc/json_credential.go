@@ -247,7 +247,7 @@ func (e *JSONCredential) AddProofByProvider(provider signer.SignerProvider, opts
 	}
 	// Verify refuses a credential whose JSON is not in compacted form, so the
 	// SDK does not sign one.
-	if err := e.verifyCompactedForm(vcCompactedForm, jsonld); err != nil {
+	if err := checkFormToSign(e.credentialData, dto.Proof{Type: jsonmap.DataIntegrityProof}, jsonld); err != nil {
 		return fmt.Errorf("cannot sign: %w", err)
 	}
 
@@ -299,9 +299,10 @@ func (e *JSONCredential) resolveSigningVMEntry(opts ...CredentialOpt) (*verifica
 // body. For an ecdsa-rdfc-2019 proof, pass it to CreateProofSigning to obtain
 // the digest the external signer signs.
 //
-// It does not hold the credential to its data model; AddCustomProof does, after
-// the external signer has signed. A credential NewJSONCredential built conforms
-// already, less its compacted form; one that was parsed may not.
+// It does not hold the credential to its data model, nor refuse signed values that
+// Verify refuses, such as two indexes and two lists for one status entry; AddCustomProof
+// does, after the external signer has signed. A credential NewJSONCredential built
+// conforms already, less its compacted form and those values; one that was parsed may not.
 func (e *JSONCredential) GetSigningInput() ([]byte, error) {
 	if e == nil {
 		return nil, errNilCredential
@@ -391,7 +392,7 @@ func (e *JSONCredential) AddCustomProof(proof *dto.Proof, opts ...CredentialOpt)
 	if err := e.executeOptions(signingOptions(opts)...); err != nil {
 		return err
 	}
-	if err := e.verifyCompactedForm(vcCompactedForm, jsonld); err != nil {
+	if err := checkFormToSign(e.credentialData, given, jsonld); err != nil {
 		return fmt.Errorf("cannot attach proof: %w", err)
 	}
 
@@ -571,14 +572,17 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 
 	// Step 1: verify the proof first. The proof check works on the canonical
 	// RDF of the document, so it accepts any equivalent JSON shape. All later
-	// checks read the raw JSON by key name, so they need the compacted form.
+	// checks read the raw JSON by key name, so they need the compacted form, and the values the proof signs.
+	var signed *diproof.Node
 	if options.isVerifyProof {
+		var form []string
 		proofOpts := append([]jsonmap.ProofVerifyOpt{
 			jsonmap.WithExpectedProofPurpose(options.diProofPurpose()),
 			jsonmap.WithDocumentKind(jsonmap.Credential),
 			jsonmap.WithMaxProofs(options.maxProofs),
 			jsonmap.WithAcceptKey(options.keyRule.AcceptKey()),
 			jsonmap.WithJSONLDOptions(jsonld),
+			diproof.CollectSigned(&form).(jsonmap.ProofVerifyOpt),
 		}, legacyOpts...)
 		isValid, err := (*jsonmap.JSONMap)(&e.credentialData).VerifyProof(
 			options.resolver, options.proofVerificationMethod, proofOpts...)
@@ -618,6 +622,10 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			// check early.
 			err = nil
 		}
+		// A credential read as v1.14.0 read it is read from its JSON alone.
+		if err == nil && !legacyHex {
+			signed, err = diproof.SignedDocument(form, "VerifiableCredential", e.credentialData)
+		}
 		if err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
@@ -628,7 +636,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 			if err := requireConformingJSONLD(e.credentialData, vcdm.Options{}, covered, jsonld); err != nil {
 				return fmt.Errorf("credential verification failed: %w", err)
 			}
-			if err := options.relatedDigests(e.credentialData).CheckContexts(jsonld); err != nil {
+			if err := options.relatedDigests(e.credentialData, signed).CheckContexts(jsonld); err != nil {
 				return fmt.Errorf("credential verification failed: %w", err)
 			}
 		}
@@ -641,9 +649,8 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		}
 	}
 
-	// Step 3: the remaining checks read the credential by name, which step 2
-	// proved says what the signed document says.
-	return checkAfterProof(e.credentialData, options, afterProof{tokenTimes: func() error {
+	// Step 3: the remaining checks read the credential by name, and the values the proof signs.
+	return checkAfterProof(e.credentialData, options, afterProof{signed: signed, tokenTimes: func() error {
 		proofs, err := proofset.VerifiedProofs((*jsonmap.JSONMap)(&e.credentialData), options.proofVerificationMethod)
 		if err != nil {
 			return err
@@ -686,7 +693,8 @@ func (o *credentialOptions) compactedForm() compactform.Rules {
 
 // ErrNotCompactedForm is returned, wrapped with the property path, when the
 // JSON of a JSON-LD document does not say what its signed meaning says for a
-// property the SDK reads by name. It is processor.ErrNotCompactedForm.
+// property the SDK reads by name, or what is signed gives one object values the SDK
+// cannot tell apart. It is processor.ErrNotCompactedForm.
 var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a credential whose proof

@@ -536,7 +536,7 @@ func (j *JOSECredential) executeOptions(opts ...CredentialOpt) error {
 		if err := requireConformingJOSE(j.payloadData, false, jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
-		if err := options.relatedDigests(j.payloadData).CheckContexts(jsonld); err != nil {
+		if err := options.relatedDigests(j.payloadData, nil).CheckContexts(jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}

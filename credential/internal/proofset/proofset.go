@@ -8,7 +8,9 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
+	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/compactform"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
@@ -94,10 +96,34 @@ func RequireSigner(doc map[string]interface{}, proofs []dto.Proof, field string,
 	return fmt.Errorf("%w: the proof is by %q, not by the %s %q%s", refusal, errtext.Clip(signers[0]), field, errtext.Clip(party), option)
 }
 
-// SignsCanonicalForm reports whether any proof on the document signs its
-// JSON-LD canonical form. Every suite but JwtProof2020 does. A JwtProof2020
+// signsStatements reports whether a proof of type suite signs the JSON-LD canonical
+// form of its document. Every suite but JwtProof2020 does. A JwtProof2020
 // proof signs the JWT, whose claims the document must repeat key by key, so
-// its JSON is already bound by name and not through JSON-LD. Proofs are read
+// its JSON is already bound by name and not through JSON-LD.
+func signsStatements(suite string) bool { return suite != jsonmap.JwtProof2020 }
+
+// CheckFormToSign refuses a document about to get the proof given when Verify
+// would refuse its form: by rules or, where the proof signs statements, for
+// diproof.SignedDocument. One with no statements to read is left to the signature. It
+// returns the document as JSON without its proofs, and its node in the statements.
+func CheckFormToSign(m *jsonmap.JSONMap, kind string, given dto.Proof, rules compactform.Rules, jsonld processor.JSONLDOptions) (map[string]interface{}, *diproof.Node, error) {
+	body, err := m.ToMap()
+	if err != nil {
+		return nil, nil, fmt.Errorf("compact form check: serialize body: %w", err)
+	}
+	delete(body, "proof") // a new proof signs none of the others
+	if err := compactform.Check(body, rules, jsonld); err != nil || !signsStatements(given.Type) {
+		return body, nil, err
+	}
+	// On an error form is nil. Signing here reports it; an old-form proof that
+	// AddCustomProof attaches can still be good for such a document.
+	form, _ := processor.ToRDFNQuads(body, jsonld)
+	signed, err := diproof.SignedDocument(form, kind, body)
+	return body, signed, err
+}
+
+// SignsCanonicalForm reports whether any proof on the document signs its
+// JSON-LD canonical form (signsStatements). Proofs are read
 // with Proofs, as VerifyProof reads them.
 func SignsCanonicalForm(m *jsonmap.JSONMap) (bool, error) {
 	proofs, err := m.Proofs()
@@ -105,7 +131,7 @@ func SignsCanonicalForm(m *jsonmap.JSONMap) (bool, error) {
 		return false, err
 	}
 	for i := range proofs {
-		if proofs[i].Type != jsonmap.JwtProof2020 {
+		if signsStatements(proofs[i].Type) {
 			return true, nil
 		}
 	}

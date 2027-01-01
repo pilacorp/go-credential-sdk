@@ -299,7 +299,7 @@ func (c *COSECredential) executeOptions(opts ...CredentialOpt) error {
 		if err := requireConformingCOSE(doc, false, jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
-		if err := options.relatedDigests(doc).CheckContexts(jsonld); err != nil {
+		if err := options.relatedDigests(doc, nil).CheckContexts(jsonld); err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
 		}
 	}

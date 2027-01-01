@@ -423,8 +423,12 @@ func WithVerifyProof() PresentationOpt {
 // the vc list, so for a credential's @context pass it there. Pass the
 // @context as signed, after the proof suite added its own context. It supplies
 // no content: a URL the SDK does not bundle still needs WithContextLoader, and
-// one its loader answers needs no value here. Build, sign and attach
-// calls refuse it: §4.6 is a verifier's step.
+// one its loader answers needs no value here. Build, sign and attach calls
+// refuse it: §4.6 is a verifier's step.
+//
+// Approve a @context only if it gives the dates the IRIs of the W3C contexts,
+// and use a challenge and a domain to keep a presentation from being used
+// again.
 func WithKnownContexts(contexts ...interface{}) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.knownContexts = append(p.knownContexts, contexts...)
