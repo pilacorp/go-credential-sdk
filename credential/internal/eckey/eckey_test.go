@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"testing"
 
-	btcec "github.com/btcsuite/btcd/btcec/v2"
 	secp256k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/ethereum/go-ethereum/crypto"
 )
@@ -37,17 +36,16 @@ func TestUncompressedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// btcec's Curve value is not go-ethereum's, and both must read the same.
-	_, btcPub := btcec.PrivKeyFromBytes(one())
-	btc := btcPub.ToECDSA()
+	// decred's Curve value is not go-ethereum's, and both must read the same.
+	dcr := secp256k1.PrivKeyFromBytes(one()).ToECDSA().PublicKey
 
 	for name, tc := range map[string]struct {
 		pub  *ecdsa.PublicKey
 		want string
 	}{
-		"P-256":             {&p256.PublicKey, p256G},
-		"secp256k1 (geth)":  {&geth.PublicKey, secp256k1G},
-		"secp256k1 (btcec)": {btc, secp256k1G},
+		"P-256":              {&p256.PublicKey, p256G},
+		"secp256k1 (geth)":   {&geth.PublicKey, secp256k1G},
+		"secp256k1 (decred)": {&dcr, secp256k1G},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := UncompressedBytes(tc.pub)
@@ -73,7 +71,6 @@ func TestParseUncompressedReadsEveryImplementation(t *testing.T) {
 	}
 	for name, curve := range map[string]elliptic.Curve{
 		"go-ethereum": crypto.S256(),
-		"btcec":       btcec.S256(),
 		"decred":      secp256k1.S256(),
 	} {
 		pub, err := ParseUncompressed(curve, g)
@@ -128,18 +125,18 @@ func TestIsPoint(t *testing.T) {
 		// depending on the library and the cgo build; the range check refuses
 		// them in every build.
 		"secp256k1 negative Y": {&ecdsa.PublicKey{Curve: crypto.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
-		"btcec negative Y":     {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
+		"decred negative Y":    {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: k1.X, Y: new(big.Int).Neg(k1.Y)}, false},
 		"secp256k1 Y minus p":  {&ecdsa.PublicKey{Curve: crypto.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
 		"secp256k1 X minus p":  {&ecdsa.PublicKey{Curve: crypto.S256(), X: new(big.Int).Sub(k1.X, p), Y: k1.Y}, false},
-		"btcec negative X":     {&ecdsa.PublicKey{Curve: btcec.S256(), X: new(big.Int).Neg(k1.X), Y: k1.Y}, false},
-		"btcec Y minus p":      {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
+		"decred negative X":    {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: new(big.Int).Neg(k1.X), Y: k1.Y}, false},
+		"decred Y minus p":     {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: k1.X, Y: new(big.Int).Sub(k1.Y, p)}, false},
 		// P-256 refuses these by its own check.
 		"P-256 off the curve": {&ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}, false},
 		"P-256 negative X":    {&ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).Neg(p256.Gx), Y: p256.Gy}, false},
 		// A curve is told by its parameters, not by its Curve value.
 		"P-256 generator, CurveParams":        {&ecdsa.PublicKey{Curve: p256, X: p256.Gx, Y: p256.Gy}, true},
 		"P-384 generator, CurveParams":        {&ecdsa.PublicKey{Curve: p384, X: p384.Gx, Y: p384.Gy}, true},
-		"secp256k1 key on btcec's curve":      {&ecdsa.PublicKey{Curve: btcec.S256(), X: k1.X, Y: k1.Y}, true},
+		"secp256k1 key on decred's curve":     {&ecdsa.PublicKey{Curve: secp256k1.S256(), X: k1.X, Y: k1.Y}, true},
 		"secp256k1 point, P-256 CurveParams":  {&ecdsa.PublicKey{Curve: p256, X: k1.X, Y: k1.Y}, false},
 		"P-256 point, secp256k1 curve":        {&ecdsa.PublicKey{Curve: crypto.S256(), X: p256.Gx, Y: p256.Gy}, false},
 		"secp256k1 key on CurveParams":        {&ecdsa.PublicKey{Curve: &k1params, X: k1.X, Y: k1.Y}, false},
@@ -167,21 +164,16 @@ func TestSamePublicKey_AcrossImplementations(t *testing.T) {
 
 	// The same key as each library hands it over.
 	geth := &priv.PublicKey
-	btc, err := btcec.ParsePubKey(crypto.CompressPubkey(geth))
-	if err != nil {
-		t.Fatal(err)
-	}
 	dcr, err := secp256k1.ParsePubKey(crypto.CompressPubkey(geth))
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := ParseUncompressed(btcec.S256(), point)
+	parsed, err := ParseUncompressed(secp256k1.S256(), point)
 	if err != nil {
 		t.Fatal(err)
 	}
 	keys := map[string]*ecdsa.PublicKey{
 		"go-ethereum":       geth,
-		"btcec":             btc.ToECDSA(),
 		"decred":            dcr.ToECDSA(),
 		"ParseUncompressed": parsed,
 	}

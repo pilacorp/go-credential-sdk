@@ -10,7 +10,7 @@ import (
 	"math/big"
 	"testing"
 
-	btcec "github.com/btcsuite/btcd/btcec/v2"
+	secp256k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
@@ -24,8 +24,8 @@ func TestVerifyKeyPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// btcec's Curve value is not go-ethereum's; the same key must still match.
-	btcPub, err := btcec.ParsePubKey(ethcrypto.CompressPubkey(&priv.PublicKey))
+	// decred's Curve value is not go-ethereum's; the same key must still match.
+	decPub, err := secp256k1.ParsePubKey(ethcrypto.CompressPubkey(&priv.PublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestVerifyKeyPair(t *testing.T) {
 		want bool
 	}{
 		"same key":                {priv, &priv.PublicKey, true},
-		"same key from btcec":     {priv, btcPub.ToECDSA(), true},
+		"same key from decred":    {priv, decPub.ToECDSA(), true},
 		"other key":               {priv, &other.PublicKey, false},
 		"P-256 key with no point": {p256, &ecdsa.PublicKey{Curve: elliptic.P256()}, false},
 		// The secp256k1 point read as P-256 is off that curve.
@@ -115,10 +115,10 @@ func TestVerifyECDSA_CoordinateOutOfRange(t *testing.T) {
 	for name, pub := range map[string]*ecdsa.PublicKey{
 		"negative X":                          {Curve: ethcrypto.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
 		"X plus p":                            {Curve: ethcrypto.S256(), X: new(big.Int).Add(priv.X, p), Y: priv.Y},
-		"negative X, btcec curve":             {Curve: btcec.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
+		"negative X, decred curve":            {Curve: secp256k1.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
 		"negative Y":                          {Curve: ethcrypto.S256(), X: priv.X, Y: new(big.Int).Neg(priv.Y)},
-		"negative Y, btcec curve":             {Curve: btcec.S256(), X: priv.X, Y: new(big.Int).Neg(priv.Y)},
-		"X plus p, btcec curve":               {Curve: btcec.S256(), X: new(big.Int).Add(priv.X, p), Y: priv.Y},
+		"negative Y, decred curve":            {Curve: secp256k1.S256(), X: priv.X, Y: new(big.Int).Neg(priv.Y)},
+		"X plus p, decred curve":              {Curve: secp256k1.S256(), X: new(big.Int).Add(priv.X, p), Y: priv.Y},
 		"secp256k1 parameters in CurveParams": {Curve: &k1params, X: priv.X, Y: priv.Y},
 	} {
 		if VerifyECDSA(pub, digest, sig[:64]) {

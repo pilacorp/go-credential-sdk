@@ -8,7 +8,7 @@ import (
 	"math/big"
 	"testing"
 
-	btcec "github.com/btcsuite/btcd/btcec/v2"
+	secp256k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 )
@@ -58,8 +58,8 @@ func TestVerifyECDSA_CoordinateOutOfRange(t *testing.T) {
 	for name, pub := range map[string]*ecdsa.PublicKey{
 		"negative X":                          {Curve: ethcrypto.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
 		"X plus p":                            {Curve: ethcrypto.S256(), X: new(big.Int).Add(priv.X, p), Y: priv.Y},
-		"negative X, btcec curve":             {Curve: btcec.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
-		"X plus p, btcec curve":               {Curve: btcec.S256(), X: new(big.Int).Add(priv.X, p), Y: priv.Y},
+		"negative X, decred curve":            {Curve: secp256k1.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
+		"X plus p, decred curve":              {Curve: secp256k1.S256(), X: new(big.Int).Add(priv.X, p), Y: priv.Y},
 		"secp256k1 parameters in CurveParams": {Curve: &k1params, X: priv.X, Y: priv.Y},
 	} {
 		if err := VerifyECDSA("a.b", sig[:64], pub); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {

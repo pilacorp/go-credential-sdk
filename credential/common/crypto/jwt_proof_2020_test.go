@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	btcec "github.com/btcsuite/btcd/btcec/v2"
+	secp256k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/jose"
@@ -1129,7 +1129,7 @@ func TestVerifyJwtProof_NilCredential(t *testing.T) {
 
 // A verification method key that is not a point is refused with ErrNotPoint,
 // including the secp256k1 spellings the curves' own checks hold: -x on
-// btcec's curve verifies the real key's signatures there.
+// decred's curve verifies the real key's signatures there.
 func TestVerifyJwtProof_KeyNotAPoint(t *testing.T) {
 	priv, err := ethcrypto.HexToECDSA(testSecp256k1PrivHex)
 	if err != nil {
@@ -1147,7 +1147,7 @@ func TestVerifyJwtProof_KeyNotAPoint(t *testing.T) {
 		"no curve":               {X: priv.X, Y: priv.Y},
 		"off-curve P-256":        {Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)},
 		"no X":                   {Curve: ethcrypto.S256(), Y: priv.Y},
-		"negative X, btcec":      {Curve: btcec.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
+		"negative X, decred":     {Curve: secp256k1.S256(), X: new(big.Int).Neg(priv.X), Y: priv.Y},
 		"X minus p, go-ethereum": {Curve: ethcrypto.S256(), X: new(big.Int).Sub(priv.X, p), Y: priv.Y},
 		"Y minus p, go-ethereum": {Curve: ethcrypto.S256(), X: priv.X, Y: new(big.Int).Sub(priv.Y, p)},
 	} {

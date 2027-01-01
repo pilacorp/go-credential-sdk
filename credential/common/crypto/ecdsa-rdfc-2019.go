@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
@@ -55,8 +54,8 @@ func ECDSAVerifySignature(pubKey *ecdsa.PublicKey, signature string, msg []byte)
 }
 
 // VerifyKeyPair verifies if a private key and public key match. It compares
-// points, not Curve values, so a secp256k1 key from btcec matches the same key
-// from go-ethereum.
+// points, not Curve values, so the same secp256k1 key matches whichever
+// library's Curve value it carries.
 func VerifyKeyPair(privateKey *ecdsa.PrivateKey, publicKey *ecdsa.PublicKey) bool {
 	if privateKey == nil {
 		return false
@@ -80,11 +79,11 @@ func VerifyKeyPairFromHex(privateKeyHex, publicKeyHex string) (bool, error) {
 
 	// Handle compressed public key (33 bytes) by converting to uncompressed (65 bytes)
 	if len(publicKeyBytes) == 33 && (publicKeyBytes[0] == 0x02 || publicKeyBytes[0] == 0x03) {
-		pubKeyParsed, err := btcec.ParsePubKey(publicKeyBytes)
+		pubKeyParsed, err := crypto.DecompressPubkey(publicKeyBytes)
 		if err != nil {
 			return false, fmt.Errorf("failed to parse compressed public key: %w", err)
 		}
-		publicKeyBytes = pubKeyParsed.SerializeUncompressed()
+		publicKeyBytes = crypto.FromECDSAPub(pubKeyParsed)
 	}
 
 	// Unmarshal public key bytes to ECDSA public key
