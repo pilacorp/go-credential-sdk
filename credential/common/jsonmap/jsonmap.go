@@ -339,7 +339,8 @@ func (m *JSONMap) AddECDSAProof(signerProvider signer.SignerProvider, verificati
 // AddCustomProof attaches a proof signed outside the SDK, with a high-S ECDSA
 // signature folded to low-S (lowSProof), but for an ecdsa-sd-2023 base signature.
 // A member given in proof.Extra under the name of a typed field is read as that
-// field. A proof without a type is refused.
+// field. A proof without a type, or with one that is not a string, is refused, and
+// so is one whose created or expires VerifyProof would refuse.
 func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 	if m == nil || *m == nil {
 		return fmt.Errorf("JSONMap is nil")
@@ -348,12 +349,27 @@ func (m *JSONMap) AddCustomProof(proof *dto.Proof) error {
 		return fmt.Errorf("proof is nil")
 	}
 	given := diproof.Normalize(*proof)
-	if t := given.Extra["type"]; given.Type == "" && (t == nil || t == "") {
-		return fmt.Errorf("proof has no type: set Type and the members it needs; Signature is for a JWT only")
+	if err := checkProofType(given); err != nil {
+		return err
+	}
+	if err := diproof.CheckDates(given.Type, given.ToMap()); err != nil {
+		return err
 	}
 	m.appendProof(lowSProof(given))
 
 	return nil
+}
+
+// checkProofType refuses a normalized proof without a type, or with one that is
+// not a string.
+func checkProofType(given dto.Proof) error {
+	if given.Type != "" {
+		return nil
+	}
+	if t := given.Extra["type"]; t != nil && t != "" {
+		return fmt.Errorf("proof type must be a string, such as %q", DataIntegrityProof)
+	}
+	return fmt.Errorf("proof has no type: set Type and the members it needs; Signature is for a JWT only")
 }
 
 // VerifyDetachedProof verifies one proof against the document as it stands,
@@ -396,6 +412,9 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 	}
 	given := diproof.Normalize(*proof)
 	proof = &given
+	if err := checkProofType(given); err != nil {
+		return fmt.Errorf("jsonmap: %w", err)
+	}
 	if err := checkRawProof(proof.Type, proof.ToMap()); err != nil {
 		return fmt.Errorf("jsonmap: proof (%q): %w", errtext.Clip(proof.VerificationMethod), err)
 	}
@@ -1310,17 +1329,26 @@ func (m *JSONMap) DocumentDigest(opts ...processor.JSONLDOptions) ([]byte, error
 
 // ProofHashData builds the 64-byte hashData of section 3.2.4 from an
 // already computed document digest (GetSigningInput) and the proof options.
-// The signer must sign SHA-256(hashData), not hashData itself. opts carries the
-// loader of the contexts this SDK does not bundle.
+// The signer must sign SHA-256(hashData), not hashData itself. A created or
+// expires that is not a date-time string with a time zone and a year from 0000 to
+// 9999 is an error; VerifyProof reads a created without a time zone all the same.
+// opts carries the loader of the contexts this SDK does not bundle.
 func (m *JSONMap) ProofHashData(docHash []byte, proof *dto.Proof, opts ...processor.JSONLDOptions) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("jsonmap: JSONMap is nil")
+	}
+	if proof == nil {
+		return nil, fmt.Errorf("jsonmap: proof is nil")
+	}
+	given := diproof.Normalize(*proof)
+	if err := diproof.CheckDatesToSign(given.Type, given.ToMap()); err != nil {
+		return nil, err
 	}
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return m.proofHashData(docHash, proof, jsonld)
+	return m.proofHashData(docHash, &given, jsonld)
 }
 
 // proofHashData is ProofHashData with limits on canonicalizing the proof

@@ -5,8 +5,11 @@
 package diproof
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/dto"
@@ -22,14 +25,30 @@ import (
 // in Extra what it refuses in them. Every entry that takes a caller's Data
 // Integrity proof calls it first.
 //
-// No member is lost: one a typed field cannot hold, such as a "" or a null, which
-// another signer may have signed, stays in Extra. Only the form of a list of one
-// domain or previousProof changes, to the string, which signs the same.
+// No member is lost: one a typed field cannot hold, such as a "", a null or a
+// list with a null, which another signer may have signed, stays in Extra. Only
+// the form of a list of one domain or previousProof changes, to the string, which
+// signs the same.
 func Normalize(p dto.Proof) dto.Proof {
 	members := p.ToMap()
-	out := keepLost(dto.ProofFromMap(members), members, func(interface{}) bool { return true })
+	typed := dto.ProofFromMap(members)
+	if holdsNull(members["domain"]) {
+		typed.Domain = nil
+	}
+	if holdsNull(members["previousProof"]) {
+		typed.PreviousProof = nil
+	}
+	out := keepLost(typed, members, func(interface{}) bool { return true })
 	out.Signature = p.Signature
 	return out
+}
+
+// holdsNull reports whether value is a list with a null in it, which a typed
+// field would turn into "".
+func holdsNull(value interface{}) bool {
+	raw, _ := json.Marshal(value)
+	var list []*string
+	return json.Unmarshal(raw, &list) == nil && slices.Contains(list, nil)
 }
 
 // FromDocument reads a proof received in a document. A typed field cannot say
@@ -71,15 +90,16 @@ func keepLost(p dto.Proof, members map[string]interface{}, keep func(value inter
 }
 
 // CheckDates refuses a proof whose created or expires is there and is not a
-// date-time with a year from 0000 to 9999, null and "" included. raw is the
-// proof as received: the decoder of dto.Proof drops null and "".
+// date-time with a year from 0000 to 9999, null and "" included. raw holds
+// the members of the proof as received, or as about to be attached: the decoder
+// of dto.Proof drops null and "". Before signing, call CheckDatesToSign.
 //
 // §2.1 requires an XML Schema dateTimeStamp of both, and §1.3 an error for a
 // proof that breaks it. Holding JsonWebSignature2020 and
 // EcdsaSecp256k1Signature2019 proofs to that form is this SDK's own rule, since
-// the texts of the two suites ask for less: the first an ISO 8601 date string of
-// created (its §3.3.1 and §5), the second no form. On every type, refusing null
-// and a year outside 0000 to 9999 is this SDK's own rule too.
+// the texts of the two suites ask a verifier for less: the first an ISO 8601 date
+// string of created (its §3.3.1 and §5), the second no form. On every type,
+// refusing null and a year outside 0000 to 9999 is this SDK's own rule too.
 //
 // §2.1 lets a processor consume a value written without a time zone, and has it
 // read as UTC. created is consumed so, since nothing is decided by it. Refusing
@@ -87,10 +107,28 @@ func keepLost(p dto.Proof, members map[string]interface{}, keep func(value inter
 // local time would have the proof accepted for up to 14 hours after the end it
 // meant.
 func CheckDates(proofType string, raw map[string]interface{}) error {
+	return checkDates(proofType, raw, vcdm.ParseDateTime)
+}
+
+// CheckDatesToSign is CheckDates for a proof about to be signed, whose created
+// must have a time zone as well: that §2.1 has a processor read one without it
+// does not let anyone write it. The two older suites are signed by the algorithm
+// of Linked Data Proofs, whose created is a date and time in UTC.
+func CheckDatesToSign(proofType string, raw map[string]interface{}) error {
+	return checkDates(proofType, raw, vcdm.ParseDateTimeStamp)
+}
+
+type readDate func(string) (time.Time, error)
+
+func checkDates(proofType string, raw map[string]interface{}, readCreated readDate) error {
 	if proofType == jwtproof.ProofType {
 		return nil
 	}
 	for _, name := range []string{"created", "expires"} {
+		read := vcdm.ParseDateTimeStamp
+		if name == "created" {
+			read = readCreated
+		}
 		v, present := raw[name]
 		if !present {
 			continue
@@ -99,7 +137,7 @@ func CheckDates(proofType string, raw map[string]interface{}) error {
 		if !ok {
 			return fmt.Errorf("invalid proof.%s: it must be a date-time string, such as 2026-01-01T00:00:00Z", name)
 		}
-		if _, err := parseDate(name, s); err != nil {
+		if _, err := parseDate(name, s, read); err != nil {
 			return err
 		}
 	}
@@ -108,17 +146,18 @@ func CheckDates(proofType string, raw map[string]interface{}) error {
 
 // CheckExpires refuses, with jwt.ErrExpired, proofs of which one is at or past
 // its expires, at the current time less leeway: §2.1, expires "specifies when
-// the proof expires". It bounds the proof, not the document, so it is for a
-// document whose proofs verified. A created in the future is not refused, as
-// a JWT's iat is not. It reads the typed field: a proof the caller built goes
-// through Normalize first.
+// the proof expires". It bounds the proof, not the document. Until the proof
+// verifies its expires may be forged: a caller that runs this first, to refuse
+// before a DID is resolved, still has to verify the proof. A created in the
+// future is not refused, as a JWT's iat is not. It reads the typed field: a
+// proof the caller built goes through Normalize first.
 func CheckExpires(proofs []dto.Proof, leeway time.Duration) error {
 	for i := range proofs {
 		stated := proofs[i].Expires
 		if proofs[i].Type == jwtproof.ProofType || stated == "" {
 			continue
 		}
-		expires, err := parseDate("expires", stated)
+		expires, err := parseDate("expires", stated, vcdm.ParseDateTimeStamp)
 		if err != nil {
 			return err
 		}
@@ -129,14 +168,14 @@ func CheckExpires(proofs []dto.Proof, leeway time.Duration) error {
 	return nil
 }
 
-func parseDate(name, s string) (time.Time, error) {
-	read := vcdm.ParseDateTimeStamp
-	if name == "created" {
-		read = vcdm.ParseDateTime // CheckDates says why
-	}
+func parseDate(name, s string, read readDate) (time.Time, error) {
 	t, err := read(s)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid proof.%s timestamp %q: %w", name, errtext.Clip(s), err)
+		fault := "invalid"
+		if errors.Is(err, vcdm.ErrUnsupportedYear) {
+			fault = "unsupported"
+		}
+		return time.Time{}, fmt.Errorf("%s proof.%s timestamp %q: %w", fault, name, errtext.Clip(s), err)
 	}
 	return t, nil
 }

@@ -23,8 +23,8 @@ import (
 // and when it is built.
 var ErrNonConformingDocument = vcdm.ErrNonConformingDocument
 
-// ErrUnsupportedYear is vc.ErrUnsupportedYear for a presentation's dates: a
-// year outside 0000 to 9999, which this SDK does not read.
+// ErrUnsupportedYear is vc.ErrUnsupportedYear for a presentation's dates and
+// those of its proofs: a year outside 0000 to 9999, which this SDK does not read.
 var ErrUnsupportedYear = vcdm.ErrUnsupportedYear
 
 // verifiesConformance reports whether this call is a Verify that holds the

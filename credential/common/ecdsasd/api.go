@@ -7,6 +7,7 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/ldproc"
 )
@@ -16,10 +17,12 @@ const Cryptosuite = "ecdsa-sd-2023"
 
 // CreateBaseProof produces an ecdsa-sd-2023 base proof value over document.
 // proofConfig holds the proof options (type/cryptosuite/created/
-// verificationMethod/proofPurpose) without proofValue. mandatoryPointers are
-// JSON Pointers (RFC 6901) the issuer forces to always be disclosed; every
-// other statement becomes selectively disclosable. issuerSigner signs the base
-// signature with the issuer's P-256 key. The document body is left unchanged.
+// verificationMethod/proofPurpose) without proofValue. A created or expires that
+// is not a date-time string with a time zone and a year from 0000 to 9999 is an
+// error. mandatoryPointers are JSON Pointers (RFC 6901)
+// the issuer forces to always be disclosed; every other statement becomes
+// selectively disclosable. issuerSigner signs the base signature with the
+// issuer's P-256 key. The document body is left unchanged.
 // Every mandatory pointer must be "", the whole document (RFC 6901 §5), or start
 // with "/", and must match document.
 //
@@ -50,6 +53,10 @@ func CreateBaseProofWithOptions(document map[string]interface{}, proofConfig map
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
 		return "", err
+	}
+	proofType, _ := proofConfig["type"].(string)
+	if err := diproof.CheckDatesToSign(proofType, proofConfig); err != nil {
+		return "", fmt.Errorf("ecdsasd: %w", err)
 	}
 	if err := checkPointers(document, mandatoryPointers); err != nil {
 		return "", err
@@ -101,8 +108,9 @@ func DeriveProof(document map[string]interface{}, baseProofValue string, selecti
 
 // VerifyBaseProof verifies an ecdsa-sd-2023 base proof. It is the check an
 // issuer runs on a proof it still holds. Verifiers use VerifyProof, which
-// refuses this header because the base proof carries the HMAC key. opts carries
-// the loader of the contexts this SDK does not bundle.
+// refuses this header because the base proof carries the HMAC key. It checks no
+// date: neither the form of created and expires nor whether the proof has
+// expired. opts carries the loader of the contexts this SDK does not bundle.
 func VerifyBaseProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) error {
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {
@@ -115,8 +123,10 @@ func VerifyBaseProof(document map[string]interface{}, proofConfig map[string]int
 // public key. DI ECDSA 1.0 §3.5.8 accepts only the derived header 0xd95d01.
 // A base proof (0xd95d00) carries the HMAC key and is refused here; the issuer
 // checks that proof when it is created, by giving CreateBaseProof its public
-// key, or with VerifyBaseProof. opts carries the loader of the contexts this SDK
-// does not bundle, and the limits on the work.
+// key, or with VerifyBaseProof. It checks no date: neither the form of created
+// and expires nor whether the proof has expired. Verify of vc and vp check both.
+// opts carries the loader of the contexts this SDK does not bundle, and the
+// limits on the work.
 func VerifyProof(document map[string]interface{}, proofConfig map[string]interface{}, proofValue string, issuerPub *ecdsa.PublicKey, opts ...processor.JSONLDOptions) error {
 	jsonld, err := ldproc.PinOptions(opts...)
 	if err != nil {

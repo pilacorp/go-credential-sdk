@@ -18,6 +18,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
 const testProofContext = "https://w3id.org/security/data-integrity/v2"
@@ -338,6 +339,61 @@ func TestVerify_IssuerKeyWithoutCurveOrPoint(t *testing.T) {
 		}
 		if err := VerifyProof(cred, cfg, base, key, w3cJSONLD); !errors.Is(err, verificationmethod.ErrKeyNotPoint) {
 			t.Errorf("%s: VerifyProof err = %v, want ErrKeyNotPoint", name, err)
+		}
+	}
+}
+
+// VC-DI-ECDSA §3.6.4: a created that is no date-time is an error when the proof
+// configuration is built, so before the issuer's key is used. VC-DI §2.1: it
+// states its time zone, and may be left out.
+func TestCreateBaseProof_RefusesAProofDateThatIsNoDateTime(t *testing.T) {
+	doc := map[string]interface{}{
+		"@context": "https://www.w3.org/ns/credentials/v2",
+		"type":     "VerifiableCredential",
+		"issuer":   "https://example.org/issuer",
+	}
+	config := func(name string, value interface{}) map[string]interface{} {
+		cfg := w3cProofConfig(w3cLoadExpected(t), doc["@context"])
+		cfg[name] = value
+		return cfg
+	}
+	for _, tc := range []struct {
+		name  string
+		value interface{}
+		want  string
+	}{
+		{"created", "yesterday", "invalid proof.created"},
+		{"created", "2026-01-01", "invalid proof.created"},
+		{"created", "2026-01-01T00:00:00", "invalid proof.created"},
+		{"created", "", "invalid proof.created"},
+		{"created", nil, "invalid proof.created"},
+		{"created", "10000-01-01T00:00:00Z", "unsupported proof.created"},
+		{"expires", "tomorrow", "invalid proof.expires"},
+		{"expires", "2999-01-01T00:00:00", "invalid proof.expires"},
+	} {
+		_, err := CreateBaseProof(doc, config(tc.name, tc.value), nil, unreachableSigner{})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s %#v: err = %v, want %q before the key is used", tc.name, tc.value, err, tc.want)
+		}
+		if year := strings.HasPrefix(tc.want, "unsupported"); errors.Is(err, vcdm.ErrUnsupportedYear) != year {
+			t.Errorf("%s %#v: err = %v, wraps ErrUnsupportedYear: want %v", tc.name, tc.value, err, year)
+		}
+	}
+
+	issuerSigner, issuerPub := w3cIssuer(t)
+	noDate := config("created", "")
+	delete(noDate, "created")
+	for name, cfg := range map[string]map[string]interface{}{
+		"created":    config("created", "2026-01-01T00:00:00+07:00"),
+		"no created": noDate,
+	} {
+		value, err := CreateBaseProof(doc, cfg, nil, issuerSigner)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if err := VerifyBaseProof(doc, cfg, value, issuerPub); err != nil {
+			t.Errorf("%s: verify: %v", name, err)
 		}
 	}
 }

@@ -329,7 +329,7 @@ func modelDates(m dataModel) []modelDate {
 // VCDM 1.1 §4.6, §4.8: issuanceDate is there, and it and expirationDate are
 // XML Schema date-time strings, whose time zone is optional.
 //
-// A year time.Time cannot hold is a valid XML Schema value this SDK does not
+// A year outside 0000 to 9999 is a valid XML Schema value this SDK does not
 // read (XML Schema 1.1 Part 2 §5.4: not to be treated as invalid). The error
 // then wraps ErrUnsupportedYear and not ErrNonConformingDocument, and is
 // returned only when every other rule here holds.
