@@ -20,7 +20,9 @@ type DIDResolver interface {
 	// issuerkey.Resolver: wrap ErrIssuerNotSupported for a DID this resolver
 	// does not cover, ErrNoUsableKey for one that does not exist or is
 	// deactivated, and return any other error, its cause wrapped with %w,
-	// when the document could not be found out.
+	// when the document could not be found out. Returning or wrapping a
+	// *ResolutionError is mapped to those sentinels through AnswerError by
+	// the caller that owns them, as digitalcredential's didresolver does.
 	Resolve(ctx context.Context, did string) ([]byte, error)
 }
 

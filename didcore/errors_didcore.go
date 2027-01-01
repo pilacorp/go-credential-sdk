@@ -9,7 +9,7 @@ import (
 // Faults are the sentinels a caller wants wrapped around the errors of reading
 // a resolution result or a DID document. This module states no sentinel of
 // another module's contract, so the caller that owes such a contract supplies
-// its own: digitalcredential/didresolver passes issuerkey.ErrIssuerNotSupported
+// its own: digitalcredential/issuerkey/didresolver passes issuerkey.ErrIssuerNotSupported
 // and issuerkey.ErrNoUsableKey, and gets exactly the errors it returned before
 // this code moved here.
 //
