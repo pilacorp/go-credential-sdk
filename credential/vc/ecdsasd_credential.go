@@ -59,7 +59,8 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 //
 // A holder can leave out of a derived credential whatever is not mandatory,
 // and the verifier cannot tell: without credentialStatus it checks no status,
-// without validUntil the credential does not expire. So include each of these
+// without validUntil the credential does not expire. Include "/issuer", for only a
+// mandatory member of the credential itself ties what is shown to it, and each of these
 // the credential has: "/validFrom" and "/validUntil" ("/issuanceDate" and
 // "/expirationDate" under VC 1.1), "/credentialStatus", "/credentialSchema",
 // "/termsOfUse", "/relatedResource" and "/renderMethod", and any other object that
@@ -73,6 +74,10 @@ func ParseECDSASDCredential(rawJSON []byte, opts ...CredentialOpt) (*ECDSASDCred
 // holds the array, such as {"items": ["a", "b"]}. An array written there
 // without the object is, in some shapes, refused or signed but impossible to
 // reveal.
+//
+// A credential that embeds another one which leads back to it is refused with
+// ErrNotCompactedForm, whose godoc says how to issue it: a holder can leave
+// parts of it out.
 //
 // The proof is bound to the VM WithVerificationMethodKey pins, or by default
 // the assertionMethod VM verificationmethod.SelectDefaultSigningVM picks; it must

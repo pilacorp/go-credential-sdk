@@ -64,8 +64,12 @@ type Node struct {
 //
 // A document can embed others of its kind, which it reaches and which do not reach it.
 // When one leads back, as an endorsement of the credential that carries it does, the
-// statements alone do not tell, and it is the one with the id of doc, the JSON.
-func SignedDocument(form []string, kind string, doc map[string]interface{}) (*Node, error) {
+// document is the one that shows no proof, for a document is signed without its own;
+// the SDK refuses a proof chain, whose proofs sign others (previousProof).
+// The proof of an embedded one tells nothing where hidesProof says that a holder can
+// leave it out. If doc, the JSON, is not the document, the error is
+// processor.ErrNotCompactedForm.
+func SignedDocument(form []string, kind string, doc map[string]interface{}, hidesProof bool) (*Node, error) {
 	if len(form) == 0 {
 		return nil, nil
 	}
@@ -81,10 +85,17 @@ func SignedDocument(form []string, kind string, doc map[string]interface{}) (*No
 	if other == "" {
 		return graph.node(top), nil
 	}
-	if id, _ := doc["id"].(string); slices.Contains(typed, id) {
-		return graph.node(id), nil
+	rest := slices.DeleteFunc(typed, func(id string) bool { return graph.node(id).Values("proof") != nil })
+	if len(rest) > 0 {
+		one, tie := graph.above(rest)
+		if tie == "" && doc["id"] == one && !hidesProof {
+			return graph.node(one), nil
+		}
+		if tie != "" { // these two lack a proof, which top or other may have
+			top, other = one, tie
+		}
 	}
-	return nil, fmt.Errorf("%w: the signed statements do not say which %s is the document, %q or %q (\"_:\" starts the name of one without an id), and its id in the JSON is that of neither", processor.ErrNotCompactedForm, kind, errtext.Clip(top), errtext.Clip(other))
+	return nil, fmt.Errorf("%w: the signed statements do not say that this %s is the document: of %q and %q (\"_:\" starts the name of one without an id) neither stands above the other, and then the document is the one that shows no proof. Embed every other one with its own proof, sign the document under a cryptosuite that signs every statement, and leave out any proof of the document that is quoted in it", processor.ErrNotCompactedForm, kind, errtext.Clip(top), errtext.Clip(other))
 }
 
 // above returns the one of ids that reaches every other and that no other reaches,

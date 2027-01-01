@@ -142,7 +142,7 @@ func TestSignedDocument_ReadsWhatTheJSONSays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			signed, err := SignedDocument(form, "VerifiableCredential", nil)
+			signed, err := SignedDocument(form, "VerifiableCredential", nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -164,7 +164,7 @@ func TestSignedDocument_ReadsWhatTheJSONSays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if signed, err = SignedDocument(form, "VerifiablePresentation", nil); err != nil {
+			if signed, err = SignedDocument(form, "VerifiablePresentation", nil, false); err != nil {
 				t.Fatal(err)
 			}
 			equal(t, "carried", len(signed.Nodes("verifiableCredential")), 1)

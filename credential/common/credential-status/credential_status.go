@@ -536,7 +536,7 @@ func checkListResources(list jsonmap.JSONMap, signed *diproof.Node, jsonld proce
 // which its proof signs, and returns the list's node in them. A value they do not
 // state under an IRI the SDK knows (diproof.Node) is read from the JSON alone.
 func (sl statusListView) checkSigned(form []string, list jsonmap.JSONMap) (*diproof.Node, error) {
-	signed, err := diproof.SignedDocument(form, "VerifiableCredential", list)
+	signed, err := diproof.SignedDocument(form, "VerifiableCredential", list, false)
 	if err != nil {
 		return nil, err
 	}

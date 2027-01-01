@@ -300,7 +300,8 @@ func (e *JSONCredential) resolveSigningVMEntry(opts ...CredentialOpt) (*verifica
 // the digest the external signer signs.
 //
 // It does not hold the credential to its data model, nor refuse signed values that
-// Verify refuses, such as two indexes and two lists for one status entry; AddCustomProof
+// Verify refuses, such as two indexes and two lists for one status entry, nor one that
+// embeds another which leads back to it when no proof tells them apart; AddCustomProof
 // does, after the external signer has signed. A credential NewJSONCredential built
 // conforms already, less its compacted form and those values; one that was parsed may not.
 func (e *JSONCredential) GetSigningInput() ([]byte, error) {
@@ -624,7 +625,7 @@ func (e *JSONCredential) executeOptions(opts ...CredentialOpt) error {
 		}
 		// A credential read as v1.14.0 read it is read from its JSON alone.
 		if err == nil && !legacyHex {
-			signed, err = diproof.SignedDocument(form, "VerifiableCredential", e.credentialData)
+			signed, err = diproof.SignedDocument(form, "VerifiableCredential", e.credentialData, false)
 		}
 		if err != nil {
 			return fmt.Errorf("credential verification failed: %w", err)
@@ -694,7 +695,16 @@ func (o *credentialOptions) compactedForm() compactform.Rules {
 // ErrNotCompactedForm is returned, wrapped with the property path, when the
 // JSON of a JSON-LD document does not say what its signed meaning says for a
 // property the SDK reads by name, or what is signed gives one object values the SDK
-// cannot tell apart. It is processor.ErrNotCompactedForm.
+// cannot tell apart, or when the credential embeds another one that leads back to it
+// and the proofs do not tell which is the document. It is
+// processor.ErrNotCompactedForm.
+//
+// To issue a credential that embeds such another one, have the issuer of the
+// embedded one sign that one, leave out any proof of the credential that is
+// quoted in it, and sign the credential under a suite that signs every
+// statement, such as ecdsa-rdfc-2019, not ecdsa-sd-2023. The SDK does not
+// verify the embedded proof. Or leave out the link back, or carry the second
+// credential beside the first in a presentation.
 var ErrNotCompactedForm = processor.ErrNotCompactedForm
 
 // ErrUnknownContext is returned when Verify refuses a credential whose proof
