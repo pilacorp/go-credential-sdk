@@ -10,6 +10,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	dc "github.com/pilacorp/go-credential-sdk/digitalcredential"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
@@ -21,10 +22,10 @@ import (
 // resolver of its own.
 type issuerKeys struct {
 	iss  string
-	keys []issuerkey.PublicKey
+	keys []didcore.PublicKey
 }
 
-func (r issuerKeys) Keys(_ context.Context, iss string) ([]issuerkey.PublicKey, error) {
+func (r issuerKeys) Keys(_ context.Context, iss string) ([]didcore.PublicKey, error) {
 	if iss != r.iss {
 		return nil, issuerkey.ErrIssuerNotSupported
 	}
@@ -104,7 +105,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err) // a *dc.Error
 	}
-	issuers := issuerKeys{iss: iss, keys: []issuerkey.PublicKey{{KID: "key-1", Public: &issuerPriv.PublicKey}}}
+	issuers := issuerKeys{iss: iss, keys: []didcore.PublicKey{{KID: "key-1", Public: &issuerPriv.PublicKey}}}
 	res, err := received.Verify(ctx, issuers, dc.WithAudience(verifier), dc.WithNonce(nonce))
 	var e *dc.Error
 	switch {

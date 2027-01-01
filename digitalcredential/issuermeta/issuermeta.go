@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/allowlist"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/httpcache"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/safehttp"
@@ -290,7 +291,7 @@ var _ issuerkey.Resolver = (*Resolver)(nil)
 // shared and must not be modified. Error texts quote no iss, URL, issuer or
 // jwks_uri, except that a failed connection's text, cut to 200 characters
 // and quoted, can name the host or address dialled.
-func (r *Resolver) Keys(ctx context.Context, iss string) ([]issuerkey.PublicKey, error) {
+func (r *Resolver) Keys(ctx context.Context, iss string) ([]didcore.PublicKey, error) {
 	if r == nil || r.client == nil {
 		return nil, fmt.Errorf("%w: issuermeta: Resolver not made by NewResolver", jose.ErrInvalidArgument)
 	}
@@ -393,7 +394,7 @@ func hasDotSegment(path string) bool {
 
 // fetch retrieves the metadata of iss, requested at sent, and its JWK Set,
 // and returns the keys and when they expire.
-func (r *Resolver) fetch(ctx context.Context, iss, metaURL string, sent time.Time) ([]issuerkey.PublicKey, time.Time, error) {
+func (r *Resolver) fetch(ctx context.Context, iss, metaURL string, sent time.Time) ([]didcore.PublicKey, time.Time, error) {
 	body, fresh, err := httpcache.Get(ctx, r.client, metaURL, []string{mediaTypeMetadata}, r.limits, maxCacheLifetime)
 	if err != nil {
 		return nil, time.Time{}, retrievalErr("the issuer metadata", err)
@@ -458,12 +459,12 @@ func (r *Resolver) fetch(ctx context.Context, iss, metaURL string, sent time.Tim
 // signingKeys walks the JWK Set set in its order. A JWK this SDK cannot use
 // is skipped (RFC 7517 §5); an element that is not a JWK object makes the
 // set invalid (RFC 7517 §4: a JWK is a JSON object; draft 19 §3).
-func signingKeys(set map[string]any) ([]issuerkey.PublicKey, error) {
+func signingKeys(set map[string]any) ([]didcore.PublicKey, error) {
 	elems, ok := set["keys"].([]any)
 	if !ok {
 		return nil, contentFault("the JWK Set has no keys array")
 	}
-	keys := []issuerkey.PublicKey{}
+	keys := []didcore.PublicKey{}
 	for _, e := range elems {
 		m, ok := e.(map[string]any)
 		if !ok {
@@ -481,7 +482,7 @@ func signingKeys(set map[string]any) ([]issuerkey.PublicKey, error) {
 		if err != nil {
 			continue
 		}
-		keys = append(keys, issuerkey.PublicKey{KID: kid, Public: pub})
+		keys = append(keys, didcore.PublicKey{KID: kid, Public: pub})
 	}
 	return keys, nil
 }

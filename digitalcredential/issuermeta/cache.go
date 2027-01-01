@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 )
 
 // Estimated heap bytes, measured on go1.24.3 and go1.26.0 (arm64) with 4,000
-// entries: a cached key is its issuerkey.PublicKey, its *ecdsa.PublicKey and two
+// entries: a cached key is its didcore.PublicKey, its *ecdsa.PublicKey and two
 // big.Int of 32 bytes, plus the kid; an entry is its share of the map, its
 // slice header, two times and iss.
 const (
@@ -21,15 +21,15 @@ const (
 )
 
 type cacheEntry struct {
-	keys    []issuerkey.PublicKey // never handed out: cached returns a copy
-	sent    time.Time             // when the metadata request of this answer was sent
+	keys    []didcore.PublicKey // never handed out: cached returns a copy
+	sent    time.Time           // when the metadata request of this answer was sent
 	expires time.Time
 	size    int
 }
 
 // cached returns a copy of the keys cached for iss, and false when there are
 // none or they have expired.
-func (r *Resolver) cached(iss string) ([]issuerkey.PublicKey, bool) {
+func (r *Resolver) cached(iss string) ([]didcore.PublicKey, bool) {
 	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -47,7 +47,7 @@ func (r *Resolver) cached(iss string) ([]issuerkey.PublicKey, bool) {
 // nothing is stored. When the cache is full, expired entries are dropped; if
 // there is still no room, keys are not cached, which costs a retrieval,
 // never a wrong key.
-func (r *Resolver) store(iss string, keys []issuerkey.PublicKey, sent, expires time.Time) {
+func (r *Resolver) store(iss string, keys []didcore.PublicKey, sent, expires time.Time) {
 	now := r.now()
 	if r.noCache || !now.Before(expires) {
 		return

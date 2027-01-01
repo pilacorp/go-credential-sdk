@@ -49,7 +49,7 @@ func (f Faults) fault(format string, a ...any) error {
 }
 
 // PublicKey is a key a DID document publishes, with the id of the verification
-// method that holds it. An adapter maps it to whatever its own module needs.
+// method that holds it. It is also the key issuerkey.Resolver returns.
 type PublicKey struct {
 	KID    string
 	Public crypto.PublicKey

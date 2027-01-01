@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
@@ -22,23 +23,23 @@ import (
 // nothing, so a token never makes the verifier try keys in turn.
 func TestSelect(t *testing.T) {
 	a, b, d1, d2 := newKey(t), newKey(t), newKey(t), newKey(t)
-	two := []PublicKey{{KID: "a", Public: a}, {KID: "b", Public: b}}
+	two := []didcore.PublicKey{{KID: "a", Public: a}, {KID: "b", Public: b}}
 	tests := []struct {
 		name   string
-		keys   []PublicKey
+		keys   []didcore.PublicKey
 		header jws.Header
 		want   crypto.PublicKey // nil: no key
 	}{
 		{"kid names one of two", two, jws.Header{"kid": "b"}, b},
-		{"no kid, one key", []PublicKey{{KID: "a", Public: a}}, jws.Header{}, a},
+		{"no kid, one key", []didcore.PublicKey{{KID: "a", Public: a}}, jws.Header{}, a},
 		{"kid names none", two, jws.Header{"kid": "c"}, nil},
 		{"no kid, two keys", two, jws.Header{}, nil},
 		{"no kid, empty set", nil, jws.Header{}, nil},
-		{"kid not a string", []PublicKey{{KID: "a", Public: a}}, jws.Header{"kid": json.Number("7")}, nil},
-		{"kid empty", []PublicKey{{KID: "", Public: a}}, jws.Header{"kid": ""}, nil},
-		{"kid on two keys", []PublicKey{{KID: "d", Public: d1}, {KID: "d", Public: d2}}, jws.Header{"kid": "d"}, nil},
-		{"selected key nil", []PublicKey{{KID: "a"}}, jws.Header{"kid": "a"}, nil},
-		{"selected key typed nil", []PublicKey{{KID: "a", Public: (*ecdsa.PublicKey)(nil)}}, jws.Header{"kid": "a"}, nil},
+		{"kid not a string", []didcore.PublicKey{{KID: "a", Public: a}}, jws.Header{"kid": json.Number("7")}, nil},
+		{"kid empty", []didcore.PublicKey{{KID: "", Public: a}}, jws.Header{"kid": ""}, nil},
+		{"kid on two keys", []didcore.PublicKey{{KID: "d", Public: d1}, {KID: "d", Public: d2}}, jws.Header{"kid": "d"}, nil},
+		{"selected key nil", []didcore.PublicKey{{KID: "a"}}, jws.Header{"kid": "a"}, nil},
+		{"selected key typed nil", []didcore.PublicKey{{KID: "a", Public: (*ecdsa.PublicKey)(nil)}}, jws.Header{"kid": "a"}, nil},
 	}
 	for _, tt := range tests {
 		got, err := Select(tt.keys, tt.header)
@@ -56,12 +57,12 @@ func TestSelect(t *testing.T) {
 
 type prefixResolver struct {
 	prefix string
-	keys   []PublicKey
+	keys   []didcore.PublicKey
 	err    error
 	calls  *int
 }
 
-func (r prefixResolver) Keys(_ context.Context, iss string) ([]PublicKey, error) {
+func (r prefixResolver) Keys(_ context.Context, iss string) ([]didcore.PublicKey, error) {
 	if r.calls != nil {
 		*r.calls++
 	}
@@ -75,8 +76,8 @@ func (r prefixResolver) Keys(_ context.Context, iss string) ([]PublicKey, error)
 // and a failed fetch never moves the issuer to another key source.
 func TestMulti(t *testing.T) {
 	ctx := context.Background()
-	ka := []PublicKey{{KID: "a", Public: newKey(t)}}
-	kb := []PublicKey{{KID: "b", Public: newKey(t)}}
+	ka := []didcore.PublicKey{{KID: "a", Public: newKey(t)}}
+	kb := []didcore.PublicKey{{KID: "b", Public: newKey(t)}}
 	a := prefixResolver{prefix: "did:", keys: ka}
 	var bCalls int
 	b := prefixResolver{prefix: "https://", keys: kb, calls: &bCalls}
@@ -139,7 +140,7 @@ func newKey(t *testing.T) *ecdsa.PublicKey {
 
 type refusingResolver string
 
-func (r refusingResolver) Keys(context.Context, string) ([]PublicKey, error) {
+func (r refusingResolver) Keys(context.Context, string) ([]didcore.PublicKey, error) {
 	return nil, fmt.Errorf("%w: %s", ErrIssuerNotSupported, string(r))
 }
 
@@ -164,7 +165,7 @@ func TestMultiKeepsEachReason(t *testing.T) {
 // Without kid the verifier cannot tell which of several keys signed, and only
 // the issuer can fix that, so the text has to say so.
 func TestSelectNoKidManyKeysNamesTheFix(t *testing.T) {
-	two := []PublicKey{{KID: "a", Public: "a"}, {KID: "b", Public: "b"}}
+	two := []didcore.PublicKey{{KID: "a", Public: "a"}, {KID: "b", Public: "b"}}
 	_, err := Select(two, jws.Header{})
 	if err == nil || !strings.Contains(err.Error(), "the issuer must set kid") {
 		t.Fatalf("Select = %v; want a text telling the issuer to set kid", err)

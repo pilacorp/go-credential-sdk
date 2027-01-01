@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
@@ -30,16 +31,16 @@ import (
 var draft21Now = time.Unix(1686920170, 0).Add(time.Hour)
 
 // keySet resolves each issuer to its published keys.
-type keySet map[string][]issuerkey.PublicKey
+type keySet map[string][]didcore.PublicKey
 
-func (s keySet) Keys(_ context.Context, iss string) ([]issuerkey.PublicKey, error) {
+func (s keySet) Keys(_ context.Context, iss string) ([]didcore.PublicKey, error) {
 	return s[iss], nil
 }
 
 // noResolver fails the test when it is asked.
 type noResolver struct{ t *testing.T }
 
-func (r noResolver) Keys(context.Context, string) ([]issuerkey.PublicKey, error) {
+func (r noResolver) Keys(context.Context, string) ([]didcore.PublicKey, error) {
 	r.t.Error("the resolver was asked for a key")
 	return nil, nil
 }

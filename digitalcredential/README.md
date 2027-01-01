@@ -532,7 +532,7 @@ type tenantIssuers struct {
 	enabled func(ctx context.Context, iss string) (bool, error)
 }
 
-func (t tenantIssuers) Keys(ctx context.Context, iss string) ([]issuerkey.PublicKey, error) {
+func (t tenantIssuers) Keys(ctx context.Context, iss string) ([]didcore.PublicKey, error) {
 	ok, err := t.enabled(ctx, iss)
 	if err != nil {
 		return nil, fmt.Errorf("checking the tenant's issuers: %w", err)

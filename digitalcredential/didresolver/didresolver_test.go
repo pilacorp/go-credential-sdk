@@ -17,6 +17,7 @@ import (
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -163,14 +164,14 @@ func document(methods []any, assertion any) map[string]any {
 }
 
 // keysOf runs Keys on the JSON of v at a fixed time.
-func keysOf(t *testing.T, v any, now time.Time) ([]issuerkey.PublicKey, error) {
+func keysOf(t *testing.T, v any, now time.Time) ([]didcore.PublicKey, error) {
 	t.Helper()
 	return keysAt(t, v, now, nil)
 }
 
 // keysAt runs Keys on v, JSON bytes or a value to marshal, at now, with accept
 // as Config.AcceptKey.
-func keysAt(t *testing.T, v any, now time.Time, accept AcceptKeyFunc) ([]issuerkey.PublicKey, error) {
+func keysAt(t *testing.T, v any, now time.Time, accept AcceptKeyFunc) ([]didcore.PublicKey, error) {
 	t.Helper()
 	body, ok := v.([]byte)
 	if !ok {

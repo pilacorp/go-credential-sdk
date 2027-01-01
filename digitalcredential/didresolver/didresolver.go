@@ -127,7 +127,7 @@ func New(cfg Config) (*Resolver, error) {
 //     error of the client, such as context.Canceled.
 //
 // Error texts quote no iss and nothing of the document.
-func (r *Resolver) Keys(ctx context.Context, iss string) ([]issuerkey.PublicKey, error) {
+func (r *Resolver) Keys(ctx context.Context, iss string) ([]didcore.PublicKey, error) {
 	if r == nil || r.did == nil {
 		return nil, fmt.Errorf("%w: didresolver: Resolver not made by New", jose.ErrInvalidArgument)
 	}
@@ -155,11 +155,7 @@ func (r *Resolver) Keys(ctx context.Context, iss string) ([]issuerkey.PublicKey,
 	if err != nil {
 		return nil, err
 	}
-	out := make([]issuerkey.PublicKey, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, issuerkey.PublicKey{KID: k.KID, Public: k.Public})
-	}
-	return out, nil
+	return keys, nil
 }
 
 // conformantDID reports whether s matches the did rule of DID Core 1.0 §3.1.

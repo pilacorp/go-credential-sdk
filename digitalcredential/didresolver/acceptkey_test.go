@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/didcore"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
 // keysWith runs Keys on the JSON of v at the fixed time, with accept as AcceptKey.
-func keysWith(t *testing.T, v any, accept AcceptKeyFunc) ([]issuerkey.PublicKey, error) {
+func keysWith(t *testing.T, v any, accept AcceptKeyFunc) ([]didcore.PublicKey, error) {
 	t.Helper()
 	return keysAt(t, v, now, accept)
 }
