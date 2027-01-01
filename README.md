@@ -43,6 +43,7 @@ This repository provides a Go SDK for working with W3C Verifiable Credentials (V
 - **Verifiable Credential (VC) Package**: Create, sign, serialize, and verify W3C Verifiable Credentials in Go.
 - **Verifiable Presentation (VP) Package**: Create, sign, serialize, and verify W3C Verifiable Presentations containing one or more VCs.
 - **DIDComm Package**: A shared secret from two secp256k1 keys, and AES-GCM encryption and decryption of messages under it, in this SDK's own JSON form.
+- **DID Core (didcore) Package**: the DID document model, the W3C DID Core, DID Resolution v1.0 and Controlled Identifiers 1.0 rules, the signing-key selection, the EC key codec and the key-identity rule. The root module and `digitalcredential` both read it; `credential/common/verification-method` and `digitalcredential/didresolver` re-export every name they held before.
 - **DID keys for digital credentials (didkeys) Package**: Turns a `verificationmethod.ResolverProvider` into the `issuerkey.Resolver` the `digitalcredential` module verifies with, reading the document by `didresolver`'s rules. A `publicKeyJwk` on P-256 or secp256k1 whose `use`, `alg` or `key_ops` does not allow verifying gives no key.
 - **On-Chain VC Verification (vccontract) Package**: Read-only client to verify that a VC hash is anchored on-chain in the Credential Registry smart contract (no private key, no gas).
 
@@ -1496,6 +1497,38 @@ does not verify a proof made now, and this one verifies an earlier proof only wi
 - `jwk.ToPublicKey` refuses a JWK with any private member, such as `p` or `k`, not only `d`.
 - `typemeta` refuses to encode a type that extends itself, with `ErrCycle`.
 - `did` changes only its dependencies.
+
+### New module `didcore`
+
+The W3C DID Core, DID Resolution v1.0 and Controlled Identifiers 1.0 rules, the DID document model,
+the signing-key selection, the EC key codec and the key-identity rule moved into a new module,
+`github.com/pilacorp/go-credential-sdk/didcore`, which the root module and `digitalcredential` both
+read. Before, `digitalcredential/didresolver` held half of the rules and
+`credential/common/verification-method` the other half, and the root module imported
+`digitalcredential` to reach the first.
+
+**Nothing to do.** `credential/common/verification-method` and `digitalcredential/didresolver` keep
+every name they exported, with the same type, through re-exports; a program that compiles against
+v1.15.1 compiles against this release unchanged, including `vc.WithAcceptKey` with a
+`didresolver.AcceptKeyFunc`. Every sentinel keeps its value and its text, so `errors.Is` and log
+matching are unaffected.
+
+New code should import `didcore` directly: `didcore.DIDDocument`, `didcore.ResolverProvider`,
+`didcore.ECPubFromVM`, `didcore.Config`, `didcore.AcceptKeyFunc` and the rest. The old paths stay
+and are not deprecated in this release.
+
+Three changes, each making existing godoc true:
+
+- **Two keys are the same key when they are the same point**, whatever library read them. A
+  `JwtProof2020` with no `kid` matches a key read through another secp256k1 library instead of
+  skipping it. A proof that verified still verifies.
+- **secp256k1 is recognised by all five curve parameters** (P, N, B, Gx, Gy), not by the `Curve`
+  value alone. A curve sharing only some of secp256k1's parameters is refused; a bare
+  `*elliptic.CurveParams` stating all five is read, and the key comes back on a real secp256k1
+  curve.
+- **A secp256k1 key read by this SDK comes back on decred's `Curve` value**, not go-ethereum's.
+  Code that compares `pub.Curve == ethcrypto.S256()` by identity would take the other branch with
+  no error; compare `pub.Curve.Params().N` instead, or use `didcore.SamePublicKey`.
 
 ### Audience (`aud`) is checked on every JWT and CWT
 
