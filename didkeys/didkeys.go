@@ -10,7 +10,8 @@
 // holds material module jose can verify with and, in a publicKeyJwk, whose
 // use, alg and key_ops, if present, allow it, and is accepted by
 // Config.AcceptKey, by default until its revoked or expires time. The rule has
-// one copy, versioned with the digitalcredential module.
+// one copy, versioned with the digitalcredential module, but for a key that
+// another entry of its id ends, revoked or listed as expired: verificationmethod.DIDDocument.RequireUsableToVerify.
 //
 // The provider decodes the document as a verificationmethod.DIDDocument
 // first, so didkeys reads what that type holds. A method embedded in
@@ -41,16 +42,15 @@ type Config struct {
 	// AcceptKey decides which keys of the document verify tokens; nil accepts no
 	// key at or after its revoked or expires time
 	// (didresolver.DefaultAcceptKey). To accept some reasons, set it to what
-	// didresolver.AcceptRevokedKeys returns.
+	// didresolver.AcceptRevokedKeys returns. It is asked about each other entry of
+	// the key's id that is revoked by now too, and about the one in
+	// verificationMethod when that is expired by now, and must accept them all.
 	AcceptKey didresolver.AcceptKeyFunc
 	// KeyFilter, when non-nil, drops the keys for which it returns false.
 	KeyFilter KeyFilter
 }
 
-type resolver struct {
-	keys      *didresolver.Resolver
-	keyFilter KeyFilter
-}
+type resolver struct{ cfg Config }
 
 var _ issuerkey.Resolver = (*resolver)(nil)
 
@@ -65,14 +65,7 @@ func NewResolverWithConfig(cfg Config) (issuerkey.Resolver, error) {
 	if cfg.Provider == nil {
 		return nil, errors.New("didkeys: provider is nil")
 	}
-	keys, err := didresolver.New(didresolver.Config{
-		Resolver:  providerResolver{cfg.Provider},
-		AcceptKey: cfg.AcceptKey,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &resolver{keys: keys, keyFilter: cfg.KeyFilter}, nil
+	return &resolver{cfg}, nil
 }
 
 // Keys returns the keys of didresolver.Resolver.Keys, narrowed by
@@ -88,13 +81,18 @@ func NewResolverWithConfig(cfg Config) (issuerkey.Resolver, error) {
 // A provider error wrapping a verificationmethod sentinel keeps that sentinel
 // in the chain, without the provider's text, which can quote the document.
 func (r *resolver) Keys(ctx context.Context, iss string) ([]issuerkey.PublicKey, error) {
-	keys, err := r.keys.Keys(ctx, iss)
-	if err != nil || r.keyFilter == nil {
+	doc := &providerResolver{cfg: r.cfg}
+	reader, err := didresolver.New(didresolver.Config{Resolver: doc, AcceptKey: func(k didresolver.KeyInfo) bool { return doc.accept(k) }})
+	if err != nil {
+		return nil, err
+	}
+	keys, err := reader.Keys(ctx, iss)
+	if err != nil || r.cfg.KeyFilter == nil {
 		return keys, err
 	}
 	kept := keys[:0:0]
 	for _, k := range keys {
-		if r.keyFilter(k.Public) {
+		if r.cfg.KeyFilter(k.Public) {
 			kept = append(kept, k)
 		}
 	}
@@ -102,13 +100,16 @@ func (r *resolver) Keys(ctx context.Context, iss string) ([]issuerkey.PublicKey,
 }
 
 // providerResolver is a didresolver.DIDResolver over a ResolverProvider: it
-// hands didresolver the document the provider decoded, as JSON.
+// hands didresolver the document the provider decoded, as JSON, for one Keys call.
 type providerResolver struct {
-	provider verificationmethod.ResolverProvider
+	cfg Config
+	// accept, set by Resolve, asks the document, since the digitalcredential module
+	// may be one that reads a single entry of an id.
+	accept didresolver.AcceptKeyFunc
 }
 
-func (p providerResolver) Resolve(ctx context.Context, did string) ([]byte, error) {
-	doc, err := p.provider.ResolveDocument(ctx, did)
+func (p *providerResolver) Resolve(ctx context.Context, did string) ([]byte, error) {
+	doc, err := p.cfg.Provider.ResolveDocument(ctx, did)
 	switch {
 	// Each wraps the provider's sentinel, not its error, whose text can quote
 	// bytes of the document.
@@ -122,6 +123,13 @@ func (p providerResolver) Resolve(ctx context.Context, did string) ([]byte, erro
 		return nil, fmt.Errorf("didkeys: resolve DID: %w", err)
 	case doc == nil:
 		return nil, fmt.Errorf("%w: didkeys: the provider returned no document", issuerkey.ErrNoUsableKey)
+	}
+	judged := map[string]bool{} // didresolver asks about the entry it reads first, then it can ask about others of the id
+	p.accept = func(k didresolver.KeyInfo) bool {
+		if _, done := judged[k.ID]; !done {
+			judged[k.ID] = doc.RequireUsableToVerify("assertionMethod", k.ID, p.cfg.AcceptKey) == nil
+		}
+		return judged[k.ID]
 	}
 	return doc.MarshalJSON()
 }

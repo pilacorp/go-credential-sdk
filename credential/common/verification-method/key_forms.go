@@ -39,7 +39,7 @@ func newKeyForms(doc *DIDDocument, signable []*VerificationMethodEntry) keyForms
 		}
 	}
 	for i := range doc.VerificationMethod {
-		report(doc.listedMethod(i))
+		report(&doc.VerificationMethod[i])
 	}
 	for _, purpose := range []string{"authentication", "assertionMethod"} {
 		embedded := doc.embeddedFor(purpose)
@@ -62,7 +62,7 @@ func (f keyForms) isRepeat(vm *VerificationMethodEntry) bool {
 
 // isCompromised reports whether a method of the document reports the key of vm
 // lost. vm itself never does: it is active, and signableAt refuses every method
-// isLost accepts. It can still be another definition of the same id.
+// isLost accepts.
 func (f keyForms) isCompromised(vm *VerificationMethodEntry) bool {
 	if len(f.lost) == 0 {
 		return false

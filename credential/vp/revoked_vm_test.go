@@ -4,6 +4,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,55 @@ import (
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 )
+
+// A cached document must still reject a holder key revoked outside authentication.
+func TestVP_RevocationSurvivesDocumentCache(t *testing.T) {
+	const did = "did:example:holder"
+	provider := mustP256Signer(t)
+	key := mustP256VM(t, did, "key-1", provider.Public())
+	key.Type = "JsonWebKey"
+	original := vp.WithResolver(vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, key)))
+	pres, err := vp.NewJOSEPresentation(joseVPContents(did), original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.AddProofByProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := pres.Verify(original); err != nil {
+		t.Fatalf("before revocation: %v", err)
+	}
+
+	revoked := key
+	at := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	revoked.ID, revoked.Revoked = "#key-1", &at
+	roundTrip := func(value any) *vmpkg.DIDDocument {
+		t.Helper()
+		var doc vmpkg.DIDDocument
+		if err := json.Unmarshal(mustMarshal(t, value), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return &doc
+	}
+	published := roundTrip(map[string]any{
+		"id":                   did,
+		"verificationMethod":   []vmpkg.VerificationMethodEntry{key},
+		"authentication":       []string{key.ID},
+		"capabilityInvocation": []vmpkg.VerificationMethodEntry{revoked},
+	})
+	check := func(name string, doc *vmpkg.DIDDocument) {
+		t.Helper()
+		resolve := vp.WithResolver(vmpkg.NewStaticResolver(doc))
+		if err := pres.Verify(resolve); !errors.Is(err, vmpkg.ErrKeyRevoked) {
+			t.Errorf("%s: verify returned %v, want ErrKeyRevoked", name, err)
+		}
+		if _, err := vp.NewJOSEPresentation(joseVPContents(did), resolve, vp.WithVerificationMethodKey(key.ID)); !errors.Is(err, vmpkg.ErrKeyRevoked) {
+			t.Errorf("%s: pinned signing key returned %v, want ErrKeyRevoked", name, err)
+		}
+	}
+	check("published", published)
+	check("cached", roundTrip(published))
+}
 
 // Signing a presentation must refuse a revoked verification method, and pinning
 // the key that replaced it must still work.

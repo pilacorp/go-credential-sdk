@@ -431,22 +431,29 @@ if err != nil {
   from the material property, whatever `type` says: `publicKeyMultibase` holding a P-256 Multikey, `publicKeyJwk`
   holding a P-256 or secp256k1 public JWK, or `publicKeyHex`, read only on `EcdsaSecp256k1VerificationKey2019` since hex
   names no curve.
-- A document that does not conform has no key (CID §1.3, §3.3) and is `ErrNoUsableKey`: a method, listed or embedded,
-  without `id`, `type` or `controller` as a string, with a `revoked` or `expires` that is not an XML Schema
-  dateTimeStamp, with more than one material (CID §2.2, §2.2.1), or with a member this SDK reads given as null or of
+- A document that does not conform has no key (CID §1.3, §3.3) and is `ErrNoUsableKey`: a method in `verificationMethod`,
+  `authentication` or `assertionMethod` without `id`, `type` or `controller` as a string, with a `revoked` or `expires` that is not an XML Schema
+  dateTimeStamp or whose year has more than 9 digits, with more than one material (CID §2.2, §2.2.1), or with a member this SDK reads given as null or of
   another type (`publicKeyHex`, `publicKeyMultibase`, `revocationReason`, `publicKeyJwk` and its `kty`, `crv`, `x`,
-  `y`, `n`, `e`); a `verificationMethod`, `authentication` or
-  `assertionMethod` that is not an array; or two different methods of one id within one of those lists. A method
-  embedded in `assertionMethod` is read as written, whatever `verificationMethod` holds for its id, so a
-  clean embedded copy verifies even where `verificationMethod` marks that id revoked: CID §3.4 leaves two
-  methods of one id undefined, and this is the reading chosen. An empty `authentication` or
-  `assertionMethod` reads as no method, looser than CID §2.3.1 and §2.3.2, which ask for one or more.
+  `y`, `n`, `e`); a `verificationMethod` or one of the
+  five relationships of CID §2.3 that is not an array; an entry of a relationship that is neither a string nor an object with a string `id`; or two
+  different methods of one id within `verificationMethod`, `authentication` or `assertionMethod`. A method
+  embedded in `assertionMethod` is read as written, whatever `verificationMethod` holds for its id: CID §3.4
+  leaves two methods of one id undefined, and this is the reading chosen. But a method that any entry of its
+  id says is revoked, in `verificationMethod` or embedded in any relationship of CID §2.3, or that `verificationMethod`
+  lists as expired, does not verify, unless `AcceptKey` accepts that entry too. `keyAgreement`, `capabilityInvocation` and `capabilityDelegation` are read for
+  this only: the methods there are not checked beyond their `id`, and a `revoked` that is no time refuses its id, not the document. An empty
+  relationship reads as no method, looser than CID §2.3, which asks for one or more.
   `didresolver.CheckDocument` exports this rule. `@context` is not checked, neither its form nor which context comes
   first: DID Core 1.0 §6.3.1 binds the producer only.
-- `AcceptKey` decides which keys verify. It is called once for each method left after those checks, with a `KeyInfo`
-  (`ID`, `Revoked`, `Expires`, `RevocationReason`, `At`). nil uses `DefaultAcceptKey`: a key verifies until its `revoked`
+- `AcceptKey` decides which keys verify. It is called once for each method left after those checks, and again for
+  each other entry of its id that is revoked by now and for one in `verificationMethod` that is expired by now, with a `KeyInfo` (`ID`, `Revoked`, `Expires`,
+  `RevocationReason`, `At`); the key is kept when it accepts them all. nil uses `DefaultAcceptKey`: a key verifies until its `revoked`
   or `expires` time and nothing from then on, whatever `revocationReason` the document gives (CID §2.2). That member is
-  an NDA extension: CID and DID Core define none.
+  an NDA extension: CID and DID Core define none. A `revoked` in any entry of the id ends the key. An `expires` counts in
+  `verificationMethod`, which defines the key, also when `assertionMethod` embeds the method again with a later `expires` or none, and
+  in the entry embedded in `assertionMethod`; one in another relationship does not. CID 1.0 does not say which of two entries
+  that disagree holds: this rule is the SDK's own. A `revoked` entry that `AcceptRevokedKeys` accepts is held to its own `expires` too.
 - `Keys` does not see when a token was signed, and no `iat` is compared with the `revoked` time: an issuer may conceal
   it, and whoever holds the key can write any value. So once a key is revoked every token it signed fails, those signed
   before that time included (CID §5.5.1: without a reliable time of signing, only the present moment counts). A Status

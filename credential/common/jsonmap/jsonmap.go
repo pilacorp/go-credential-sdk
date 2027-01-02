@@ -450,7 +450,7 @@ func (m *JSONMap) VerifyDetachedProof(resolver verificationmethod.ResolverProvid
 
 // VerifyProof verifies the JSONMap's proof(s). Once a signature holds, it
 // judges the key at the time of verifying, as
-// verificationmethod.VerificationMethodEntry.RequireUsableToVerify does: it
+// verificationmethod.DIDDocument.RequireUsableToVerify does: it
 // rejects a proof whose VM is expired, or revoked at or before now, unless the
 // rule passed with WithAcceptKey says otherwise; a time the proof states
 // (proof.created, a JWT's iat) is not used. It also rejects a proof whose VM is

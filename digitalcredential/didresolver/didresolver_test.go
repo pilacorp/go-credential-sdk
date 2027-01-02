@@ -680,9 +680,9 @@ func TestKeysRefusesAnIDDefinedTwice(t *testing.T) {
 	}
 }
 
-// An embedded method is used as written (CID 1.0 §3.4 leaves two methods of
-// one id undefined), so what
-// verificationMethod holds for its id does not count (lead decision, #172);
+// The key of an embedded method is used as written (CID 1.0 §3.4 leaves two
+// methods of one id undefined), so of what verificationMethod holds for its id
+// only a revocation counts (TestKeysRefusesAnIDRevokedInAnyEntry);
 // two methods of one id in one list are refused
 // (TestKeysRefusesTwoMethodsOfOneIdInOneList).
 func TestKeysReadsEmbeddedMethodAsWritten(t *testing.T) {
@@ -695,7 +695,7 @@ func TestKeysReadsEmbeddedMethodAsWritten(t *testing.T) {
 		"same copy embedded twice":       {document(nil, []any{multikeyVM(), multikeyVM()}), 1},
 		"same copy twice, one reference": {document([]any{multikeyVM(), multikeyVM()}, []any{vmID}), 1},
 		"reference and same copy":        {document([]any{multikeyVM()}, []any{vmID, multikeyVM()}), 1},
-		"clean embedded, revoked listed": {document([]any{multikeyVM("revoked", past)}, []any{multikeyVM()}), 1},
+		"clean embedded, revoked listed": {document([]any{multikeyVM("revoked", past)}, []any{multikeyVM()}), 0},
 		"revoked embedded, clean listed": {document([]any{multikeyVM()}, []any{multikeyVM("revoked", past)}), 0},
 		"revoked embedded only":          {document(nil, []any{multikeyVM("revoked", past)}), 0},
 	} {
