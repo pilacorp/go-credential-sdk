@@ -266,18 +266,13 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 //
 // A relationship (authentication, assertionMethod) may list a method by
 // reference or embed it as an object (CID 1.0 §2.3.1, §2.3.2). An embedded
-// method is kept with its relationship and read as written, so it stands for
-// its id within that relationship only, whatever verificationMethod holds for
-// the same id: CID §3.4 leaves two methods of one id undefined, and this is
-// the reading didresolver takes, so the VC and DC paths read one method. Its id
-// is kept in the []string list; look a method up for a purpose with MethodFor.
-// An id may be written relative ("#k1"), in verificationMethod or in a
-// relationship; it is read as the document id followed by "#k1", as
-// didresolver reads it, and "k1" as a path, for a DID did/k1, where one list may not hold two different methods. The fields keep ids as written; MethodFor,
-// FindVerificationMethod and the selectors return the method with its id made
-// absolute, whether the document was decoded from JSON or built in Go. A
-// document built in Go may list one id both ways ("#k1" and did#k1); the entry
-// written in full is the one read for did#k1.
+// method applies only to its relationship. The SDK prefers it to a listed
+// method unless that relationship also references a conflicting path alias.
+// See MethodFor for lookup and EnsureVMAuthorizedForPurpose for authorization.
+//
+// Fields keep IDs as written. Lookups resolve "#k1" to did#k1 and "k1" to
+// did/k1 for a DID. A Go document can list both "#k1" and did#k1. The full
+// ID takes precedence in that case.
 //
 // Hold a document in a named field of a Go struct, do not embed it. A struct
 // that embeds one takes over its MarshalJSON and UnmarshalJSON: encoding/json
@@ -299,11 +294,57 @@ type DIDDocument struct {
 	Controller          interface{}               `json:"controller"` // string or []string
 	DIDDocumentMetadata map[string]interface{}    `json:"didDocumentMetadata"`
 
-	// embedded holds, per relationship name, the methods that relationship
-	// embeds, as written, by embeddedKey: within one relationship an id has
-	// one meaning (UnmarshalJSON), so the entry survives any edit of the list
-	// that keeps its id.
+	// Embedded methods stay with their ID when the caller edits a relationship.
 	embedded map[string]map[string]VerificationMethodEntry
+	// Only path IDs used both as strings and objects need their occurrence order.
+	// Inserting or removing other IDs must not change which is the reference.
+	mixedRefs map[relationshipID][]bool
+}
+
+type relationshipID struct {
+	purpose, id string
+}
+
+func (d *DIDDocument) recordReferences(name string, ids []string, elems []json.RawMessage) {
+	if len(d.embedded[name]) == 0 {
+		return
+	}
+	for i, id := range ids {
+		if elems[i][0] != '"' || strings.Contains(id, "#") {
+			continue
+		}
+		if _, ok := d.embedded[name][id]; !ok {
+			continue
+		}
+		if d.mixedRefs == nil {
+			d.mixedRefs = make(map[relationshipID][]bool)
+		}
+		d.mixedRefs[relationshipID{name, id}] = nil
+	}
+	if len(d.mixedRefs) == 0 {
+		return
+	}
+	for i, id := range ids {
+		key := relationshipID{name, id}
+		if refs, ok := d.mixedRefs[key]; ok {
+			d.mixedRefs[key] = append(refs, elems[i][0] == '"')
+		}
+	}
+}
+
+// For repeated identical IDs the public []string cannot express which entry
+// was removed. Retain their decoded order while the occurrences remain.
+func (d *DIDDocument) isMixedReference(name, id string, next map[string]int) bool {
+	if len(d.mixedRefs) == 0 {
+		return false
+	}
+	refs := d.mixedRefs[relationshipID{name, id}]
+	if len(refs) == 0 {
+		return false
+	}
+	i := next[id]
+	next[id] = i + 1
+	return i < len(refs) && refs[i]
 }
 
 // relationship returns the id list of the relationship name, or nil.
@@ -325,7 +366,11 @@ func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
 	}
 	out := make([]VerificationMethodEntry, 0, len(d.embedded[name]))
 	seen := map[string]bool{}
+	next := map[string]int{}
 	for _, id := range d.relationship(name) {
+		if d.isMixedReference(name, id, next) {
+			continue
+		}
 		abs, key := documentID(d.ID, id), embeddedKey(d.ID, id)
 		vm, ok := d.embedded[name][key]
 		if !ok || seen[key] {
@@ -338,14 +383,14 @@ func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
 	return out
 }
 
-// MethodFor returns the verification method url names for purpose
-// (authentication or assertionMethod): the method that relationship embeds
-// under that id if it embeds one, otherwise the one verificationMethod lists.
-// It does not check that the relationship grants the method; see
-// EnsureVMAuthorizedForPurpose. Neither checks that the DID is active; see
-// RequireDocumentOf. url is read as FindVerificationMethod reads
-// it: "#k1" as did#k1, and a bare "k1" as a path, for a DID did/k1; normalize a bare fragment first, as
-// SelectVMForPurpose does. Two different methods under url in one list, one written "k1", are ErrInvalidDocument.
+// MethodFor looks up a method for authentication or assertionMethod.
+// It prefers an embedded method to a listed one. Conflicting definitions
+// of the same path within either list return ErrInvalidDocument, including
+// a reference to a listed method alongside an embedded one.
+//
+// As in FindVerificationMethod, "k1" names a path and "#k1" a fragment.
+// Check authorization with EnsureVMAuthorizedForPurpose and the document
+// with RequireDocumentOf.
 func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, error) {
 	if d == nil {
 		return nil, fmt.Errorf("did document is nil")
@@ -357,13 +402,19 @@ func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, 
 		return nil, err
 	}
 	var found *VerificationMethodEntry
-	seen := map[bool]bool{} // a repeated id is not compared again: "k1" is one entry, every other form the other
+	// A string and an embedded object can share a spelling but name
+	// different methods. Check each spelling and kind only once.
+	type entry struct{ segment, reference bool }
+	seen := map[entry]bool{}
+	next := map[string]int{}
 	for _, id := range d.relationship(purpose) {
-		if seen[vmurl.IsSegment(id)] || !base.Is(id, abs) {
+		kind := entry{vmurl.IsSegment(id), d.isMixedReference(purpose, id, next)}
+		if seen[kind] || !base.Is(id, abs) {
 			continue
 		}
-		seen[vmurl.IsSegment(id)] = true
+		seen[kind] = true
 		vm, embeds := d.embedded[purpose][embeddedKey(d.ID, id)]
+		embeds = embeds && !kind.reference
 		if !embeds && err != nil {
 			continue
 		}
@@ -446,6 +497,7 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 			d.embedded[name][embeddedKey(d.ID, vm.ID)] = vm
 			ids = append(ids, vm.ID)
 		}
+		d.recordReferences(name, ids, elems)
 		return ids, nil
 	}
 	if d.Authentication, err = read("authentication", raw.Authentication); err != nil {
@@ -502,8 +554,9 @@ func (d DIDDocument) MarshalJSON() ([]byte, error) {
 			return nil
 		}
 		list := make([]any, len(ids))
+		next := map[string]int{}
 		for i, id := range ids {
-			if vm, ok := d.embedded[name][embeddedKey(d.ID, id)]; ok {
+			if vm, ok := d.embedded[name][embeddedKey(d.ID, id)]; ok && !d.isMixedReference(name, id, next) {
 				list[i] = vm
 			} else {
 				list[i] = id

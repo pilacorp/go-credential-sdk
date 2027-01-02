@@ -402,6 +402,8 @@ func TestMethodFor_TwoSpellingsOfOnePath(t *testing.T) {
 		"embedded twice, two keys":         {"", method("key-1", "a") + "," + method(url, "b"), false},
 		"embedded and by reference, equal": {method(url, "a"), method("key-1", "a") + `,"` + url + `"`, true},
 		"embedded and by reference, keys":  {method(url, "b"), method("key-1", "a") + `,"` + url + `"`, false},
+		"same spelling, equal":             {method(url, "a"), method("key-1", "a") + `,"key-1"`, true},
+		"same spelling, no listed key":     {"", `"key-1",` + method("key-1", "a"), true},
 		"listed under another key only":    {method(url, "b"), method("key-1", "a"), true},
 		"two keys in the list, embedded":   {method("key-1", "a") + "," + method(url, "b"), method("key-1", "a"), false},
 	} {
@@ -415,6 +417,50 @@ func TestMethodFor_TwoSpellingsOfOnePath(t *testing.T) {
 		}
 		if tc.ok && err == nil && vm.ID != url {
 			t.Errorf("%s: id = %s, want %s", name, vm.ID, url)
+		}
+	}
+}
+
+func TestMethodFor_EmbeddedAndReferencedPath(t *testing.T) {
+	const did, url = "did:example:s", "did:example:s/key-1"
+	for _, id := range []string{"key-1", url} {
+		listed := url
+		if id == url {
+			listed = "key-1"
+		}
+		embedded := `{"id":"` + id + `","type":"T","controller":"` + did + `","publicKeyHex":"02"}`
+		ref := `"` + id + `"`
+		for _, pair := range []string{embedded + "," + ref, ref + "," + embedded} {
+			data := []byte(`{"id":"` + did + `","verificationMethod":[{"id":"` + listed + `","type":"T","controller":"` + did + `","publicKeyHex":"03"}],"assertionMethod":[` + pair + `]}`)
+			check := func(data []byte) *DIDDocument {
+				t.Helper()
+				var doc DIDDocument
+				if err := json.Unmarshal(data, &doc); err != nil {
+					t.Fatal(err)
+				}
+				if vm, err := doc.MethodFor("assertionMethod", url); vm != nil || !errors.Is(err, ErrInvalidDocument) {
+					t.Errorf("%s: got %v, %v", pair, vm, err)
+				}
+				return &doc
+			}
+			doc := check(data)
+			doc.AssertionMethod = append([]string{"#extra"}, doc.AssertionMethod...)
+			data, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(data)
+			var out struct {
+				AssertionMethod []any `json:"assertionMethod"`
+			}
+			if err = json.Unmarshal(data, &out); err != nil {
+				t.Fatal(err)
+			}
+			_, firstRef := out.AssertionMethod[1].(string)
+			_, secondRef := out.AssertionMethod[2].(string)
+			if firstRef == secondRef || firstRef != strings.HasPrefix(pair, ref) {
+				t.Errorf("lost reference order: %s", data)
+			}
 		}
 	}
 }

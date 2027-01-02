@@ -47,17 +47,22 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 	base := vmurl.At(doc.ID)
 	want := base.Resolve(verificationMethodURL)
 	found := -1
+	var hasSegment, conflict bool
 	for i := range doc.VerificationMethod {
 		id := doc.VerificationMethod[i].ID
 		if !base.Is(id, want) {
 			continue
 		}
-		if found >= 0 && (vmurl.IsSegment(id) || vmurl.IsSegment(doc.VerificationMethod[found].ID)) {
+		// The segment may appear after two conflicting absolute entries.
+		// Keep that conflict even if the preferred spelling changes.
+		hasSegment = hasSegment || vmurl.IsSegment(id)
+		if found >= 0 && !conflict {
 			same := doc.VerificationMethod[i]
 			same.ID = doc.VerificationMethod[found].ID
-			if !reflect.DeepEqual(same, doc.VerificationMethod[found]) {
-				return nil, errTwoMethods(want)
-			}
+			conflict = !reflect.DeepEqual(same, doc.VerificationMethod[found])
+		}
+		if hasSegment && conflict {
+			return nil, errTwoMethods(want)
 		}
 		if found < 0 || id == want && doc.VerificationMethod[found].ID != want {
 			found = i

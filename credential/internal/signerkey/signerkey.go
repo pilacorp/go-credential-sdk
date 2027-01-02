@@ -634,13 +634,13 @@ func signerOfKid(s Signed) (string, error) {
 	return document, nil
 }
 
-// ResolveKid makes a relative kid ("#key-1", "key-1") absolute against iss, a URL
-// with no fragment (vmurl.Base). vc-jose-cose §4.2 requires an absolute kid when
-// iss is absent, so a relative one without iss is refused before any DID is
-// resolved. SignerOf has already required iss to name the signer, so the kid
-// cannot point into another DID's document. Every route that verifies through
-// Verify, JWT and COSE alike, reads a relative kid this way. ownDIDKey is
-// Signed.OwnDIDKey: such a proof reads a "#fragment" only, any other kid as written.
+// ResolveKid applies the SDK rule for JWT and COSE. A relative kid
+// ("#key-1" or "key-1") resolves against iss. OwnDIDKey only expands
+// fragments. SignerOf checks that iss names the signer.
+//
+// For an issuer or holder identified by URL, VC-JOSE-COSE §4.2 requires
+// an absolute kid when iss is absent. The SDK rejects a relative kid
+// without iss before resolving a document.
 func ResolveKid(kid string, registered map[string]interface{}, ownDIDKey bool) (string, error) {
 	if !strings.HasPrefix(kid, "#") && (ownDIDKey || !vmurl.IsSegment(kid)) {
 		return kid, nil

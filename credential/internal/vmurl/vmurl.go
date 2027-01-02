@@ -39,14 +39,15 @@ func Document(url string) (string, error) {
 type Base struct{ document, directory string }
 
 // At returns the Base of the document with this id. A segment follows the last "/" of its path, or the DID and
-// a "/" (RFC 3986 §5.2, DID Core §3.2.2). An id with no host, a dot segment or more than the DID reads none.
+// a "/" (RFC 3986 §5.2, DID Core §3.2.2). A missing host, a dot segment, a backslash
+// before the query or extra components on a DID leave a segment unresolved.
 func At(document string) Base {
 	url, _, _ := strings.Cut(document, "?")
 	scheme, rest, _ := strings.Cut(url, ":")
 	after, isURL := strings.CutPrefix(rest, "//")
 	host, path, _ := strings.Cut(after+"/", "/")
 	if (scheme == "did") == isURL || !isURL && (path != "" || url != document) || host == "" || !hasScheme(url) ||
-		strings.Contains(url, "#") || strings.Contains("/"+path, "/./") || strings.Contains("/"+path, "/../") {
+		strings.ContainsAny(url, "#\\") || strings.Contains("/"+path, "/./") || strings.Contains("/"+path, "/../") {
 		return Base{document, ""}
 	}
 	if path == "" {

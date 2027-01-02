@@ -31,8 +31,8 @@ func TestDocument(t *testing.T) {
 	}
 }
 
-// The rows with a segment are RFC 3986 §5.4.1 on its base and on a DID, where §5.2.3
-// puts a segment right under the authority (DID Core §3.2.2). Every other form stays.
+// The segment examples come from RFC 3986 §§5.4.1 and 5.4.2. For a DID,
+// §5.2.3 places the segment under the authority (DID Core §3.2.2).
 func TestBase(t *testing.T) {
 	const base, did = "http://a/b/c/d;p?q", "did:example:a"
 	for _, tc := range []struct{ document, ref, want string }{
@@ -47,6 +47,9 @@ func TestBase(t *testing.T) {
 
 		{"", "g", "g"}, {"g", "g", "g"}, {"urn:x", "g", "g"}, {"did:", "g", "g"}, {"DID:example:a", "g", "g"}, {"did://a", "g", "g"}, {"http:///b", "g", "g"}, {"://a/b", "g", "g"}, {"1http://a/b", "g", "g"},
 		{did + "/x", "g", "g"}, {did + "?v=1", "g", "g"}, {did + "#f", "g", "g"}, {"http://a/b#f", "g", "g"},
+		{`https://a/b/c\d`, "g", "g"}, {`https://a/b\..\c\d`, "g", "g"}, {`https://a\b/c`, "g", "g"},
+		{`https://a/b/c\d`, "#k", `https://a/b/c\d#k`}, {`https://a/b/c?q=\d`, "g", "https://a/b/g"},
+		{"https://a/b/c%5Cd", "g", "https://a/b/g"},
 		{"http://a/./b", "g", "g"}, {"http://a/../b", "g", "g"}, {"http://a/b/..", "g", "g"}, {"http://a/b/.", "g", "g"}, {"http://a/..", "g", "g"},
 	} {
 		b := At(tc.document)
