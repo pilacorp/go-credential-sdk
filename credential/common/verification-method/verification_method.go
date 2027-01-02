@@ -280,8 +280,11 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 // Revocation in any of the five relationships applies to the same ID
 // across relationships. So does expiry in verificationMethod.
 //
-// Store a document as its JSON: encoding/gob, and encoding/json on a type defined from this one, write the fields
-// only, and a key revoked elsewhere in the document is usable again once read back.
+// To cache a decoded document, marshal it as JSON before editing its IDs.
+// Replacing a relative path in a relationship with its absolute URL can turn
+// an embedded method into a reference and drop its revocation on the next read.
+// Encoding with gob or marshaling a new type defined from DIDDocument also
+// drops revocations stored outside the exported fields.
 //
 // Hold a document in a named field of a Go struct, do not embed it. A struct
 // that embeds one takes over its MarshalJSON and UnmarshalJSON: encoding/json
