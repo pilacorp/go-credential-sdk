@@ -20,6 +20,18 @@ func Absolute(did, id string) string {
 	return id
 }
 
+// Short returns id as "#fragment" when it is a DID URL of did, written so or in full,
+// and any other text as it is. Two ids have one Short exactly when they have one
+// Absolute. It cuts id and builds nothing, so comparing the ids of a document does not
+// cost the length of its DID for each.
+func Short(did, id string) string {
+	if n := len(did); len(id) > n && id[n] == '#' && id[0] != '#' && id[:n] == did {
+		return id[n:]
+	}
+
+	return id
+}
+
 // NextKey returns the id of a key added to the document of did, whose methods
 // have these ids: the highest "#key-N" plus one. A number below it that is not in
 // use may have named a key the document held before, so it is not given again.
@@ -45,13 +57,14 @@ func NextKey(did string, ids []string) string {
 // "#key-2" too, since attribute records compare ids without case.
 func FirstFreeKey(did string, ids []string) string {
 	taken := make(map[string]bool, len(ids))
+	lower := strings.ToLower(did)
 	for _, id := range ids {
-		taken[strings.ToLower(Absolute(did, id))] = true
+		taken[Short(lower, strings.ToLower(id))] = true
 	}
 
 	for n := 1; ; n++ {
-		if id := did + keyPrefix + strconv.Itoa(n); !taken[strings.ToLower(id)] {
-			return id
+		if id := keyPrefix + strconv.Itoa(n); !taken[id] {
+			return did + id
 		}
 	}
 }

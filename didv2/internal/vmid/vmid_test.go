@@ -1,6 +1,9 @@
 package vmid
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestAbsolute(t *testing.T) {
 	for id, want := range map[string]string{
@@ -49,5 +52,36 @@ func TestFirstFreeKeyComparesTheDIDWithoutCase(t *testing.T) {
 	ids := []string{"#key-1", "did:nda:0xab#key-2"}
 	if got, want := FirstFreeKey("did:nda:0xAB", ids), "did:nda:0xAB#key-3"; got != want {
 		t.Errorf("FirstFreeKey = %q, want %q", got, want)
+	}
+}
+
+// Two ids have one Short exactly when they have one Absolute, whatever a document writes: every
+// text of up to 4 of the characters that matter. The absolute id is joined here by hand.
+func TestShort(t *testing.T) {
+	absolute := func(did, id string) string {
+		if strings.HasPrefix(id, "#") {
+			return did + id
+		}
+
+		return id
+	}
+	texts := []string{""}
+	for from, length := 0, 0; length < 4; length++ {
+		to := len(texts)
+		for _, s := range texts[from:to] {
+			texts = append(texts, s+"#", s+"a", s+"b")
+		}
+
+		from = to
+	}
+
+	for _, did := range []string{"", "a", "ab", "#", "a#", "#a", "a#b"} {
+		for _, a := range texts {
+			for _, b := range texts {
+				if got, want := Short(did, a) == Short(did, b), absolute(did, a) == absolute(did, b); got != want {
+					t.Fatalf("in %q, %q and %q have one Short: %v, want %v", did, a, b, got, want)
+				}
+			}
+		}
 	}
 }

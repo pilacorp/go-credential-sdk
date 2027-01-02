@@ -45,11 +45,12 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 	}
 
 	base := vmurl.At(doc.ID)
-	want := base.Resolve(verificationMethodURL)
+	name := base.Name(verificationMethodURL)
+	want := name.URL
 	found := -1
 	for i := range doc.VerificationMethod {
 		id := doc.VerificationMethod[i].ID
-		if !base.Is(id, want) {
+		if !name.Is(id) {
 			continue
 		}
 		if found >= 0 && (vmurl.IsSegment(id) || vmurl.IsSegment(doc.VerificationMethod[found].ID)) {

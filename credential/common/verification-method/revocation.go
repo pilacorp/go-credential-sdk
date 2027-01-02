@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
@@ -147,8 +146,8 @@ func (d *DIDDocument) signableAt(vm *VerificationMethodEntry, now time.Time) err
 // verificationMethod lists and is expired at now. It runs per signature and per key of
 // didkeys, so it compares times first and builds no id.
 func (d *DIDDocument) judge(id string, vm *VerificationMethodEntry, now time.Time, revoked func(*VerificationMethodEntry) bool, rule func(*VerificationMethodEntry) error) error {
-	base := vmurl.At(d.ID)
-	id = base.Resolve(id)
+	name := vmurl.At(d.ID).Name(id)
+	id = name.URL
 	state := func(vm *VerificationMethodEntry) VerificationMethodEntry {
 		return VerificationMethodEntry{ID: id, Expires: vm.Expires, Revoked: vm.Revoked, RevocationReason: vm.RevocationReason}
 	} // all that rule reads
@@ -161,22 +160,20 @@ func (d *DIDDocument) judge(id string, vm *VerificationMethodEntry, now time.Tim
 	if errors.Is(held, ErrKeyRevoked) {
 		return held
 	}
-	// The forms an entry of id is written in: whole, as a path segment, as a fragment.
-	_, fragment, _ := strings.Cut(id, d.ID) // "" when id is not of this document
 	lists := [][]VerificationMethodEntry{d.VerificationMethod}
-	for _, form := range slices.Compact([]string{id, id[strings.LastIndexByte(id, '/')+1:], fragment}) {
+	for _, form := range name.Forms() {
 		lists = append(lists, d.elsewhere[form])
 		for _, purpose := range []string{"authentication", "assertionMethod"} {
-			if other, ok := d.embedded[purpose][form]; ok && revoked(&other) && base.Is(form, id) && idInPurposeArray(id, d.ID, d.relationship(purpose)) { // still listed
+			if other, ok := d.embedded[purpose].get(form); ok && revoked(&other.VerificationMethodEntry) && stillLists(d.relationship(purpose), other.at, name) {
 				other.ID = id // the key gives it: d.ID may have been edited since
-				lists = append(lists, []VerificationMethodEntry{other})
+				lists = append(lists, []VerificationMethodEntry{other.VerificationMethodEntry})
 			}
 		}
 	}
 	for n, vms := range lists {
 		for i := range vms {
 			counts := revoked(&vms[i]) || held == nil && n == 0 && vms[i].ExpiredAt(now) // lists[0] is verificationMethod
-			if !counts || !base.Is(vms[i].ID, id) {
+			if !counts || !name.Is(vms[i].ID) {
 				continue
 			}
 			other := state(&vms[i])
@@ -196,6 +193,32 @@ func (d *DIDDocument) judge(id string, vm *VerificationMethodEntry, now time.Tim
 		}
 	}
 	return held
+}
+
+// stillLists reports whether list, which a caller may have edited, names name. at is where it was read.
+func stillLists(list []string, at int, name vmurl.Name) bool {
+	return at < len(list) && name.Is(list[at]) || slices.ContainsFunc(list, name.Is)
+}
+
+// signableForAll is signableAt for many methods of d: each is judged beside the revoked entries of its own id
+// and the expired ones of verificationMethod, which is read once.
+func (d *DIDDocument) signableForAll(now time.Time) func(vm *VerificationMethodEntry) error {
+	base := vmurl.At(d.ID)
+	ended := map[string][]VerificationMethodEntry{} // by Short
+	for _, vm := range d.VerificationMethod {
+		if !vm.saysRevoked() && !vm.ExpiredAt(now) {
+			continue
+		}
+		// One ended entry refuses its id, so a second one that is only expired adds time and no answer.
+		if id := base.Short(vm.ID); vm.saysRevoked() || len(ended[id]) == 0 {
+			ended[id] = append(ended[id], vm)
+		}
+	}
+	return func(vm *VerificationMethodEntry) error {
+		one := *d
+		one.VerificationMethod = ended[base.Short(vm.ID)]
+		return one.signableAt(vm, now)
+	}
 }
 
 // saysRevoked reports whether vm says it is revoked, at any time or as keyCompromise.

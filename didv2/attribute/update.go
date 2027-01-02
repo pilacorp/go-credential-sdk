@@ -124,7 +124,7 @@ func change(doc *did.DIDDocument, op func(next *did.DIDDocument) (string, error)
 
 	changed := changedMethods(before, next)
 	for _, vm := range changed {
-		if frag, _ := fragment(vm.Id); before[vmid.Absolute(next.Id, vm.Id)] == nil &&
+		if frag, _ := fragment(vm.Id); before[vmid.Short(next.Id, vm.Id)] == nil &&
 			strings.HasPrefix(strings.ToLower(frag), reservedPrefix) {
 			return nil, fmt.Errorf("verification method id %s: did-registrar keeps the ids #%s… for itself",
 				errtext.Quote(vm.Id), reservedPrefix)
@@ -183,14 +183,14 @@ func attributeOf(doc *did.DIDDocument, kid string, changed []*did.VerificationMe
 	return KeyAttribute(doc, kid)
 }
 
-// recordsByID is the record of each method of doc, by absolute id.
+// recordsByID is the record of each method of doc, by vmid.Short.
 func recordsByID(doc *did.DIDDocument) map[string]*Record {
 	purposes := indexPurposes(doc)
 	records := make(map[string]*Record, len(doc.VerificationMethod))
 
 	for i := range doc.VerificationMethod {
 		vm := &doc.VerificationMethod[i]
-		records[vmid.Absolute(doc.Id, vm.Id)] = purposes.record(vm)
+		records[vmid.Short(doc.Id, vm.Id)] = purposes.record(vm)
 	}
 
 	return records
@@ -205,7 +205,7 @@ func changedMethods(before map[string]*Record, after *did.DIDDocument) []*did.Ve
 	for i := range after.VerificationMethod {
 		vm := &after.VerificationMethod[i]
 
-		old := before[vmid.Absolute(after.Id, vm.Id)]
+		old := before[vmid.Short(after.Id, vm.Id)]
 		if old == nil || !sameRecord(old, purposes.record(vm)) {
 			changed = append(changed, vm)
 		}

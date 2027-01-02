@@ -25,6 +25,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"strings"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
@@ -124,10 +125,20 @@ func (p *providerResolver) Resolve(ctx context.Context, did string) ([]byte, err
 	case doc == nil:
 		return nil, fmt.Errorf("%w: didkeys: the provider returned no document", issuerkey.ErrNoUsableKey)
 	}
+	// A key "did#x" is judged by the entries of its own id, so a long verificationMethod is read once.
+	listed := map[string][]verificationmethod.VerificationMethodEntry{}
+	for _, vm := range doc.VerificationMethod {
+		fragment := strings.TrimPrefix(vm.ID, doc.ID)
+		listed[fragment] = append(listed[fragment], vm)
+	}
 	judged := map[string]bool{} // didresolver asks about the entry it reads first, then it can ask about others of the id
 	p.accept = func(k didresolver.KeyInfo) bool {
 		if _, done := judged[k.ID]; !done {
-			judged[k.ID] = doc.RequireUsableToVerify("assertionMethod", k.ID, p.cfg.AcceptKey) == nil
+			one := *doc
+			if fragment, ok := strings.CutPrefix(k.ID, doc.ID); ok && strings.HasPrefix(fragment, "#") {
+				one.VerificationMethod = listed[fragment]
+			}
+			judged[k.ID] = one.RequireUsableToVerify("assertionMethod", k.ID, p.cfg.AcceptKey) == nil
 		}
 		return judged[k.ID]
 	}

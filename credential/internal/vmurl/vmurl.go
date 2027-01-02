@@ -69,16 +69,63 @@ func (b Base) before(ref string) string {
 // Resolve returns ref made absolute.
 func (b Base) Resolve(ref string) string { return b.before(ref) + ref }
 
-// Is reports whether Resolve(ref) is url, without building it: a document may list thousands of ids.
-func (b Base) Is(ref, url string) bool {
-	before, ok := strings.CutSuffix(url, ref)
-	return ok && (before == "" || before == b.document || before == b.directory) && before == b.before(ref) // cheap first
+// Short returns the shortest text the document may write ref as: "#x", a path segment, or ref. Two refs have one
+// Short exactly when Resolve gives one URL. It cuts ref and builds nothing: a document may list thousands of ids of
+// a few bytes beside an id of its own of any length.
+func (b Base) Short(ref string) string {
+	if segment, ok := strings.CutPrefix(ref, b.directory); ok && b.directory != "" && IsSegment(segment) {
+		return segment
+	}
+	return Fragment(b.document, ref)
+}
+
+// Fragment is Short without the path segments: ref as "#x" when it is of document, written so or in full.
+func Fragment(document, ref string) string {
+	if !strings.HasPrefix(ref, "#") {
+		if fragment, ok := CutDocument(document, ref); ok {
+			return fragment
+		}
+	}
+	return ref
+}
+
+// CutDocument returns the "#x" of url, which is absolute, and whether url is of document.
+func CutDocument(document, url string) (fragment string, ok bool) {
+	if n := len(document); len(url) > n && url[n] == '#' && url[:n] == document {
+		return url[n:], true
+	}
+	return "", false
+}
+
+// Name is one verification method, to find among the ids of a document.
+type Name struct{ URL, short string } // URL is absolute
+
+// Name returns the Name of ref.
+func (b Base) Name(ref string) Name { return Name{b.Resolve(ref), b.Short(ref)} }
+
+// Forms returns every text Is accepts.
+func (n Name) Forms() []string {
+	if n.short == n.URL || strings.HasPrefix(n.URL, "#") {
+		return []string{n.short}
+	}
+	return []string{n.URL, n.short}
+}
+
+// Is reports whether ref, as the document writes it, names n. It takes no id apart: a document is searched
+// once for each key it lists. A ref that starts with "#" is relative even when the URL starts so too.
+func (n Name) Is(ref string) bool {
+	return ref == n.short || len(n.short) < len(n.URL) && ref == n.URL && !strings.HasPrefix(ref, "#")
 }
 
 // IsSegment reports whether ref is one path segment of unreserved characters (RFC 3986 §2.3), not "." or "..".
 func IsSegment(ref string) bool {
-	const unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-	return strings.Trim(ref, unreserved) == "" && ref != "" && ref != "." && ref != ".."
+	for i := 0; i < len(ref); i++ {
+		c, letter := ref[i], ref[i]|0x20
+		if (letter < 'a' || letter > 'z') && (c < '0' || c > '9') && strings.IndexByte("-._~", c) < 0 {
+			return false
+		}
+	}
+	return ref != "" && ref != "." && ref != ".."
 }
 
 // hasScheme reports whether url starts with a scheme (RFC 3986 §3.1) and has

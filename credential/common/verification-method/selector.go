@@ -3,6 +3,7 @@ package verificationmethod
 import (
 	"crypto/elliptic"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -149,10 +150,16 @@ func purposeMethods(doc *DIDDocument, purpose string) ([]*VerificationMethodEntr
 		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q: %w", purpose, errtext.Clip(doc.ID), ErrMethodNotFound)
 	}
 
+	base := vmurl.At(doc.ID)                         // once: it reads the whole id of the document
+	listed := make(map[string]bool, len(purposeArr)) // the references, by Short
+	for _, ref := range purposeArr {
+		listed[base.Short(ref)] = true
+	}
+
 	// A method the relationship embeds stands for its id there, in place of
 	// the one verificationMethod lists under that id (DIDDocument godoc).
 	embedded := doc.embeddedFor(purpose)
-	candidates := make([]*VerificationMethodEntry, 0, len(doc.VerificationMethod)+len(embedded))
+	candidates := make([]*VerificationMethodEntry, 0, len(embedded))
 	embeddedIDs := make(map[string]bool, len(embedded))
 	for i := range embedded {
 		candidates = append(candidates, &embedded[i])
@@ -164,24 +171,17 @@ func purposeMethods(doc *DIDDocument, purpose string) ([]*VerificationMethodEntr
 	for i := range doc.VerificationMethod {
 		written[doc.VerificationMethod[i].ID] = true
 	}
-	base := vmurl.At(doc.ID) // once: it reads the whole id of the document
 	for i := range doc.VerificationMethod {
+		if !listed[base.Short(doc.VerificationMethod[i].ID)] {
+			continue
+		}
 		vm := doc.listedMethod(base, i)
 		if embeddedIDs[vm.ID] || vm.ID != doc.VerificationMethod[i].ID && written[vm.ID] {
 			continue
 		}
 		candidates = append(candidates, vm)
 	}
-
-	// The relationship's references as a set of absolute ids, read the way
-	// idInPurposeArray reads them, so to find a candidate (whose id is absolute)
-	// among them costs one lookup, not a scan of the list.
-	listed := make(map[string]bool, len(purposeArr))
-	for _, ref := range purposeArr {
-		listed[base.Resolve(ref)] = true
-	}
-
-	return filterVMs(candidates, func(vm *VerificationMethodEntry) bool { return listed[vm.ID] }), nil
+	return candidates, nil
 }
 
 // filterVMs returns the methods of vms that keep accepts, in their order.
@@ -338,7 +338,8 @@ func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationM
 	if match != nil {
 		matching = filterVMs(matching, match)
 	}
-	active := filterVMs(matching, func(vm *VerificationMethodEntry) bool { return doc.signableAt(vm, now) == nil })
+	signable := doc.signableForAll(now)
+	active := filterVMs(matching, func(vm *VerificationMethodEntry) bool { return signable(vm) == nil })
 	if len(active) > 0 {
 		return active, nil
 	}
@@ -346,7 +347,7 @@ func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationM
 	if refused == nil {
 		return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), ErrMethodNotFound)
 	}
-	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), doc.signableAt(refused, now))
+	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), signable(refused))
 }
 
 // signableVMs returns the methods of active, in their order, that the SDK can
@@ -435,14 +436,7 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 // as FindVerificationMethod reads them, so either spelling on either side
 // names one method.
 func idInPurposeArray(vmID, did string, arr []string) bool {
-	base := vmurl.At(did)
-	want := base.Resolve(vmID)
-	for _, ref := range arr {
-		if base.Is(ref, want) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(arr, vmurl.At(did).Name(vmID).Is)
 }
 
 // EnsureVMAuthorizedForPurpose mirrors the verifier's strict purpose check on
@@ -472,12 +466,13 @@ func EnsureVMAuthorizedForPurpose(doc *DIDDocument, vmID, purpose string) error 
 // parseSequentialFragment extracts N from a VM id of the form "<did>#key-N".
 // Returns (0, false) for ids that do not follow the convention.
 func parseSequentialFragment(vmID, did string) (int, bool) {
-	prefix := did + "#key-"
-	if !strings.HasPrefix(vmID, prefix) {
+	fragment, own := strings.CutPrefix(vmID, did)
+	number, ok := strings.CutPrefix(fragment, "#key-")
+	if !own || !ok {
 		return 0, false
 	}
 	var n int
-	if _, err := fmt.Sscanf(vmID[len(prefix):], "%d", &n); err != nil {
+	if _, err := fmt.Sscanf(number, "%d", &n); err != nil {
 		return 0, false
 	}
 	return n, true

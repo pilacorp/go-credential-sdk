@@ -403,6 +403,7 @@ func TestDIDDocument_Validate_RelativeMethodIDs(t *testing.T) {
 		"full id, relative reference":     {[]VerificationMethod{method(id+"#key-1", a)}, "#key-1", ""},
 		"two cases":                       {[]VerificationMethod{method("#key-1", a), method("#KEY-1", b)}, "#KEY-1", ""},
 		"two forms of one id":             {[]VerificationMethod{method(id+"#key-1", a), method("#key-1", b)}, "#key-1", `duplicate id "` + id + `#key-1"`},
+		"a character no URL holds":        {[]VerificationMethod{method("#key 1", a)}, "#key 1", `verificationMethod[0]: verification method id "` + id + `#key 1" is not a DID URL`},
 		"a reference to nothing":          {[]VerificationMethod{method("#key-1", a)}, "#key-2", "unknown verification method"},
 	} {
 		doc := &DIDDocument{Id: id, Controller: id, VerificationMethod: tt.methods, Authentication: []string{tt.ref}}

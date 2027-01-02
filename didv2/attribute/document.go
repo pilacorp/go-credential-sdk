@@ -114,14 +114,14 @@ func checkDocument(doc *did.DIDDocument) error {
 		return fmt.Errorf("%w; to correct a verification method or a purpose list of a published document, make every change it needs, then publish it with BundleAttribute, or with KeyAttribute when at most one method changed", err)
 	}
 
-	prefix := strings.ToLower(doc.Id) + "#"
+	lower := strings.ToLower(doc.Id)
 	seen := make(map[string]struct{}, len(doc.VerificationMethod))
 
 	for i := range doc.VerificationMethod {
 		vm := &doc.VerificationMethod[i]
 
-		id := strings.ToLower(vmid.Absolute(doc.Id, vm.Id))
-		if !strings.HasPrefix(id, prefix) {
+		id := vmid.Short(lower, strings.ToLower(vm.Id))
+		if !strings.HasPrefix(id, "#") {
 			return fmt.Errorf("verification method %s does not belong to %s",
 				errtext.Quote(vm.Id), errtext.Quote(doc.Id))
 		}
@@ -261,7 +261,7 @@ func JWKRecordKey(jwk map[string]any) string {
 }
 
 // purposeIndex holds which methods a document lists under assertionMethod and
-// authentication, by absolute id, so "#key-1" and "did:…#key-1" are one method.
+// authentication, by vmid.Short, so "#key-1" and "did:…#key-1" are one method.
 type purposeIndex struct {
 	did          string
 	assert, auth map[string]struct{}
@@ -271,7 +271,7 @@ func indexPurposes(doc *did.DIDDocument) purposeIndex {
 	byID := func(refs []string) map[string]struct{} {
 		set := make(map[string]struct{}, len(refs))
 		for _, ref := range refs {
-			set[vmid.Absolute(doc.Id, ref)] = struct{}{}
+			set[vmid.Short(doc.Id, ref)] = struct{}{}
 		}
 
 		return set
@@ -282,7 +282,7 @@ func indexPurposes(doc *did.DIDDocument) purposeIndex {
 
 // of reads the purpose codes the document grants one method, assert first.
 func (p purposeIndex) of(kid string) []string {
-	id := vmid.Absolute(p.did, kid)
+	id := vmid.Short(p.did, kid)
 
 	var purposes []string
 	if _, ok := p.assert[id]; ok {
