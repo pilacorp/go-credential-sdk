@@ -585,6 +585,7 @@ func TestRequireController_AnyURL(t *testing.T) {
 			{doc + "#key-1", doc, true},
 			{"#key-1", doc, true},
 			{doc + "/keys/1", doc, true},
+			{"key-1", doc, true}, // relative: a path under the document's URL
 			{doc + "#key-1", "https://b.example/7", false},
 			{"https://b.example/7#key-1", "https://b.example/7", false},
 			{"https://b.example/7#key-1", doc, false},
@@ -595,7 +596,7 @@ func TestRequireController_AnyURL(t *testing.T) {
 				t.Errorf("document %s, method %s, controller %q: err = %v, want ok %v", doc, tc.id, tc.controller, err, tc.ok)
 			}
 		}
-		for _, id := range []string{doc, "key-1", ""} {
+		for _, id := range []string{doc, ""} {
 			if err := RequireController(&DIDDocument{ID: doc}, &VerificationMethodEntry{ID: id, Controller: doc}); !errors.Is(err, ErrMethodNotFound) {
 				t.Errorf("document %s, method %q: err = %v, want ErrMethodNotFound", doc, id, err)
 			}
@@ -750,6 +751,59 @@ func testSigningJWK(t *testing.T, owner string) VerificationMethodEntry {
 	return m
 }
 
+func TestSelectorsRejectAmbiguousPath(t *testing.T) {
+	const did, purpose = "did:example:issuer", "assertionMethod"
+	segment, other := testSigningJWK(t, did), testSigningJWK(t, did)
+	segment.ID, other.ID = "key-1", did+"/key-1"
+	same := segment
+	same.ID = other.ID
+
+	for _, tc := range []struct {
+		name          string
+		first, second VerificationMethodEntry
+		want          error
+	}{
+		{"same key", segment, same, nil},
+		{"different keys", segment, other, ErrInvalidDocument},
+		{"different keys reversed", other, segment, ErrInvalidDocument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := NewDIDDocument(did, tc.first, tc.second)
+			doc.AssertionMethod = []string{segment.ID}
+			check := func(name string, vm *VerificationMethodEntry, err error) {
+				t.Helper()
+				if !errors.Is(err, tc.want) {
+					t.Errorf("%s: got %v, want %v", name, err, tc.want)
+				} else if err == nil && (vm == nil || vm.ID != other.ID) {
+					t.Errorf("%s: expected method %q", name, other.ID)
+				} else if err != nil && vm != nil {
+					t.Errorf("%s: returned a method on error", name)
+				}
+			}
+			vm, err := SelectVMForPurpose(doc, purpose, "")
+			check("empty kid", vm, err)
+			vm, err = SelectVMForPurpose(doc, purpose, other.ID)
+			check("full pin", vm, err)
+			vm, err = SelectLatestActiveVMForPurpose(doc, purpose)
+			check("latest", vm, err)
+			vm, err = SelectLatestActiveVMForKey(doc, purpose, KeyP256)
+			check("latest P-256", vm, err)
+			vm, err = SelectDefaultSigningVM(doc, purpose)
+			check("default", vm, err)
+			vm, err = SelectDefaultJOSESigningVM(doc, purpose)
+			check("JOSE", vm, err)
+			url, err := ResolveVerificationMethodURLForKey(context.Background(), did, purpose, KeyP256, NewStaticResolver(doc))
+			wantURL := other.ID
+			if tc.want != nil {
+				wantURL = ""
+			}
+			if !errors.Is(err, tc.want) || url != wantURL {
+				t.Errorf("P-256 lookup returned %q, %v, want %q, %v", url, err, wantURL, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolveJOSESigningVM_OpaquePin(t *testing.T) {
 	const owner, pin, purpose = "https://holder.example/1", "urn:example:key:1", "authentication"
 	absolute := testSigningJWK(t, owner)
@@ -847,6 +901,111 @@ func TestResolveSigningVM_FragmentThatReadsAsAURL(t *testing.T) {
 		_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", pin, resolver)
 		if !errors.Is(err, ErrMethodNotFound) || strings.Contains(err.Error(), "fragment pin") {
 			t.Errorf("pin %s: err = %v, want ErrMethodNotFound without another pin", pin, err)
+		}
+	}
+}
+
+// A method whose id is a relative path signs under the URL the id comes to, which is
+// the kid a verifier looks up; a pin of the same letters still means the fragment.
+func TestResolveSigningVM_RelativePathID(t *testing.T) {
+	for did, want := range map[string]string{"did:example:issuer": "did:example:issuer/key-1", "https://i.example/a/1": "https://i.example/a/key-1"} {
+		key := NewSecp256k1VM(did, "x", "04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")
+		key.ID = "key-1"
+		resolver := NewStaticResolver(NewDIDDocument(did, key))
+		if _, url, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", resolver); err != nil || url != want {
+			t.Errorf("%s, no pin: %s, %v; want %s", did, url, err, want)
+		}
+		if _, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "key-1", resolver); !errors.Is(err, ErrMethodNotFound) {
+			t.Errorf("%s, pin key-1: err = %v, want ErrMethodNotFound", did, err)
+		}
+	}
+}
+
+// A backslash in the base can change the directory a URL parser would use.
+// Do not sign with a method URL derived from that ambiguous path.
+func TestResolveSigningVM_BackslashInBase(t *testing.T) {
+	for _, id := range []string{`https://a/b/c\d`, `https://a/b\..\c\d`} {
+		key := testSigningJWK(t, id)
+		key.ID = "key-1"
+		resolver := NewStaticResolver(NewDIDDocument(id, key))
+		vm, url, err := ResolveSigningVM(t.Context(), id, "assertionMethod", "", resolver)
+		if vm != nil || url != "" || !errors.Is(err, ErrMethodNotFound) {
+			t.Errorf("base %q: got %q, %v, want ErrMethodNotFound", id, url, err)
+		}
+	}
+}
+
+// Without a pin a method is not chosen when another one, unequal, has the same URL by a
+// path: Verify refuses that id. Two equal ones are one method.
+func TestResolveSigningVM_TwoMethodsUnderOneURL(t *testing.T) {
+	const did, url = "did:example:issuer", "did:example:issuer/key-1"
+	segment := NewSecp256k1VM(did, "x", "04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")
+	full := segment
+	other := NewSecp256k1VM(did, "x", "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798") // the generator of the curve
+	segment.ID, full.ID, other.ID = "key-1", url, url
+	for name, tc := range map[string]struct {
+		methods []VerificationMethodEntry
+		want    error
+	}{
+		"one key":               {[]VerificationMethodEntry{segment, full}, nil},
+		"two keys":              {[]VerificationMethodEntry{segment, other}, ErrInvalidDocument},
+		"two keys, other order": {[]VerificationMethodEntry{other, segment}, ErrInvalidDocument},
+	} {
+		_, got, err := ResolveSigningVM(context.Background(), did, "assertionMethod", "", NewStaticResolver(NewDIDDocument(did, tc.methods...)))
+		if !errors.Is(err, tc.want) || tc.want == nil && got != url {
+			t.Errorf("%s: %s, %v; want %v", name, got, err, tc.want)
+		}
+	}
+}
+
+func TestFindVerificationMethod_PathAliasesInAnyOrder(t *testing.T) {
+	const did, url = "did:example:issuer", "did:example:issuer/key-1"
+	segment, other := testSigningJWK(t, did), testSigningJWK(t, did)
+	segment.ID, other.ID = "key-1", url
+	full := segment
+	full.ID = url
+	for _, entries := range [][]VerificationMethodEntry{
+		{segment, full, other}, {segment, other, full},
+		{full, segment, other}, {other, segment, full},
+		{full, other, segment}, {other, full, segment},
+	} {
+		if vm, err := FindVerificationMethod(NewDIDDocument(did, entries...), url); vm != nil || !errors.Is(err, ErrInvalidDocument) {
+			t.Errorf("ids %s, %s, %s: got %v, %v", entries[0].ID, entries[1].ID, entries[2].ID, vm, err)
+		}
+	}
+}
+
+func TestFindVerificationMethod_FragmentDocumentID(t *testing.T) {
+	doc := NewDIDDocument("#owner", VerificationMethodEntry{ID: "#owner#k"})
+	if vm, err := FindVerificationMethod(doc, "#k"); vm != nil || !errors.Is(err, ErrMethodNotFound) {
+		t.Errorf("got %v, %v, want ErrMethodNotFound", vm, err)
+	}
+}
+
+func TestResolveSigningVM_EmptyMethodID(t *testing.T) {
+	const did = "did:example:issuer"
+	key := testSigningJWK(t, did)
+	key.ID = ""
+	resolver := NewStaticResolver(NewDIDDocument(did, key))
+	type resolveFunc func(context.Context, string, string, string, ResolverProvider) (*VerificationMethodEntry, string, error)
+	for name, resolve := range map[string]resolveFunc{"default": ResolveSigningVM, "JOSE": ResolveJOSESigningVM} {
+		if vm, url, err := resolve(t.Context(), did, "assertionMethod", "", resolver); vm != nil || url != "" || !errors.Is(err, ErrMethodNotFound) {
+			t.Errorf("%s: got %v, %q, %v, want ErrMethodNotFound", name, vm, url, err)
+		}
+	}
+}
+
+func TestSigningPinDistinguishesFragmentAndPath(t *testing.T) {
+	const did, purpose = "did:example:issuer", "assertionMethod"
+	fragment, path := testSigningJWK(t, did), testSigningJWK(t, did)
+	path.ID = "key-1"
+	doc := NewDIDDocument(did, path, fragment)
+	for pin, want := range map[string]string{"key-1": did + "#key-1", did + "/key-1": did + "/key-1"} {
+		if vm, err := SelectVMForPurpose(doc, purpose, pin); err != nil || vm.ID != want {
+			t.Errorf("pin %q: %v, %v", pin, vm, err)
+		}
+		if _, url, err := ResolveSigningVM(t.Context(), did, purpose, pin, NewStaticResolver(doc)); err != nil || url != want {
+			t.Errorf("sign with %q: %s, %v", pin, url, err)
 		}
 	}
 }

@@ -1,9 +1,13 @@
 package verificationmethod
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // TC-B07: DID document with embedded VM in assertionMethod.
@@ -381,4 +385,141 @@ func TestDIDDocument_MethodForDropsEmbeddedOnceUnlisted(t *testing.T) {
 	if vm, err := d.MethodFor("assertionMethod", "did:example:emb#k1"); err != nil || vm.Revoked == nil {
 		t.Errorf("MethodFor after the id left the list = %+v, %v; want the listed, revoked method", vm, err)
 	}
+}
+
+// Two embedded methods, or an embedded and a listed one, whose ids come to one URL by
+// a path are one method when they are equal, and none when they are not.
+func TestMethodFor_TwoSpellingsOfOnePath(t *testing.T) {
+	const did, url = "did:example:issuer", "did:example:issuer/key-1"
+	method := func(id, x string) string {
+		return `{"id":"` + id + `","type":"JsonWebKey","controller":"` + did + `","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"` + x + `","y":"y"}}`
+	}
+	for name, tc := range map[string]struct {
+		listed, purpose string
+		ok              bool
+	}{
+		"embedded twice, equal":            {"", method("key-1", "a") + "," + method(url, "a"), true},
+		"embedded twice, two keys":         {"", method("key-1", "a") + "," + method(url, "b"), false},
+		"embedded and by reference, equal": {method(url, "a"), method("key-1", "a") + `,"` + url + `"`, true},
+		"embedded and by reference, keys":  {method(url, "b"), method("key-1", "a") + `,"` + url + `"`, false},
+		"same spelling, equal":             {method(url, "a"), method("key-1", "a") + `,"key-1"`, true},
+		"same spelling, no listed key":     {"", `"key-1",` + method("key-1", "a"), true},
+		"listed under another key only":    {method(url, "b"), method("key-1", "a"), true},
+		"two keys in the list, embedded":   {method("key-1", "a") + "," + method(url, "b"), method("key-1", "a"), false},
+	} {
+		var doc DIDDocument
+		if err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[`+tc.listed+`],"assertionMethod":[`+tc.purpose+`]}`), &doc); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		vm, err := doc.MethodFor("assertionMethod", url)
+		if tc.ok != (err == nil) || !tc.ok && !errors.Is(err, ErrInvalidDocument) {
+			t.Errorf("%s: err = %v, want ok %v", name, err, tc.ok)
+		}
+		if tc.ok && err == nil && vm.ID != url {
+			t.Errorf("%s: id = %s, want %s", name, vm.ID, url)
+		}
+	}
+}
+
+func TestMethodFor_EmbeddedAndReferencedPath(t *testing.T) {
+	const did, url = "did:example:s", "did:example:s/key-1"
+	for _, id := range []string{"key-1", url} {
+		listed := url
+		if id == url {
+			listed = "key-1"
+		}
+		embedded := `{"id":"` + id + `","type":"T","controller":"` + did + `","publicKeyHex":"02"}`
+		ref := `"` + id + `"`
+		for _, pair := range []string{embedded + "," + ref, ref + "," + embedded} {
+			data := []byte(`{"id":"` + did + `","verificationMethod":[{"id":"` + listed + `","type":"T","controller":"` + did + `","publicKeyHex":"03"}],"assertionMethod":[` + pair + `]}`)
+			check := func(data []byte) *DIDDocument {
+				t.Helper()
+				var doc DIDDocument
+				if err := json.Unmarshal(data, &doc); err != nil {
+					t.Fatal(err)
+				}
+				if vm, err := doc.MethodFor("assertionMethod", url); vm != nil || !errors.Is(err, ErrInvalidDocument) {
+					t.Errorf("%s: got %v, %v", pair, vm, err)
+				}
+				return &doc
+			}
+			doc := check(data)
+			doc.AssertionMethod = append([]string{"#extra"}, doc.AssertionMethod...)
+			data, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(data)
+			var out struct {
+				AssertionMethod []any `json:"assertionMethod"`
+			}
+			if err = json.Unmarshal(data, &out); err != nil {
+				t.Fatal(err)
+			}
+			_, firstRef := out.AssertionMethod[1].(string)
+			_, secondRef := out.AssertionMethod[2].(string)
+			if firstRef == secondRef || firstRef != strings.HasPrefix(pair, ref) {
+				t.Errorf("lost reference order: %s", data)
+			}
+		}
+	}
+}
+
+// A relationship may name one method any number of times; the document is another
+// party's, so MethodFor must not read the method again for each.
+func TestMethodFor_RepeatedReferenceIsReadOnce(t *testing.T) {
+	const did, method = "did:example:issuer", `"type":"T","controller":"did:example:issuer","publicKeyHex":"02"}`
+	allocs := func(times int) float64 {
+		var doc DIDDocument
+		refs := strings.Repeat(`,"key-1","`+did+`/key-1"`, times)
+		if err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[{"id":"key-1",`+method+`],"assertionMethod":["key-1"`+refs+`]}`), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return testing.AllocsPerRun(5, func() {
+			if _, err := doc.MethodFor("assertionMethod", did+"/key-1"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if one, many := allocs(1), allocs(1000); many > one+5 {
+		t.Errorf("%v allocations for 2001 references, %v for 3", many, one)
+	}
+}
+
+// A key reported lost by one of two embedded spellings of an id is passed over in
+// its other method, whichever spelling comes first.
+func TestSelectDefaultSigningVM_LostInOneOfTwoSpellings(t *testing.T) {
+	const did = "did:example:issuer"
+	keys := testPublicKeys(t, 2)
+	method := func(id string, key int, more string) string {
+		return `{"id":"` + id + `","type":"T","controller":"` + did + `","publicKeyHex":"` + keys[key] + `"` + more + `}`
+	}
+	sound, lost := method("key-1", 0, ""), method(did+"/key-1", 0, `,"revoked":"2026-01-01T00:00:00Z"`)
+	for name, embedded := range map[string]string{"sound first": sound + "," + lost, "lost first": lost + "," + sound} {
+		var doc DIDDocument
+		if err := json.Unmarshal([]byte(`{"id":"`+did+`","authentication":[`+embedded+`],"assertionMethod":[`+
+			method("#key-8", 1, "")+","+method("#key-9", 0, "")+`]}`), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for format, choose := range map[string]func(*DIDDocument, string) (*VerificationMethodEntry, error){
+			"JSON": SelectDefaultSigningVM, "JOSE": SelectDefaultJOSESigningVM,
+		} {
+			if vm, err := choose(&doc, "assertionMethod"); err != nil || vm.ID != did+"#key-8" {
+				t.Errorf("%s, %s: %+v, %v; want #key-8", name, format, vm, err)
+			}
+		}
+	}
+}
+
+func testPublicKeys(t *testing.T, n int) []string {
+	t.Helper()
+	keys := make([]string, n)
+	for i := range keys {
+		key, err := crypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i] = hex.EncodeToString(crypto.CompressPubkey(&key.PublicKey))
+	}
+	return keys
 }

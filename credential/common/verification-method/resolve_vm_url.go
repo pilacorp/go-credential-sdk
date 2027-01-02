@@ -148,8 +148,9 @@ func pinError(err error, did, pinnedKid, url string) error {
 	return fmt.Errorf("%w; %q is read as a full URL, so if it is a fragment pin %q", err, errtext.Clip(url), errtext.Clip(did+"#"+url))
 }
 
-// NormalizeVerificationMethodURL turns a caller-supplied kid into a full
-// "did#fragment" URL. Accepts three input forms:
+// NormalizeVerificationMethodURL expands a signing pin, not a token header.
+// A bare "key-1" always pins a fragment, even if a path exists.
+// It accepts three input forms:
 //   - "did:example:123#key-1", "https://example.com/1#key-1",
 //     "https://example.com/keys/1" → returned as-is (already full URL)
 //   - "#key-1"                  → "<did>#key-1"

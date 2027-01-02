@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 )
 
 // KeyKind identifies the key type a verification method holds, so VM selection
@@ -114,7 +115,8 @@ func vmMatchesKind(vm *VerificationMethodEntry, kind KeyKind) bool {
 // A deactivated DID is refused first, with ErrDIDNotFound. When no listed method
 // is active, the error reads "no active verification method" and wraps the
 // latest listed one's refusal, so it wraps ErrKeyRevoked when that key was
-// revoked or carries a hard reason.
+// revoked or carries a hard reason. A selected path that names two different
+// methods returns ErrInvalidDocument.
 func SelectLatestActiveVMForPurpose(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
 	return latestActiveVM(doc, purpose, "", nil, time.Now())
 }
@@ -239,6 +241,7 @@ func latestVM(doc *DIDDocument, vms []*VerificationMethodEntry) *VerificationMet
 // listed one's, so it wraps ErrKeyRevoked when that key was revoked or carries a
 // hard reason. A document with exactly one method, none embedded, gives that
 // method, or its own error when it is not active; purpose is not checked there.
+// A selected path that names two different methods returns ErrInvalidDocument.
 func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
 	return defaultSigningVM(doc, purpose, false)
 }
@@ -279,7 +282,7 @@ func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*Verificatio
 		if err := vm.signableAt(now); err != nil {
 			return nil, err
 		}
-		return vm, nil
+		return doc.checkedSelection(purpose, vm)
 	}
 
 	active, err := activeVMs(doc, purpose, "", nil, now)
@@ -301,18 +304,31 @@ func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*Verificatio
 			return isJWKMethod(vm) && !forms.isCompromised(vm)
 		})
 		if jwk := latestVM(doc, namedFirst(jwks)); jwk != nil {
-			return jwk, nil
+			return doc.checkedSelection(purpose, jwk)
 		}
 	}
 	if len(signable) == 0 || !strings.Contains(signable[0].ID, "#") {
 		if several := namedFirst(canSign(3)); len(several) == 0 {
-			return latestVM(doc, active), nil
+			return doc.checkedSelection(purpose, latestVM(doc, active))
 		} else if len(signable) == 0 || strings.Contains(several[0].ID, "#") {
-			return latestVM(doc, several), nil
+			return doc.checkedSelection(purpose, latestVM(doc, several))
 		}
 	}
 
-	return forms.pick(doc, signable), nil
+	return doc.checkedSelection(purpose, forms.pick(doc, signable))
+}
+
+// checkedSelection checks only the chosen ID. A relative path and its full
+// URL must identify the same method, just as in an explicit lookup.
+func (d *DIDDocument) checkedSelection(purpose string, vm *VerificationMethodEntry) (*VerificationMethodEntry, error) {
+	if vm.ID == "" {
+		// RequireController reports a missing ID as ErrMethodNotFound.
+		return vm, nil
+	}
+	if _, err := d.MethodFor(purpose, vm.ID); err != nil {
+		return nil, err
+	}
+	return vm, nil
 }
 
 // activeVMs returns, among the methods purpose lists and match accepts (nil
@@ -384,7 +400,8 @@ func latestActiveVM(doc *DIDDocument, purpose, kind string, match func(*Verifica
 	if err != nil {
 		return nil, err
 	}
-	return newKeyForms(doc, namedFirst(signableVMs(doc, active, 1))).pick(doc, active), nil
+	forms := newKeyForms(doc, namedFirst(signableVMs(doc, active, 1)))
+	return doc.checkedSelection(purpose, forms.pick(doc, active))
 }
 
 // errNoActiveVM reports that no method listed for purpose may be used; kind,
@@ -397,7 +414,8 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 }
 
 // SelectVMForPurpose chooses a verification method from a resolved DID
-// Document, preferring an explicit kid when provided.
+// Document. The kid parameter is a signing pin. Do not pass a raw token kid.
+// Verify reads "key-1" as a path when iss is present.
 //
 //   - kid empty (legacy tokens) → fall back to SelectLatestActiveVMForPurpose,
 //     which applies the signing rule: it skips a key that verifying could still
@@ -406,14 +424,13 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //     key another listed method that can sign publishes in another form. When
 //     no listed key may sign, its error wraps the reason the latest listed key
 //     was refused: ErrKeyRevoked when that key has a revoked time or the
-//     keyCompromise reason, even one a verifier could still accept. A verifier
-//     should pass the kid.
+//     keyCompromise reason, even one a verifier could still accept.
 //   - kid non-empty → look up by id (full URL "did:...#key-1", "#key-1", bare
-//     "key-1", or another absolute URL). For a bare pin such as "urn:key:1",
+//     "key-1", or another absolute URL). A pin "key-1" selects only "#key-1".
+//     Use the full URL for a path. For a bare pin such as "urn:key:1",
 //     a fragment takes precedence as described by NormalizeVerificationMethodURL.
-//     To look up an absolute ID from a token without interpreting it as a pin,
-//     use DIDDocument.MethodFor. The result may be revoked, its DID deactivated,
-//     and it may be a copy that RequireController refuses.
+//     For lookup by resolved URL, use DIDDocument.MethodFor. The result may
+//     be revoked, its DID deactivated, or its controller invalid.
 //     Apply RequireDocumentOf, revocation timing and purpose authorization
 //     checks separately at the verifier.
 func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMethodEntry, error) {
@@ -432,9 +449,10 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 // as FindVerificationMethod reads them, so either spelling on either side
 // names one method.
 func idInPurposeArray(vmID, did string, arr []string) bool {
-	want := documentID(did, vmID)
+	base := vmurl.At(did)
+	want := base.Resolve(vmID)
 	for _, ref := range arr {
-		if documentID(did, ref) == want {
+		if base.Is(ref, want) {
 			return true
 		}
 	}
