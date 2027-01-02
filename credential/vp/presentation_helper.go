@@ -14,11 +14,11 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/jsonmap"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
-	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 	"github.com/pilacorp/go-credential-sdk/credential/vc"
 )
 
@@ -43,16 +43,16 @@ func extractFieldFromMap(m PresentationData, path string) interface{} {
 }
 
 // requireHolderOrKeyURL is checked before a signing key is looked up. holder is
-// optional (VCDM 2.0 §4.13), but without it only a key written as a full DID URL
+// optional (VCDM 2.0 §4.13), but without it only a key written as a full URL
 // says whose key signs.
 func requireHolderOrKeyURL(holder, key string) error {
 	if holder != "" {
 		return nil
 	}
-	if _, err := verificationmethod.DIDFromVerificationMethodURL(key); err == nil {
+	if document, err := vmurl.Document(key); err == nil && document != "" {
 		return nil
 	}
-	return errors.New("holder is missing: set it, or pass WithVerificationMethodKey with the full DID URL of the signing key")
+	return errors.New("holder is missing: set it, or pass WithVerificationMethodKey with the full URL of the signing key with its fragment (did:...#key); a JSON presentation takes a DID URL only")
 }
 
 // namesNoHolder reports whether a token names neither holder nor iss, so that

@@ -20,7 +20,9 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jwtutil"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/tokenkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -72,7 +74,10 @@ type Signed struct {
 	// vc+sd-jwt, since VC-JOSE-COSE §4.1.2 states the match for the issuer only.
 	// Elsewhere the SDK does not read a header iss.
 	MatchHeaderIss bool
-	Purpose        Purpose
+	// TokenKey holds the type of the key to VC-JOSE-COSE §4.2 (tokenkey.Check): set for
+	// the formats of that specification, so not for a VC 1.1 JWT or a JwtProof2020.
+	TokenKey bool
+	Purpose  Purpose
 	// Kid is the header's key ID; it may be relative to iss. Empty means the
 	// signature names no key, and each key the signer lists for the purpose
 	// is tried (unnamedKey). The VC-JWT and COSE routes refuse an empty kid
@@ -81,6 +86,10 @@ type Signed struct {
 	// Budget counts those tries across the signatures of one verification;
 	// nil gives this signature a budget of its own.
 	Budget *KeyBudget
+	// OwnDIDKey takes only a key that the signer's own DID document defines
+	// under a DID URL. A JwtProof2020 proof sets it: like the other proofs of a
+	// JSON document, it verifies with a DID URL only.
+	OwnDIDKey bool
 	// AcceptKey is the verifier's rule for the key's revoked and expires, nil for
 	// the default (VerificationMethodEntry.RequireUsableToVerify).
 	AcceptKey didresolver.AcceptKeyFunc
@@ -95,11 +104,16 @@ type Check func(publicKey *ecdsa.PublicKey, alg string) error
 // (AssertionMethod) or holder (Authentication), checked against iss in the
 // claims and, with MatchHeaderIss, in Header (§4.1.2); the kid may be relative
 // to iss in the claims. A presentation that names neither holder nor iss is
-// signed by the DID of its kid (signerOfKid). The signer's DID document must be
-// the one asked for, and the key is looked up under the purpose. check runs the
-// format's own signature check; the revocation and purpose checks run only
-// after it succeeds. A Signed whose Purpose is neither AssertionMethod nor
-// Authentication is refused first.
+// signed by the document its kid names (signerOfKid). The signer's document must
+// be the one asked for, and the key is looked up under the purpose.
+//
+// CID 1.0 §2.3 lets that document list a key another document defines, and §3.3
+// then takes the key from the other one, which must list it for the purpose too.
+// It is resolved only once the signer's is seen to list the key (requireListed).
+//
+// check runs the format's own signature check. Whether the key is revoked or
+// expired, in either document, is judged only after it succeeds. A Signed whose
+// Purpose is neither AssertionMethod nor Authentication is refused first.
 func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s Signed, check Check) error {
 	// The key is looked up and authorized under the purpose, so without one
 	// nothing below means anything; refuse before any DID is resolved.
@@ -114,17 +128,29 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if err != nil {
 		return err
 	}
-	kid, err := ResolveKid(s.Kid, s.Registered)
+	kid, err := ResolveKid(s.Kid, s.Registered, s.OwnDIDKey)
 	if err != nil {
 		return err
 	}
 
 	doc, err := resolver.ResolveDocument(ctx, signer)
 	if err != nil {
-		return fmt.Errorf("failed to resolve DID document for issuer %q: %w", errtext.Clip(signer), err)
+		return fmt.Errorf("failed to resolve DID document for signer %q: %w", errtext.Clip(signer), err)
 	}
 	if err := verificationmethod.RequireDocumentOf(doc, signer); err != nil {
 		return err
+	}
+	var held *verificationmethod.VerificationMethodEntry // the signer's copy of another document's method
+	if other := s.otherDocument(kid, signer); other != "" {
+		if held, err = requireListed(doc, s.Purpose.String(), kid); err != nil {
+			return err
+		}
+		if doc, err = resolver.ResolveDocument(ctx, other); err != nil {
+			return fmt.Errorf("failed to resolve the document of verification method %q, which the document of signer %q lists: %w", errtext.Clip(kid), errtext.Clip(signer), err)
+		}
+		if err := verificationmethod.RequireDocumentOf(doc, other); err != nil {
+			return err
+		}
 	}
 	// Strict-purpose check (always on): credentials use proofPurpose =
 	// assertionMethod, presentations use authentication.
@@ -135,7 +161,7 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if kid == "" {
 		vm, err = unnamedKey(doc, signer, s, check, allowed, didmemo.Of(resolver))
 	} else {
-		vm, err = keyFor(doc, s, kid, check)
+		vm, err = keyFor(doc, signer, s, kid, check)
 	}
 	if err != nil {
 		return err
@@ -147,10 +173,40 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if _, _, err := jwtutil.NumericClaim(s.Registered, "iat"); err != nil {
 		return err
 	}
+	if held != nil {
+		if err := held.RequireUsableToVerify(s.AcceptKey); err != nil {
+			return fmt.Errorf("in the document of signer %q: %w", errtext.Clip(signer), err)
+		}
+	}
 	return allowed(vm)
 }
 
-// signer returns the DID whose key must have signed: the one the claims name
+// otherDocument returns the document kid names when that is not the signer's, else
+// "": also for a kid with no fragment, which names none.
+func (s Signed) otherDocument(kid, signer string) string {
+	document, err := vmurl.Document(kid)
+	if err != nil || document == signer || s.OwnDIDKey {
+		return "" // keyFor judges the kid in the signer's document
+	}
+	return document
+}
+
+// requireListed checks that the document of a signer lists url, a key another
+// document defines, under purpose. It returns the copy of the method doc may
+// hold under it or in verificationMethod, else nil. Only its revoked and expires
+// count: CID 1.0 §3.3 takes the method from "the external" document.
+func requireListed(doc *verificationmethod.DIDDocument, purpose, url string) (*verificationmethod.VerificationMethodEntry, error) {
+	if err := verificationmethod.EnsureVMAuthorizedForPurpose(doc, url, purpose); err != nil {
+		return nil, fmt.Errorf("failed to resolve verification method: %w", err)
+	}
+	held, err := doc.MethodFor(purpose, url)
+	if errors.Is(err, verificationmethod.ErrMethodNotFound) {
+		return nil, nil // listed by reference
+	}
+	return held, err
+}
+
+// signer returns the identifier whose document lists the key: the one the claims name
 // (SignerOf), or for a presentation that names none, the one of its kid. With
 // MatchHeaderIss, an iss in the header must name the same one.
 func (s Signed) signer() (string, error) {
@@ -180,14 +236,26 @@ func (s Signed) signer() (string, error) {
 // keyFor checks the signature with the key the document lists under kid for
 // the purpose: CID 1.0 §3.3, as the Data Integrity routes check it, holds the
 // method and the document to the DID the kid names, and the key must be one
-// the format signs with.
-func keyFor(doc *verificationmethod.DIDDocument, s Signed, kid string, check Check) (*verificationmethod.VerificationMethodEntry, error) {
+// the format signs with. With TokenKey, the method must be one that may sign a token
+// of signer.
+func keyFor(doc *verificationmethod.DIDDocument, signer string, s Signed, kid string, check Check) (*verificationmethod.VerificationMethodEntry, error) {
 	vm, err := doc.MethodFor(s.Purpose.String(), kid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve verification method: %w", err)
 	}
+	if s.OwnDIDKey {
+		if _, err := verificationmethod.DIDFromVerificationMethodURL(vm.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := verificationmethod.RequireController(doc, vm); err != nil {
 		return nil, err
+	}
+	if s.TokenKey {
+		if err := tokenkey.Check(signer, tokenkey.Method{ID: vm.ID, Type: vm.Type, HasJWK: vm.PublicKeyJwk != nil,
+			HexKey: vm.PublicKeyHex, MultibaseKey: vm.PublicKeyMultibase}); err != nil {
+			return nil, fmt.Errorf("%w: %w", err, verificationmethod.ErrMethodNotFound)
+		}
 	}
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
@@ -276,13 +344,13 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 				s.Format, maxUnnamedKeys, ErrTooManyKeyTries)
 		}
 		budget.left--
-		vm, err := keyFor(doc, s, id, check)
+		vm, err := keyFor(doc, signer, s, id, check)
 		if err != nil {
 			causes = append(causes, err)
 			continue
 		}
 		if allowed(vm) != nil {
-			other, otherID := sameKeyAllowed(doc, s, ids, vm, allowed)
+			other, otherID := sameKeyAllowed(doc, signer, s, ids, vm, allowed)
 			if other == nil {
 				return vm, nil
 			}
@@ -306,7 +374,7 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 // sameKeyAllowed returns the first of ids that lists the public key of vm and
 // that allowed accepts, nil when there is none. It compares keys and checks no
 // signature, so it takes nothing from the KeyBudget.
-func sameKeyAllowed(doc *verificationmethod.DIDDocument, s Signed, ids []string, vm *verificationmethod.VerificationMethodEntry, allowed func(*verificationmethod.VerificationMethodEntry) error) (*verificationmethod.VerificationMethodEntry, string) {
+func sameKeyAllowed(doc *verificationmethod.DIDDocument, signer string, s Signed, ids []string, vm *verificationmethod.VerificationMethodEntry, allowed func(*verificationmethod.VerificationMethodEntry) error) (*verificationmethod.VerificationMethodEntry, string) {
 	want, err := verificationmethod.ECPubFromVM(vm)
 	if err != nil {
 		return nil, ""
@@ -318,7 +386,7 @@ func sameKeyAllowed(doc *verificationmethod.DIDDocument, s Signed, ids []string,
 		return nil
 	}
 	for _, id := range ids {
-		if other, err := keyFor(doc, s, id, sameKey); err == nil && allowed(other) == nil {
+		if other, err := keyFor(doc, signer, s, id, sameKey); err == nil && allowed(other) == nil {
 			return other, id
 		}
 	}
@@ -334,6 +402,28 @@ type noKeyVerifiesError struct {
 
 func (e *noKeyVerifiesError) Error() string   { return e.text }
 func (e *noKeyVerifiesError) Unwrap() []error { return e.causes }
+
+// JSONProofKey is verificationmethod.ResolveSigningVM for a proof on a JSON
+// document, which Verify takes with a DID URL only (Signed.OwnDIDKey). A pin that
+// is no DID URL of a key is refused before any document is resolved; the key the
+// SDK picks itself is checked once it is known. The error wraps ErrMethodNotFound.
+func JSONProofKey(ctx context.Context, did string, purpose Purpose, pinnedKid string, resolver verificationmethod.ResolverProvider) (*verificationmethod.VerificationMethodEntry, string, error) {
+	if pinnedKid != "" {
+		// Resolve exactly the DID URL we checked. Only tokens can use a bare URN as a key ID.
+		pinnedKid = verificationmethod.NormalizeVerificationMethodURL(did, pinnedKid)
+		if _, err := verificationmethod.DIDFromVerificationMethodURL(pinnedKid); err != nil {
+			return nil, "", err
+		}
+	}
+	vm, url, err := verificationmethod.ResolveSigningVM(ctx, did, purpose.String(), pinnedKid, resolver)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := verificationmethod.DIDFromVerificationMethodURL(url); err != nil {
+		return nil, "", err
+	}
+	return vm, url, nil
+}
 
 // JOSEAlg returns the JOSE algorithm for the key a verification method
 // holds, and false for a key neither format signs with: both carry a 64-byte
@@ -514,8 +604,8 @@ func SignerOf(format string, claims, registered map[string]interface{}, purpose 
 var ErrNoSigner = errors.New("names no signer")
 
 // signerOfKid returns the signer of a presentation that has neither holder nor
-// iss: the DID of its kid. VCDM 2.0 §4.13 makes holder optional and leaves the
-// holder of a presentation without one to the securing mechanism. The kid must
+// iss: the document its kid names. VCDM 2.0 §4.13 makes holder optional and leaves
+// the holder of a presentation without one to the securing mechanism. The kid must
 // be absolute, as VC-JOSE-COSE §4.2 has it for a holder when iss is absent.
 //
 // The kid is then all that says who signed, so only one the signature covers
@@ -531,27 +621,37 @@ func signerOfKid(s Signed) (string, error) {
 			s.Format, ErrNoSigner, jose.ErrMalformed)
 	}
 	kid, _ := s.Header["kid"].(string)
-	did, err := verificationmethod.DIDFromVerificationMethodURL(kid)
-	if err != nil {
-		return "", fmt.Errorf("%s %w: both iss and holder are absent, and its signed header has no kid that is a full DID URL (did:...#key): %w",
-			s.Format, ErrNoSigner, jose.ErrMalformed)
+	document, err := vmurl.Document(kid)
+	want := "a full DID URL (did:...#key) or another absolute URL with a fragment"
+	if s.OwnDIDKey {
+		document, err = verificationmethod.DIDFromVerificationMethodURL(kid)
+		want = "a full DID URL (did:...#key)"
 	}
-	return did, nil
+	if err != nil || document == "" {
+		return "", fmt.Errorf("%s %w: both iss and holder are absent, and its signed header has no kid that is %s: %w",
+			s.Format, ErrNoSigner, want, jose.ErrMalformed)
+	}
+	return document, nil
 }
 
-// ResolveKid resolves a relative kid ("#fragment") against iss, a DID with no
-// fragment, by appending it. vc-jose-cose §4.2 requires an absolute kid when
+// ResolveKid resolves a relative kid ("#fragment") against iss, an identifier
+// with no fragment, by appending it. vc-jose-cose §4.2 requires an absolute kid when
 // iss is absent, so a relative one without iss is refused before any DID is
 // resolved. SignerOf has already required iss to name the signer, so the kid
 // cannot point into another DID's document. Every route that verifies through
-// Verify, JWT and COSE alike, reads a relative kid this way.
-func ResolveKid(kid string, registered map[string]interface{}) (string, error) {
+// Verify, JWT and COSE alike, reads a relative kid this way. ownDIDKey is
+// Signed.OwnDIDKey; only the error text depends on it.
+func ResolveKid(kid string, registered map[string]interface{}, ownDIDKey bool) (string, error) {
 	if !strings.HasPrefix(kid, "#") {
 		return kid, nil
 	}
 	iss, _ := registered["iss"].(string)
 	if iss == "" {
-		return "", fmt.Errorf("relative kid %q requires an iss claim; without one the kid must be a full DID URL (did:...#key): %w", errtext.Clip(kid), jose.ErrMalformed)
+		want := "a full DID URL (did:...#key)"
+		if !ownDIDKey {
+			want += " or another absolute URL"
+		}
+		return "", fmt.Errorf("relative kid %q requires an iss claim; without one the kid must be %s: %w", errtext.Clip(kid), want, jose.ErrMalformed)
 	}
 	return iss + kid, nil
 }

@@ -462,8 +462,10 @@ func (j *JOSEPresentation) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, erro
 // which is how a holder reveals a subset. The signed JWT is untouched. As in
 // vc's Present, a disclosure nested in a concealed claim needs that claim's
 // disclosure selected too (RFC 9901 §7.2, presentation step 2): the refusal
-// is a *ParentDisclosureError, whose Missing field lists what to add. A
-// presentation that already carries a KB-JWT is refused, as in vc's Present.
+// is a *ParentDisclosureError, whose Missing field lists what to add. A claim
+// whose disclosure is selected without those of its concealed children is not
+// refused: it is sent without them. A presentation that already carries a
+// KB-JWT is refused, as in vc's Present.
 func (j *JOSEPresentation) Present(selectedDisclosures []string) (*JOSEPresentation, error) {
 	if j == nil {
 		return nil, errNilPresentation

@@ -395,6 +395,19 @@ func TestJwtProof2020_KidAndVerificationMethodAgree(t *testing.T) {
 	}
 }
 
+// A relative kid needs iss. The error names a DID URL as the way out and no other
+// URL, which such a proof does not take, with proof.verificationMethod or without.
+func TestJwtProof2020_RelativeKidWithoutIss(t *testing.T) {
+	vc := jwtVCBody(jwtIssuer)
+	jwt := signJwtProofJWT(t, jwtKey(t), map[string]interface{}{"alg": "ES256K", "kid": "#key-1"}, map[string]interface{}{"vc": vc, "iat": float64(1704067200)})
+	for _, vm := range []string{"", jwtIssuer + "#key-1"} {
+		ok, err := withJwtProof(vc, jwt, vm).VerifyProof(counted(), "")
+		if ok || !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), "did:...#key") || strings.Contains(err.Error(), "another absolute URL") {
+			t.Errorf("verificationMethod %q: ok = %v, err = %v", vm, ok, err)
+		}
+	}
+}
+
 // With no kid the keys tried are the ones iss lists for the purpose the JWT
 // is checked under: a presentation's among authentication, a credential's
 // among assertionMethod.

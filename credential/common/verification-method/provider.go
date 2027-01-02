@@ -34,8 +34,11 @@ var ErrDIDNotFound = errors.New("verificationmethod: DID not found or deactivate
 // verificationMethod of a proof is not a DID URL or has no fragment, before the
 // DID is resolved; a JwtProof2020 proof names its signer in its JWT, so its
 // verificationMethod is not read that way. And it is returned when the id of the
-// listed method has no fragment. A listed key that may not be used is another
-// error, as ErrKeyRevoked. Use errors.Is to test.
+// listed method has no fragment, on a token only when it is the document's id, when
+// the method has another controller than its document (RequireController), and when a
+// JOSE or COSE token needs a JsonWebKey and the method is of another type
+// (ResolveJOSESigningVM). A
+// listed key that may not be used is another error, as ErrKeyRevoked. Use errors.Is to test.
 var ErrMethodNotFound = errors.New("verificationmethod: no such verification method")
 
 // ErrDIDNotSupported is returned by a ResolverProvider when the DID resolver
@@ -68,6 +71,13 @@ var ErrInvalidDocument = errors.New("verificationmethod: invalid DID document")
 var ErrKeyRevoked = errors.New("verificationmethod: key revoked")
 
 // ResolverProvider resolves a DID Document by DID.
+//
+// The identifier may be any absolute URL, of any scheme and host, and the sender of
+// a token chooses it: it is the issuer, the holder, or the kid up to its "#", read
+// before any signature is checked. An issuer or holder is not even checked to be a
+// URL. So an implementation that fetches what it is asked for must filter it first,
+// by scheme and host ("file:", "http://127.0.0.1/"), and return an error for an
+// identifier it does not serve.
 //
 // Implementations should only concern themselves with fetching/parsing a DID
 // document. Higher-level operations (VM selection, key extraction, purpose

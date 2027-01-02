@@ -126,7 +126,7 @@ func TestVerify_TokenWithoutHolder(t *testing.T) {
 			if err := verify(sign(did+"#key-1", did), vp.WithRequireHolderMatch()); err != nil {
 				t.Errorf("iss, WithRequireHolderMatch: %v", err)
 			}
-			for _, kid := range []string{"#key-1", "key-1", "https://holder.example/keys#key-1", did} {
+			for _, kid := range []string{"#key-1", "key-1", "https://holder.example/keys/1", did} {
 				if err := verify(sign(kid, ""), vp.WithVerifyProof()); !errors.Is(err, jose.ErrMalformed) || !strings.Contains(err.Error(), "full DID URL") {
 					t.Errorf("kid %q: err = %v, want a refusal that asks for a full DID URL", kid, err)
 				}
@@ -176,6 +176,7 @@ func TestVerify_JwtProof2020WithoutHolder(t *testing.T) {
 	}{
 		{name: "absolute kid", kid: did + "#key-1"},
 		{name: "relative kid", kid: "#key-1", wantErr: "full DID URL"},
+		{name: "https kid", kid: "https://holder.example/keys#key-1", wantErr: "full DID URL"},
 		{name: "relative kid and verificationMethod", kid: "#key-1", vm: did + "#key-1", wantErr: "full DID URL"},
 		{name: "relative verificationMethod", kid: did + "#key-1", vm: "#key-1", wantErr: "proof.verificationMethod \"#key-1\" is relative"},
 		{name: "verificationMethod only", vm: did + "#key-1", wantErr: "full DID URL"},
@@ -303,7 +304,7 @@ func TestBuild_WithoutHolder(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, key := range []string{"", "key-1", "#key-1", did} {
-				if _, err := build(vp.WithVerificationMethodKey(key)); err == nil || !strings.Contains(err.Error(), "holder is missing") {
+				if _, err := build(vp.WithVerificationMethodKey(key)); err == nil || !strings.Contains(err.Error(), "holder is missing") || !strings.Contains(err.Error(), "a JSON presentation takes a DID URL only") {
 					t.Errorf("key %q: err = %v, want it to say holder is missing", key, err)
 				}
 			}

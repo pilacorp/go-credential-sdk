@@ -1,14 +1,23 @@
 package verificationmethod
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/pilacorp/go-credential-sdk/credential/internal/eckey"
 )
 
 func TestNormalizeVerificationMethodURL(t *testing.T) {
@@ -282,8 +291,8 @@ func TestRequireController(t *testing.T) {
 		doc := &DIDDocument{ID: "did:example:other"}
 		vm := &VerificationMethodEntry{ID: did + "#key-1", Controller: did}
 		err := RequireController(doc, vm)
-		if err == nil || !strings.Contains(err.Error(), "did:example:other") {
-			t.Fatalf("err = %v, want doc.ID mismatch error", err)
+		if !errors.Is(err, ErrMethodNotFound) || !strings.Contains(err.Error(), "did:example:other") {
+			t.Fatalf("err = %v, want doc.ID mismatch that wraps ErrMethodNotFound", err)
 		}
 	})
 
@@ -291,8 +300,8 @@ func TestRequireController(t *testing.T) {
 		doc := &DIDDocument{ID: did}
 		vm := &VerificationMethodEntry{ID: did + "#key-1", Controller: "did:example:other"}
 		err := RequireController(doc, vm)
-		if err == nil || !strings.Contains(err.Error(), "controller") {
-			t.Fatalf("err = %v, want controller mismatch error", err)
+		if !errors.Is(err, ErrMethodNotFound) || !strings.Contains(err.Error(), "controller") {
+			t.Fatalf("err = %v, want controller mismatch that wraps ErrMethodNotFound", err)
 		}
 	})
 
@@ -552,7 +561,7 @@ func TestResolveSigningVM_TheDIDResolvedForAPinnedKid(t *testing.T) {
 	}{
 		{"relative", did, "key-1", did, nil},
 		{"absolute", "did:example:other", did + "#key-1", did, nil},
-		{"absolute, no fragment", did, did, "", ErrMethodNotFound},
+		{"absolute, no fragment", did, did, did, ErrMethodNotFound},
 		{"an issuer with a fragment", did + "#frag", "key-1", did, nil},
 		{"an issuer that is no DID", "https://issuer.example", "key-1", "https://issuer.example", ErrDIDNotFound},
 	} {
@@ -564,12 +573,280 @@ func TestResolveSigningVM_TheDIDResolvedForAPinnedKid(t *testing.T) {
 	}
 }
 
-// CID 1.0 §3.3 reads the DID from the method's own id: one without a fragment
-// names no key, though the document lists it.
-func TestRequireController_AMethodIDWithoutAFragment(t *testing.T) {
-	const did = "did:example:issuer"
-	err := RequireController(&DIDDocument{ID: did}, &VerificationMethodEntry{ID: did, Controller: did})
-	if !errors.Is(err, ErrMethodNotFound) {
-		t.Errorf("err = %v, want ErrMethodNotFound", err)
+// CID 1.0 §3.3 reads the document from the method's own id. An id without a
+// fragment, the form of the kid in VC-JOSE-COSE §4.2, names none, so its
+// controller alone ties it to the document; the id of the document names no key.
+func TestRequireController_AnyURL(t *testing.T) {
+	for _, doc := range []string{"did:example:issuer", "https://university.example/issuers/565049"} {
+		for _, tc := range []struct {
+			id, controller string
+			ok             bool
+		}{
+			{doc + "#key-1", doc, true},
+			{"#key-1", doc, true},
+			{doc + "/keys/1", doc, true},
+			{doc + "#key-1", "https://b.example/7", false},
+			{"https://b.example/7#key-1", "https://b.example/7", false},
+			{"https://b.example/7#key-1", doc, false},
+			{doc + "/keys/1", "https://b.example/7", false},
+			{doc + "/keys/1", "", false},
+		} {
+			if err := RequireController(&DIDDocument{ID: doc}, &VerificationMethodEntry{ID: tc.id, Controller: tc.controller}); (err == nil) != tc.ok {
+				t.Errorf("document %s, method %s, controller %q: err = %v, want ok %v", doc, tc.id, tc.controller, err, tc.ok)
+			}
+		}
+		for _, id := range []string{doc, "key-1", ""} {
+			if err := RequireController(&DIDDocument{ID: doc}, &VerificationMethodEntry{ID: id, Controller: doc}); !errors.Is(err, ErrMethodNotFound) {
+				t.Errorf("document %s, method %q: err = %v, want ErrMethodNotFound", doc, id, err)
+			}
+		}
+	}
+}
+
+func TestNormalizeVerificationMethodURL_AnyURL(t *testing.T) {
+	const did, web = "did:example:issuer", "https://b.example/7"
+	for kid, want := range map[string]string{
+		"":             "",
+		"key-1":        did + "#key-1",
+		"#key-1":       did + "#key-1",
+		"urn:key:1":    did + "#urn:key:1",
+		did + "#key-1": did + "#key-1",
+		web + "#key-1": web + "#key-1",
+		web + "/keys":  web + "/keys",
+		"urn:b:7#k":    "urn:b:7#k",
+	} {
+		if got := NormalizeVerificationMethodURL(did, kid); got != want {
+			t.Errorf("kid %q: %q, want %q", kid, got, want)
+		}
+	}
+}
+
+// The default of a document that holds methods without a fragment, which sign tokens
+// only. They sign when no other can: beside a method with a fragment that can sign, the
+// pick is the one of the same document without them, also when its key is reported lost.
+// But JOSE and COSE take a JsonWebKey first, whatever its id: VC-JOSE-COSE §4.2, "The value
+// of the type property of the verification method MUST be JsonWebKey". Of an https signer,
+// and under an id without a fragment, they take nothing else.
+func TestSelectDefaultSigningVM_IDsWithoutAFragment(t *testing.T) {
+	for _, did := range []string{"did:example:issuer", "https://university.example/issuers/565049"} {
+		vm := func(id string, key int, change func(*VerificationMethodEntry)) VerificationMethodEntry {
+			k, err := ethcrypto.ToECDSA(bytes.Repeat([]byte{byte(key)}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := NewSecp256k1VM(did, "x", hex.EncodeToString(ethcrypto.CompressPubkey(&k.PublicKey)))
+			m.ID = did + id
+			if change != nil {
+				change(&m)
+			}
+			return m
+		}
+		jwk := func(m *VerificationMethodEntry) {
+			pub, err := ECPubFromVM(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			point, err := eckey.UncompressedBytes(pub) // 0x04, x, y (SEC 1 §2.3.3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b64 := base64.RawURLEncoding.EncodeToString
+			m.Type, m.PublicKeyHex = "JsonWebKey", ""
+			m.PublicKeyJwk = &JWK{Kty: "EC", Crv: "secp256k1", X: b64(point[1:33]), Y: b64(point[33:])}
+		}
+		rsa := func(m *VerificationMethodEntry) {
+			m.Type, m.PublicKeyHex, m.PublicKeyJwk = "JsonWebKey", "", &JWK{Kty: "RSA"}
+		}
+		besideRSA := func(m *VerificationMethodEntry) { m.PublicKeyJwk = &JWK{Kty: "RSA"} }
+		elsewhere := func(m *VerificationMethodEntry) { m.Controller = "did:example:other" }
+		// Only a document built in Go can hold two key members; its key signs under publicKeyHex.
+		two := func(m *VerificationMethodEntry) { m.PublicKeyJwk = &JWK{Kty: "EC", Crv: "secp256k1"} }
+		three := func(m *VerificationMethodEntry) { two(m); m.PublicKeyMultibase = "z1" }
+		// A key on each curve: the JWK is the base point of P-256 (FIPS 186-5, SP 800-186 §3.2.1.3).
+		curves := func(m *VerificationMethodEntry) {
+			m.PublicKeyJwk = &JWK{Kty: "EC", Crv: "P-256", X: "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY", Y: "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"}
+		}
+		lost := func(m *VerificationMethodEntry) { m.RevocationReason = "keyCompromise" }
+		for name, tc := range map[string]struct {
+			vms             []VerificationMethodEntry
+			json, jose, web string // web is jose of an https signer, "" the same; "-": no method can sign
+		}{
+			"beside one with a fragment":               {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#sig", 2, nil)}, "#sig", "#sig", "-"},
+			"after one with a fragment":                {[]VerificationMethodEntry{vm("#sig", 2, nil), vm("/keys/1", 1, nil)}, "#sig", "#sig", "-"},
+			"beside an RSA key":                        {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#key-2", 2, rsa)}, "/keys/1", "-", "-"},
+			"beside a key of another controller":       {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#key-5", 2, elsewhere)}, "/keys/1", "-", "-"},
+			"beside a lost key":                        {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("/keys/2", 2, nil), vm("#old", 2, lost)}, "/keys/1", "-", "-"},
+			"beside a lost JsonWebKey":                 {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("/keys/2", 2, jwk), vm("#old", 2, lost)}, "/keys/1", "/keys/2", ""},
+			"beside a lost key with a fragment":        {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#key-2", 2, nil), vm("#old", 2, lost)}, "#key-2", "#key-2", "-"},
+			"beside a lost JsonWebKey, fragment":       {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#key-2", 2, jwk), vm("/keys/old", 2, lost)}, "#key-2", "#key-2", ""},
+			"lost, beside one with a fragment":         {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#key-2", 2, nil), vm("#old", 1, lost)}, "#key-2", "#key-2", "-"},
+			"beside two key members, fragment":         {[]VerificationMethodEntry{vm("#key-1", 2, two), vm("/keys/1", 1, nil)}, "#key-1", "#key-1", "-"},
+			"beside two, lost":                         {[]VerificationMethodEntry{vm("#key-1", 2, two), vm("/keys/1", 1, nil), vm("#old", 2, lost)}, "#key-1", "#key-1", "-"},
+			"beside two, both lost":                    {[]VerificationMethodEntry{vm("#key-1", 1, two), vm("/keys/1", 1, nil), vm("#old", 1, lost)}, "#key-1", "#key-1", "-"},
+			"beside two, a lower id":                   {[]VerificationMethodEntry{vm("#sig", 2, two), vm("/keys/1", 1, nil)}, "#sig", "#sig", "-"},
+			"beside three key members":                 {[]VerificationMethodEntry{vm("#key-1", 2, three), vm("/keys/1", 1, nil)}, "#key-1", "#key-1", "-"},
+			"two key members beside an RSA key":        {[]VerificationMethodEntry{vm("/keys/1", 1, two), vm("#sig", 2, rsa)}, "/keys/1", "-", "-"},
+			"beside a key with an RSA member":          {[]VerificationMethodEntry{vm("#key-1", 2, besideRSA), vm("/keys/1", 1, nil)}, "/keys/1", "-", "-"},
+			"two key members in both":                  {[]VerificationMethodEntry{vm("/keys/1", 1, two), vm("#sig", 2, two)}, "#sig", "#sig", "-"},
+			"two key members, no fragment":             {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("/keys/2", 2, two)}, "/keys/1", "-", "-"},
+			"a JsonWebKey and a later other form":      {[]VerificationMethodEntry{vm("/keys/1", 1, jwk), vm("/keys/2", 2, nil)}, "/keys/2", "/keys/1", ""},
+			"a JsonWebKey beside a fragment":           {[]VerificationMethodEntry{vm("#sig", 2, nil), vm("/keys/1", 1, jwk)}, "#sig", "/keys/1", ""},
+			"a JsonWebKey of the key of a fragment":    {[]VerificationMethodEntry{vm("#sig", 1, nil), vm("/keys/1", 1, jwk)}, "#sig", "/keys/1", ""},
+			"a JsonWebKey beside one with a fragment":  {[]VerificationMethodEntry{vm("/keys/1", 1, jwk), vm("#sig", 2, jwk)}, "#sig", "#sig", ""},
+			"a JsonWebKey beside a lost one, fragment": {[]VerificationMethodEntry{vm("/keys/1", 1, jwk), vm("#key-2", 2, jwk), vm("#old", 2, lost)}, "#key-2", "/keys/1", ""},
+			"a lost JsonWebKey beside a fragment":      {[]VerificationMethodEntry{vm("/keys/1", 1, jwk), vm("#sig", 2, nil), vm("#old", 1, lost)}, "#sig", "#sig", "/keys/1"},
+			"a JsonWebKey beside two key members":      {[]VerificationMethodEntry{vm("/keys/1", 1, jwk), vm("#key-1", 2, two)}, "#key-1", "/keys/1", ""},
+			"lost, beside a key on each curve":         {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#key-2", 2, curves), vm("#key-3", 3, nil), vm("#old", 3, lost)}, "#key-3", "#key-3", "-"},
+			"lost, and no other key":                   {[]VerificationMethodEntry{vm("/keys/1", 1, nil), vm("#old", 1, lost)}, "/keys/1", "-", "-"},
+			"a JsonWebKey beside an RSA key":           {[]VerificationMethodEntry{vm("/keys/1", 1, jwk), vm("#key-2", 2, rsa)}, "/keys/1", "/keys/1", ""},
+			"a JsonWebKey of a later key, fragments":   {[]VerificationMethodEntry{vm("#key-1", 1, jwk), vm("#key-2", 1, nil)}, "#key-2", "#key-1", ""},
+			"a lost JsonWebKey, and no other key":      {[]VerificationMethodEntry{vm("/keys/1", 1, jwk), vm("#old", 1, lost)}, "/keys/1", "/keys/1", ""},
+		} {
+			doc := NewDIDDocument(did, tc.vms...)
+			if tc.web != "" && !strings.HasPrefix(did, "did:") {
+				tc.jose = tc.web
+			}
+			for i, choose := range []func(*DIDDocument, string) (*VerificationMethodEntry, error){SelectDefaultSigningVM, SelectDefaultJOSESigningVM} {
+				want := did + []string{tc.json, tc.jose}[i]
+				if tc.jose == "-" && i == 1 {
+					got, err := choose(doc, "assertionMethod")
+					if err != nil || requireTokenKey(did, got) == nil && len(signableVMs(doc, []*VerificationMethodEntry{got}, 3)) > 0 {
+						t.Errorf("%s of %s, JOSE: picked %v, %v, want one that cannot sign", name, did, got, err)
+					}
+					continue
+				}
+				if got, err := choose(doc, "assertionMethod"); err != nil || got.ID != want {
+					t.Errorf("%s of %s, JOSE %v: picked %v, %v, want %s", name, did, i == 1, got, err, want)
+				}
+				if !strings.Contains(want, "#") {
+					continue
+				}
+				named := NewDIDDocument(did, slices.DeleteFunc(slices.Clone(tc.vms), func(m VerificationMethodEntry) bool { return !strings.Contains(m.ID, "#") })...)
+				if got, err := choose(named, "assertionMethod"); err != nil || got.ID != want {
+					t.Errorf("%s of %s, JOSE %v, without the ids that have no fragment: picked %v, %v, want %s", name, did, i == 1, got, err, want)
+				}
+			}
+		}
+
+		// The key under an id without a fragment does not hide its JsonWebKey, the latest one.
+		doc := NewDIDDocument(did, vm("/keys/1", 1, nil), vm("#key-1", 2, nil), vm("#key-2", 1, jwk))
+		if got, err := SelectLatestActiveVMForPurpose(doc, "assertionMethod"); err != nil || got.ID != did+"#key-2" {
+			t.Errorf("latest of %s: %v, %v, want #key-2", did, got, err)
+		}
+	}
+}
+
+func testSigningJWK(t *testing.T, owner string) VerificationMethodEntry {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewP256VM(owner, "key-1", &key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Type = "JsonWebKey"
+	return m
+}
+
+func TestResolveJOSESigningVM_OpaquePin(t *testing.T) {
+	const owner, pin, purpose = "https://holder.example/1", "urn:example:key:1", "authentication"
+	absolute := testSigningJWK(t, owner)
+	absolute.ID = pin
+	fragment := absolute
+	fragment.ID = owner + "#" + pin
+	revoked := fragment
+	past := time.Now().Add(-time.Hour)
+	revoked.Revoked = &past
+	dangling := NewDIDDocument(owner, absolute)
+	dangling.Authentication = append(dangling.Authentication, "#"+pin)
+	unauthorized := NewDIDDocument(owner, fragment, absolute)
+	unauthorized.Authentication = []string{pin}
+	// A signer with a fragment can resolve a different document for its fragment pin.
+	// That document cannot supply the signer's fragmentless ID.
+	didKey := absolute
+	didKey.Controller = "did:example:issuer"
+	resolver := NewStaticResolver(NewDIDDocument(didKey.Controller, didKey))
+	if _, _, err := ResolveJOSESigningVM(t.Context(), didKey.Controller+"#part", purpose, pin, resolver); !errors.Is(err, ErrMethodNotFound) {
+		t.Errorf("URN from a different document: %v, want ErrMethodNotFound", err)
+	}
+
+	for _, tc := range []struct {
+		name, pin  string
+		doc        *DIDDocument
+		want       string
+		signingErr error
+	}{
+		{"absolute only", pin, NewDIDDocument(owner, absolute), pin, nil},
+		{"explicit fragment absent", "#" + pin, NewDIDDocument(owner, absolute), "", ErrMethodNotFound},
+		{"both IDs", pin, NewDIDDocument(owner, absolute, fragment), fragment.ID, nil},
+		{"revoked fragment", pin, NewDIDDocument(owner, absolute, revoked), fragment.ID, ErrKeyRevoked},
+		{"unresolved fragment", pin, dangling, "", ErrMethodNotFound},
+		{"unauthorized fragment", pin, unauthorized, fragment.ID, ErrMethodNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm, err := SelectVMForPurpose(tc.doc, purpose, tc.pin)
+			if tc.want == "" {
+				if !errors.Is(err, ErrMethodNotFound) {
+					t.Errorf("selection error = %v, want ErrMethodNotFound", err)
+				}
+			} else if err != nil || vm.ID != tc.want {
+				t.Errorf("selected %v, %v, want %s", vm, err, tc.want)
+			}
+			r := &countingResolver{inner: NewStaticResolver(tc.doc)}
+			_, id, err := ResolveJOSESigningVM(t.Context(), owner, purpose, tc.pin, r)
+			if !errors.Is(err, tc.signingErr) || err == nil && id != tc.want || !slices.Equal(r.dids, []string{owner}) {
+				t.Errorf("signing id %q, err %v, lookups %v, want %q, %v and one holder lookup", id, err, r.dids, tc.want, tc.signingErr)
+			}
+		})
+	}
+}
+
+// CID 1.0 §3.3 step 1. Keep the key valid so only the URL can cause a refusal.
+func TestResolveJOSESigningVM_InvalidURL(t *testing.T) {
+	const did = "https://university.example/issuers/565049"
+	method := testSigningJWK(t, did)
+	const valid = "https://keys.example:443/1"
+	for _, url := range []string{valid, "https://", "https://keys.example:bad/1", "https://keys.example:bad/1#key-1"} {
+		method.ID = url
+		for _, pin := range []string{url, ""} {
+			r := &countingResolver{inner: NewStaticResolver(NewDIDDocument(did, method))}
+			_, id, err := ResolveJOSESigningVM(t.Context(), did, "assertionMethod", pin, r)
+			if url == valid {
+				if err != nil || id != valid {
+					t.Errorf("pin %q: got %q, %v, want %s", pin, id, err, valid)
+				}
+			} else if !errors.Is(err, ErrMethodNotFound) || pin != "" && len(r.dids) != 0 {
+				t.Errorf("method %s, pin %q: err = %v after resolving %q", url, pin, err, r.dids)
+			}
+		}
+	}
+}
+
+// A fragment that holds "://" is read as a full URL; the URL the error names signs.
+func TestResolveSigningVM_FragmentThatReadsAsAURL(t *testing.T) {
+	const did, fragment = "did:example:issuer", "awskms://key/1"
+	key := NewSecp256k1VM(did, fragment, "04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")
+	resolver := NewStaticResolver(NewDIDDocument(did, key))
+	_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", fragment, resolver)
+	if want := strconv.Quote(did + "#" + fragment); !errors.Is(err, ErrMethodNotFound) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want ErrMethodNotFound that names %s", err, want)
+	}
+	for _, pin := range []string{did + "#" + fragment, "#" + fragment} {
+		if _, url, err := ResolveSigningVM(context.Background(), did, "assertionMethod", pin, resolver); err != nil || url != did+"#"+fragment {
+			t.Errorf("pin %s: %s, %v", pin, url, err)
+		}
+	}
+	// A pin that has a "#" already says where its fragment starts.
+	const site = "https://i.example/1"
+	resolver = NewStaticResolver(NewDIDDocument(did, key), &DIDDocument{ID: site})
+	for _, pin := range []string{
+		site + "#key-9", site + "#https://key/9", did + "#key-9", did + "#awskms://key/9", "#key-9", "#awskms://key/9",
+	} {
+		_, _, err := ResolveSigningVM(context.Background(), did, "assertionMethod", pin, resolver)
+		if !errors.Is(err, ErrMethodNotFound) || strings.Contains(err.Error(), "fragment pin") {
+			t.Errorf("pin %s: err = %v, want ErrMethodNotFound without another pin", pin, err)
+		}
 	}
 }

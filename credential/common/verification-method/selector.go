@@ -104,7 +104,7 @@ func vmMatchesKind(vm *VerificationMethodEntry, kind KeyKind) bool {
 // highest sequential `#key-N` index, by the preference of SelectDefaultSigningVM:
 // it passes over a JsonWebKey whose key another listed method that can sign
 // publishes in another form, and takes a key that a method reports lost only
-// when nothing else is active.
+// when nothing else is active. A method without a fragment in its id is not put last.
 // Active means the method may sign now: the DID is not deactivated
 // (RequireDocumentOf says how that is read), and the method has no revoked
 // time, a future one included, no hard reason (keyCompromise) and is not expired. It may still hold a key the
@@ -223,6 +223,10 @@ func latestVM(doc *DIDDocument, vms []*VerificationMethodEntry) *VerificationMet
 //   - a key that any method of the document reports lost (keyCompromise, or
 //     revoked with no reason), unless nothing else can sign.
 //
+// A method whose id has no fragment signs only when no method with one can, since no JSON proof
+// can name it, and one with several key members only when no method with one key member and a fragment can.
+// Revoke every method that holds a lost key.
+//
 // So a later JsonWebKey of another key is taken before an older Multikey. VC
 // DI-ECDSA §2.1.1 expresses the keys of its suites as Multikey: for a JSON-LD
 // proof, pin that method when the document has both.
@@ -241,20 +245,28 @@ func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMeth
 
 // SelectDefaultJOSESigningVM is SelectDefaultSigningVM for JOSE and COSE
 // (vc+jwt, vp+jwt, vc+sd-jwt, vp+sd-jwt, vc+cose, vp+cose): the latest
-// JsonWebKey that can sign and whose key no method reports lost; when
-// there is none, what SelectDefaultSigningVM gives. With a controlled identifier
+// JsonWebKey that can sign and whose key no method reports lost, one with a
+// fragment in its id before one without; when there is none, what
+// SelectDefaultSigningVM gives among the methods that may sign these formats, so a
+// JsonWebKey whose key is reported lost signs when no other method may. With a controlled identifier
 // document, VC-JOSE-COSE §4.2 requires the type JsonWebKey and the key in
-// publicKeyJwk. So a new key does not sign these formats while an older
-// JsonWebKey can, unless it is published as a later JsonWebKey. Like
+// publicKeyJwk, so a JsonWebKey without a fragment is taken before a method of
+// another type with one. So a new key does not sign these formats while an older
+// JsonWebKey can, unless it is published as a later JsonWebKey.
+//
+// A method of another type may sign these formats only from the document of a DID,
+// under an id with a fragment. Another one is returned only when no method can sign
+// them, and ResolveJOSESigningVM refuses it. Like
 // SelectDefaultSigningVM it returns a sole method without checking purpose; call
 // EnsureVMAuthorizedForPurpose on the result.
 func SelectDefaultJOSESigningVM(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
 	return defaultSigningVM(doc, purpose, true)
 }
 
-// defaultSigningVM is the body of the two default selectors; preferJWK takes a
-// JsonWebKey first.
-func defaultSigningVM(doc *DIDDocument, purpose string, preferJWK bool) (*VerificationMethodEntry, error) {
+// defaultSigningVM is the body of the two default selectors; jose takes a
+// JsonWebKey first, whatever the form of its id, and leaves out a method that may not
+// sign a JOSE or COSE token (requireTokenKey).
+func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*VerificationMethodEntry, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("did document is nil")
 	}
@@ -274,20 +286,32 @@ func defaultSigningVM(doc *DIDDocument, purpose string, preferJWK bool) (*Verifi
 	if err != nil {
 		return nil, err
 	}
-	signable := signableVMs(doc, active)
-	if len(signable) == 0 {
-		return latestVM(doc, active), nil
+	canSign := func(most int) []*VerificationMethodEntry {
+		vms := signableVMs(doc, active, most)
+		if jose {
+			vms = filterVMs(vms, func(vm *VerificationMethodEntry) bool { return requireTokenKey(doc.ID, vm) == nil })
+		}
+		return vms
 	}
-
+	single := canSign(1)
+	signable := namedFirst(single)
 	forms := newKeyForms(doc, signable)
-	if preferJWK {
-		jwk := latestVM(doc, filterVMs(signable, func(vm *VerificationMethodEntry) bool {
+	if jose {
+		jwks := filterVMs(single, func(vm *VerificationMethodEntry) bool {
 			return isJWKMethod(vm) && !forms.isCompromised(vm)
-		}))
-		if jwk != nil {
+		})
+		if jwk := latestVM(doc, namedFirst(jwks)); jwk != nil {
 			return jwk, nil
 		}
 	}
+	if len(signable) == 0 || !strings.Contains(signable[0].ID, "#") {
+		if several := namedFirst(canSign(3)); len(several) == 0 {
+			return latestVM(doc, active), nil
+		} else if len(signable) == 0 || strings.Contains(several[0].ID, "#") {
+			return latestVM(doc, several), nil
+		}
+	}
+
 	return forms.pick(doc, signable), nil
 }
 
@@ -323,12 +347,12 @@ func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationM
 }
 
 // signableVMs returns the methods of active, in their order, that the SDK can
-// sign with: vm belongs to doc and holds one key, on secp256k1 or P-256. A
+// sign with: vm belongs to doc, its key is on secp256k1 or P-256. With most 1, a
 // method with several key members is left out because its readers do not agree
 // on which one counts. The use, alg and key_ops of a JWK are held to signing on
 // secp256k1 only (ECPubFromJWK), so a P-256 key that rules signing out is still
 // taken when the document lists it for the purpose.
-func signableVMs(doc *DIDDocument, active []*VerificationMethodEntry) []*VerificationMethodEntry {
+func signableVMs(doc *DIDDocument, active []*VerificationMethodEntry, most int) []*VerificationMethodEntry {
 	return filterVMs(active, func(vm *VerificationMethodEntry) bool {
 		members := 0
 		for _, present := range []bool{vm.PublicKeyHex != "", vm.PublicKeyMultibase != "", vm.PublicKeyJwk != nil} {
@@ -336,15 +360,21 @@ func signableVMs(doc *DIDDocument, active []*VerificationMethodEntry) []*Verific
 				members++
 			}
 		}
-		if members != 1 || RequireController(doc, vm) != nil {
+		if members < 1 || members > most || RequireController(doc, vm) != nil {
 			return false
 		}
-		if _, ok := VMKeyKind(vm); !ok {
-			return false
-		}
+		kind, ok := VMKeyKind(vm)
 		_, err := ECPubFromVM(vm)
-		return err == nil // false for RSA, which VMKeyKind knows
+		return ok && err == nil && kind != KeyRSA
 	})
+}
+
+// namedFirst leaves out an id without a fragment, which verifies on tokens only, unless all are so.
+func namedFirst(vms []*VerificationMethodEntry) []*VerificationMethodEntry {
+	if named := filterVMs(vms, func(vm *VerificationMethodEntry) bool { return strings.Contains(vm.ID, "#") }); len(named) > 0 {
+		return named
+	}
+	return vms
 }
 
 // latestActiveVM returns, among the methods activeVMs finds active, the one
@@ -354,7 +384,7 @@ func latestActiveVM(doc *DIDDocument, purpose, kind string, match func(*Verifica
 	if err != nil {
 		return nil, err
 	}
-	return newKeyForms(doc, signableVMs(doc, active)).pick(doc, active), nil
+	return newKeyForms(doc, namedFirst(signableVMs(doc, active, 1))).pick(doc, active), nil
 }
 
 // errNoActiveVM reports that no method listed for purpose may be used; kind,
@@ -378,8 +408,12 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //     was refused: ErrKeyRevoked when that key has a revoked time or the
 //     keyCompromise reason, even one a verifier could still accept. A verifier
 //     should pass the kid.
-//   - kid non-empty → look up by id (full URL "did:...#key-1", "#key-1", or
-//     bare "key-1"); the returned VM may be revoked and its DID deactivated.
+//   - kid non-empty → look up by id (full URL "did:...#key-1", "#key-1", bare
+//     "key-1", or another absolute URL). For a bare pin such as "urn:key:1",
+//     a fragment takes precedence as described by NormalizeVerificationMethodURL.
+//     To look up an absolute ID from a token without interpreting it as a pin,
+//     use DIDDocument.MethodFor. The result may be revoked, its DID deactivated,
+//     and it may be a copy that RequireController refuses.
 //     Apply RequireDocumentOf, revocation timing and purpose authorization
 //     checks separately at the verifier.
 func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMethodEntry, error) {
@@ -390,11 +424,7 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 		return nil, fmt.Errorf("did document is nil")
 	}
 
-	vm, err := doc.MethodFor(purpose, NormalizeVerificationMethodURL(doc.ID, kid))
-	if err != nil {
-		return nil, err
-	}
-	return vm, nil
+	return doc.methodForPin(purpose, kid, NormalizeVerificationMethodURL(doc.ID, kid))
 }
 
 // idInPurposeArray reports whether vmID appears in the relationship array.

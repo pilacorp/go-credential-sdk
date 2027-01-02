@@ -1278,8 +1278,9 @@ func TestJOSEStrict_ErrorTextBoundedForPayloadValues(t *testing.T) {
 	}
 }
 
-// CID 1.0 §3.3 on the JOSE route, as on the Data Integrity ones: a method
-// whose controller, or whose DID, is not the document's is refused.
+// CID 1.0 §3.3 on the JOSE route: a method of the issuer under another controller
+// is refused, and so is a copy of another DID's method that DID's own document
+// does not confirm.
 func TestJOSEStrict_VerificationMethodControllerChecked(t *testing.T) {
 	const did, other = "did:example:jose-ctl", "did:example:other"
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1301,7 +1302,7 @@ func TestJOSEStrict_VerificationMethodControllerChecked(t *testing.T) {
 		vmDID, controller, want string
 	}{
 		"controller of another DID": {did, other, "controller"},
-		"method of another DID":     {other, other, "is not the DID"},
+		"method of another DID":     {other, other, "failed to resolve the document of verification method"},
 	} {
 		vm := mustP256VM(t, tc.vmDID, "key-1", &priv.PublicKey)
 		vm.Controller = tc.controller

@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/tokenkey"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 )
 
 // DIDFromVerificationMethodURL returns the DID of a verification method URL,
@@ -86,23 +88,46 @@ func requireActive(doc *DIDDocument) error {
 }
 
 // RequireController checks that vm belongs to doc. CID 1.0 §3.3 takes the
-// DID from the verification method URL and requires both the document id and
-// the method's controller to equal that DID. A method id written relative
-// ("#k1") is read against the document id, as the lookups read it.
+// document from the verification method URL and requires both the document id and
+// the method's controller to equal it, whatever the scheme of the URL, which has to
+// be valid: "https://" is refused. Of a DID URL with a fragment only the DID is
+// checked. A method
+// id written relative ("#k1") is read against the document id, as the lookups
+// read it. An id with no fragment, which VC-JOSE-COSE §4.2 shows for a kid, names
+// no document: its controller must be doc, and it is not doc.ID, which names the
+// document itself. Such an id may be any URL, also one under another party's name:
+// it proves only that doc lists the key, never that this party does. A caller that
+// needs a DID URL asks DIDFromVerificationMethodURL. Every refusal of a method wraps
+// ErrMethodNotFound.
 func RequireController(doc *DIDDocument, vm *VerificationMethodEntry) error {
 	if doc == nil || vm == nil {
 		return fmt.Errorf("verification method controller cannot be checked without a document and a method")
 	}
 	id := documentID(doc.ID, vm.ID)
-	did, err := DIDFromVerificationMethodURL(id)
+	owner, err := vmurl.Document(id)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", err, ErrMethodNotFound)
 	}
-	if doc.ID != did {
-		return fmt.Errorf("DID document id %q is not the DID %q that verification method %q belongs to", errtext.Clip(doc.ID), errtext.Clip(did), errtext.Clip(id))
+	if id == doc.ID {
+		return fmt.Errorf("verification method %q has the id of its document, so it names no key: %w", errtext.Clip(id), ErrMethodNotFound)
 	}
-	if vm.Controller != did {
-		return fmt.Errorf("verification method %q controller %q is not the DID %q it belongs to", errtext.Clip(id), errtext.Clip(vm.Controller), errtext.Clip(did))
+	if owner == "" {
+		owner = doc.ID
+	}
+	if doc.ID != owner {
+		return fmt.Errorf("DID document id %q is not the DID %q that verification method %q belongs to: %w", errtext.Clip(doc.ID), errtext.Clip(owner), errtext.Clip(id), ErrMethodNotFound)
+	}
+	if vm.Controller != owner {
+		return fmt.Errorf("verification method %q controller %q is not the DID %q it belongs to: %w", errtext.Clip(id), errtext.Clip(vm.Controller), errtext.Clip(owner), ErrMethodNotFound)
+	}
+	return nil
+}
+
+// requireTokenKey checks that vm may sign a JOSE or COSE token of signer
+// (tokenkey.Check). vm.ID is absolute, as the lookups return it.
+func requireTokenKey(signer string, vm *VerificationMethodEntry) error {
+	if err := tokenkey.Check(signer, tokenKeyMethod(vm)); err != nil {
+		return fmt.Errorf("%w: %w", err, ErrMethodNotFound)
 	}
 	return nil
 }

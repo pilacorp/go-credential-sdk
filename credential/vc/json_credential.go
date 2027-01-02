@@ -23,6 +23,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/legacydoc"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/optrules"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/proofset"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/signerkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 )
 
@@ -292,7 +293,7 @@ func (e *JSONCredential) resolveSigningVMEntry(opts ...CredentialOpt) (*verifica
 
 	options := getOptions(opts...)
 
-	return verificationmethod.ResolveSigningVM(context.Background(), issuer, "assertionMethod", options.verificationMethodKey, options.resolver)
+	return signerkey.JSONProofKey(context.Background(), issuer, signerkey.AssertionMethod, options.verificationMethodKey, options.resolver)
 }
 
 // GetSigningInput returns the SHA-256 digest of the canonicalized document

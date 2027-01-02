@@ -128,7 +128,8 @@ func NewP256MultikeyVM(did, fragment string, pub *ecdsa.PublicKey) (Verification
 }
 
 // NewP256VM builds a JsonWebKey2020 verification method from a P-256 public key.
-// Used by ecdsa-rdfc-2019 and ecdsa-sd-2023.
+// Used by ecdsa-rdfc-2019 and ecdsa-sd-2023. A key that ResolveJOSESigningVM needs as
+// a JsonWebKey has to have its Type set to "JsonWebKey".
 func NewP256VM(did, fragment string, pub *ecdsa.PublicKey) (VerificationMethodEntry, error) {
 	if pub == nil {
 		return VerificationMethodEntry{}, fmt.Errorf("NewP256VM requires a non-nil public key")

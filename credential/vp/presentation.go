@@ -360,8 +360,9 @@ func WithSkipVCValidation() PresentationOpt {
 	}
 }
 
-// WithBaseURL sets the URL DIDs are read from over HTTP: the holder's, and those
-// the embedded credentials need. Of this option and WithResolver the later one
+// WithBaseURL sets the URL DIDs are read from over HTTP: the holder's, those of
+// other parties whose keys its document lists, the one whose key a JSON presentation or
+// a token without a holder names, and those the embedded credentials need. Of this option and WithResolver the later one
 // is used. An empty baseURL is read as vc.WithBaseURL reads it.
 func WithBaseURL(baseURL string) PresentationOpt {
 	return func(p *presentationOptions) {
@@ -369,22 +370,32 @@ func WithBaseURL(baseURL string) PresentationOpt {
 	}
 }
 
-// WithVerificationMethodKey sets the verification method fragment used when
-// signing — e.g. "key-2". When omitted, the SDK resolves the holder DID and
-// picks one listed for authentication: the choice of
-// verificationmethod.SelectDefaultSigningVM, and for JOSE and COSE
-// verificationmethod.SelectDefaultJOSESigningVM.
+// WithVerificationMethodKey pins the signing method by ID or fragment.
+// Use "#key-2" to force a fragment. A pin containing "://" can name another
+// method. For a bare URN, token builders prefer an existing fragment
+// (see verificationmethod.NormalizeVerificationMethodURL).
+//
+// Without a pin the SDK selects a method listed for authentication in the
+// holder's document using verificationmethod.SelectDefaultSigningVM or,
+// for VC-JOSE-COSE formats, verificationmethod.SelectDefaultJOSESigningVM.
 //
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
 // on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
 // VM may not be your signer's, and signing fails.
 //
-// A presentation without a holder needs the full DID URL of the key, such as
-// "did:example:123#key-2": nothing else says whose key it is.
+// A presentation without a holder needs the full URL of the key with its fragment,
+// such as "did:example:123#key-2": nothing else says whose key it is.
 //
 // On a JSON presentation a full DID URL may name a key of another DID, to add that
 // party's proof. Under WithRequireHolderMatch, Verify refuses the presentation with
-// ErrSignerNotHolder unless the holder signs it too.
+// ErrSignerNotHolder unless the holder signs it too. A JWT, SD-JWT or COSE
+// presentation is signed by its holder alone: Verify refuses one signed with
+// the key of a DID other than the holder it names, unless the holder's own document
+// lists that key for authentication. That key, a key of a holder that is not a DID,
+// and one whose id has no "#" must be a JsonWebKey with only publicKeyJwk
+// (VC-JOSE-COSE §4.2). A type mismatch wraps verificationmethod.ErrMethodNotFound.
+// If the key is also revoked, signing reports verificationmethod.ErrKeyRevoked
+// first, while Verify checks type first. A VP 1.1 JWT takes any type.
 //
 // For JSON presentations pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on
@@ -640,10 +651,11 @@ var ErrSignerNotHolder = errors.New("the presentation is not signed by its holde
 // holder made the presentation (see there): pass WithExpectedChallenge too,
 // without WithAcceptUnsignedChallenge.
 //
-// On a JWT, vp+sd-jwt or COSE presentation and on a JwtProof2020 proof the key is
-// always looked up in the DID document of the holder, or of iss when the token
-// names no holder. One that names neither is signed by the DID of the kid in its
-// signed header: Verify accepts it, and this option refuses it. A token whose iss
+// On a JWT, vp+sd-jwt or COSE presentation and on a JwtProof2020 proof the document
+// of the holder, or of iss when the token names no holder, must always list the
+// key, and for JwtProof2020 define it too. One that names neither is signed by the
+// identifier before the "#" of the kid in its signed header: Verify accepts it, and
+// this option refuses it. A token whose iss
 // alone names the signer passes, so a caller that reads holder must still check
 // that it is not empty. A vp+sd-jwt that may be withholding its holder is refused.
 //
@@ -704,9 +716,10 @@ func requireVerifier(options *presentationOptions) error {
 	return nil
 }
 
-// WithResolver sets the resolver DIDs are read with: the holder's, and those the
-// embedded credentials need. Of this option and WithBaseURL the later one is
-// used. A nil interface changes nothing.
+// WithResolver sets the resolver DIDs are read with: the holder's, those of other
+// parties whose keys its document lists, the one whose key a JSON presentation or a token
+// without a holder names, and those the embedded credentials need. Of
+// this option and WithBaseURL the later one is used. A nil interface changes nothing.
 func WithResolver(resolver verificationmethod.ResolverProvider) PresentationOpt {
 	return func(p *presentationOptions) {
 		p.didSource.UseResolver(resolver)

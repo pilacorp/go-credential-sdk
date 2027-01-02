@@ -379,10 +379,12 @@ func (j *JOSECredential) DecodedDisclosures() ([]sdjwt.DecodedDisclosure, error)
 // The refusal is a *ParentDisclosureError, which matches
 // ErrParentDisclosureNotSelected; its Missing field lists every disclosure
 // the selection lacks, each chain innermost first, so presenting again with
-// them added passes this check. A credential that already carries a KB-JWT
-// is refused, as a Holder that receives an SD-JWT+KB rejects it (§7.2).
-// The issuer-signed JWT is untouched, so the signature still verifies; what
-// changes is how much of the payload can be reconstructed from it.
+// them added passes this check. A claim whose disclosure is selected without
+// those of its concealed children is not refused: it is sent without them.
+// A credential that already carries a KB-JWT is refused, as a Holder that
+// receives an SD-JWT+KB rejects it (§7.2). The issuer-signed JWT is
+// untouched, so the signature still verifies; what changes is how much of the
+// payload can be reconstructed from it.
 func (j *JOSECredential) Present(selectedDisclosures []string) (Credential, error) {
 	if j == nil {
 		return nil, errNilCredential
