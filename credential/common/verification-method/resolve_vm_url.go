@@ -122,8 +122,8 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	return vm, vm.ID, nil
 }
 
-// A bare pin such as "urn:example:key:1" may already name a fragment. Never
-// switch keys if the fragment exists or its reference is unresolved.
+// A fragment defined in verificationMethod takes precedence over a bare URN.
+// An embedded method or reference blocks the fallback only for its own purpose.
 func (d *DIDDocument) methodForPin(purpose, pin, normalized string) (*VerificationMethodEntry, error) {
 	vm, err := d.MethodFor(purpose, normalized)
 	if !errors.Is(err, ErrMethodNotFound) || !strings.Contains(pin, ":") {

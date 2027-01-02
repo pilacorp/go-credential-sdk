@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
+	"github.com/pilacorp/go-credential-sdk/credential/vc"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
 	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
@@ -135,6 +136,70 @@ func TestVerify_TokenOfAKeyTheHolderLists(t *testing.T) {
 	}
 }
 
+func TestBuild_PinnedURN(t *testing.T) {
+	const pin = "urn:example:key:1"
+	provider := mustP256Signer(t)
+	fragment := mustP256VM(t, testDID, "default", provider.Public())
+	fragment.Type = "JsonWebKey"
+	// Both IDs use the same key, so verification alone cannot detect an ignored pin.
+	urn := fragment
+	urn.ID = pin
+	resolver := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(testDID, fragment, urn))
+
+	t.Run("vp+jwt", func(t *testing.T) {
+		p, err := vp.NewJOSEPresentation(joseVPContents(testDID), vp.WithResolver(resolver), vp.WithVerificationMethodKey(pin))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.AddProofByProvider(provider); err != nil {
+			t.Fatal(err)
+		}
+		checkTokenKID(t, p, pin)
+		if err := p.Verify(vp.WithResolver(resolver)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("vc+jwt", func(t *testing.T) {
+		contents := vc.CredentialContents{
+			Context: []interface{}{v2Context},
+			Types:   []string{"VerifiableCredential"},
+			Issuer:  testDID,
+			Subject: []vc.Subject{{ID: "did:example:subject"}},
+		}
+		c, err := vc.NewJOSECredential(contents, vc.WithResolver(resolver), vc.WithVerificationMethodKey(pin))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddProofByProvider(provider); err != nil {
+			t.Fatal(err)
+		}
+		checkTokenKID(t, c, pin)
+		if err := c.Verify(vc.WithResolver(resolver)); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func checkTokenKID(t *testing.T, token interface{ Serialize() (any, error) }, want string) {
+	t.Helper()
+	raw, err := token.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact, ok := raw.(string)
+	if !ok {
+		t.Fatalf("serialized token is %T", raw)
+	}
+	header, err := jws.UnverifiedHeader(compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := header.Kid(); got != want {
+		t.Errorf("kid = %q, want %q", got, want)
+	}
+}
+
 // The two methods use distinct keys on the same curve. An algorithm check
 // alone cannot tell whether the signer's key matches the selected kid.
 func TestBuild_MixedKeys(t *testing.T) {
@@ -160,18 +225,7 @@ func TestBuild_MixedKeys(t *testing.T) {
 		if err := p.Verify(resolver); err != nil {
 			t.Fatal(err)
 		}
-		raw, err := p.Serialize()
-		if err != nil {
-			t.Fatal(err)
-		}
-		compact, ok := raw.(string)
-		if !ok {
-			t.Fatalf("serialized token is %T", raw)
-		}
-		header, err := jws.UnverifiedHeader(compact)
-		if err != nil || header.Kid() != want {
-			t.Fatalf("header %v, %v, want kid %q", header, err, want)
-		}
+		checkTokenKID(t, p, want)
 	}
 	p, err := vp.NewJOSEPresentation(contents, resolver)
 	if err != nil {
