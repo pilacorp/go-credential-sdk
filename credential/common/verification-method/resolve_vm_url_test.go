@@ -736,20 +736,90 @@ func TestSelectDefaultSigningVM_IDsWithoutAFragment(t *testing.T) {
 	}
 }
 
-// "If vmIdentifier is not a valid URL, an error MUST be raised" (CID 1.0 §3.3 step 1); the URL Standard §4.4
-// refuses an https URL with no host and a port that is no number. Such a pin is refused before any document is asked
-// for, and such a method, which is the only one here, is not signed with by default.
+func testSigningJWK(t *testing.T, owner string) VerificationMethodEntry {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewP256VM(owner, "key-1", &key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Type = "JsonWebKey"
+	return m
+}
+
+func TestResolveJOSESigningVM_OpaquePin(t *testing.T) {
+	const owner, pin, purpose = "https://holder.example/1", "urn:example:key:1", "authentication"
+	absolute := testSigningJWK(t, owner)
+	absolute.ID = pin
+	fragment := absolute
+	fragment.ID = owner + "#" + pin
+	revoked := fragment
+	past := time.Now().Add(-time.Hour)
+	revoked.Revoked = &past
+	dangling := NewDIDDocument(owner, absolute)
+	dangling.Authentication = append(dangling.Authentication, "#"+pin)
+	unauthorized := NewDIDDocument(owner, fragment, absolute)
+	unauthorized.Authentication = []string{pin}
+	// A signer with a fragment can resolve a different document for its fragment pin.
+	// That document cannot supply the signer's fragmentless ID.
+	didKey := absolute
+	didKey.Controller = "did:example:issuer"
+	resolver := NewStaticResolver(NewDIDDocument(didKey.Controller, didKey))
+	if _, _, err := ResolveJOSESigningVM(t.Context(), didKey.Controller+"#part", purpose, pin, resolver); !errors.Is(err, ErrMethodNotFound) {
+		t.Errorf("URN from a different document: %v, want ErrMethodNotFound", err)
+	}
+
+	for _, tc := range []struct {
+		name, pin  string
+		doc        *DIDDocument
+		want       string
+		signingErr error
+	}{
+		{"absolute only", pin, NewDIDDocument(owner, absolute), pin, nil},
+		{"explicit fragment absent", "#" + pin, NewDIDDocument(owner, absolute), "", ErrMethodNotFound},
+		{"both IDs", pin, NewDIDDocument(owner, absolute, fragment), fragment.ID, nil},
+		{"revoked fragment", pin, NewDIDDocument(owner, absolute, revoked), fragment.ID, ErrKeyRevoked},
+		{"unresolved fragment", pin, dangling, "", ErrMethodNotFound},
+		{"unauthorized fragment", pin, unauthorized, fragment.ID, ErrMethodNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm, err := SelectVMForPurpose(tc.doc, purpose, tc.pin)
+			if tc.want == "" {
+				if !errors.Is(err, ErrMethodNotFound) {
+					t.Errorf("selection error = %v, want ErrMethodNotFound", err)
+				}
+			} else if err != nil || vm.ID != tc.want {
+				t.Errorf("selected %v, %v, want %s", vm, err, tc.want)
+			}
+			r := &countingResolver{inner: NewStaticResolver(tc.doc)}
+			_, id, err := ResolveJOSESigningVM(t.Context(), owner, purpose, tc.pin, r)
+			if !errors.Is(err, tc.signingErr) || err == nil && id != tc.want || !slices.Equal(r.dids, []string{owner}) {
+				t.Errorf("signing id %q, err %v, lookups %v, want %q, %v and one holder lookup", id, err, r.dids, tc.want, tc.signingErr)
+			}
+		})
+	}
+}
+
+// CID 1.0 §3.3 step 1. Keep the key valid so only the URL can cause a refusal.
 func TestResolveJOSESigningVM_InvalidURL(t *testing.T) {
 	const did = "https://university.example/issuers/565049"
-	for _, url := range []string{"https://", "https://keys.example:bad/1", "https://keys.example:bad/1#key-1"} {
-		method := NewSecp256k1VM(did, "x", "04e962c45627a43f3bec0af18c6c780ddbacceb8275b5204d494bc2cc44dc96d9805e64ee5ffeb6d05ed37284636c7cf6bfbaaa0d131f950cecc43110ac5510cad")
+	method := testSigningJWK(t, did)
+	const valid = "https://keys.example:443/1"
+	for _, url := range []string{valid, "https://", "https://keys.example:bad/1", "https://keys.example:bad/1#key-1"} {
 		method.ID = url
-		r := &countingResolver{inner: NewStaticResolver(NewDIDDocument(did, method))}
-		if _, _, err := ResolveJOSESigningVM(context.Background(), did, "assertionMethod", url, r); !errors.Is(err, ErrMethodNotFound) || len(r.dids) != 0 {
-			t.Errorf("pin %s: err = %v after resolving %q, want ErrMethodNotFound before any", url, err, r.dids)
-		}
-		if _, _, err := ResolveJOSESigningVM(context.Background(), did, "assertionMethod", "", r); !errors.Is(err, ErrMethodNotFound) {
-			t.Errorf("only method %s: err = %v, want ErrMethodNotFound", url, err)
+		for _, pin := range []string{url, ""} {
+			r := &countingResolver{inner: NewStaticResolver(NewDIDDocument(did, method))}
+			_, id, err := ResolveJOSESigningVM(t.Context(), did, "assertionMethod", pin, r)
+			if url == valid {
+				if err != nil || id != valid {
+					t.Errorf("pin %q: got %q, %v, want %s", pin, id, err, valid)
+				}
+			} else if !errors.Is(err, ErrMethodNotFound) || pin != "" && len(r.dids) != 0 {
+				t.Errorf("method %s, pin %q: err = %v after resolving %q", url, pin, err, r.dids)
+			}
 		}
 	}
 }

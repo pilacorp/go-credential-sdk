@@ -409,8 +409,11 @@ func errNoActiveVM(doc *DIDDocument, purpose, kind string) error {
 //     keyCompromise reason, even one a verifier could still accept. A verifier
 //     should pass the kid.
 //   - kid non-empty → look up by id (full URL "did:...#key-1", "#key-1", bare
-//     "key-1", or another absolute URL); the returned VM may be revoked, its DID
-//     deactivated, and it may be a copy that RequireController refuses.
+//     "key-1", or another absolute URL). For a bare pin such as "urn:key:1",
+//     a fragment takes precedence as described by NormalizeVerificationMethodURL.
+//     To look up an absolute ID from a token without interpreting it as a pin,
+//     use DIDDocument.MethodFor. The result may be revoked, its DID deactivated,
+//     and it may be a copy that RequireController refuses.
 //     Apply RequireDocumentOf, revocation timing and purpose authorization
 //     checks separately at the verifier.
 func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMethodEntry, error) {
@@ -421,11 +424,7 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 		return nil, fmt.Errorf("did document is nil")
 	}
 
-	vm, err := doc.MethodFor(purpose, NormalizeVerificationMethodURL(doc.ID, kid))
-	if err != nil {
-		return nil, err
-	}
-	return vm, nil
+	return doc.methodForPin(purpose, kid, NormalizeVerificationMethodURL(doc.ID, kid))
 }
 
 // idInPurposeArray reports whether vmID appears in the relationship array.

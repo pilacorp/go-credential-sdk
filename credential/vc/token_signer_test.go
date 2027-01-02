@@ -288,4 +288,33 @@ func TestAddProof_JSONPinIsCheckedBeforeALookup(t *testing.T) {
 			t.Errorf("pin %s: the resolver was asked %d times, want 0", pin, r.calls)
 		}
 	}
+
+	// JSON pins remain DID fragments even when a token can name the URN itself.
+	urn := mustP256VM(t, did, "key-1", &key.PublicKey)
+	urn.ID = "urn:example:key:1"
+	past := time.Now().Add(-time.Hour)
+	urn.Revoked = &past
+	onlyURN := vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, urn))
+	cred, err := vc.NewJSONCredential(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cred.AddProofByProvider(prov, vc.WithResolver(onlyURN), vc.WithVerificationMethodKey(urn.ID)); !errors.Is(err, vmpkg.ErrMethodNotFound) {
+		t.Errorf("JSON pin without a matching DID fragment: %v, want ErrMethodNotFound", err)
+	}
+
+	// An HTTPS issuer can still collect a proof from a different party's DID.
+	contents.Issuer = "https://issuer.example/1"
+	j, err := vc.NewJSONCredential(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mustP256VM(t, did, "key-1", &key.PublicKey)
+	r := &countingResolver{inner: vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(did, m))}
+	if err := j.AddProofByProvider(prov, vc.WithResolver(r), vc.WithVerificationMethodKey(m.ID)); err != nil || r.calls != 1 {
+		t.Fatalf("DID pin: %v after %d lookups, want success after one", err, r.calls)
+	}
+	if err := j.Verify(vc.WithResolver(r)); !errors.Is(err, vc.ErrSignerNotIssuer) {
+		t.Errorf("third-party proof alone: %v, want ErrSignerNotIssuer", err)
+	}
 }

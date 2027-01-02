@@ -409,7 +409,9 @@ func (e *noKeyVerifiesError) Unwrap() []error { return e.causes }
 // SDK picks itself is checked once it is known. The error wraps ErrMethodNotFound.
 func JSONProofKey(ctx context.Context, did string, purpose Purpose, pinnedKid string, resolver verificationmethod.ResolverProvider) (*verificationmethod.VerificationMethodEntry, string, error) {
 	if pinnedKid != "" {
-		if _, err := verificationmethod.DIDFromVerificationMethodURL(verificationmethod.NormalizeVerificationMethodURL(did, pinnedKid)); err != nil {
+		// Resolve exactly the DID URL we checked. Only tokens can use a bare URN as a key ID.
+		pinnedKid = verificationmethod.NormalizeVerificationMethodURL(did, pinnedKid)
+		if _, err := verificationmethod.DIDFromVerificationMethodURL(pinnedKid); err != nil {
 			return nil, "", err
 		}
 	}

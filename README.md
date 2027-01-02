@@ -595,14 +595,12 @@ changes in neither its bytes nor its `Hash()`. A JSON presentation is compared w
 `vp.WithRequireHolderMatch()`, which is new.
 
 **A presentation without a holder verifies in every format.** `holder` is optional (VC Data Model
-2.0 §4.13). A `vp+jwt` or VC 1.1 JWT presentation that names neither `holder` nor `iss` was refused
-and now verifies, signed by the DID of its `kid`, which must be a full DID URL; `vp+sd-jwt` and
-`vp+cose` follow the same rule. A JSON one already verified, but with a `JwtProof2020` proof it is
-now refused unless the JWT itself has such a `kid`: `proof.verificationMethod`, which nothing signs,
-is not enough. A VC 1.1 JWT or `JwtProof2020` whose only `holder` stands beside `vp` is refused.
-Two of these refusals are the SDK's own rules: without `holder` and `iss` the `kid` must be a full
-DID URL, since nothing else says whose key it is; and a `holder` beside `vp` alone is refused, since
-it is the only name given and nothing compares it with the key.
+2.0 §4.13). Without `holder` or `iss`, a presentation token needs a signed `kid` with an
+absolute URL and a fragment. The part before `#` identifies the signer. For example,
+`https://holder.example/1#key-1` can sign a `vp+jwt`. A JSON presentation with a
+`JwtProof2020` proof needs a full DID URL in that JWT's signed header. The unsigned
+`proof.verificationMethod` alone is insufficient. A 1.1 JWT or `JwtProof2020` whose only
+`holder` stands beside `vp` is refused because that value is never compared with the signer.
 
 A verifier that needs to know who presented refuses a presentation whose `holder` is empty, and on a
 JSON presentation also passes `vp.WithRequireHolderMatch()`: do not read `holder` without checking
@@ -1330,14 +1328,14 @@ These refusals can be told apart with `errors.Is`, so match on the error, not it
 - a key the DID document does not list, or does not list for the purpose it signs or is
   checked under, wraps `verificationmethod.ErrMethodNotFound`, and so do a
   `verificationMethod` that is not a DID URL or has no fragment (not in `JwtProof2020`,
-  whose JWT names the signer), a listed method whose own `id` has no fragment, and a
+  whose JWT names the signer), a JSON proof method whose `id` has no fragment, and a
   `JwtProof2020` proof that names no key when the document lists none for that purpose;
   when the document lists several and none verifies, the cause of each key's refusal is
   wrapped;
 - a proof under another purpose than `WithExpectedProofPurpose` names wraps
   `jsonmap.ErrProofPurposeMismatch`;
 - an `iss` that is not the document's `issuer` or `holder`, a token that names neither (on a
-  presentation, one whose signed `kid` is no full DID URL either, or whose only `holder` stands
+  presentation, one whose signed `kid` lacks an absolute URL with a fragment, or whose only `holder` stands
   beside `vp`; a `vp+sd-jwt` that may be withholding one of them is refused without this error), a
   relative `kid` or `JwtProof2020` `proof.verificationMethod` without `iss` wrap `jose.ErrMalformed`
   (the error for a token or COSE message without a `kid` does not);
@@ -1452,10 +1450,12 @@ A document with one of these values needs the option as well, though its proof s
 
 **Breaking change** for a DID that publishes a `JsonWebKey`, lists one key twice, or whose latest
 method cannot sign.
-A pinned method, and a DID with one form per key and no `JsonWebKey`, sign as before.
+Check pins containing `://` before upgrading. To keep a fragment such as `awskms://key/1`,
+pin `#awskms://key/1`. Without the leading hash it can select a different method.
 
-- JOSE and COSE (`vc+jwt`, `vc+sd-jwt`, `vc+cose` and the `vp` ones) sign with the latest
-  `JsonWebKey`, while JSON-LD and VC-JWT 1.1 pass over a `JsonWebKey` that repeats a key published
+- JOSE and COSE (`vc+jwt`, `vc+sd-jwt`, `vc+cose` and their VP forms) prefer a usable
+  `JsonWebKey` even when its ID lacks a fragment. JSON-LD and 1.1 JWTs prefer fragments
+  and pass over a `JsonWebKey` that repeats a key published
   in another form. The `kid`, `alg` and proof suite can change, and differ between formats. The
   rules are under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey).
 - A DID whose latest method cannot sign (an unsupported or unreadable key, or another DID as its
@@ -2241,17 +2241,28 @@ credential, err := vc.ParseCredential(data, vc.WithVerifyProof())
 credential, err := vc.ParseCredential(data, vc.WithSchemaValidation(), vc.WithSchemaLoader(loadSchema), vc.WithVerifyProof())
 ```
 
-**Who signed.** On a VC 1.1 JWT, `vc+jwt`, `vc+sd-jwt`, `vc+cose` and a `JwtProof2020` proof,
-the key is looked up in the DID document of `issuer` (`holder` on a presentation), so the
-signer is that party. A VC 1.1 JWT without `vc.issuer`, and a presentation token or COSE message
-without `holder`, is signed by the DID in its `iss`. In a `vp+jwt` or `vp+sd-jwt` that is the `iss`
+**Who signed.** For a token, the issuer's document must list the key for
+`assertionMethod`, or the holder's document for `authentication`. A signer can have
+an HTTPS identifier. A `kid` without a fragment is looked up in that document alone.
+If the `kid` names another document with a fragment, the verifier first checks the
+signer's grant, then checks the key and its purpose in the defining document. It checks
+the status of both the defining method and any copy held by the signer. A custom
+`WithAcceptKey` rule based only on the method ID applies to both copies.
+
+**Before upgrading**, remove unintended grants from both relationships. A custom
+resolver receives identifiers from the token before verification. Restrict the schemes,
+hosts and identifiers it serves before making network requests. The built-in
+`HTTPResolver` sends the identifier to its configured endpoint.
+
+A VC 1.1 JWT without `vc.issuer`, or a presentation token without `holder`, uses
+`iss` when present. In a `vp+jwt` or `vp+sd-jwt` that is the `iss`
 at the root of the payload, which `GetContents` returns. In a 1.1 JWT it is the `iss` beside `vc`
 or `vp`, and in a `vp+cose` the one in the CWT Claims header; no accessor returns these two. An
 `iss` in the payload of a `vp+cose`, or inside `vp`, is not the signer, though `ExtractField`
-returns it. A presentation token, COSE message or `JwtProof2020` with
-neither `holder` nor that `iss` is signed by the DID of the `kid` in its signed header, which must
-be a full DID URL; no accessor returns it. So when you need to know who signed one of these, refuse
-it when its `holder` is empty. For a JSON presentation with another proof that is not enough: also
+returns it. When neither `holder` nor that `iss` is present, a presentation token identifies
+the signer through a signed `kid` with an absolute URL and a fragment. A `JwtProof2020`
+proof needs a DID URL in this case. No accessor returns that signer. When you need the
+holder's identity, refuse a presentation whose `holder` is empty. For a JSON presentation with another proof that is not enough: also
 pass `vp.WithRequireHolderMatch()`. An `iss` in a JSON presentation names no signer either, with
 or without `holder`. Every other proof on a JSON document is checked with the key its own
 `verificationMethod` names. `Verify` then requires one of the proofs on a credential to be by
@@ -2689,16 +2700,33 @@ err := credential.Verify(vc.WithBaseURL("https://custom-did-resolver.com/api/v1/
 
 #### **vc.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the DID and uses its only verification method, or else the latest one (the highest `#key-N`) listed for the proof purpose (`assertionMethod` for VCs, `authentication` for VPs) that can sign: it may sign now (no revoked time, a future one included, not expired, not marked `keyCompromise`), its controller is the DID, and it holds one secp256k1 or P-256 key. When the DID publishes a `JsonWebKey` (`publicKeyJwk`), the format decides:
+Pin the method by ID or fragment. Use `#key-2` for a fragment and the full URL for a key
+defined by another document. A bare pin containing `://` names a URL. A pin such as
+`urn:example:key:1` first names a fragment. Token builders look up the URN itself in the
+same document only if the fragment is neither defined nor referenced for that purpose.
+A revoked or unauthorized method found at that fragment stops selection. Pin `#urn:example:key:1`
+to require a fragment even if the document changes.
 
-| Format | Method used when none is pinned |
+Without a pin the SDK uses the signer's own document and the required purpose
+(`assertionMethod` for credentials, `authentication` for presentations).
+
+| Format | Default key selection |
 |---|---|
-| `vc+jwt`, `vc+sd-jwt`, `vc+cose`, `vp+jwt`, `vp+sd-jwt`, `vp+cose` | the latest `JsonWebKey` that can sign (VC-JOSE-COSE §4.2 requires a `JsonWebKey` when the key comes from a controlled identifier document); without one, the method of the next row, which does not meet §4.2 |
-| JSON-LD, VC-JWT 1.1 | the latest method that can sign, passing over a `JsonWebKey` whose key another such method publishes in another form |
+| `vc+jwt`, `vc+sd-jwt`, `vc+cose` and their VP forms | Prefer a usable `JsonWebKey` whose key has not been reported lost. Within that group prefer IDs with fragments, then the latest method. Otherwise apply the next row to eligible keys. |
+| JSON-LD and VC/VP 1.1 JWT | Prefer IDs with fragments, then the latest usable method, passing over a `JsonWebKey` that repeats a key already available in another form. A JSON proof requires a DID URL with a fragment. |
 
-No standard defines a default: this is the SDK's policy, VC-JWT 1.1 included. It has these consequences:
+For VC-JOSE-COSE, an external method, an ID without a fragment or a signer other than
+a DID requires `JsonWebKey` with only `publicKeyJwk`. For compatibility, a DID signing
+with its own fragment may use another supported type. `NewP256VM` returns `JsonWebKey2020`.
+Set its `Type` to `"JsonWebKey"` when publishing a P-256 JWK for these formats.
+Publish only one key material property. The HTTP resolver rejects a document if one method
+contains both `publicKeyJwk` and `publicKeyMultibase`, before any pin can take effect.
 
-- **Pin the method when the DID has keys on two curves.** Publishing a secp256k1 `JsonWebKey` moves unpinned JOSE and COSE from `ES256` to `ES256K`; a signer that holds the P-256 key then gets an error.
+**Pin the method your signer holds**, even for two keys on the same curve. With a
+`Multikey` at `#key-1` and a distinct `JsonWebKey` at `did:example:a/keys/2`, an unpinned
+`vp+jwt` now uses the second key. If your signer holds only the first, pass
+`vp.WithVerificationMethodKey("#key-1")` to the builder. A VP 1.1 JWT still picks `#key-1`.
+
 - A new key does not sign JOSE or COSE by default while an older `JsonWebKey` can sign, unless it is published as a later `JsonWebKey`.
 - When the other form of a `JsonWebKey` is retired or expires, unpinned JSON-LD and VC-JWT 1.1 can move to that `JsonWebKey`.
 - A later `JsonWebKey` that holds another key signs unpinned JSON-LD even when an older `Multikey` can sign. With a P-256 key the proof (`ecdsa-rdfc-2019`, or `ecdsa-sd-2023` for an `ECDSASDCredential`) then names a `JsonWebKey`, while VC DI-ECDSA §2.1.1 expresses the keys of these suites as `Multikey`, so another verifier can refuse it. Pin the `Multikey`.
@@ -2707,7 +2735,10 @@ No standard defines a default: this is the SDK's policy, VC-JWT 1.1 included. It
 - The SDK compares curve and point. It cannot see that a P-256 key was made from the same secret as a secp256k1 key, as on a generated DID: when that secret is lost, revoke that method too.
 - Only the number right after `#key-` orders a method: `#key-2026-01` counts as 2026, and an id without such a number as 0. Pin a method whose id is not `#key-N`.
 
-On a JSON document a full DID URL may name a key of another DID, to add that party's proof. A credential that its `issuer` did not sign as well is refused by `Verify` unless the verifier passes `vc.WithIssuerMatchNotRequired()`.
+On JSON credentials the pin must resolve to a DID URL with a fragment. The SDK checks
+the normalized pin before asking the resolver. Even for an HTTPS issuer you can pin
+another party's full DID URL to add its proof. That proof alone fails the default
+issuer check with `vc.ErrSignerNotIssuer`.
 
 For JSON credentials pass it when signing (`AddProofByProvider`); `NewJSONCredential` / `ParseJSONCredential` ignore it. For JWT credentials pass it to `NewJWTCredential`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 
@@ -3270,9 +3301,8 @@ What these routes enforce:
   message is verified, `aud` a text string or an array of text strings, and `exp`,
   `nbf`, `iat` an integer or a floating-point number, with no CBOR tag (RFC 8392 §4, §5); other claims are ignored
   (RFC 8392 §3).
-- The key is looked up as on the JWT routes: the resolved document must be the
-  issuer's (or holder's) DID document, and the `kid` must be granted `assertionMethod`
-  (or `authentication`) there.
+- As on the JWT routes, the issuer or holder must grant the method the appropriate
+  purpose. A key defined by another document must have that purpose there too.
 - The `kid`, a byte string, is read from the protected header, or from the unprotected
   header when the protected one has none (RFC 9052 §3.1 allows either). An unprotected
   `kid` is only a hint: the key it names must still pass the lookup above, and it does not name
@@ -3681,7 +3711,7 @@ Requires a JSON presentation to carry a proof by its `holder`, and refuses with
 it to leave out. Proofs of other DIDs may stand beside it, and each must verify. It enables
 proof verification. It does not compare `holder` with the subject of a credential. The
 token formats and a `JwtProof2020` proof are always held to `holder`, or to `iss` when the token
-names no `holder`. One that names neither is signed by the DID of its `kid`: `Verify` accepts it,
+names no `holder`. When neither is present, a signed `kid` can identify the signer. `Verify` accepts it,
 and this option refuses it. A token whose `iss` alone names the signer passes, so still check that
 `holder` is not empty before you read it. A `vp+sd-jwt` that may be withholding its `holder` is
 refused. Under `vp.WithLegacyDocuments` a hex proof by
@@ -3705,7 +3735,10 @@ err = presentation.Verify(vp.WithBaseURL("https://did-resolver.prod.company.com/
 
 #### **vp.WithVerificationMethodKey(key)**
 
-Sets the verification method key to sign with (e.g. `"key-2"`). When omitted, the SDK resolves the holder's DID and picks a method listed for `authentication`, by the rules under [`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey). A presentation without a `holder` needs the full DID URL of the key (e.g. `"did:example:123#key-2"`), in every format.
+Pin the method used for `authentication` as described under
+[`vc.WithVerificationMethodKey`](#vcwithverificationmethodkeykey). To build a presentation
+without a `holder`, give the full key URL with its fragment (e.g. `https://holder.example/1#key-2`
+for tokens or `did:example:123#key-2` for JSON).
 
 For JSON presentations pass it when signing (`AddProofByProvider`); `NewJSONPresentation` / `ParseJSONPresentation` ignore it. For JWT presentations pass it to `NewJWTPresentation`; the JWT signing calls refuse it, since the header's `kid` is already fixed.
 

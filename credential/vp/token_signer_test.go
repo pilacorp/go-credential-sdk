@@ -8,11 +8,13 @@ import (
 	"errors"
 	"maps"
 	"testing"
+	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	vmpkg "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/cose"
 	"github.com/pilacorp/go-credential-sdk/credential/vp"
+	"github.com/pilacorp/go-credential-sdk/jose/jws"
 )
 
 // Every token format verifies with a key the holder's document lists for
@@ -45,7 +47,7 @@ func TestVerify_TokenOfAKeyTheHolderLists(t *testing.T) {
 			var claims *cose.CWTClaims
 			return signCOSEVP(t, key, kid, false, claims, barePresentation(v2Context, body(holder)))
 		},
-		"VC 1.1 JWT": func(holder, kid string) []byte {
+		"VP 1.1 JWT": func(holder, kid string) []byte {
 			claims := map[string]interface{}{"vp": barePresentation(v1Context, body(holder))}
 			if holder != "" {
 				maps.Copy(claims, issClaim(holder))
@@ -130,6 +132,100 @@ func TestVerify_TokenOfAKeyTheHolderLists(t *testing.T) {
 		if err := j.AddProofByProvider(prov, vp.WithResolver(resolver)); !errors.Is(err, vmpkg.ErrMethodNotFound) {
 			t.Errorf("JSON presentation of %s with key %s: err = %v, want ErrMethodNotFound", holder, id, err)
 		}
+	}
+}
+
+// The two methods use distinct keys on the same curve. An algorithm check
+// alone cannot tell whether the signer's key matches the selected kid.
+func TestBuild_MixedKeys(t *testing.T) {
+	legacy := mustP256Signer(t)
+	fragment, err := vmpkg.NewP256MultikeyVM(testDID, "key-1", legacy.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := signer.NewP256Provider(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwk := mustP256VM(t, testDID, "key-2", current.Public())
+	jwk.ID, jwk.Type = testDID+"/keys/2", "JsonWebKey"
+	resolver := vp.WithResolver(vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(testDID, fragment, jwk)))
+	contents := joseVPContents(testDID)
+	check := func(p vp.Presentation, want string) {
+		t.Helper()
+		if err := p.Verify(resolver); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := p.Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		compact, ok := raw.(string)
+		if !ok {
+			t.Fatalf("serialized token is %T", raw)
+		}
+		header, err := jws.UnverifiedHeader(compact)
+		if err != nil || header.Kid() != want {
+			t.Fatalf("header %v, %v, want kid %q", header, err, want)
+		}
+	}
+	p, err := vp.NewJOSEPresentation(contents, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddProofByProvider(legacy); !errors.Is(err, jws.ErrBadSignature) {
+		t.Fatalf("unpinned old signer: %v, want ErrBadSignature", err)
+	}
+	if err := p.AddProofByProvider(current); err != nil {
+		t.Fatal(err)
+	}
+	check(p, jwk.ID)
+	pinned, err := vp.NewJOSEPresentation(contents, resolver, vp.WithVerificationMethodKey("#key-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pinned.AddProofByProvider(legacy); err != nil {
+		t.Fatal(err)
+	}
+	check(pinned, fragment.ID)
+	jwt, err := vp.NewJWTPresentation(vp11(contents), resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jwt.AddProofByProvider(legacy); err != nil {
+		t.Fatal(err)
+	}
+	check(jwt, fragment.ID)
+}
+
+func TestVerify_SDJWTKeyType(t *testing.T) {
+	const web = "https://holder.example/1"
+	prov := mustP256Signer(t)
+	m := mustP256VM(t, web, "key-1", prov.Public())
+	raw := []byte(signVPSDJWT(t, prov, m.ID, barePresentation(v2Context, map[string]any{"holder": web}), nil))
+	resolve := func() vp.PresentationOpt {
+		return vp.WithResolver(vmpkg.NewStaticResolver(vmpkg.NewDIDDocument(web, m)))
+	}
+	m.Type = "JsonWebKey"
+	if _, err := vp.ParsePresentation(raw, resolve(), vp.WithVerifyProof()); err != nil {
+		t.Fatal(err)
+	}
+	m.Type = "JsonWebKey2020"
+	if _, err := vp.ParsePresentation(raw, resolve(), vp.WithVerifyProof()); !errors.Is(err, vmpkg.ErrMethodNotFound) {
+		t.Fatalf("changed key type: %v, want ErrMethodNotFound", err)
+	}
+	// Signing checks revocation before type. Verification checks type first.
+	past := time.Now().Add(-time.Hour)
+	m.Revoked = &past
+	if _, err := vp.NewJOSEPresentation(joseVPContents(web), resolve(), vp.WithVerificationMethodKey(m.ID)); !errors.Is(err, vmpkg.ErrKeyRevoked) {
+		t.Errorf("signing: %v, want ErrKeyRevoked", err)
+	}
+	if _, err := vp.ParsePresentation(raw, resolve(), vp.WithVerifyProof()); !errors.Is(err, vmpkg.ErrMethodNotFound) {
+		t.Errorf("verification: %v, want ErrMethodNotFound", err)
 	}
 }
 

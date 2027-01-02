@@ -370,13 +370,14 @@ func WithBaseURL(baseURL string) PresentationOpt {
 	}
 }
 
-// WithVerificationMethodKey sets the verification method fragment used when
-// signing — e.g. "key-2". A fragment that holds "://" has to be pinned as "#fragment"
-// or in the full id: without, it is read as a full URL and can name another method. When omitted,
-// the SDK resolves the holder DID and
-// picks one listed for authentication: the choice of
-// verificationmethod.SelectDefaultSigningVM, and for JOSE and COSE
-// verificationmethod.SelectDefaultJOSESigningVM.
+// WithVerificationMethodKey pins the signing method by ID or fragment.
+// Use "#key-2" to force a fragment. A pin containing "://" can name another
+// method. For a bare URN, token builders prefer an existing fragment
+// (see verificationmethod.NormalizeVerificationMethodURL).
+//
+// Without a pin the SDK selects a method listed for authentication in the
+// holder's document using verificationmethod.SelectDefaultSigningVM or,
+// for VC-JOSE-COSE formats, verificationmethod.SelectDefaultJOSESigningVM.
 //
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
 // on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
@@ -391,9 +392,10 @@ func WithBaseURL(baseURL string) PresentationOpt {
 // presentation is signed by its holder alone: Verify refuses one signed with
 // the key of a DID other than the holder it names, unless the holder's own document
 // lists that key for authentication. That key, a key of a holder that is not a DID,
-// and one whose id has no "#" must be a JsonWebKey (VC-JOSE-COSE §4.2), or building
-// and verifying both fail with verificationmethod.ErrMethodNotFound; a VP 1.1 JWT
-// takes any type.
+// and one whose id has no "#" must be a JsonWebKey with only publicKeyJwk
+// (VC-JOSE-COSE §4.2). A type mismatch wraps verificationmethod.ErrMethodNotFound.
+// If the key is also revoked, signing reports verificationmethod.ErrKeyRevoked
+// first, while Verify checks type first. A VP 1.1 JWT takes any type.
 //
 // For JSON presentations pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on

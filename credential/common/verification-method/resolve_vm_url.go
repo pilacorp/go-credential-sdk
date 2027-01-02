@@ -2,6 +2,7 @@ package verificationmethod
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -53,8 +54,8 @@ func ResolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 // kid it takes SelectDefaultJOSESigningVM. The method has to be a JsonWebKey with its
 // key in publicKeyJwk only (VC-JOSE-COSE §4.2), pinned or not; one of another type is
 // returned only when did is a DID and the method is its own, under an id with a
-// fragment. The refusal wraps ErrMethodNotFound, and Verify refuses a token signed with
-// such a method in the same way.
+// fragment. A type mismatch wraps ErrMethodNotFound. Signing checks revocation
+// before type, while Verify checks type first.
 func ResolveJOSESigningVM(ctx context.Context, did, purpose, pinnedKid string, resolver ResolverProvider) (*VerificationMethodEntry, string, error) {
 	vm, kid, err := resolveSigningVM(ctx, did, purpose, pinnedKid, resolver, SelectDefaultJOSESigningVM)
 	if err != nil {
@@ -97,7 +98,7 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	if pinnedKid == "" {
 		vm, err = choose(doc, purpose)
 	} else {
-		if vm, err = doc.MethodFor(purpose, url); err != nil {
+		if vm, err = doc.methodForPin(purpose, pinnedKid, url); err != nil {
 			err = pinError(err, did, pinnedKid, url)
 		}
 	}
@@ -121,6 +122,23 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	return vm, vm.ID, nil
 }
 
+// A bare pin such as "urn:example:key:1" may already name a fragment. Never
+// switch keys if the fragment exists or its reference is unresolved.
+func (d *DIDDocument) methodForPin(purpose, pin, normalized string) (*VerificationMethodEntry, error) {
+	vm, err := d.MethodFor(purpose, normalized)
+	if !errors.Is(err, ErrMethodNotFound) || !strings.Contains(pin, ":") {
+		return vm, err
+	}
+	// Only a bare fragment of this document can also name a local, absolute ID.
+	if normalized != d.ID+"#"+pin || idInPurposeArray(normalized, d.ID, d.relationship(purpose)) {
+		return nil, err
+	}
+	if _, parseErr := vmurl.Document(pin); parseErr != nil {
+		return nil, err
+	}
+	return d.MethodFor(purpose, pin)
+}
+
 // pinError adds to err, for a pin that url was made from, what to pin when it was
 // meant as a fragment: one that holds "://" is read as a full URL.
 func pinError(err error, did, pinnedKid, url string) error {
@@ -140,7 +158,10 @@ func pinError(err error, did, pinnedKid, url string) error {
 // A fragment holds no "#" (RFC 3986 §3.5), so a kid with one after its start is a
 // full URL; so is one that starts with "did:" or holds "://". A fragment that holds
 // "://" itself has to be passed with its "#" or in the full id: without, it can name another
-// method of the same document. Any other URL, as a urn:, is read as a fragment.
+// method of the same document. Other URLs, such as a URN without a fragment, normalize
+// to fragments for compatibility. SelectVMForPurpose and the signing helpers
+// also try the URL itself if the fragment has no definition or reference for
+// the requested purpose. Use a leading "#" to request only the fragment.
 func NormalizeVerificationMethodURL(did, kid string) string {
 	if kid == "" {
 		return ""

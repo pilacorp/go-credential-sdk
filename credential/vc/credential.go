@@ -379,13 +379,14 @@ func WithBaseURL(baseURL string) CredentialOpt {
 	}
 }
 
-// WithVerificationMethodKey sets the verification method fragment used when
-// signing — e.g. "key-2". A fragment that holds "://" has to be pinned as "#fragment"
-// or in the full id: without, it is read as a full URL and can name another method. When omitted,
-// the SDK resolves the issuer DID and
-// picks one listed for assertionMethod: the choice of
-// verificationmethod.SelectDefaultSigningVM, and for JOSE and COSE
-// verificationmethod.SelectDefaultJOSESigningVM.
+// WithVerificationMethodKey pins the signing method by ID or fragment.
+// Use "#key-2" to force a fragment. A pin containing "://" can name another
+// method. For a bare URN, token builders prefer an existing fragment
+// (see verificationmethod.NormalizeVerificationMethodURL).
+//
+// Without a pin the SDK selects a method listed for assertionMethod in the
+// issuer's document using verificationmethod.SelectDefaultSigningVM or,
+// for VC-JOSE-COSE formats, verificationmethod.SelectDefaultJOSESigningVM.
 //
 // The cryptosuite is chosen from the bound VM's key type. If the DID holds keys
 // on two curves (secp256k1 and P-256), pin the VM here: otherwise the selected
@@ -397,9 +398,10 @@ func WithBaseURL(baseURL string) CredentialOpt {
 // SD-JWT or COSE credential is signed by its issuer alone: Verify refuses one
 // signed with the key of another DID unless the issuer's own document lists that
 // key for assertionMethod. That key, a key of an issuer that is not a DID,
-// and one whose id has no "#" must be a JsonWebKey (VC-JOSE-COSE §4.2), or building
-// and verifying both fail with verificationmethod.ErrMethodNotFound; a VC 1.1 JWT
-// takes any type.
+// and one whose id has no "#" must be a JsonWebKey with only publicKeyJwk
+// (VC-JOSE-COSE §4.2). A type mismatch wraps verificationmethod.ErrMethodNotFound.
+// If the key is also revoked, signing reports verificationmethod.ErrKeyRevoked
+// first, while Verify checks type first. A VC 1.1 JWT takes any type.
 //
 // For JSON credentials pass it to AddProofByProvider / AddProof; the
 // constructors and Parse functions ignore it (see the TODO on CredentialOpt).
