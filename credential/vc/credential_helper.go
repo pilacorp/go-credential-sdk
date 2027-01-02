@@ -13,6 +13,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/common/processor"
 	"github.com/pilacorp/go-credential-sdk/credential/common/util"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/credschema"
+	"github.com/pilacorp/go-credential-sdk/credential/internal/didmemo"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/diproof"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/jsonpointer"
@@ -492,7 +493,7 @@ func checkRevocation(c CredentialData, options *credentialOptions, form afterPro
 
 	digests := options.relatedDigests(c, form.signed)
 	clientOpts := []credentialstatus.Option{
-		credentialstatus.WithResolver(options.resolver),
+		credentialstatus.WithResolver(didmemo.New(options.resolver)), // one answer per DID for all the lists
 		credentialstatus.WithMaxProofs(options.maxProofs),
 		credentialstatus.WithAcceptKey(options.keyRule.AcceptKey()),
 		credentialstatus.WithJSONLDLimits(options.jsonldLimits),

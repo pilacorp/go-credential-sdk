@@ -64,13 +64,14 @@ func TestWrappingNoResolverIsNoResolver(t *testing.T) {
 func TestNewKeepsTheTableItIsGiven(t *testing.T) {
 	inner := &counting{asked: map[string]int{}}
 	shared := &Table{}
-	shared.RememberKey("did:x:a", "assertionMethod", "#key-2")
+	type name string
+	shared.Keep(name("k"), 2)
 
 	r := New(shared.Wrap(inner))
-	if Of(r) != shared || Of(r).Key("did:x:a", "assertionMethod") != "#key-2" {
+	if Of(r) != shared || Of(r).Kept(name("k")) != 2 {
 		t.Fatalf("New dropped the Table it was given")
 	}
-	if fresh := Of(New(inner)); fresh == nil || fresh == shared || fresh.Key("did:x:a", "assertionMethod") != "" {
+	if fresh := Of(New(inner)); fresh == nil || fresh == shared || fresh.Kept(name("k")) != nil {
 		t.Fatalf("New(plain resolver) = %p, want a new empty Table", fresh)
 	}
 	if Of(inner) != nil || Of(nil) != nil {

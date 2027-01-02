@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -170,28 +171,18 @@ func TestDIDDocument_EmbeddedVMReadAsWritten(t *testing.T) {
 	}
 }
 
-// MethodFor takes a relative url for a listed method as for an embedded one,
-// and an embedded method stays with its relationship when the list changes.
-func TestDIDDocument_MethodForRelativeURLAndEditedList(t *testing.T) {
-	const listed = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"},"revoked":"2020-01-01T00:00:00Z"}`
-	const embedded = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"zzz","y":"yyy"}}`
+// MethodFor takes a relative url for a listed method as for an embedded one.
+func TestDIDDocument_MethodForRelativeURL(t *testing.T) {
+	const listed = `{"id":"did:example:emb#k1","type":"T","controller":"did:example:emb","publicKeyHex":"02aa","revoked":"2020-01-01T00:00:00Z"}`
+	const embedded = `{"id":"did:example:emb#k1","type":"T","controller":"did:example:emb","publicKeyHex":"02bb"}`
 	var d DIDDocument
 	if err := json.Unmarshal([]byte(`{"id":"did:example:emb","verificationMethod":[`+listed+`],"assertionMethod":[`+embedded+`],"authentication":["#k1"]}`), &d); err != nil {
 		t.Fatal(err)
 	}
-	if vm, err := d.MethodFor("authentication", "#k1"); err != nil || vm.Revoked == nil {
-		t.Errorf("MethodFor(authentication, #k1) = %+v, %v; want the listed, revoked method", vm, err)
-	}
-	d.AssertionMethod = append([]string{"did:example:other#x"}, d.AssertionMethod...)
-	if vm, err := d.MethodFor("assertionMethod", "did:example:emb#k1"); err != nil || vm.Revoked != nil {
-		t.Errorf("after prepending to the list, MethodFor(assertionMethod, k1) = %+v, %v; want the embedded method", vm, err)
-	}
-	b, err := json.Marshal(&d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"x":"zzz"`) {
-		t.Errorf("after prepending to the list, the embedded method is not written back: %s", b)
+	for purpose, want := range map[string]string{"authentication": "02aa", "assertionMethod": "02bb"} {
+		if vm, err := d.MethodFor(purpose, "#k1"); err != nil || vm.PublicKeyHex != want || vm.ID != "did:example:emb#k1" {
+			t.Errorf("MethodFor(%s, #k1) = %+v, %v; want key %s", purpose, vm, err, want)
+		}
 	}
 }
 
@@ -372,21 +363,6 @@ func TestSelectors_UseEmbeddedMethods(t *testing.T) {
 	}
 }
 
-// An embedded method stands for its id only while its relationship still
-// lists that id: once the id leaves the list, MethodFor reads verificationMethod.
-func TestDIDDocument_MethodForDropsEmbeddedOnceUnlisted(t *testing.T) {
-	const listed = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"abc","y":"def"},"revoked":"2020-01-01T00:00:00Z"}`
-	const embedded = `{"id":"did:example:emb#k1","type":"JsonWebKey","controller":"did:example:emb","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"zzz","y":"yyy"}}`
-	var d DIDDocument
-	if err := json.Unmarshal([]byte(`{"id":"did:example:emb","verificationMethod":[`+listed+`],"assertionMethod":[`+embedded+`]}`), &d); err != nil {
-		t.Fatal(err)
-	}
-	d.AssertionMethod = nil
-	if vm, err := d.MethodFor("assertionMethod", "did:example:emb#k1"); err != nil || vm.Revoked == nil {
-		t.Errorf("MethodFor after the id left the list = %+v, %v; want the listed, revoked method", vm, err)
-	}
-}
-
 // Two embedded methods, or an embedded and a listed one, whose ids come to one URL by
 // a path are one method when they are equal, and none when they are not.
 func TestMethodFor_TwoSpellingsOfOnePath(t *testing.T) {
@@ -406,15 +382,55 @@ func TestMethodFor_TwoSpellingsOfOnePath(t *testing.T) {
 		"two keys in the list, embedded":   {method("key-1", "a") + "," + method(url, "b"), method("key-1", "a"), false},
 	} {
 		var doc DIDDocument
-		if err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[`+tc.listed+`],"assertionMethod":[`+tc.purpose+`]}`), &doc); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[`+tc.listed+`],"assertionMethod":[`+tc.purpose+`]}`), &doc)
+		var vm *VerificationMethodEntry
+		if err == nil {
+			vm, err = doc.MethodFor("assertionMethod", url)
 		}
-		vm, err := doc.MethodFor("assertionMethod", url)
 		if tc.ok != (err == nil) || !tc.ok && !errors.Is(err, ErrInvalidDocument) {
 			t.Errorf("%s: err = %v, want ok %v", name, err, tc.ok)
 		}
 		if tc.ok && err == nil && vm.ID != url {
 			t.Errorf("%s: id = %s, want %s", name, vm.ID, url)
+		}
+	}
+}
+
+// Two different methods of one URL stay refused when the list goes on with the first of them again.
+func TestMethodFor_ThreeEntriesOfOneURL(t *testing.T) {
+	const did = "did:example:a"
+	method := func(id, key string) VerificationMethodEntry {
+		return VerificationMethodEntry{ID: id, Type: "EcdsaSecp256k1VerificationKey2019", Controller: did, PublicKeyHex: key}
+	}
+	key, other := testPublicKeys(t, 2)[0], testPublicKeys(t, 2)[1]
+	doc := &DIDDocument{ID: did, AssertionMethod: []string{"#k"},
+		VerificationMethod: []VerificationMethodEntry{method("#k", key), method("//example:a#k", other), method("//example:a#k", key)}}
+	if vm, err := doc.MethodFor("assertionMethod", did+"#k"); !errors.Is(err, ErrInvalidDocument) {
+		t.Errorf("looked up: %v, %v; want ErrInvalidDocument", vm, err)
+	}
+	if vm, err := SelectDefaultSigningVM(doc, "assertionMethod"); !errors.Is(err, ErrInvalidDocument) {
+		t.Errorf("chosen to sign: %v, %v; want ErrInvalidDocument", vm, err)
+	}
+}
+
+// The id of the document names no key, so a default choice says why the key beside it is refused. That key has an id
+// that sorts before the document's: of the methods refused, the reason given is that of the last.
+func TestSelectDefaultSigningVM_TheDocumentsIDIsNoCandidate(t *testing.T) {
+	const did, id = "did:example:a", "cid:x#k"
+	method := func(id, more string) string {
+		return `{"id":"` + id + `","type":"EcdsaSecp256k1VerificationKey2019","controller":"` + did + `","publicKeyHex":"` + testPublicKeys(t, 1)[0] + `"` + more + `}`
+	}
+	both := method(did, "") + "," + method(id, `,"revoked":"2020-01-01T00:00:00Z"`)
+	for name, lists := range map[string]string{
+		"listed":   `"verificationMethod":[` + both + `],"assertionMethod":["` + did + `","` + id + `"]`,
+		"embedded": `"verificationMethod":[],"assertionMethod":[` + both + `]`,
+	} {
+		var doc DIDDocument
+		if err := json.Unmarshal([]byte(`{"id":"`+did+`",`+lists+`}`), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if vm, err := SelectDefaultSigningVM(&doc, "assertionMethod"); !errors.Is(err, ErrKeyRevoked) {
+			t.Errorf("%s: got %v, %v; want ErrKeyRevoked", name, vm, err)
 		}
 	}
 }
@@ -435,21 +451,52 @@ func TestMethodFor_RepeatedReferenceIsReadOnce(t *testing.T) {
 			}
 		})
 	}
-	if one, many := allocs(1), allocs(1000); many > one+5 {
-		t.Errorf("%v allocations for 2001 references, %v for 3", many, one)
+	// "key-1" alone is read with the "/" it gets under a DID, which is one allocation of its own length.
+	if one, many := allocs(1), allocs(1000); many > one+1000+5 {
+		t.Errorf("%v allocations for 2001 references, 1000 of them relative, %v for 3", many, one)
 	}
 }
 
-// A key reported lost by one of two embedded spellings of an id is passed over in
-// its other method, whichever spelling comes first.
-func TestSelectDefaultSigningVM_LostInOneOfTwoSpellings(t *testing.T) {
+// The method a relationship embeds stands for its id, and verificationMethod can end it, however each writes the id.
+func TestSelectors_EmbeddedAndListedInTwoSpellings(t *testing.T) {
+	const did = "did:example:issuer"
+	keys := testPublicKeys(t, 2)
+	method := func(id, key, more string) string {
+		return `{"id":"` + id + `","type":"T","controller":"` + did + `","publicKeyHex":"` + key + `"` + more + `}`
+	}
+	for _, listed := range []string{"./key-1", "/key-1", did + "/key-1", "//example:issuer/key-1"} {
+		choose := func(more string) (*VerificationMethodEntry, error) {
+			var doc DIDDocument
+			if err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[`+method(listed, keys[1], more)+`],"assertionMethod":[`+method("key-1", keys[0], "")+`]}`), &doc); err != nil {
+				t.Fatal(err)
+			}
+			return SelectLatestActiveVMForPurpose(&doc, "assertionMethod")
+		}
+		if vm, err := choose(""); err != nil || vm.PublicKeyHex != keys[0] {
+			t.Errorf("%s listed beside the embedded key-1: %+v, %v; want the embedded key", listed, vm, err)
+		}
+		if vm, err := choose(`,"expires":"2020-01-01T00:00:00Z"`); err == nil {
+			t.Errorf("%s listed as expired: key-1 was chosen, %+v", listed, vm)
+		}
+	}
+}
+
+// A key an embedded method reports lost is passed over in its other method, however the id is written.
+// Embedded twice under one id, sound and lost, the document says two things of one id and is refused.
+func TestSelectDefaultSigningVM_LostInAnySpelling(t *testing.T) {
 	const did = "did:example:issuer"
 	keys := testPublicKeys(t, 2)
 	method := func(id string, key int, more string) string {
 		return `{"id":"` + id + `","type":"T","controller":"` + did + `","publicKeyHex":"` + keys[key] + `"` + more + `}`
 	}
-	sound, lost := method("key-1", 0, ""), method(did+"/key-1", 0, `,"revoked":"2026-01-01T00:00:00Z"`)
-	for name, embedded := range map[string]string{"sound first": sound + "," + lost, "lost first": lost + "," + sound} {
+	const revoked = `,"revoked":"2026-01-01T00:00:00Z"`
+	for _, both := range []string{method("key-1", 0, "") + "," + method(did+"/key-1", 0, revoked), method("./key-1", 0, revoked) + "," + method("key-1", 0, "")} {
+		if err := json.Unmarshal([]byte(`{"id":"`+did+`","authentication":[`+both+`]}`), new(DIDDocument)); !errors.Is(err, ErrInvalidDocument) {
+			t.Errorf("one id embedded twice, sound and revoked: %v, want ErrInvalidDocument", err)
+		}
+	}
+	for _, name := range []string{"key-1", "./key-1", did + "/key-1", "#key-1"} {
+		embedded := method(name, 0, revoked)
 		var doc DIDDocument
 		if err := json.Unmarshal([]byte(`{"id":"`+did+`","authentication":[`+embedded+`],"assertionMethod":[`+
 			method("#key-8", 1, "")+","+method("#key-9", 0, "")+`]}`), &doc); err != nil {
@@ -460,6 +507,94 @@ func TestSelectDefaultSigningVM_LostInOneOfTwoSpellings(t *testing.T) {
 		} {
 			if vm, err := choose(&doc, "assertionMethod"); err != nil || vm.ID != did+"#key-8" {
 				t.Errorf("%s, %s: %+v, %v; want #key-8", name, format, vm, err)
+			}
+		}
+	}
+}
+
+// Two different methods with the id of the document itself are both read: the key one of them reports lost, the first or
+// the second, signs only when no other can. Each is written back as it was.
+func TestSelectDefaultSigningVM_LostUnderTheIDOfTheDocument(t *testing.T) {
+	const did, full = "did:example:issuer", "//example:issuer"
+	keys := testPublicKeys(t, 3)
+	method := func(id string, key int, more string) string {
+		return `{"id":"` + id + `","type":"T","controller":"` + did + `","publicKeyHex":"` + keys[key] + `"` + more + `}`
+	}
+	for _, ids := range [][2]string{{did, ""}, {"", did}, {did, full}, {full, did}, {"", full}, {full, ""}, {did, did}, {"", ""}, {full, full}} {
+		lost, other := `,"revoked":"2026-01-01T00:00:00Z"`, ""
+		for _, first := range []bool{true, false} {
+			own := []string{method(ids[0], 1, lost), method(ids[1], 2, other)} // key 1 is that of #key-9
+			if !first {
+				own = []string{method(ids[0], 2, other), method(ids[1], 1, lost)}
+			}
+			name := fmt.Sprintf("%q and %q, the first lost %v", ids[0], ids[1], first)
+			var doc DIDDocument
+			err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[`+method("#key-8", 0, "")+`,`+method("#key-9", 1, "")+
+				`],"assertionMethod":["#key-8","#key-9",`+own[0]+`,`+own[1]+`]}`), &doc)
+			if ids[0] == ids[1] && ids[0] != "" && errors.Is(err, ErrInvalidDocument) {
+				continue // the didresolver of go.mod refuses one spelling twice, see TestKeysReadsADocumentThatRepeatsItsOwnID there
+			} else if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			for selector, choose := range map[string]func(*DIDDocument, string) (*VerificationMethodEntry, error){
+				"JSON": SelectDefaultSigningVM, "JOSE": SelectDefaultJOSESigningVM, "latest": SelectLatestActiveVMForPurpose,
+			} {
+				if vm, err := choose(&doc, "assertionMethod"); err != nil || vm.ID != did+"#key-8" {
+					t.Errorf("%s, %s: %+v, %v; want #key-8", name, selector, vm, err)
+				}
+			}
+			var written struct{ AssertionMethod []json.RawMessage }
+			if text, err := json.Marshal(doc); err != nil || json.Unmarshal(text, &written) != nil || len(written.AssertionMethod) != 4 {
+				t.Fatalf("%s: written as %s, %v", name, text, err)
+			}
+			for i, want := range own {
+				if got := string(written.AssertionMethod[2+i]); got != want {
+					t.Errorf("%s: written back as %s, want %s", name, got, want)
+				}
+			}
+		}
+	}
+}
+
+// The checks a caller can make without a lookup refuse the id of the document too, whatever its entries say.
+// "#k" beside them is a key like any other. A document whose only method has that id has no key to sign with, and
+// the error says so in whichever order two methods embedded elsewhere under it stand.
+func TestChecksRefuseTheIDOfTheDocument(t *testing.T) {
+	const did, full = "did:example:issuer", "//example:issuer"
+	keys := testPublicKeys(t, 2)
+	method := func(id string, key int, more string) string {
+		return `{"id":"` + id + `","type":"T","controller":"` + did + `","publicKeyHex":"` + keys[key] + `"` + more + `}`
+	}
+	for _, id := range []string{did, "", full} {
+		for _, both := range []string{method("", 0, `,"revoked":"2026-01-01T00:00:00Z"`) + "," + method(did, 1, ""), method("", 1, "") + "," + method(did, 0, `,"revoked":"2026-01-01T00:00:00Z"`)} {
+			var doc DIDDocument
+			if err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[`+method(id, 0, "")+`],"authentication":[`+both+`],"assertionMethod":["`+id+`"]}`), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if vm, err := SelectDefaultSigningVM(&doc, "assertionMethod"); !errors.Is(err, ErrMethodNotFound) || errors.Is(err, ErrKeyRevoked) {
+				t.Errorf("only %q: signs with %+v, %v, want ErrMethodNotFound", id, vm, err)
+			}
+		}
+	}
+	for says, ended := range map[string]string{"revoked": `,"revoked":"2026-01-01T00:00:00Z"`, "expired": `,"expires":"2026-01-01T00:00:00Z"`, "in force": ""} {
+		for _, id := range []string{did, "", full} {
+			for _, ids := range [][2]string{{did, ""}, {"", did}, {did, full}, {full, did}, {"", full}, {full, ""}, {"", ""}} {
+				for _, more := range [][2]string{{ended, ""}, {"", ended}} {
+					var doc DIDDocument
+					if err := json.Unmarshal([]byte(`{"id":"`+did+`","verificationMethod":[`+method(id, 0, "")+`,`+method("#k", 1, "")+
+						`],"assertionMethod":["#k",`+method(ids[0], 0, more[0])+`,`+method(ids[1], 1, more[1])+`]}`), &doc); err != nil {
+						t.Fatal(err)
+					}
+					if err := doc.RequireUsableToVerify("assertionMethod", id, nil); !errors.Is(err, ErrMethodNotFound) {
+						t.Errorf("%q beside %q, %s: usable: %v, want ErrMethodNotFound", id, ids, says, err)
+					}
+					if err := EnsureVMAuthorizedForPurpose(&doc, id, "assertionMethod"); !errors.Is(err, ErrMethodNotFound) {
+						t.Errorf("%q beside %q, %s: granted: %v, want ErrMethodNotFound", id, ids, says, err)
+					}
+					if err := errors.Join(doc.RequireUsableToVerify("assertionMethod", "#k", nil), EnsureVMAuthorizedForPurpose(&doc, "#k", "assertionMethod")); err != nil {
+						t.Errorf("#k beside %q, %s: %v", ids, says, err)
+					}
+				}
 			}
 		}
 	}

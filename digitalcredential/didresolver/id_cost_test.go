@@ -52,31 +52,3 @@ func TestKeys_ReadsRelativeIDsWithoutACopyOfTheDID(t *testing.T) {
 		})
 	}
 }
-
-// Two ids have one shortID exactly when they are one id made absolute (DID Core 1.0 §3.2.2),
-// whatever the document writes: every text of up to 4 of the characters that matter.
-func TestShortID_IsOneForOneAbsoluteID(t *testing.T) {
-	absolute := func(id, did string) string {
-		if strings.HasPrefix(id, "#") {
-			return did + id
-		}
-		return id
-	}
-	texts := []string{""}
-	for from, length := 0, 0; length < 4; length++ {
-		to := len(texts)
-		for _, s := range texts[from:to] {
-			texts = append(texts, s+"#", s+"a", s+"b")
-		}
-		from = to
-	}
-	for _, did := range []string{"", "a", "ab", "#", "a#", "#a", "a#b"} {
-		for _, a := range texts {
-			for _, b := range texts {
-				if got, want := shortID(a, did) == shortID(b, did), absolute(a, did) == absolute(b, did); got != want {
-					t.Fatalf("in %q, %q and %q have one shortID: %v, want %v", did, a, b, got, want)
-				}
-			}
-		}
-	}
-}

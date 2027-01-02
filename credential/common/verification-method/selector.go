@@ -1,6 +1,7 @@
 package verificationmethod
 
 import (
+	"cmp"
 	"crypto/elliptic"
 	"fmt"
 	"slices"
@@ -8,7 +9,6 @@ import (
 	"time"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 )
 
 // KeyKind identifies the key type a verification method holds, so VM selection
@@ -114,12 +114,14 @@ func vmMatchesKind(vm *VerificationMethodEntry, kind KeyKind) bool {
 // SDK cannot sign with, such as RSA, or name a controller other than the
 // document's DID, and then no proof made with it verifies.
 //
-// A deactivated DID is refused first, with ErrDIDNotFound. When no listed method
+// A deactivated DID is refused before its keys are looked at, with ErrDIDNotFound. When no listed method
 // is active, the error reads "no active verification method" and wraps the
 // latest listed one's refusal, so it wraps ErrKeyRevoked when that key was
 // revoked or carries a hard reason.
 func SelectLatestActiveVMForPurpose(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
-	return latestActiveVM(doc, purpose, "", nil, time.Now())
+	return choose(doc, purpose, func(doc reading) (*VerificationMethodEntry, error) {
+		return latestActiveVM(doc, purpose, "", nil, time.Now())
+	})
 }
 
 // SelectLatestActiveVMForKey is like SelectLatestActiveVMForPurpose but only
@@ -128,58 +130,58 @@ func SelectLatestActiveVMForPurpose(doc *DIDDocument, purpose string) (*Verifica
 // keys of several kinds in the same relationship array. A method of another
 // kind is never returned.
 func SelectLatestActiveVMForKey(doc *DIDDocument, purpose string, kind KeyKind) (*VerificationMethodEntry, error) {
-	return latestActiveVM(doc, purpose, kind.String(), func(vm *VerificationMethodEntry) bool {
-		return vmMatchesKind(vm, kind)
-	}, time.Now())
+	return choose(doc, purpose, func(doc reading) (*VerificationMethodEntry, error) {
+		return latestActiveVM(doc, purpose, kind.String(), func(vm *VerificationMethodEntry) bool { return vmMatchesKind(vm, kind) }, time.Now())
+	})
+}
+
+// choose gives what pick chooses in doc, unless the id of the method names two different ones, which every reader
+// of the document refuses.
+func choose(doc *DIDDocument, purpose string, pick func(reading) (*VerificationMethodEntry, error)) (*VerificationMethodEntry, error) {
+	r, err := doc.read()
+	if err != nil {
+		return nil, err
+	}
+	vm, err := pick(r)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := r.MethodFor(purpose, vm.ID); err != nil {
+		return nil, err
+	}
+	return vm, nil
 }
 
 // purposeMethods returns the methods purpose lists, those it embeds included,
-// each with its absolute id.
-func purposeMethods(doc *DIDDocument, purpose string) ([]*VerificationMethodEntry, error) {
-	var purposeArr []string
-	switch purpose {
-	case "authentication":
-		purposeArr = doc.Authentication
-	case "assertionMethod":
-		purposeArr = doc.AssertionMethod
-	default:
+// each with its absolute id, and leaves out one with the id of the document (namesNoKey).
+func purposeMethods(doc reading, purpose string) ([]*VerificationMethodEntry, error) {
+	p, ids := slices.Index(purposes[:], purpose), doc.relationship(purpose)
+	if p < 0 {
 		return nil, fmt.Errorf("unsupported purpose: %q", errtext.Clip(purpose))
 	}
-
-	if len(purposeArr) == 0 {
+	if len(ids) == 0 {
 		return nil, fmt.Errorf("no verification methods listed for purpose %q on DID %q: %w", purpose, errtext.Clip(doc.ID), ErrMethodNotFound)
-	}
-
-	base := vmurl.At(doc.ID)                         // once: it reads the whole id of the document
-	listed := make(map[string]bool, len(purposeArr)) // the references, by Short
-	for _, ref := range purposeArr {
-		listed[base.Short(ref)] = true
 	}
 
 	// A method the relationship embeds stands for its id there, in place of
 	// the one verificationMethod lists under that id (DIDDocument godoc).
-	embedded := doc.embeddedFor(purpose)
-	candidates := make([]*VerificationMethodEntry, 0, len(embedded))
-	embeddedIDs := make(map[string]bool, len(embedded))
-	for i := range embedded {
-		candidates = append(candidates, &embedded[i])
-		embeddedIDs[embedded[i].ID] = true
-	}
-	// An entry written relative ("#k1") is left out when another entry is
-	// written as its absolute id, as FindVerificationMethod reads them.
-	written := make(map[string]bool, len(doc.VerificationMethod))
-	for i := range doc.VerificationMethod {
-		written[doc.VerificationMethod[i].ID] = true
-	}
-	for i := range doc.VerificationMethod {
-		if !listed[base.Short(doc.VerificationMethod[i].ID)] {
+	candidates, taken := []*VerificationMethodEntry{}, map[*key]bool{}
+	for i, l := range doc.index.lists[p] {
+		if l.method == nil || taken[l.key] || l.key.id == doc.index.own {
 			continue
 		}
-		vm := doc.listedMethod(base, i)
-		if embeddedIDs[vm.ID] || vm.ID != doc.VerificationMethod[i].ID && written[vm.ID] {
+		taken[l.key] = true
+		vm := l.method.clone()
+		vm.ID = doc.base.URL(ids[i], l.key.id)
+		candidates = append(candidates, &vm)
+	}
+	for i, k := range doc.index.all {
+		// An entry written relative ("#k1") is left out when another entry is
+		// written as its absolute id, as FindVerificationMethod reads them.
+		if in := k.in[p]; !in.listed || in.embedded != nil || k.id == doc.index.own || k.full && !doc.base.InFull(doc.VerificationMethod[i].ID, k.id) {
 			continue
 		}
-		candidates = append(candidates, vm)
+		candidates = append(candidates, doc.listedMethod(doc.base, i, k.id))
 	}
 	return candidates, nil
 }
@@ -226,8 +228,8 @@ func latestVM(doc *DIDDocument, vms []*VerificationMethodEntry) *VerificationMet
 //   - a key that a method of verificationMethod, authentication or assertionMethod reports lost (keyCompromise, or
 //     revoked with no reason), unless nothing else can sign.
 //
-// A method whose id has no fragment signs only when no method with one can, since no JSON proof
-// can name it, and one with several key members only when no method with one key member and a fragment can.
+// A method with the id of its document never signs. One whose id has no fragment signs only when no method with one can,
+// since no JSON proof can name it, and one with several key members only when no method with one key member and a fragment can.
 // Revoke every method that holds a lost key.
 //
 // So a later JsonWebKey of another key is taken before an older Multikey. VC
@@ -236,14 +238,14 @@ func latestVM(doc *DIDDocument, vms []*VerificationMethodEntry) *VerificationMet
 //
 // No standard defines a default; this is SDK policy.
 //
-// A deactivated DID is refused first, with ErrDIDNotFound. When methods are active but none can sign, it returns the latest active one
+// A deactivated DID is refused before its keys are looked at, with ErrDIDNotFound. When methods are active but none can sign, it returns the latest active one
 // and no error, and signing with it fails for its own reason. When none is
 // active, the error reads "no active verification method" and wraps the latest
 // listed one's, so it wraps ErrKeyRevoked when that key was revoked or carries a
 // hard reason. A document with exactly one method, none embedded, gives that
 // method, or its own error when it is not active; purpose is not checked there.
 func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
-	return defaultSigningVM(doc, purpose, false)
+	return choose(doc, purpose, func(doc reading) (*VerificationMethodEntry, error) { return defaultSigningVM(doc, purpose, false) })
 }
 
 // SelectDefaultJOSESigningVM is SelectDefaultSigningVM for JOSE and COSE
@@ -263,23 +265,22 @@ func SelectDefaultSigningVM(doc *DIDDocument, purpose string) (*VerificationMeth
 // SelectDefaultSigningVM it returns a sole method without checking purpose; call
 // EnsureVMAuthorizedForPurpose on the result.
 func SelectDefaultJOSESigningVM(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
-	return defaultSigningVM(doc, purpose, true)
+	return choose(doc, purpose, func(doc reading) (*VerificationMethodEntry, error) { return defaultSigningVM(doc, purpose, true) })
 }
 
 // defaultSigningVM is the body of the two default selectors; jose takes a
 // JsonWebKey first, whatever the form of its id, and leaves out a method that may not
 // sign a JOSE or COSE token (requireTokenKey).
-func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*VerificationMethodEntry, error) {
-	if doc == nil {
-		return nil, fmt.Errorf("did document is nil")
-	}
-	if err := requireActive(doc); err != nil {
+func defaultSigningVM(doc reading, purpose string, jose bool) (*VerificationMethodEntry, error) {
+	if err := requireActive(doc.DIDDocument); err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	if len(doc.VerificationMethod) == 1 && len(doc.embeddedFor(purpose)) == 0 {
-		vm := doc.listedMethod(vmurl.At(doc.ID), 0)
-		if err := doc.signableAt(vm, now); err != nil {
+	embeds := func(l listed) bool { return l.method != nil }
+	if p := slices.Index(purposes[:], purpose); len(doc.VerificationMethod) == 1 && (p < 0 || !slices.ContainsFunc(doc.index.lists[p], embeds)) {
+		k := doc.index.all[0]
+		vm := doc.listedMethod(doc.base, 0, k.id)
+		if err := cmp.Or(namesNoKey(doc.base, k.id), doc.signableAt(vm, k, now)); err != nil {
 			return nil, err
 		}
 		return vm, nil
@@ -290,7 +291,7 @@ func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*Verificatio
 		return nil, err
 	}
 	canSign := func(most int) []*VerificationMethodEntry {
-		vms := signableVMs(doc, active, most)
+		vms := signableVMs(doc.DIDDocument, active, most)
 		if jose {
 			vms = filterVMs(vms, func(vm *VerificationMethodEntry) bool { return requireTokenKey(doc.ID, vm) == nil })
 		}
@@ -303,19 +304,19 @@ func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*Verificatio
 		jwks := filterVMs(single, func(vm *VerificationMethodEntry) bool {
 			return isJWKMethod(vm) && !forms.isCompromised(vm)
 		})
-		if jwk := latestVM(doc, namedFirst(jwks)); jwk != nil {
+		if jwk := latestVM(doc.DIDDocument, namedFirst(jwks)); jwk != nil {
 			return jwk, nil
 		}
 	}
 	if len(signable) == 0 || !strings.Contains(signable[0].ID, "#") {
 		if several := namedFirst(canSign(3)); len(several) == 0 {
-			return latestVM(doc, active), nil
+			return latestVM(doc.DIDDocument, active), nil
 		} else if len(signable) == 0 || strings.Contains(several[0].ID, "#") {
-			return latestVM(doc, several), nil
+			return latestVM(doc.DIDDocument, several), nil
 		}
 	}
 
-	return forms.pick(doc, signable), nil
+	return forms.pick(doc.DIDDocument, signable), nil
 }
 
 // activeVMs returns, among the methods purpose lists and match accepts (nil
@@ -324,11 +325,8 @@ func defaultSigningVM(doc *DIDDocument, purpose string, jose bool) (*Verificatio
 // and wraps signableAt's error for the latest method match accepts, so a caller
 // can tell "every key is revoked" (ErrKeyRevoked) from "no key is listed"
 // (ErrMethodNotFound).
-func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationMethodEntry) bool, now time.Time) ([]*VerificationMethodEntry, error) {
-	if doc == nil {
-		return nil, fmt.Errorf("did document is nil")
-	}
-	if err := requireActive(doc); err != nil {
+func activeVMs(doc reading, purpose, kind string, match func(*VerificationMethodEntry) bool, now time.Time) ([]*VerificationMethodEntry, error) {
+	if err := requireActive(doc.DIDDocument); err != nil {
 		return nil, err
 	}
 	matching, err := purposeMethods(doc, purpose)
@@ -338,16 +336,24 @@ func activeVMs(doc *DIDDocument, purpose, kind string, match func(*VerificationM
 	if match != nil {
 		matching = filterVMs(matching, match)
 	}
-	signable := doc.signableForAll(now)
-	active := filterVMs(matching, func(vm *VerificationMethodEntry) bool { return signable(vm) == nil })
+	// The entries purpose lists of one key are all signable or none is, so one is asked about: a document can list
+	// thousands of copies of a key.
+	keyOf, signable := func(vm *VerificationMethodEntry) *key { return doc.index.of(doc.base.ID(vm.ID)) }, map[*key]bool{}
+	active := filterVMs(matching, func(vm *VerificationMethodEntry) bool {
+		k := keyOf(vm)
+		if _, asked := signable[k]; !asked {
+			signable[k] = doc.signableAt(vm, k, now) == nil
+		}
+		return signable[k]
+	})
 	if len(active) > 0 {
 		return active, nil
 	}
-	refused := latestVM(doc, matching)
+	refused := latestVM(doc.DIDDocument, matching)
 	if refused == nil {
-		return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), ErrMethodNotFound)
+		return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc.DIDDocument, purpose, kind), ErrMethodNotFound)
 	}
-	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc, purpose, kind), signable(refused))
+	return nil, fmt.Errorf("%w: %w", errNoActiveVM(doc.DIDDocument, purpose, kind), doc.signableAt(refused, keyOf(refused), now))
 }
 
 // signableVMs returns the methods of active, in their order, that the SDK can
@@ -383,12 +389,12 @@ func namedFirst(vms []*VerificationMethodEntry) []*VerificationMethodEntry {
 
 // latestActiveVM returns, among the methods activeVMs finds active, the one
 // keyForms.pick prefers.
-func latestActiveVM(doc *DIDDocument, purpose, kind string, match func(*VerificationMethodEntry) bool, now time.Time) (*VerificationMethodEntry, error) {
+func latestActiveVM(doc reading, purpose, kind string, match func(*VerificationMethodEntry) bool, now time.Time) (*VerificationMethodEntry, error) {
 	active, err := activeVMs(doc, purpose, kind, match, now)
 	if err != nil {
 		return nil, err
 	}
-	return newKeyForms(doc, namedFirst(signableVMs(doc, active, 1))).pick(doc, active), nil
+	return newKeyForms(doc, namedFirst(signableVMs(doc.DIDDocument, active, 1))).pick(doc.DIDDocument, active), nil
 }
 
 // errNoActiveVM reports that no method listed for purpose may be used; kind,
@@ -431,33 +437,24 @@ func SelectVMForPurpose(doc *DIDDocument, purpose, kid string) (*VerificationMet
 	return doc.methodForPin(purpose, kid, NormalizeVerificationMethodURL(doc.ID, kid))
 }
 
-// idInPurposeArray reports whether vmID appears in the relationship array.
-// vmID and each reference are read absolute against did ("#k1" as did#k1),
-// as FindVerificationMethod reads them, so either spelling on either side
-// names one method.
-func idInPurposeArray(vmID, did string, arr []string) bool {
-	return slices.ContainsFunc(arr, vmurl.At(did).Name(vmID).Is)
-}
-
 // EnsureVMAuthorizedForPurpose mirrors the verifier's strict purpose check on
 // the signing side: the VM must appear in the DID document's relationship array
 // for purpose. Used when a kid is pinned (which otherwise bypasses the
 // purpose-filtered selection), so a signer can't bind a proof to a key that the
-// verifier would reject for that purpose.
+// verifier would reject for that purpose. The id of the document itself, which
+// names no key, is granted nothing.
 func EnsureVMAuthorizedForPurpose(doc *DIDDocument, vmID, purpose string) error {
 	if doc == nil {
 		return fmt.Errorf("did document is nil")
 	}
-	var arr []string
-	switch purpose {
-	case "authentication":
-		arr = doc.Authentication
-	case "assertionMethod":
-		arr = doc.AssertionMethod
-	default:
+	if purpose != "authentication" && purpose != "assertionMethod" {
 		return fmt.Errorf("unsupported purpose %q", errtext.Clip(purpose))
 	}
-	if !idInPurposeArray(vmID, doc.ID, arr) {
+	k, _, err := doc.key(vmID)
+	if err != nil {
+		return err
+	}
+	if !k.in[slices.Index(purposes[:], purpose)].listed {
 		return fmt.Errorf("verification method %q is not granted purpose %q on DID %q: %w", errtext.Clip(vmID), purpose, errtext.Clip(doc.ID), ErrMethodNotFound)
 	}
 	return nil

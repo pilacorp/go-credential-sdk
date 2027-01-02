@@ -582,6 +582,7 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	if err != nil {
 		return false, err
 	}
+	resolver = didmemo.New(resolver)
 	doc, err := resolver.ResolveDocument(context.Background(), signerDID)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve DID document for %q: %w", errtext.Clip(signerDID), err)
@@ -593,20 +594,17 @@ func (m *JSONMap) verifyOneProof(resolver verificationmethod.ResolverProvider, p
 	}
 	// Looked up once, for every suite: the key that checks the signature is the
 	// key judged below.
-	vm, err := doc.MethodFor(proof.ProofPurpose, proof.VerificationMethod)
-	if err != nil {
-		return false, fmt.Errorf("failed to resolve verification method: %w", err)
-	}
-	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return false, err
+	key := signerkey.MethodKey(resolver, doc, signerDID, proof.ProofPurpose, proof.VerificationMethod, cfg.acceptKey)
+	if key.Err != nil {
+		return false, key.Err
 	}
 
-	covers, err := m.verifyAsReceived(vm, proof, cache)
+	covers, err := m.verifyAsReceived(key.Method, proof, cache)
 	if err != nil || covers == coversNothing {
 		return false, err
 	}
 	// A good signature is not a licence.
-	if err := signerkey.RequireAllowedKey(doc, vm, proof.ProofPurpose, cfg.acceptKey); err != nil {
+	if err := key.Allowed(); err != nil {
 		return false, err
 	}
 	if cfg.signedChallenge && covers != coversOptions {
@@ -964,7 +962,7 @@ func (m *JSONMap) jwtProofPurpose(cfg proofVerifyConfig) (signerkey.Purpose, err
 // jwtProofKid returns the key id to verify with: the JWT header's kid, which
 // is signed, or proof.verificationMethod when the header has none. When both
 // are there the unsigned one must name the same key, each read relative to
-// iss when it is a "#fragment", as signerkey reads the kid. "" when neither
+// iss when it is relative, as signerkey reads the kid. "" when neither
 // names a key.
 func jwtProofKid(tok jwtproof.Token, proofVM string) (string, error) {
 	kid := tok.Kid()

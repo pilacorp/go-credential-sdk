@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,12 +95,15 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	if err := RequireDocumentOf(doc, vmDID); err != nil {
 		return nil, "", err
 	}
+	r, err := doc.read() // once for all the questions below
+	if err != nil {
+		return nil, "", err
+	}
+	doc = r.DIDDocument
 
 	var vm *VerificationMethodEntry
 	if pinnedKid == "" {
-		if vm, err = choose(doc, purpose); err == nil {
-			_, err = doc.MethodFor(purpose, vm.ID) // refuses an id that names two methods
-		}
+		vm, err = choose(doc, purpose)
 	} else {
 		if vm, err = doc.methodForPin(purpose, pinnedKid, url); err != nil {
 			err = pinError(err, did, pinnedKid, url)
@@ -115,7 +119,7 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 	if err := RequireController(doc, vm); err != nil {
 		return nil, "", err
 	}
-	if err := doc.signableAt(vm, time.Now()); err != nil {
+	if err := doc.signableAt(vm, r.index.of(r.base.ID(vm.ID)), time.Now()); err != nil {
 		return nil, "", err
 	}
 	if err := EnsureVMAuthorizedForPurpose(doc, vm.ID, purpose); err != nil {
@@ -128,12 +132,19 @@ func resolveSigningVM(ctx context.Context, did, purpose, pinnedKid string, resol
 // A fragment defined in verificationMethod takes precedence over a bare URN.
 // An embedded method or reference blocks the fallback only for its own purpose.
 func (d *DIDDocument) methodForPin(purpose, pin, normalized string) (*VerificationMethodEntry, error) {
-	vm, err := d.MethodFor(purpose, normalized)
+	k, base, err := d.key(normalized)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := d.methodFor(base, purpose, normalized, k)
 	if !errors.Is(err, ErrMethodNotFound) || !strings.Contains(pin, ":") {
 		return vm, err
 	}
 	// Only a bare fragment of this document can also name a local, absolute ID.
-	if normalized != d.ID+"#"+pin || idInPurposeArray(normalized, d.ID, d.relationship(purpose)) {
+	if normalized != d.ID+"#"+pin {
+		return nil, err
+	}
+	if p := slices.Index(purposes[:], purpose); p >= 0 && k.in[p].listed {
 		return nil, err
 	}
 	if _, parseErr := vmurl.Document(pin); parseErr != nil {

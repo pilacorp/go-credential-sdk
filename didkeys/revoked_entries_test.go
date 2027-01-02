@@ -12,6 +12,7 @@ import (
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 )
 
 type docProvider struct {
@@ -174,5 +175,26 @@ func TestKeysReadsExpires(t *testing.T) {
 		if keys, err := r.Keys(context.Background(), did); err != nil || len(keys) != 1 {
 			t.Errorf("a rule that wants expires %s: %d keys, err = %v; want 1", at, len(keys), err)
 		}
+	}
+}
+
+// A provider that edits the document it decoded can leave an entry that is either of two methods: no key of the
+// document is given, as for one that does not conform.
+func TestKeysOfAnEditedDocumentWithTwoMethodsOfOneID(t *testing.T) {
+	const did = "did:example:a"
+	listed, embedded := p256VM(did, "k"), p256VM(did, "k")
+	one, err := json.Marshal(embedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := verificationmethod.DIDDocument{}
+	if err := json.Unmarshal([]byte(`{"id":"`+did+`","assertionMethod":[`+string(one)+`]}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc.VerificationMethod = []verificationmethod.VerificationMethodEntry{listed}
+	doc.AssertionMethod = []string{"//example:a#k"}
+	keys, err := keysOf(t, docProvider{&doc})
+	if len(keys) != 0 || !errors.Is(err, issuerkey.ErrNoUsableKey) || !errors.Is(err, verificationmethod.ErrInvalidDocument) {
+		t.Fatalf("keys = %v, err = %v; want ErrNoUsableKey and ErrInvalidDocument", kids(keys), err)
 	}
 }

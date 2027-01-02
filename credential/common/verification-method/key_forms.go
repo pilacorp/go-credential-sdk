@@ -19,7 +19,7 @@ type keyForms struct {
 
 // newKeyForms reads the forms of doc; signable are the methods listed for the
 // purpose that can sign (signableVMs).
-func newKeyForms(doc *DIDDocument, signable []*VerificationMethodEntry) keyForms {
+func newKeyForms(doc reading, signable []*VerificationMethodEntry) keyForms {
 	forms := keyForms{repeated: map[string]bool{}, lost: map[string]bool{}}
 	for _, vm := range signable {
 		if isJWKMethod(vm) {
@@ -41,10 +41,11 @@ func newKeyForms(doc *DIDDocument, signable []*VerificationMethodEntry) keyForms
 	for i := range doc.VerificationMethod {
 		report(&doc.VerificationMethod[i])
 	}
-	for _, purpose := range []string{"authentication", "assertionMethod"} {
-		embedded := doc.embeddedFor(purpose)
-		for i := range embedded {
-			report(&embedded[i])
+	for _, list := range doc.index.lists {
+		for _, l := range list {
+			if l.method != nil {
+				report(l.method)
+			}
 		}
 	}
 	return forms
@@ -60,8 +61,8 @@ func (f keyForms) isRepeat(vm *VerificationMethodEntry) bool {
 	return ok && f.repeated[key]
 }
 
-// isCompromised reports whether the key of vm is in lost. vm itself never does: it is active, and signableAt refuses every method
-// isLost accepts.
+// isCompromised reports whether the key of vm is in lost. vm itself is never the method that reports it: vm is active, and
+// signableAt refuses every method isLost accepts.
 func (f keyForms) isCompromised(vm *VerificationMethodEntry) bool {
 	if len(f.lost) == 0 {
 		return false

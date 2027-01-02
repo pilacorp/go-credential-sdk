@@ -890,3 +890,60 @@ func TestResolveSigningVM_TwoMethodsUnderOneURL(t *testing.T) {
 		}
 	}
 }
+
+// A selector does not answer with an id that names two different methods: every verifier refuses it.
+func TestSelectors_RefuseAnIDOfTwoMethods(t *testing.T) {
+	const did = "did:example:s"
+	keys := testPublicKeys(t, 2)
+	method := func(id string, key int) VerificationMethodEntry {
+		return VerificationMethodEntry{ID: id, Type: "EcdsaSecp256k1VerificationKey2019", Controller: did, PublicKeyHex: keys[key]}
+	}
+	for name, selector := range map[string]func(*DIDDocument, string) (*VerificationMethodEntry, error){
+		"latest": SelectLatestActiveVMForPurpose, "JSON": SelectDefaultSigningVM, "JOSE": SelectDefaultJOSESigningVM,
+		"kind": func(doc *DIDDocument, purpose string) (*VerificationMethodEntry, error) {
+			return SelectLatestActiveVMForKey(doc, purpose, KeySecp256k1)
+		},
+	} {
+		for _, second := range []int{0, 1} {
+			doc := &DIDDocument{ID: did, VerificationMethod: []VerificationMethodEntry{method(did+"/key-1", 0), method("./key-1", second)}, AssertionMethod: []string{did + "/key-1"}}
+			vm, err := selector(doc, "assertionMethod")
+			if second == 0 && (err != nil || vm.ID != did+"/key-1") || second == 1 && !errors.Is(err, ErrInvalidDocument) {
+				t.Errorf("%s, entries of one id equal: %v: %v, %v", name, second == 0, vm, err)
+			}
+		}
+	}
+}
+
+// A pinned kid that is a URL without "#" is a fragment when the document has it, as released, and otherwise the URL.
+func TestPinnedURLWithoutFragment(t *testing.T) {
+	const did, kid = "did:example:s", "urn:example:key"
+	key := testPublicKeys(t, 1)[0]
+	method := func(id string) VerificationMethodEntry {
+		return VerificationMethodEntry{ID: id, Type: "EcdsaSecp256k1VerificationKey2019", Controller: did, PublicKeyHex: key}
+	}
+	for name, tc := range map[string]struct {
+		ids  []string
+		want string // "" for ErrMethodNotFound
+	}{
+		"the URL": {[]string{kid}, kid}, "the fragment": {[]string{"#" + kid}, did + "#" + kid}, "both": {[]string{kid, "#" + kid}, did + "#" + kid}, "neither": {[]string{"#k"}, ""},
+	} {
+		doc := &DIDDocument{ID: did, AssertionMethod: tc.ids}
+		for _, id := range tc.ids {
+			doc.VerificationMethod = append(doc.VerificationMethod, method(id))
+		}
+		selected, err := SelectVMForPurpose(doc, "assertionMethod", kid)
+		if tc.want == "" && !errors.Is(err, ErrMethodNotFound) || tc.want != "" && (err != nil || selected.ID != tc.want) {
+			t.Errorf("SelectVMForPurpose, %s: %v, %v; want %q", name, selected, err, tc.want)
+		}
+		_, url, err := ResolveSigningVM(context.Background(), did, "assertionMethod", kid, &stubResolver{doc: doc})
+		if tc.want == "" && !errors.Is(err, ErrMethodNotFound) || tc.want != "" && (err != nil || url != tc.want) {
+			t.Errorf("ResolveSigningVM, %s: %q, %v; want %q", name, url, err, tc.want)
+		}
+	}
+	two := method(kid)
+	two.PublicKeyHex = testPublicKeys(t, 2)[1]
+	doc := &DIDDocument{ID: did, AssertionMethod: []string{kid}, VerificationMethod: []VerificationMethodEntry{method(kid), two}}
+	if vm, err := SelectVMForPurpose(doc, "assertionMethod", kid); !errors.Is(err, ErrInvalidDocument) {
+		t.Errorf("two methods of that URL: %v, %v; want ErrInvalidDocument", vm, err)
+	}
+}

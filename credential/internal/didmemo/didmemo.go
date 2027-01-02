@@ -1,8 +1,6 @@
-// Package didmemo resolves each DID once per verification. A resolver is
-// usually a network call, and one verification may name the same DID many
-// times: proofs signed by keys of one DID, or credentials from one issuer in
-// a presentation. It also keeps which key of a DID verified a signature that
-// names none, so the next such signature of that DID tries it first.
+// Package didmemo keeps what one verification has learned, so that it reads each DID document once. A resolver is
+// usually a network call and a document can be far larger than a signature, while one verification may name the same
+// DID many times: proofs signed by keys of one DID, or credentials from one issuer in a presentation.
 package didmemo
 
 import (
@@ -10,17 +8,40 @@ import (
 	"sync"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
+	"github.com/pilacorp/go-credential-sdk/internal/docindex"
 )
 
-// Table holds the documents resolved during one verification, by DID. Only
-// successes are kept: a failure ends the verification it belongs to. Do not
-// keep a Table across verifications, or a rotated or revoked key stays in use.
+// Table holds the documents resolved during one verification, by DID, each with its index (docindex), and what a caller
+// learned from them. Only successes are kept: a failure ends the verification it belongs to. Do not keep a Table
+// across verifications, or a rotated or revoked key stays in use, and do not share one between two rules for a
+// revoked key (WithAcceptKey): signerkey judges a key once.
 type Table struct {
 	mu   sync.Mutex
 	docs map[string]*verificationmethod.DIDDocument
-	// keys maps a DID and a proof purpose to the id of the method that last
-	// verified a signature of that DID naming no key.
-	keys map[[2]string]string
+	kept map[any]any
+}
+
+// Kept returns what Keep was last given under name, or nil.
+func (t *Table) Kept(name any) any {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.kept[name]
+}
+
+// Keep keeps value under name, whose type is one of the caller's own. A nil Table keeps nothing.
+func (t *Table) Keep(name, value any) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.kept == nil {
+		t.kept = map[any]any{}
+	}
+	t.kept[name] = value
 }
 
 // Of returns the Table r answers from, or nil when r is not a resolver Wrap or
@@ -30,31 +51,6 @@ func Of(r verificationmethod.ResolverProvider) *Table {
 		return m.table
 	}
 	return nil
-}
-
-// Key returns the id of the method that last verified a signature of did under
-// purpose that named no key, or "" when none has. A nil Table holds none.
-func (t *Table) Key(did, purpose string) string {
-	if t == nil {
-		return ""
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.keys[[2]string{did, purpose}]
-}
-
-// RememberKey records id as the method that verified a signature of did under
-// purpose that named no key. A nil Table records nothing.
-func (t *Table) RememberKey(did, purpose, id string) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.keys == nil {
-		t.keys = make(map[[2]string]string)
-	}
-	t.keys[[2]string{did, purpose}] = id
 }
 
 // Wrap returns a resolver that answers from t, asking inner for a DID t does
@@ -99,8 +95,8 @@ func (r *resolver) ResolveDocument(ctx context.Context, did string) (*verificati
 	if t.docs == nil {
 		t.docs = make(map[string]*verificationmethod.DIDDocument)
 	}
+	doc = docindex.Read(doc).(*verificationmethod.DIDDocument)
 	t.docs[did] = doc
-
 	return doc, nil
 }
 

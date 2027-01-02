@@ -163,7 +163,7 @@ func TestRequireAllowedKey(t *testing.T) {
 				Authentication:     tc.authentication,
 			}
 
-			err := RequireAllowedKey(doc, &vm, tc.proofPurpose, tc.accept)
+			err := requireAllowedKey(doc, &vm, tc.proofPurpose, tc.accept)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("a proof that should be accepted was refused: %v", err)
@@ -195,7 +195,7 @@ func TestRequireAllowedKeyRevokedInAnotherEntry(t *testing.T) {
 		VerificationMethod: []verificationmethod.VerificationMethodEntry{revoked, vm},
 		AssertionMethod:    []string{purposeVM},
 	}
-	if err := RequireAllowedKey(doc, &vm, "assertionMethod", nil); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+	if err := requireAllowedKey(doc, &vm, "assertionMethod", nil); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
 		t.Fatalf("err = %v, want ErrKeyRevoked", err)
 	}
 }

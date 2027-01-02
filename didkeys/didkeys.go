@@ -25,11 +25,11 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
-	"strings"
 
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
+	"github.com/pilacorp/go-credential-sdk/internal/docindex"
 )
 
 // KeyFilter reports whether a key didresolver returned is kept. It can only
@@ -125,22 +125,17 @@ func (p *providerResolver) Resolve(ctx context.Context, did string) ([]byte, err
 	case doc == nil:
 		return nil, fmt.Errorf("%w: didkeys: the provider returned no document", issuerkey.ErrNoUsableKey)
 	}
-	// A key "did#x" is judged by the entries of its own id, so a long verificationMethod is read once.
-	listed := map[string][]verificationmethod.VerificationMethodEntry{}
-	for _, vm := range doc.VerificationMethod {
-		fragment := strings.TrimPrefix(vm.ID, doc.ID)
-		listed[fragment] = append(listed[fragment], vm)
-	}
-	judged := map[string]bool{} // didresolver asks about the entry it reads first, then it can ask about others of the id
+	doc = docindex.Read(doc).(*verificationmethod.DIDDocument) // asked about each key
+	judged := map[string]bool{}                                // by id: didresolver asks about each entry of an id, and one answer goes through them all
 	p.accept = func(k didresolver.KeyInfo) bool {
 		if _, done := judged[k.ID]; !done {
-			one := *doc
-			if fragment, ok := strings.CutPrefix(k.ID, doc.ID); ok && strings.HasPrefix(fragment, "#") {
-				one.VerificationMethod = listed[fragment]
-			}
-			judged[k.ID] = one.RequireUsableToVerify("assertionMethod", k.ID, p.cfg.AcceptKey) == nil
+			judged[k.ID] = doc.RequireUsableToVerify("assertionMethod", k.ID, p.cfg.AcceptKey) == nil
 		}
 		return judged[k.ID]
 	}
-	return doc.MarshalJSON()
+	text, err := doc.MarshalJSON()
+	if errors.Is(err, verificationmethod.ErrInvalidDocument) { // edited by the provider
+		return nil, fmt.Errorf("%w: didkeys: %w", issuerkey.ErrNoUsableKey, err)
+	}
+	return text, err
 }

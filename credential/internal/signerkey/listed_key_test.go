@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -332,9 +333,8 @@ func TestVerify_OwnDIDKey(t *testing.T) {
 	}
 }
 
-// A kid of one path segment with iss is judged as the same kid written in full, and so
-// is such an id in the document (DID Core §3.2.2, RFC 3986 §5): "key-1" is not the
-// fragment "#key-1". Other relative forms are not supported.
+// A relative kid with iss is judged as the same kid written in full, and so is a relative id in the document
+// (DID Core §3.2.2, RFC 3986 §5): "key-1" is a path, not the fragment "#key-1".
 // Two different keys whose ids are one URL give none.
 func TestVerify_RelativeKidAndID(t *testing.T) {
 	key, other := newKey(t), newKey(t)
@@ -375,8 +375,8 @@ func TestVerify_RelativeKidAndID(t *testing.T) {
 			"revoked under the segment, other order": {"key-1", methods{method(tc.dir+"key-1", key), revoked(method("key-1", key))}, "key-1", false, verificationmethod.ErrInvalidDocument},
 			"revoked in full":                        {"key-1", methods{method("key-1", key), revoked(method(tc.dir+"key-1", key))}, "key-1", false, verificationmethod.ErrInvalidDocument},
 			"revoked in full, other order":           {"key-1", methods{revoked(method(tc.dir+"key-1", key)), method("key-1", key)}, "key-1", false, verificationmethod.ErrInvalidDocument},
-			"path of two segments":                   {"a/key-1", methods{method("a/key-1", key)}, "a/key-1", false, verificationmethod.ErrMethodNotFound},
-			"dot segments":                           {"a/../key-1", methods{method("key-1", key)}, "key-1", false, verificationmethod.ErrMethodNotFound},
+			"path of two segments":                   {"a/key-1", methods{method("a/key-1", key)}, "a/key-1", false, nil},
+			"dot segments":                           {"a/../key-1", methods{method("key-1", key)}, "key-1", false, nil},
 			"not listed":                             {"key-1", methods{method("key-1", key)}, "", false, verificationmethod.ErrMethodNotFound},
 			"another key":                            {"key-1", methods{method("key-1", other)}, "key-1", false, errSignature},
 			"JwtProof2020":                           {"key-1", methods{method("key-1", key)}, "key-1", true, verificationmethod.ErrMethodNotFound},
@@ -386,7 +386,7 @@ func TestVerify_RelativeKidAndID(t *testing.T) {
 				claims, registered, want := map[string]interface{}{"issuer": s}, map[string]interface{}{}, c.want
 				if iss {
 					registered["iss"] = s
-				} else if c.kid == "#key-1" || c.kid == "key-1" && !c.own {
+				} else if !strings.Contains(c.kid, ":") {
 					want = jose.ErrMalformed // VC-JOSE-COSE §4.2
 				}
 				err := Verify(context.Background(), &documentResolver{docs: docs{s: doc, "did:example:b": b}}, Signed{Format: "JWT", Claims: claims, Registered: registered, Purpose: AssertionMethod, Kid: c.kid, OwnDIDKey: c.own},
@@ -404,6 +404,58 @@ func TestVerify_RelativeKidAndID(t *testing.T) {
 				}
 				if want == nil && err != nil || want != nil && !errors.Is(err, want) {
 					t.Errorf("%s, %s, iss %v: err = %v, want %v", s, name, iss, err, want)
+				}
+			}
+		}
+	}
+}
+
+// An entry that says a key is revoked says it of the key its id names, however each of the two is written
+// (RFC 3986 §5.2, DID Core 1.0 §3.2.2), and one of another id says nothing of it.
+func TestVerify_RevokedInAnySpelling(t *testing.T) {
+	key := newKey(t)
+	for _, tc := range []struct {
+		signer    string
+		same, not []string // spellings of one key, and of others
+	}{
+		{"did:example:s", []string{"did:example:s#k", "#k", "//example:s#k"}, []string{"#K", "k", "#%6B", "//example:sk#k", "did:example:s/#k"}},
+		{"did:example:s", []string{"did:example:s/k", "k", "./k", "/k", "../k", "a/../k", "did:example:s/./k", "//example:s/k"}, []string{"#k", "k/", "a/k", "%6B", "./K"}},
+		{"https://h.example/a/1", []string{"https://h.example/a/1#k", "#k", "1#k", "./1#k", "/a/1#k", "../a/1#k", "//h.example/a/1#k"}, []string{"/1#k", "1/#k", "../1#k", "k"}},
+		{"https://h.example/a/1", []string{"https://h.example/k", "../k", "/k", "../../k"}, []string{"k", "./k", "/a/k"}},
+		// The id of the document has dot segments, or no authority under its path.
+		{"https://h.example/a/../b", []string{"https://h.example/a/../b#k", "#k", "https://h.example/b#k", "b#k", "/b#k"}, []string{"a#k", "https://h.example/a/b#k"}},
+		{"ex:a/b", []string{"ex:a/b#k", "#k", "b#k", "ex:a/./b#k"}, []string{"a/b#k", "/a/b#k", "ex://a/b#k"}},
+		{"ex:a/../b", []string{"ex:a/../b#k", "#k", "ex:/b#k", "/b#k"}, []string{"ex:b#k", "a/b#k"}},
+		{"urn:a", []string{"urn:a#k", "#k", "a#k", "./a#k"}, []string{"/a#k", "k"}},
+	} {
+		jwk := jwkMethod("", tc.signer, &key.PublicKey).PublicKeyJwk
+		verify := func(kid, listed, revoked string) error {
+			entry := func(id, more string) string {
+				return fmt.Sprintf(`{"id":%q,"type":"JsonWebKey","controller":%q,"publicKeyJwk":{"kty":"EC","crv":"secp256k1","x":%q,"y":%q}%s}`, id, tc.signer, jwk.X, jwk.Y, more)
+			}
+			doc := new(verificationmethod.DIDDocument)
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"id":%q,"verificationMethod":[%s],"assertionMethod":[%q],"keyAgreement":[%s]}`,
+				tc.signer, entry(listed, ""), listed, entry(revoked, `,"revoked":"2020-01-01T00:00:00Z"`))), doc); err != nil {
+				t.Fatal(err)
+			}
+			claims := map[string]interface{}{"iss": tc.signer, "issuer": tc.signer}
+			return Verify(context.Background(), &documentResolver{docs: docs{tc.signer: doc}}, Signed{Format: "JWT", Claims: claims, Registered: claims, Purpose: AssertionMethod, Kid: kid},
+				func(pub *ecdsa.PublicKey, _ string) error {
+					if !pub.Equal(&key.PublicKey) {
+						return errSignature
+					}
+					return nil
+				})
+		}
+		for _, listed := range tc.same {
+			for _, revoked := range tc.same {
+				if err := verify(tc.same[0], listed, revoked); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+					t.Errorf("signer %s, kid %q listed as %q, revoked as %q: err = %v, want ErrKeyRevoked", tc.signer, tc.same[0], listed, revoked, err)
+				}
+			}
+			for _, other := range tc.not {
+				if err := verify(tc.same[0], listed, other); err != nil {
+					t.Errorf("signer %s, kid %q listed as %q, %q revoked: err = %v, want nil", tc.signer, tc.same[0], listed, other, err)
 				}
 			}
 		}

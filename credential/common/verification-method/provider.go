@@ -262,7 +262,9 @@ func decodeResolution(body []byte, did string) (*DIDDocument, error) {
 	// DIDDocument.UnmarshalJSON applies didresolver.CheckDocument and drops
 	// case-variant member names; its errors name members, not values.
 	var out DIDDocument
-	if err := json.Unmarshal(b, &out); err != nil {
+	if err := json.Unmarshal(b, &out); errors.Is(err, ErrInvalidDocument) {
+		return nil, err
+	} else if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidDocument, err)
 	}
 	return &out, nil
