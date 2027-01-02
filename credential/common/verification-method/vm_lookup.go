@@ -2,12 +2,12 @@ package verificationmethod
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/tokenkey"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
+	"github.com/pilacorp/go-credential-sdk/internal/urlref"
 )
 
 // DIDFromVerificationMethodURL returns the DID of a verification method URL,
@@ -27,12 +27,12 @@ func DIDFromVerificationMethodURL(verificationMethodURL string) (string, error) 
 
 // FindVerificationMethod returns the VerificationMethodEntry that
 // verificationMethodURL names; the entry returned carries the absolute id.
-// The URL and the listed ids are read absolute against the document id
-// ("#k1" as did#k1, "k1" as a path, for a DID did/k1). An entry written as that absolute id is matched before
-// one that only becomes it, so when a document lists one id both ways the
-// entry written in full is the one returned, whichever spelling the caller
-// passes. Two different methods whose ids come to that URL, one of them by a path,
-// are refused. Callers that hold a bare fragment should normalize it first.
+// The URL and the listed ids are made absolute against the document id as RFC 3986
+// §5 says (DID Core 1.0 §3.2.2): "#k1" is did#k1, and "k1", "./k1" and "/k1" are did/k1 for a DID. An entry
+// written as that absolute id is matched before one that only becomes it, so when a document built in Go code
+// lists one id as did#k1 and as "#k1" the entry written in full is the one returned, whichever spelling the
+// caller passes. Two other different methods of one key id are an error that wraps ErrInvalidDocument, but a list
+// built in Go code can give one of them, so give each method its own id. Percent-encoding and letter case are compared as written. Callers that hold a bare fragment should normalize it first.
 // Only the methods verificationMethod lists are searched; a method a
 // relationship embeds is found with MethodFor. The method may be revoked and its
 // DID deactivated: apply RequireDocumentOf to the document first.
@@ -44,30 +44,31 @@ func FindVerificationMethod(doc *DIDDocument, verificationMethodURL string) (*Ve
 		return nil, fmt.Errorf("verification method is empty")
 	}
 
-	base := vmurl.At(doc.ID)
-	name := base.Name(verificationMethodURL)
-	want := name.URL
-	found := -1
-	for i := range doc.VerificationMethod {
-		id := doc.VerificationMethod[i].ID
-		if !name.Is(id) {
-			continue
-		}
-		if found >= 0 && (vmurl.IsSegment(id) || vmurl.IsSegment(doc.VerificationMethod[found].ID)) {
-			same := doc.VerificationMethod[i]
-			same.ID = doc.VerificationMethod[found].ID
-			if !reflect.DeepEqual(same, doc.VerificationMethod[found]) {
-				return nil, errTwoMethods(want)
-			}
-		}
-		if found < 0 || id == want && doc.VerificationMethod[found].ID != want {
-			found = i
-		}
+	k, base, err := doc.key(verificationMethodURL)
+	if err != nil {
+		return nil, err
 	}
-	if found >= 0 {
-		return doc.listedMethod(base, found), nil
+	return doc.find(base, verificationMethodURL, k)
+}
+
+// find is FindVerificationMethod for a caller that has k, the key of url.
+func (doc *DIDDocument) find(base *urlref.Base, url string, k *key) (*VerificationMethodEntry, error) {
+	switch {
+	case k.two:
+		return nil, errTwoMethods(base.URL(url, k.id))
+	case len(k.methods) > 0:
+		return doc.listedMethod(base, k.method, k.id), nil
 	}
-	return nil, fmt.Errorf("verification method %q not found in DID %q document: %w", errtext.Clip(verificationMethodURL), errtext.Clip(doc.ID), ErrMethodNotFound)
+	return nil, fmt.Errorf("verification method %q not found in DID %q document: %w", errtext.Clip(url), errtext.Clip(doc.ID), ErrMethodNotFound)
+}
+
+// namesNoKey refuses the id of the document itself, which names the document and no key in it. An entry can
+// have that id, written in full or "", and another one beside it can say otherwise, so none is used.
+func namesNoKey(base *urlref.Base, id urlref.ID) error {
+	if id != base.ID("") {
+		return nil
+	}
+	return fmt.Errorf("verification method %q has the id of its document, so it names no key: %w", errtext.Clip(base.Document()), ErrMethodNotFound)
 }
 
 // errTwoMethods is not ErrMethodNotFound: a caller that goes on without the method
@@ -80,11 +81,14 @@ func errTwoMethods(id string) error {
 // did, is the document of did and that did is active, so every provider is held
 // to what HTTPResolver refuses itself. The document of another DID gives no key
 // of did, and neither does a DIDDocumentMetadata whose deactivated is not a
-// boolean: both wrap ErrInvalidDocument. deactivated true (DID Resolution §4.3)
+// boolean, nor one edited against the DIDDocument godoc: all wrap ErrInvalidDocument. deactivated true (DID Resolution §4.3)
 // wraps ErrDIDNotFound.
 func RequireDocumentOf(doc *DIDDocument, did string) error {
 	if doc == nil {
 		return fmt.Errorf("%w: the resolver returned no document for %q", ErrInvalidDocument, errtext.Clip(did))
+	}
+	if err := doc.readable(); err != nil {
+		return err
 	}
 	if doc.ID != did {
 		return fmt.Errorf("%w: document id %q is not the DID %q resolved", ErrInvalidDocument, errtext.Clip(doc.ID), errtext.Clip(did))
@@ -123,13 +127,18 @@ func RequireController(doc *DIDDocument, vm *VerificationMethodEntry) error {
 	if doc == nil || vm == nil {
 		return fmt.Errorf("verification method controller cannot be checked without a document and a method")
 	}
-	id := vmurl.At(doc.ID).Resolve(vm.ID)
+	if err := doc.readable(); err != nil {
+		return err
+	}
+	base := urlref.At(doc.ID)
+	key := base.ID(vm.ID)
+	id := base.URL(vm.ID, key)
 	owner, err := vmurl.Document(id)
 	if err != nil {
 		return fmt.Errorf("%w: %w", err, ErrMethodNotFound)
 	}
-	if id == doc.ID {
-		return fmt.Errorf("verification method %q has the id of its document, so it names no key: %w", errtext.Clip(id), ErrMethodNotFound)
+	if err := namesNoKey(base, key); err != nil {
+		return err
 	}
 	if owner == "" {
 		owner = doc.ID

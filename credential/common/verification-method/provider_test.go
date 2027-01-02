@@ -338,6 +338,19 @@ func TestHTTPResolver_ReadsTheJSONAsDidresolverDoes(t *testing.T) {
 	}
 }
 
+// A refusal says once that the document is invalid, and quotes no id of it.
+func TestHTTPResolver_SaysOnceWhatIsInvalid(t *testing.T) {
+	for _, members := range []string{
+		`"keyAgreement":{"secret":1}`,
+		`"assertionMethod":[{"id":"#secret","type":"T","controller":"c"},{"id":"//example:a#secret","type":"U","controller":"c"}]`,
+	} {
+		_, err := serve(t, `{"id":"did:example:a",`+members+`}`).ResolveDocument(t.Context(), "did:example:a")
+		if !errors.Is(err, ErrInvalidDocument) || strings.Count(err.Error(), ErrInvalidDocument.Error()) != 1 || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: err = %v", members, err)
+		}
+	}
+}
+
 // A member whose name differs only in case from one the SDK reads is
 // ignored, as didresolver ignores it (RFC 7517 §4 for a JWK), where
 // encoding/json alone would read it in place of the member.

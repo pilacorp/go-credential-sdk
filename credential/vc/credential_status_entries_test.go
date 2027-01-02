@@ -140,6 +140,27 @@ func TestCheckRevocation_StatusArray_ListFetchedOnce(t *testing.T) {
 	assert.Equal(t, int32(1), hits.Load(), "status list fetches")
 }
 
+// The status lists of a credential share what was read of the issuer's DID document.
+func TestCheckRevocation_StatusListsResolveTheIssuerOnce(t *testing.T) {
+	url, resolver, hits := serveSignedStatusList(t)
+	counting := &countingResolver{ResolverProvider: resolver}
+	entries := []interface{}{revocationEntry(url, "5"), revocationEntry(url+"?again", "5")}
+	require.NoError(t, checkRevocation(CredentialData{"issuer": entriesIssuer, "credentialStatus": entries}, &credentialOptions{resolver: counting}, afterProof{}))
+	assert.Equal(t, int32(2), hits.Load(), "status list fetches")
+	assert.Equal(t, 1, counting.asked, "resolutions of the issuer")
+}
+
+// countingResolver counts the documents asked for.
+type countingResolver struct {
+	verificationmethod.ResolverProvider
+	asked int
+}
+
+func (c *countingResolver) ResolveDocument(ctx context.Context, did string) (*verificationmethod.DIDDocument, error) {
+	c.asked++
+	return c.ResolverProvider.ResolveDocument(ctx, did)
+}
+
 // TestCheckRevocation_StatusListProofCap checks that the credential's proof
 // cap also bounds the proof set of a status list it fetches.
 func TestCheckRevocation_StatusListProofCap(t *testing.T) {

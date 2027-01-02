@@ -6,8 +6,11 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 )
 
 // A method that any entry of its id says is revoked, or that verificationMethod lists as
@@ -89,6 +92,44 @@ func TestCheckDocument_RelationshipsAreSets(t *testing.T) {
 			if got := fmt.Sprint(err); (err == nil) != (want == "") || !strings.Contains(got, want) {
 				t.Errorf("%s: err = %v, want %q", body, err, want)
 			}
+		}
+	}
+}
+
+// Two ids are one when they are one URL once made absolute (DID Core 1.0 §3.2.2, RFC 3986 §5.2), so a reference in
+// another spelling names the key, and two methods in one list whose ids are one URL are refused unless they are equal.
+func TestIDsAreComparedAsURLs(t *testing.T) {
+	const jwk = `"publicKeyJwk":{"kty":"EC","crv":"P-256","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"}`
+	method := func(id, more string) string {
+		return fmt.Sprintf(`{"id":%q,"type":"JsonWebKey","controller":%q,%s%s}`, id, testDID, jwk, more)
+	}
+	read := func(list, references string) ([]issuerkey.PublicKey, error) {
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"id":%q,"verificationMethod":[%s],"assertionMethod":[%s]}`, testDID, list, references)), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return keysWith(t, doc, DefaultAcceptKey)
+	}
+	other := "//" + strings.TrimPrefix(testDID, "did:") + "#key-1"
+	for _, pair := range [][2]string{{testDID + "#key-1", other}, {"#key-1", other}, {other, "#key-1"}} {
+		if keys, err := read(method(pair[0], ""), strconv.Quote(pair[1])); err != nil || len(keys) != 1 || keys[0].KID != testDID+"#key-1" {
+			t.Errorf("%q referenced as %q: %v, %v; want the key under its full id", pair[0], pair[1], keys, err)
+		}
+	}
+	for _, id := range []string{"./key-1", "/key-1", "a/../key-1", "../key-1", testDID + "/key-1", testDID + "/a/../key-1"} {
+		if _, err := read(method("key-1", "")+","+method(id, ""), ""); err != nil {
+			t.Errorf("one method listed as key-1 and %q: %v", id, err)
+		}
+		if _, err := read(method("key-1", "")+","+method(id, `,"expires":"2020-01-01T00:00:00Z"`), ""); err == nil {
+			t.Errorf("two methods listed as key-1 and %q: accepted", id)
+		}
+		if _, err := read("", method("key-1", "")+","+method(id, `,"expires":"2020-01-01T00:00:00Z"`)); err == nil {
+			t.Errorf("two methods embedded as key-1 and %q: accepted", id)
+		}
+	}
+	for _, id := range []string{"#key-1", "key-1/", "a/key-1", "key%2D1", "KEY-1"} {
+		if _, err := read(method("key-1", "")+","+method(id, `,"expires":"2020-01-01T00:00:00Z"`), ""); err != nil {
+			t.Errorf("key-1 and %q, two ids: %v", id, err)
 		}
 	}
 }

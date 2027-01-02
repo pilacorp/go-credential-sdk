@@ -2,6 +2,7 @@ package verificationmethod
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,8 @@ import (
 
 	"github.com/pilacorp/go-credential-sdk/credential/internal/errtext"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
-	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/internal/urlref"
 	"github.com/pilacorp/go-credential-sdk/jose"
 	josejwk "github.com/pilacorp/go-credential-sdk/jose/jwk"
 )
@@ -277,15 +278,23 @@ func (vm *VerificationMethodEntry) RequireNotExpiredAt(t time.Time) error {
 // one revoked under any of the five relationships CID §2.3 names revokes its id, and one that
 // verificationMethod lists as expired is expired in every relationship. An embedded id
 // is kept in the []string list; look a method up for a purpose with MethodFor.
-// An id may be written relative ("#k1"), in verificationMethod or in a
-// relationship; it is read as the document id followed by "#k1", as
-// didresolver reads it, and "k1" as a path, for a DID did/k1, where one list may not hold two different methods. The fields keep ids as written; MethodFor,
+// An id may be written relative, in verificationMethod or in a relationship. It is
+// resolved against the document id (DID Core 1.0 §3.2.2, RFC 3986 §5), as didresolver
+// does: "#k1" is did#k1, and "k1" is a path, did/k1 for a DID. Ids that resolve to one URL
+// name one method, and two different methods of one URL are refused, except those a verificationMethod built in Go
+// writes "#k1" or did#k1. The id of the document itself, also written "", names no key, so no lookup gives a method
+// with it. Letter case and percent-encoding are compared as written. The fields keep ids as written; MethodFor,
 // FindVerificationMethod and the selectors return the method with its id made
-// absolute, whether the document was decoded from JSON or built in Go. A
-// document built in Go may list one id both ways ("#k1" and did#k1); the entry
-// written in full is the one read for did#k1.
+// absolute, whether the document was decoded from JSON or built in Go. Compare documents by the JSON they were
+// decoded from: an embedded method is in no field. A document built in Go may list one id both ways ("#k1" and
+// did#k1); the entry written in full is the one read for did#k1.
 //
-// Store a document as its JSON: encoding/gob, and encoding/json on a type defined from this one, write the fields
+// Do not edit in Go a decoded document that says what no field shows: that embeds a method, or that revokes one under
+// keyAgreement, capabilityInvocation or capabilityDelegation (revocationReason keyCompromise counts without revoked).
+// Once its ID, VerificationMethod, Authentication or AssertionMethod is not what was read, whatever reads or writes the
+// document returns an error that wraps ErrInvalidDocument: edit its JSON and decode that. A document built from its
+// fields does not hold what they do not show.
+// So store a document as its JSON: encoding/gob, and encoding/json on a type defined from this one, write the fields
 // only, and a key revoked elsewhere in the document is usable again once read back.
 //
 // Hold a document in a named field of a Go struct, do not embed it. A struct
@@ -308,57 +317,79 @@ type DIDDocument struct {
 	Controller          interface{}               `json:"controller"` // string or []string
 	DIDDocumentMetadata map[string]interface{}    `json:"didDocumentMetadata"`
 
-	// embedded holds, per relationship name, the methods that relationship
-	// embeds, as written: within one relationship an id has one meaning
-	// (UnmarshalJSON), so the entry survives any edit of the list that keeps
-	// its id.
-	embedded map[string]embeddedMethods
-	// others holds what MarshalJSON writes of the relationships with no field here, by name: the methods they revoke.
-	others map[string][]any
-	// elsewhere holds, by id as written, the id and times of each of those methods.
-	elsewhere map[string][]VerificationMethodEntry
+	// asRead is set for a decoded document that says what no field shows.
+	asRead *asRead
+	// index is set by read, on a copy that no caller gets.
+	index *index
 }
 
-// embeddedMethods holds the methods one relationship embeds, by vmurl.Fragment:
-// "#k" and did#k are one entry, "k1" and did/k1 are two, which MethodFor compares.
-type embeddedMethods struct {
-	document string // the document id the methods were read under
-	byID     map[string]embeddedMethod
+// asRead is a document as decoded. Nothing writes to it afterwards, and a caller is given no pointer into it.
+type asRead struct {
+	id      string
+	methods []VerificationMethodEntry // verificationMethod
+	lists   [len(purposes)][]entry
+	// elsewhere holds the id as written and the times of each revoked method under elsewhereNames, and
+	// others what MarshalJSON writes of them, by relationship.
+	elsewhere []VerificationMethodEntry
+	others    map[string][]any
 }
 
-// embeddedMethod is a method and its place in the relationship as read, where an unedited list still has it.
-type embeddedMethod struct {
-	VerificationMethodEntry
-	at int
+// entry is an element of a relationship: a method, or a reference to one.
+type entry struct {
+	written string                   // its id
+	method  *VerificationMethodEntry // the one embedded here, else nil
 }
 
-// get returns the method of id, which is absolute or a path segment.
-func (e embeddedMethods) get(id string) (embeddedMethod, bool) {
-	if fragment, ok := vmurl.CutDocument(e.document, id); ok {
-		id = fragment
-	} else if strings.HasPrefix(id, "#") {
-		return embeddedMethod{}, false // relative, so no key by itself
+// readable refuses a nil document and one that says what no field shows and was edited: what an entry of an edited list
+// means, and whether its key is revoked, can then not be told. Every reader asks it, and MarshalJSON.
+func (d *DIDDocument) readable() error {
+	if d == nil {
+		return fmt.Errorf("did document is nil")
 	}
-	vm, ok := e.byID[id]
-	return vm, ok
+	if d.asRead == nil || d.index != nil {
+		return nil
+	}
+	same := d.ID == d.asRead.id && slices.EqualFunc(d.VerificationMethod, d.asRead.methods, sameEntry)
+	for p, name := range purposes {
+		same = same && slices.EqualFunc(d.relationship(name), d.asRead.lists[p], func(ref string, e entry) bool { return ref == e.written })
+	}
+	if same {
+		return nil
+	}
+	return fmt.Errorf("DID document %q was edited in Go after it was decoded, and it embeds a verification method or revokes one in a relationship that no field holds: edit its JSON and decode that: %w", errtext.Clip(d.asRead.id), ErrInvalidDocument)
 }
 
-// listed returns the method of id, as a list of the document writes it. "#k" is read
-// against document, the id the document has now, so once a caller edits that id
-// it no longer names a method read under the old one.
-func (e embeddedMethods) listed(document, id string) (VerificationMethodEntry, bool) {
-	if len(e.byID) == 0 {
-		return VerificationMethodEntry{}, false
+// sameEntry tells whether a and b say the same, whatever they point to.
+func sameEntry(a, b VerificationMethodEntry) bool {
+	at := func(a, b *time.Time) bool { return a == b || a != nil && b != nil && a.Equal(*b) }
+	if !at(a.Revoked, b.Revoked) || !at(a.Expires, b.Expires) || (a.PublicKeyJwk == nil) != (b.PublicKeyJwk == nil) ||
+		a.PublicKeyJwk != nil && *a.PublicKeyJwk != *b.PublicKeyJwk {
+		return false
 	}
-	if strings.HasPrefix(id, "#") {
-		if e.document == document { // as decoded: nothing to join, however long the list
-			vm, ok := e.byID[id]
-			return vm.VerificationMethodEntry, ok
-		}
-		id = document + id
+	a.Revoked, a.Expires, a.PublicKeyJwk = b.Revoked, b.Expires, b.PublicKeyJwk
+	return a == b
+}
+
+// clone returns vm with what it points to copied too.
+func (vm VerificationMethodEntry) clone() VerificationMethodEntry {
+	vm.PublicKeyJwk, vm.Revoked, vm.Expires = copied(vm.PublicKeyJwk), copied(vm.Revoked), copied(vm.Expires)
+	return vm
+}
+
+func copied[T any](p *T) *T {
+	if p == nil {
+		return nil
 	}
-	vm, ok := e.get(id)
-	return vm.VerificationMethodEntry, ok
+	v := *p
+	return &v
+}
+
+// inShort returns "#k" for ref written document#k, and any other ref as it is.
+func inShort(document, ref string) string {
+	if fragment, ok := strings.CutPrefix(ref, document); ok && strings.HasPrefix(fragment, "#") {
+		return fragment
+	}
+	return ref
 }
 
 // relationship returns the id list of the relationship name, or nil.
@@ -372,29 +403,6 @@ func (d *DIDDocument) relationship(name string) []string {
 	return nil
 }
 
-// embeddedFor returns the methods relationship name embeds, each with its id
-// made absolute against the document id.
-func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
-	if d == nil || len(d.embedded[name].byID) == 0 {
-		return nil
-	}
-	embedded := d.embedded[name]
-	out := make([]VerificationMethodEntry, 0, len(embedded.byID))
-	seen := map[string]bool{}
-	base := vmurl.At(d.ID) // once: it reads the whole id of the document
-	for _, id := range d.relationship(name) {
-		vm, ok := embedded.listed(d.ID, id)
-		key := vmurl.Fragment(d.ID, id)
-		if !ok || seen[key] {
-			continue // listed by reference, or already taken
-		}
-		seen[key] = true
-		vm.ID = base.Resolve(id)
-		out = append(out, vm)
-	}
-	return out
-}
-
 // MethodFor returns the verification method url names for purpose
 // (authentication or assertionMethod): the method that relationship embeds
 // under that id if it embeds one, otherwise the one verificationMethod lists.
@@ -402,40 +410,32 @@ func (d *DIDDocument) embeddedFor(name string) []VerificationMethodEntry {
 // EnsureVMAuthorizedForPurpose. Neither checks that the DID is active; see
 // RequireDocumentOf. url is read as FindVerificationMethod reads
 // it: "#k1" as did#k1, and a bare "k1" as a path, for a DID did/k1; normalize a bare fragment first, as
-// SelectVMForPurpose does. Two different methods under url in one list, one written "k1", are ErrInvalidDocument.
+// SelectVMForPurpose does. Two different methods of that URL are refused as FindVerificationMethod says, and so are
+// one embedded and another referred to.
 func (d *DIDDocument) MethodFor(purpose, url string) (*VerificationMethodEntry, error) {
-	if d == nil {
-		return nil, fmt.Errorf("did document is nil")
+	k, base, err := d.key(url)
+	if err != nil {
+		return nil, err
 	}
-	name := vmurl.At(d.ID).Name(url)
-	abs := name.URL
-	listed, err := FindVerificationMethod(d, url)
+	return d.methodFor(base, purpose, url, k)
+}
+
+// methodFor is MethodFor for a caller that has k, the key of url.
+func (d *DIDDocument) methodFor(base *urlref.Base, purpose, url string, k *key) (*VerificationMethodEntry, error) {
+	listed, err := d.find(base, url, k)
 	if err != nil && !errors.Is(err, ErrMethodNotFound) {
 		return nil, err
 	}
-	var found *VerificationMethodEntry
-	seen := map[bool]bool{} // a repeated id is not compared again: "k1" is one entry, every other form the other
-	for _, id := range d.relationship(purpose) {
-		if seen[vmurl.IsSegment(id)] || !name.Is(id) {
-			continue
-		}
-		seen[vmurl.IsSegment(id)] = true
-		vm, embeds := d.embedded[purpose].listed(d.ID, id)
-		if !embeds && err != nil {
-			continue
-		}
-		if vm.ID = abs; !embeds {
-			vm = *listed
-		}
-		if found != nil && !reflect.DeepEqual(*found, vm) {
-			return nil, errTwoMethods(abs)
-		}
-		found = &vm
+	p := slices.Index(purposes[:], purpose)
+	if p < 0 || k.in[p].embedded == nil {
+		return listed, err
 	}
-	if found != nil {
-		return found, nil
+	embedded := k.in[p].embedded.clone()
+	embedded.ID = base.URL(url, k.id)
+	if k.in[p].referenced && listed != nil && !reflect.DeepEqual(*listed, embedded) {
+		return nil, errTwoMethods(embedded.ID)
 	}
-	return listed, err
+	return &embedded, nil
 }
 
 // UnmarshalJSON decodes a DID document whose relationships hold references,
@@ -458,11 +458,8 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	id, _ := obj["id"].(string)
-	if err := didresolver.CheckDocument(obj, id); err != nil {
-		return err
-	}
-	if err := checkElsewhere(obj); err != nil {
-		return err
+	if err := cmp.Or(didresolver.CheckDocument(obj, id), checkElsewhere(obj)); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidDocument, err)
 	}
 	dropCaseVariants(obj)
 	obj["@context"] = vcdm.ContextStrings(obj["@context"]) // its form is not checked
@@ -480,40 +477,50 @@ func (d *DIDDocument) UnmarshalJSON(data []byte) error {
 		return decodeError(err)
 	}
 	doc := DIDDocument(raw.plain) // d keeps what it holds when an entry below is refused
-	doc.Authentication, doc.AssertionMethod, doc.embedded = nil, nil, nil
-	doc.readElsewhere(obj)
-
-	read := func(name string, elems []json.RawMessage) ([]string, error) {
+	base, r, embedded := urlref.At(doc.ID), &asRead{id: doc.ID, others: map[string][]any{}}, false
+	r.readOthers(obj)
+	read := func(p int, elems []json.RawMessage) ([]string, error) {
 		if elems == nil {
 			return nil, nil
 		}
+		l, embeds := make([]entry, len(elems)), map[urlref.ID]int{}
+		r.lists[p] = l
 		ids := make([]string, 0, len(elems))
 		for i, elem := range elems {
-			var s string
-			if err := json.Unmarshal(elem, &s); err == nil {
-				ids = append(ids, s)
+			if json.Unmarshal(elem, &l[i].written) == nil {
+				ids = append(ids, l[i].written)
 				continue
 			}
 			var vm VerificationMethodEntry
 			if err := json.Unmarshal(elem, &vm); err != nil {
-				return nil, fmt.Errorf("%s entry %d: %w", name, i, err)
+				return nil, fmt.Errorf("%s entry %d: %w", purposes[p], i, err)
 			}
-			if doc.embedded == nil {
-				doc.embedded = map[string]embeddedMethods{}
+			id := base.ID(vm.ID)
+			// didresolver.CheckDocument refuses this too from the release of digitalcredential after
+			// v0.2.2-0.20261226101115; until go.mod requires it, it compares "#k" and did#k only.
+			if at, repeated := embeds[id]; repeated && id != base.ID("") {
+				if differ(vm, *l[at].method) {
+					return nil, fmt.Errorf("%w: two keys have the same id", ErrInvalidDocument)
+				}
+			} else {
+				embeds[id] = i
 			}
-			if doc.embedded[name].byID == nil {
-				doc.embedded[name] = embeddedMethods{doc.ID, map[string]embeddedMethod{}}
-			}
-			doc.embedded[name].byID[vmurl.Fragment(doc.ID, vm.ID)] = embeddedMethod{vm, i}
 			ids = append(ids, vm.ID)
+			l[i], embedded = entry{vm.ID, &vm}, true
 		}
 		return ids, nil
 	}
-	if doc.Authentication, err = read("authentication", raw.Authentication); err != nil {
+	if doc.Authentication, err = read(0, raw.Authentication); err != nil {
 		return err
 	}
-	if doc.AssertionMethod, err = read("assertionMethod", raw.AssertionMethod); err != nil {
+	if doc.AssertionMethod, err = read(1, raw.AssertionMethod); err != nil {
 		return err
+	}
+	if embedded || r.elsewhere != nil {
+		for _, vm := range doc.VerificationMethod {
+			r.methods = append(r.methods, vm.clone())
+		}
+		doc.asRead = r
 	}
 	*d = doc
 	return nil
@@ -549,10 +556,9 @@ func checkElsewhere(obj map[string]any) error {
 	return nil
 }
 
-// readElsewhere fills d.others and d.elsewhere, nil until then, from obj, a DID document checkElsewhere passed, with
-// the methods elsewhereNames list as revoked. They are not checked, so a time that is no dateTimeStamp is kept as the
-// zero time, which refuses its id, not the document.
-func (d *DIDDocument) readElsewhere(obj map[string]any) {
+// readOthers reads from obj, a DID document checkElsewhere passed, each method elsewhereNames list as revoked. They are
+// not checked, so a time that is no dateTimeStamp is kept as the zero time, which refuses its id, not the document.
+func (r *asRead) readOthers(obj map[string]any) {
 	for _, name := range elsewhereNames {
 		list, _ := obj[name].([]any)
 		for _, e := range list {
@@ -581,11 +587,7 @@ func (d *DIDDocument) readElsewhere(obj map[string]any) {
 					texts[member], _ = v.(string)
 				}
 			}
-			if d.elsewhere == nil { // else a document without one equals its copy built in Go
-				d.elsewhere, d.others = map[string][]VerificationMethodEntry{}, map[string][]any{}
-			}
-			d.elsewhere[id] = append(d.elsewhere[id], vm)
-			d.others[name] = append(d.others[name], texts)
+			r.elsewhere, r.others[name] = append(r.elsewhere, vm), append(r.others[name], texts)
 		}
 	}
 }
@@ -609,19 +611,22 @@ func decodeError(err error) error {
 	return errtext.Reworded(fmt.Sprintf("member %q does not decode as %s", member, typeErr.Type), err)
 }
 
-// MarshalJSON writes the document back with each embedded method as the
-// object it was decoded from, so a reader of the JSON (didkeys hands it to
-// didresolver) sees the embedded methods as written. A nil list
+// MarshalJSON writes the document back with each embedded method as an
+// object, its id as the list has it, so a reader of the JSON (didkeys hands it to
+// didresolver) sees the embedded methods, and with each method that keyAgreement, capabilityInvocation or
+// capabilityDelegation revokes: its id, type, controller, times and reason, without its key. A document DIDDocument says not to edit, edited, is an error. A nil list
 // (verificationMethod, a relationship) is left out, where encoding/json would
 // write null, which UnmarshalJSON refuses; an empty one is written [] as
 // before. Earlier versions wrote nil as null. didv2's DIDDocument.Hash counts a
 // list left out as null, so leaving it out does not change that hash; a hash
 // taken over the JSON itself does change. A document that conforms to CID 1.0
 // reads back what it wrote; one built in code that does not (two materials in
-// one method, say) is refused when read back, as on the DC path. Of keyAgreement,
-// capabilityInvocation and capabilityDelegation only the methods they revoke are written: id, type, controller,
-// times and reason, without the key. Other members of the document with no field here are left out.
+// one method, say) is refused when read back, as on the DC path. What has no field here and is not
+// named above is left out.
 func (d DIDDocument) MarshalJSON() ([]byte, error) {
+	if err := d.readable(); err != nil {
+		return nil, err
+	}
 	type plain DIDDocument
 	out := struct {
 		plain
@@ -632,27 +637,25 @@ func (d DIDDocument) MarshalJSON() ([]byte, error) {
 	if d.VerificationMethod != nil {
 		out.VerificationMethod = &d.VerificationMethod
 	}
-	write := func(name string, ids []string) *[]any {
+	write := func(p int, ids []string) *[]any {
 		if ids == nil {
 			return nil
 		}
-		list, embedded := make([]any, len(ids)), d.embedded[name]
+		list := make([]any, len(ids))
 		for i, id := range ids {
-			if vm, ok := embedded.listed(d.ID, id); ok {
-				list[i] = vm
-			} else {
-				list[i] = id
+			list[i] = id
+			if d.asRead != nil && d.asRead.lists[p][i].method != nil {
+				list[i] = d.asRead.lists[p][i].method
 			}
 		}
 		return &list
 	}
-	out.Authentication = write("authentication", d.Authentication)
-	out.AssertionMethod = write("assertionMethod", d.AssertionMethod)
+	out.Authentication, out.AssertionMethod = write(0, d.Authentication), write(1, d.AssertionMethod)
 	b, err := marshalUnescaped(out)
-	if err != nil || len(d.others) == 0 {
+	if err != nil || d.asRead == nil || len(d.asRead.others) == 0 {
 		return b, err
 	}
-	others, err := marshalUnescaped(d.others)
+	others, err := marshalUnescaped(d.asRead.others)
 	if err != nil {
 		return nil, err
 	}
@@ -662,9 +665,9 @@ func (d DIDDocument) MarshalJSON() ([]byte, error) {
 // listedMethod returns verificationMethod entry i with its id made absolute
 // against base, that of the document: the entry itself when its id already is, else a copy, so a
 // method written "#k1" reaches its caller, and RequireController, as did#k1.
-func (d *DIDDocument) listedMethod(base vmurl.Base, i int) *VerificationMethodEntry {
+func (d *DIDDocument) listedMethod(base *urlref.Base, i int, id urlref.ID) *VerificationMethodEntry {
 	vm := &d.VerificationMethod[i]
-	if abs := base.Resolve(vm.ID); abs != vm.ID {
+	if abs := base.URL(vm.ID, id); abs != vm.ID {
 		cp := *vm
 		cp.ID = abs
 		return &cp

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pilacorp/go-credential-sdk/digitalcredential/internal/urlref"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/issuerkey"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
@@ -212,28 +213,30 @@ func answerError(a Answer, said string) error {
 // JWK, a method this SDK cannot use is skipped so the others still verify,
 // and a document whose structure is wrong is not used at all.
 func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptKeyFunc) ([]issuerkey.PublicKey, error) {
-	refs, err := index(doc, did)
+	base := urlref.At(did)
+	refs, err := index(doc, base)
 	if err != nil {
 		return nil, fault("invalid DID document: %v", err)
 	}
 	keys := []issuerkey.PublicKey{}
-	ended := endedEntries(doc, did, now)
+	ended := endedEntries(doc, base, now)
 	// A method is judged once, and only one this SDK can use reaches accept,
 	// so Config.AcceptKey is asked only about a key it could accept.
-	judged := make(map[string]bool, len(refs))
+	judged := map[urlref.ID]bool{} // not sized: a list can repeat one reference
 	for _, r := range refs {
 		if judged[r.id] {
 			continue
 		}
 		judged[r.id] = true
-		if !belongs(r.vm, r.id, did) {
+		fragment, ok := belongs(r.vm, r.id, base)
+		if !ok {
 			continue
 		}
 		pub := publicKey(r.vm)
 		if pub == nil {
 			continue
 		}
-		kid := did + r.id // a "#fragment" of did, as belongs says
+		kid := did + fragment
 		info, ok := keyInfo(r.vm, kid, now)
 		ok = ok && accept(info)
 		for _, other := range ended[r.id] {
@@ -249,19 +252,19 @@ func assertionKeys(doc map[string]any, did string, now time.Time, accept AcceptK
 	return keys, nil
 }
 
-// endedEntries returns, by shortID, the entries of doc that end their id by now: those
+// endedEntries returns, by id, the entries of doc that end their id by now: those
 // revoked, listed or under any relationship of CID 1.0 §2.3, and those expired in
 // verificationMethod, which defines the key. A revoked that is no time counts as revoked.
 // DIDDocument of the root module holds the same rule.
-func endedEntries(doc map[string]any, did string, now time.Time) map[string][]map[string]any {
-	ended := map[string][]map[string]any{}
+func endedEntries(doc map[string]any, base *urlref.Base, now time.Time) map[urlref.ID][]map[string]any {
+	ended := map[urlref.ID][]map[string]any{}
 	for _, name := range []string{"verificationMethod", "authentication", "assertionMethod", "keyAgreement", "capabilityInvocation", "capabilityDelegation"} {
 		list, _ := doc[name].([]any)
 		for _, e := range list {
 			vm, _ := e.(map[string]any) // nil for a reference
 			if past(vm, "revoked", now) || name == "verificationMethod" && past(vm, "expires", now) {
-				id, _ := vm["id"].(string)
-				id = shortID(id, did)
+				written, _ := vm["id"].(string)
+				id := base.ID(written)
 				ended[id] = append(ended[id], vm)
 			}
 		}
@@ -283,7 +286,10 @@ func past(vm map[string]any, name string, now time.Time) bool {
 // (CID 1.0 §2.2, §2.3), each entry of a relationship a string or an object with a string id, each
 // method in verificationMethod, authentication and assertionMethod conforming
 // (CheckMethod), and no two different methods of one id within one of
-// those three lists, a reference standing for the method verificationMethod lists.
+// those three lists, a reference standing for the method verificationMethod lists. Methods with the id of the
+// document itself name no key and are not compared. Ids are compared as the
+// URLs RFC 3986 §5 makes of them (DID Core 1.0 §3.2.2), so "./k" and did/k are one; percent-encoding and letter
+// case are compared as written.
 // CID forbids a repeated id for a service, not for a verification method, so
 // the last is stricter than the text: two definitions of one id in one list
 // leave a reference with no single meaning. An equal copy is no conflict.
@@ -298,20 +304,20 @@ func past(vm map[string]any, name string, now time.Time) bool {
 // Core 1.0 §6.3.1 binds the producer, and nothing in §6.3.2 has a reader refuse
 // the document for it.
 func CheckDocument(doc map[string]any, did string) error {
-	_, err := index(doc, did)
+	_, err := index(doc, urlref.At(did))
 	return err
 }
 
 type assertionRef struct {
-	id string // shortID
+	id urlref.ID
 	vm map[string]any
 }
 
 // index checks doc as CheckDocument says and returns assertionMethod's
-// methods in order, each with its shortID; a reference to no method is
+// methods in order, each with its id; a reference to no method is
 // left out.
-func index(doc map[string]any, did string) ([]assertionRef, error) {
-	methods := map[string]map[string]any{}
+func index(doc map[string]any, base *urlref.Base) ([]assertionRef, error) {
+	methods := map[urlref.ID]map[string]any{}
 	list, err := arrayOrAbsent(doc, "verificationMethod")
 	if err != nil {
 		return nil, err
@@ -322,14 +328,14 @@ func index(doc map[string]any, did string) ([]assertionRef, error) {
 			return nil, errors.New("verificationMethod has an entry that is not an object")
 		}
 		id, _ := vm["id"].(string)
-		if err := define(methods, shortID(id, did), vm); err != nil {
+		if err := define(methods, base, base.ID(id), vm); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := relationship(doc, "authentication", did, methods); err != nil {
+	if _, err := relationship(doc, "authentication", base, methods); err != nil {
 		return nil, err
 	}
-	refs, err := relationship(doc, "assertionMethod", did, methods)
+	refs, err := relationship(doc, "assertionMethod", base, methods)
 	if err != nil {
 		return nil, err
 	}
@@ -362,33 +368,33 @@ func notAMethod(name string) error {
 // embedded method is checked and read as written. A repeated reference is
 // looked up and not compared again, so it costs the same whatever the size of
 // the method it names.
-func relationship(doc map[string]any, name, did string, methods map[string]map[string]any) ([]assertionRef, error) {
+func relationship(doc map[string]any, name string, base *urlref.Base, methods map[urlref.ID]map[string]any) ([]assertionRef, error) {
 	list, err := arrayOrAbsent(doc, name)
 	if err != nil {
 		return nil, err
 	}
 	refs := make([]assertionRef, 0, len(list))
-	set := make(map[string]map[string]any, len(list))
-	referenced := map[string]bool{}
+	set := map[urlref.ID]map[string]any{} // not sized: most entries are references
+	referenced := map[urlref.ID]bool{}
 	for _, e := range list {
 		var r assertionRef
 		switch e := e.(type) {
 		case string:
-			r.id = shortID(e, did)
+			r.id = base.ID(e)
 			if r.vm = methods[r.id]; r.vm == nil {
 				continue
 			}
 			if !referenced[r.id] {
 				referenced[r.id] = true
-				if err := file(set, r.id, r.vm); err != nil {
+				if err := file(set, base, r.id, r.vm); err != nil {
 					return nil, err
 				}
 			}
 		case map[string]any:
 			id, _ := e["id"].(string)
-			r.id = shortID(id, did)
+			r.id = base.ID(id)
 			r.vm = e
-			if err := define(set, r.id, e); err != nil {
+			if err := define(set, base, r.id, e); err != nil {
 				return nil, err
 			}
 		default:
@@ -416,17 +422,17 @@ func arrayOrAbsent(doc map[string]any, name string) ([]any, error) {
 }
 
 // define adds vm under id after CheckMethod, as file does.
-func define(methods map[string]map[string]any, id string, vm map[string]any) error {
+func define(methods map[urlref.ID]map[string]any, base *urlref.Base, id urlref.ID, vm map[string]any) error {
 	if err := CheckMethod(vm); err != nil {
 		return err
 	}
-	return file(methods, id, vm)
+	return file(methods, base, id, vm)
 }
 
 // file adds vm under id, refusing a different method already under id (see
-// CheckDocument).
-func file(methods map[string]map[string]any, id string, vm map[string]any) error {
-	if prev, dup := methods[id]; dup && id != "" && !sameMethod(prev, vm) {
+// CheckDocument). The id of the document itself, also written "", names no key, so methods with it are not compared.
+func file(methods map[urlref.ID]map[string]any, base *urlref.Base, id urlref.ID, vm map[string]any) error {
+	if prev, dup := methods[id]; dup && id != base.ID("") && !sameMethod(prev, vm) {
 		return errors.New("two keys have the same id")
 	}
 	methods[id] = vm
@@ -542,7 +548,7 @@ func stringsOrAbsent(m map[string]any, of string, names ...string) error {
 	return nil
 }
 
-// sameMethod reports whether a and b, two methods filed under one shortID,
+// sameMethod reports whether a and b, two methods filed under one id,
 // are one method. Their id members name that id already, relative or absolute,
 // so only the other members are compared, one by one: a small copy of a large
 // method costs the size of the small one.
@@ -562,24 +568,13 @@ func sameMethod(a, b map[string]any) bool {
 	return true
 }
 
-// shortID returns id as "#fragment" when it is a DID URL of did, written so or in
-// full (DID Core 1.0 §3.2.2), and as written when it is not. Two ids have one shortID
-// exactly when they name one resource. It cuts id and never joins it to did: a
-// document can write thousands of ids of a few bytes beside a DID of any length.
-func shortID(id, did string) string {
-	if n := len(did); len(id) > n && id[n] == '#' && id[0] != '#' && id[:n] == did {
-		return id[n:]
-	}
-	return id
-}
-
 // belongs applies the binding of CID §3.3: the method lives in this document
 // and names it as controller. A method of another document would have to be
 // fetched from there, which this resolver does not do, so it is not trusted
-// on this document's word. id is a shortID.
-func belongs(vm map[string]any, id, did string) bool {
-	controller, _ := vm["controller"].(string)
-	return strings.HasPrefix(id, "#") && id != "#" && controller == did
+// on this document's word. fragment is the "#fragment" of id.
+func belongs(vm map[string]any, id urlref.ID, base *urlref.Base) (fragment string, ok bool) {
+	fragment, ok = id.Fragment()
+	return fragment, ok && vm["controller"] == base.Document()
 }
 
 // keyInfo reads what vm says of its key's lifetime (CID §2.2). CheckMethod

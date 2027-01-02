@@ -360,6 +360,27 @@ func TestKeysRefusesTwoMethodsOfOneIdInOneList(t *testing.T) {
 	}
 }
 
+// The id of the document itself names no key (RFC 3986 §5.2.2 for ""), so two different methods with it, however each
+// writes it, say nothing about another key.
+func TestKeysReadsADocumentThatRepeatsItsOwnID(t *testing.T) {
+	ids := []string{"", testDID, "//example:123"}
+	for _, first := range ids {
+		for _, second := range ids {
+			own := []any{multikeyVM("id", first), multikeyVM("id", second, "revoked", "2020-01-01T00:00:00Z")}
+			for name, doc := range map[string]map[string]any{
+				"listed":     document(append([]any{multikeyVM()}, own...), []any{first, vmID}),
+				"embedded":   document([]any{multikeyVM()}, append(own, vmID)),
+				"referenced": document([]any{multikeyVM(), own[0]}, []any{second, own[1], vmID}),
+			} {
+				keys, err := keysWith(t, doc, nil)
+				if err != nil || len(keys) != 1 || keys[0].KID != vmID {
+					t.Errorf("%s as %q and %q: keys = %v, err = %v; want %s alone", name, first, second, keys, err, vmID)
+				}
+			}
+		}
+	}
+}
+
 // The instants are Unix times by the Julian day number of the proleptic Gregorian calendar.
 func TestParseDateTimeStamp(t *testing.T) {
 	berlin, err := time.LoadLocation("Europe/Berlin")

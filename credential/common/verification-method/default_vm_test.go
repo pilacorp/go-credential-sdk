@@ -175,10 +175,26 @@ func relative(doc *DIDDocument) *DIDDocument {
 }
 
 // reverse turns the lists of doc around.
-func reverse(doc *DIDDocument) *DIDDocument {
+func reverse(t *testing.T, doc *DIDDocument) *DIDDocument {
+	t.Helper()
 	out := *doc
-	out.VerificationMethod = flip(doc.VerificationMethod)
-	out.Authentication, out.AssertionMethod = flip(doc.Authentication), flip(doc.AssertionMethod)
+	if doc.asRead == nil {
+		out.VerificationMethod = flip(doc.VerificationMethod)
+		out.Authentication, out.AssertionMethod = flip(doc.Authentication), flip(doc.AssertionMethod)
+		return &out
+	}
+	raw, err := json.Marshal(doc) // it embeds a method, so its JSON is what can be edited
+	var members map[string]any
+	if err = errors.Join(err, json.Unmarshal(raw, &members)); err == nil {
+		for _, name := range []string{"verificationMethod", "authentication", "assertionMethod"} {
+			list, _ := members[name].([]any)
+			members[name] = flip(list)
+		}
+		raw, err = json.Marshal(members)
+	}
+	if err = errors.Join(err, json.Unmarshal(raw, &out)); err != nil {
+		t.Fatal(err)
+	}
 	return &out
 }
 
@@ -275,7 +291,7 @@ func TestDefaultSigningVM(t *testing.T) {
 		"negative id is below the others": {both(hexVM("#key--5", keyK), hexVM("#auth", keyK2)), "#auth", "#auth"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for order, doc := range map[string]*DIDDocument{"as written": tc.doc, "reversed": reverse(tc.doc)} {
+			for order, doc := range map[string]*DIDDocument{"as written": tc.doc, "reversed": reverse(t, tc.doc)} {
 				vm, err := SelectDefaultJOSESigningVM(doc, "assertionMethod")
 				if err != nil || vm.ID != defDID+tc.jose {
 					t.Errorf("JOSE, %s: got %v, %v, want %s", order, vm, err, tc.jose)
@@ -308,7 +324,7 @@ func TestLatestActiveVMPreference(t *testing.T) {
 		"an RSA key stays selectable":     {d0(rsaVM("#key-9")), "#key-9", "#key-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, doc := range []*DIDDocument{tc.doc, reverse(tc.doc)} {
+			for _, doc := range []*DIDDocument{tc.doc, reverse(t, tc.doc)} {
 				check := func(what, want string, vm *VerificationMethodEntry, err error) {
 					t.Helper()
 					if err != nil || vm.ID != defDID+want {

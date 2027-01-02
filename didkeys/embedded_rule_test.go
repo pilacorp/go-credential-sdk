@@ -67,6 +67,12 @@ func TestEmbeddedMethodsReadOneWayOnEveryPath(t *testing.T) {
 		{"listed A, assertionMethod embeds B by a relative id", map[string]any{
 			"id": did, "verificationMethod": []any{method(did+"#k1", a)},
 			"assertionMethod": []any{method("#k1", b)}}, bPt},
+		{"listed A, assertionMethod embeds B twice, by two relative ids", map[string]any{
+			"id": did, "verificationMethod": []any{method("#k1", a)},
+			"assertionMethod": []any{method("//example:emb#k1", b), method("#k1", b)}}, bPt},
+		{"the same in the other order", map[string]any{
+			"id": did, "verificationMethod": []any{method("#k1", a)},
+			"assertionMethod": []any{method("#k1", b), method("//example:emb#k1", b)}}, bPt},
 		{"authentication embeds A, assertionMethod embeds B", map[string]any{
 			"id": did, "authentication": []any{method(did+"#k1", a)},
 			"assertionMethod": []any{method(did+"#k1", b)}}, bPt},

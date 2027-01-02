@@ -26,7 +26,7 @@ func TestVerify_KeyRevokedInAnyEntryOfEitherDocument(t *testing.T) {
 	const revoked = `,"revoked":"2020-01-01T00:00:00Z"`
 	lists := []string{"verificationMethod", "authentication", "assertionMethod", "keyAgreement", "capabilityInvocation", "capabilityDelegation"}
 	// document lists id under the purpose, after the entries of extra.
-	document := func(t *testing.T, did string, p Purpose, listed string, extra map[string]string) *verificationmethod.DIDDocument {
+	decode := func(did string, p Purpose, listed string, extra map[string]string) (*verificationmethod.DIDDocument, error) {
 		text := fmt.Sprintf(`{"@context":["https://www.w3.org/ns/cid/v1"],"id":%q`, did)
 		for _, name := range lists {
 			elems := extra[name]
@@ -39,10 +39,14 @@ func TestVerify_KeyRevokedInAnyEntryOfEitherDocument(t *testing.T) {
 			text += fmt.Sprintf(`,%q:[%s]`, name, elems)
 		}
 		var doc verificationmethod.DIDDocument
-		if err := json.Unmarshal([]byte(text+"}"), &doc); err != nil {
+		return &doc, json.Unmarshal([]byte(text+"}"), &doc)
+	}
+	document := func(t *testing.T, did string, p Purpose, listed string, extra map[string]string) *verificationmethod.DIDDocument {
+		doc, err := decode(did, p, listed, extra)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return &doc
+		return doc
 	}
 	var accept didresolver.AcceptKeyFunc
 	verify := func(p Purpose, signer *verificationmethod.DIDDocument, owner *verificationmethod.DIDDocument, kid string) error {
@@ -141,9 +145,17 @@ func TestVerify_KeyRevokedInAnyEntryOfEitherDocument(t *testing.T) {
 					forms["named and embedded"] = `"k",` + forms["embedded"]
 				}
 				for form, listed := range forms {
-					doc := document(t, b, p, listed, map[string]string{name: entry(tc.other, revoked)})
+					doc, decodeErr := decode(b, p, listed, map[string]string{name: entry(tc.other, revoked)})
+					want := verificationmethod.ErrKeyRevoked
+					if form != "embedded" && name == "verificationMethod" { // the list names one method and embeds another of the same id
+						want = verificationmethod.ErrInvalidDocument
+					}
 					for _, kid := range []string{"k", b + "/k"} {
-						if err := verify(p, doc, doc, kid); !errors.Is(err, verificationmethod.ErrKeyRevoked) {
+						err := decodeErr // a document with two methods of one id may be refused here already
+						if err == nil {
+							err = verify(p, doc, doc, kid)
+						}
+						if !errors.Is(err, want) {
 							t.Errorf("%s, kid %s, %q %s, %q revoked in %s: err = %v", p, kid, tc.embedded, form, tc.other, name, err)
 						}
 					}

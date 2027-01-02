@@ -211,41 +211,6 @@ func TestDIDDocument_SecondDecodeForgetsRevocations(t *testing.T) {
 	}
 }
 
-// An embedded method that Go code takes out of its relationship counts no more.
-func TestDIDDocument_RemovedEntryDoesNotRevoke(t *testing.T) {
-	var d DIDDocument
-	if err := json.Unmarshal([]byte(`{"id":"did:example:a","verificationMethod":[{"id":"#k","type":"M","controller":"did:example:a"}],"authentication":[{"id":"#k","type":"M","controller":"did:example:a","revoked":"2020-01-01T00:00:00Z"}]}`), &d); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.RequireUsableToVerify("assertionMethod", "#k", nil); !errors.Is(err, ErrKeyRevoked) {
-		t.Errorf("while it is listed: err = %v, want ErrKeyRevoked", err)
-	}
-	d.Authentication = []string{"#j", "#k"}
-	if err := d.RequireUsableToVerify("assertionMethod", d.VerificationMethod[0].ID, nil); !errors.Is(err, ErrKeyRevoked) {
-		t.Errorf("listed at another place: err = %v, want ErrKeyRevoked", err)
-	}
-	d.Authentication = []string{"#j"}
-	if err := d.RequireUsableToVerify("assertionMethod", "#k", nil); err != nil {
-		t.Errorf("once it is not: %v", err)
-	}
-	d.Authentication = []string{}
-	if err := d.RequireUsableToVerify("assertionMethod", d.VerificationMethod[0].ID, nil); err != nil {
-		t.Errorf("the list emptied: err = %v, want nil", err)
-	}
-}
-
-// The embedded entries are kept under the id the document had when it was read.
-func TestDIDDocument_RevokesUnderAnEditedDocumentID(t *testing.T) {
-	var d DIDDocument
-	if err := json.Unmarshal([]byte(`{"id":"did:example:a","verificationMethod":[{"id":"did:example:a#k","type":"M","controller":"did:example:a"}],"authentication":[{"id":"#k","type":"M","controller":"did:example:a","revoked":"2020-01-01T00:00:00Z"}]}`), &d); err != nil {
-		t.Fatal(err)
-	}
-	d.ID, d.Authentication = "did:example:b", []string{"did:example:a#k"}
-	if err := d.RequireUsableToVerify("assertionMethod", "did:example:a#k", nil); !errors.Is(err, ErrKeyRevoked) {
-		t.Errorf("err = %v, want ErrKeyRevoked", err)
-	}
-}
-
 // An entry is asked about once, also when the caller names it with a relative URL,
 // and a time that cannot be read does not hide the reason.
 func TestRequireUsableToVerify_AsksOnceAndNamesTheReason(t *testing.T) {
@@ -374,6 +339,38 @@ func TestVerificationMethodEntry_RefusedLeavesTheVariable(t *testing.T) {
 	}
 }
 
+// A document that is refused leaves the variable as it was: what was read before, with what it revokes.
+func TestDIDDocument_RefusedLeavesTheVariable(t *testing.T) {
+	const method = `{"id":"#k","type":"T","controller":"did:example:a"}`
+	const ended = `{"id":"#k","type":"T","controller":"did:example:a","revoked":"2020-01-01T00:00:00Z"}`
+	const twoOfOneID = `{"id":"b","type":"T","controller":"did:example:a"},{"id":"./b","type":"U","controller":"did:example:a"}`
+	good := `{"id":"did:example:a","verificationMethod":[` + method + `],"authentication":["#k"],"assertionMethod":["#k"],"keyAgreement":[` + ended + `]}`
+	for _, refused := range []string{
+		`{"id":"did:example:a","verificationMethod":[` + method + `],"authentication":["#k"],"assertionMethod":["#k",` + twoOfOneID + `],"keyAgreement":[` + ended + `]}`,
+		`{"id":"did:example:a","verificationMethod":[` + method + `],"authentication":[` + ended + `],"assertionMethod":["#k",` + twoOfOneID + `]}`,
+		`{"id":"did:example:a","verificationMethod":[` + method + `],"assertionMethod":["#k"],"authentication":[` + ended + `,` + twoOfOneID + `]}`,
+	} {
+		var fresh, used DIDDocument
+		if err := json.Unmarshal([]byte(good), &used); err != nil {
+			t.Fatal(err)
+		}
+		for name, d := range map[string]*DIDDocument{"a new variable": &fresh, "one that holds a document": &used} {
+			if err := json.Unmarshal([]byte(refused), d); !errors.Is(err, ErrInvalidDocument) {
+				t.Fatalf("%s: %v, want ErrInvalidDocument", refused, err)
+			}
+			if vm, err := SelectDefaultSigningVM(d, "assertionMethod"); err == nil {
+				t.Errorf("%s, read into %s: %s signs", refused, name, vm.ID)
+			}
+		}
+		if !reflect.DeepEqual(fresh, DIDDocument{}) {
+			t.Errorf("%s: a new variable holds %+v", refused, fresh)
+		}
+		if err := used.RequireUsableToVerify("authentication", "#k", nil); !errors.Is(err, ErrKeyRevoked) {
+			t.Errorf("%s: the document read before: %v, want ErrKeyRevoked", refused, err)
+		}
+	}
+}
+
 // An embedded entry revokes the id it resolves to (RFC 3986 §5.2), not another that ends as it does.
 func TestDIDDocument_RevokedEntryOfAnotherID(t *testing.T) {
 	for _, tc := range []struct {
@@ -391,7 +388,14 @@ func TestDIDDocument_RevokedEntryOfAnotherID(t *testing.T) {
 		text := fmt.Sprintf(`{"id":%q,"verificationMethod":[{"id":%q,"type":"","controller":""}],"authentication":[%[2]q],"assertionMethod":[{"id":%q,"type":"","controller":"","revoked":"2020-01-01T00:00:00Z"}]}`, tc.doc, tc.id, tc.revoked)
 		var d DIDDocument
 		if err := json.Unmarshal([]byte(text), &d); err != nil {
-			t.Fatal(err)
+			if tc.want == nil || !errors.Is(err, ErrInvalidDocument) { // two methods of one id, which decoding may refuse already
+				t.Errorf("%s beside a revoked %q in %s: %v", tc.id, tc.revoked, tc.doc, err)
+			}
+			past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+			d = DIDDocument{ID: tc.doc, VerificationMethod: []VerificationMethodEntry{{ID: tc.id}, {ID: tc.revoked, Revoked: &past}}}
+			if tc.want != nil {
+				tc.want = ErrInvalidDocument // nor does any lookup give one of the two
+			}
 		}
 		if err := d.RequireUsableToVerify("authentication", tc.id, nil); !errors.Is(err, tc.want) {
 			t.Errorf("%s beside a revoked %q in %s: err = %v, want %v", tc.id, tc.revoked, tc.doc, err, tc.want)

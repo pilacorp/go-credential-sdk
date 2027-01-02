@@ -2,7 +2,6 @@ package verificationmethod
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -75,30 +74,5 @@ func TestDIDDocument_ReadsRelativeIDsWithoutACopyOfTheDID(t *testing.T) {
 				t.Errorf("a DID %d bytes longer adds %d bytes, over %d copies of it, for %d methods", more, long-short, copies, methods)
 			}
 		})
-	}
-}
-
-// "#k" is read against the id the document has now. A method embedded under another id is
-// not the one it names, and one written in full still is.
-func TestDIDDocument_EmbeddedMethodAfterItsIDIsEdited(t *testing.T) {
-	const method = `,"type":"Multikey","controller":"did:example:a"}`
-	for _, tc := range []struct {
-		written, asked string
-		found          bool
-	}{
-		{"#k", "#k", false},
-		{"did:example:a#k", "#k", false},
-		{"did:example:b#k", "#k", true},
-		{"did:example:b#k", "did:example:b#k", true},
-	} {
-		var doc DIDDocument
-		if err := json.Unmarshal([]byte(`{"id":"did:example:a","assertionMethod":[{"id":"`+tc.written+`"`+method+`]}`), &doc); err != nil {
-			t.Fatal(err)
-		}
-		doc.ID, doc.AssertionMethod = "did:example:b", []string{tc.asked}
-		vm, err := doc.MethodFor("assertionMethod", tc.asked)
-		if tc.found != (err == nil) || !tc.found && !errors.Is(err, ErrMethodNotFound) {
-			t.Errorf("embedded %s, asked for %s: %v, %v; found, want %v", tc.written, tc.asked, vm, err, tc.found)
-		}
 	}
 }

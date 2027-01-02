@@ -12,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
+	"sync"
 
 	"github.com/pilacorp/go-credential-sdk/credential/common/signer"
 	verificationmethod "github.com/pilacorp/go-credential-sdk/credential/common/verification-method"
@@ -24,6 +24,7 @@ import (
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vcdm"
 	"github.com/pilacorp/go-credential-sdk/credential/internal/vmurl"
 	"github.com/pilacorp/go-credential-sdk/digitalcredential/didresolver"
+	"github.com/pilacorp/go-credential-sdk/internal/urlref"
 	"github.com/pilacorp/go-credential-sdk/jose"
 )
 
@@ -123,6 +124,7 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if resolver == nil {
 		return fmt.Errorf("document resolver is not configured")
 	}
+	resolver = didmemo.New(resolver)
 
 	signer, err := s.signer()
 	if err != nil {
@@ -140,32 +142,22 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if err := verificationmethod.RequireDocumentOf(doc, signer); err != nil {
 		return err
 	}
-	signerDoc := *doc // a resolver may decode the next document into the same variable
-	other := s.otherDocument(kid, signer)
-	if other != "" {
-		if err := requireListed(doc, s.Purpose.String(), kid); err != nil {
-			return err
-		}
-		if doc, err = resolver.ResolveDocument(ctx, other); err != nil {
-			return fmt.Errorf("failed to resolve the document of verification method %q, which the document of signer %q lists: %w", errtext.Clip(kid), errtext.Clip(signer), err)
-		}
-		if err := verificationmethod.RequireDocumentOf(doc, other); err != nil {
-			return err
-		}
-	}
-	// Strict-purpose check (always on): credentials use proofPurpose =
-	// assertionMethod, presentations use authentication.
-	allowed := func(vm *verificationmethod.VerificationMethodEntry) error {
-		return RequireAllowedKey(doc, vm, s.Purpose.String(), s.AcceptKey)
-	}
-	var vm *verificationmethod.VerificationMethodEntry
+	memo := didmemo.Of(resolver)
+	var key *Key
 	if kid == "" {
-		vm, err = unnamedKey(doc, signer, s, check, allowed, didmemo.Of(resolver))
+		if key, err = unnamedKey(doc, signer, s, check, memo); err != nil {
+			return err
+		}
 	} else {
-		vm, err = keyFor(doc, signer, s, kid, check)
-	}
-	if err != nil {
-		return err
+		other := s.otherDocument(kid, signer)
+		name := keyName{Signer: signer, Purpose: s.Purpose.String(), Format: s.Format, TokenKey: s.TokenKey, Document: other, URL: urlref.At(signer).Resolve(kid)}
+		key = settled(memo, name, func() *Key { return s.namedKey(ctx, resolver, doc, signer, other, kid) })
+		if key.Err != nil {
+			return key.Err
+		}
+		if err := check(key.PublicKey, key.Alg); err != nil {
+			return err
+		}
 	}
 
 	// iat is a NumericDate (RFC 7519 §2, §4.1.6); on the vc+jwt, vc+sd-jwt,
@@ -174,12 +166,37 @@ func Verify(ctx context.Context, resolver verificationmethod.ResolverProvider, s
 	if _, _, err := jwtutil.NumericClaim(s.Registered, "iat"); err != nil {
 		return err
 	}
-	if other != "" {
+	return key.Allowed()
+}
+
+// namedKey settles the key kid names for a signature of signer, whose document is doc. other is as in otherDocument.
+func (s Signed) namedKey(ctx context.Context, resolver verificationmethod.ResolverProvider, doc *verificationmethod.DIDDocument, signer, other, kid string) *Key {
+	if other == "" {
+		return s.keyFor(doc, signer, kid)
+	}
+	signerDoc := doc
+	if err := requireListed(doc, s.Purpose.String(), kid); err != nil {
+		return &Key{Err: err}
+	}
+	doc, err := resolver.ResolveDocument(ctx, other)
+	if err != nil {
+		return &Key{Err: fmt.Errorf("failed to resolve the document of verification method %q, which the document of signer %q lists: %w", errtext.Clip(kid), errtext.Clip(signer), err)}
+	}
+	if err := verificationmethod.RequireDocumentOf(doc, other); err != nil {
+		return &Key{Err: err}
+	}
+	key := s.keyFor(doc, signer, kid)
+	if key.Err != nil {
+		return key
+	}
+	allowed := key.Allowed
+	key.Allowed = sync.OnceValue(func() error {
 		if err := signerDoc.RequireUsableToVerify(s.Purpose.String(), kid, s.AcceptKey); err != nil {
 			return fmt.Errorf("in the document of signer %q: %w", errtext.Clip(signer), err)
 		}
-	}
-	return allowed(vm)
+		return allowed()
+	})
+	return key
 }
 
 // otherDocument returns the document kid names when that is not the signer's, else
@@ -231,46 +248,93 @@ func (s Signed) signer() (string, error) {
 	return signer, nil
 }
 
-// keyFor checks the signature with the key the document lists under kid for
-// the purpose: CID 1.0 §3.3, as the Data Integrity routes check it, holds the
-// method and the document to the DID the kid names, and the key must be one
-// the format signs with. With TokenKey, the method must be one that may sign a token
-// of signer.
-func keyFor(doc *verificationmethod.DIDDocument, signer string, s Signed, kid string, check Check) (*verificationmethod.VerificationMethodEntry, error) {
-	vm, err := doc.MethodFor(s.Purpose.String(), kid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve verification method: %w", err)
+// keyName says which key of which document: the one URL names, absolute, or the one at Place, counted from 1, in the
+// list of Purpose. Document is the one the key is held by when that is not the signer's. Format is the one the error
+// texts name: each has its own rules for a key, and a JWT has TokenKey or not.
+type keyName struct {
+	Signer, Purpose, Format, Document, URL string
+	Place                                  int
+	TokenKey                               bool
+}
+
+// lastKey names the place of the key that last verified a signature of signer under purpose that named no key.
+type lastKey struct{ signer, purpose string }
+
+// Key is a verification method as a signature needs it.
+type Key struct {
+	Method    *verificationmethod.VerificationMethodEntry
+	PublicKey *ecdsa.PublicKey
+	Alg       string
+	Err       error // why the method checks no signature; the others are then not set
+	// First is the first place in the list with the same id as written, for a Key found by its place.
+	First int
+	// Allowed judges the method, to be called once a signature held. It answers later calls as the first.
+	Allowed func() error
+}
+
+// settled returns the key memo keeps as name, which settle gives the first time. One that has an error is kept for a
+// place only: a key named by URL ends the verification, and the text quotes the URL as written.
+func settled(memo *didmemo.Table, name keyName, settle func() *Key) *Key {
+	if k, ok := memo.Kept(name).(*Key); ok {
+		return k
 	}
-	if s.OwnDIDKey {
+	k := settle()
+	if k.Err == nil || name.Place != 0 {
+		memo.Keep(name, k)
+	}
+	return k
+}
+
+// MethodKey settles the method that url names in doc, the document of did, for purpose, without its public key: CID 1.0
+// §3.3 holds the method and the document to the DID the url names. Every route starts here, the Data Integrity ones
+// too, whose suites read the key themselves. resolver gave doc; what it settled before is used again (didmemo).
+func MethodKey(resolver verificationmethod.ResolverProvider, doc *verificationmethod.DIDDocument, did, purpose, url string, accept didresolver.AcceptKeyFunc) *Key {
+	name := keyName{Signer: did, Purpose: purpose, URL: urlref.At(did).Resolve(url)}
+	return settled(didmemo.Of(resolver), name, func() *Key { return methodKey(doc, purpose, url, false, accept) })
+}
+
+func methodKey(doc *verificationmethod.DIDDocument, purpose, url string, ownDIDKey bool, accept didresolver.AcceptKeyFunc) *Key {
+	vm, err := doc.MethodFor(purpose, url)
+	if err != nil {
+		return &Key{Err: fmt.Errorf("failed to resolve verification method: %w", err)}
+	}
+	if ownDIDKey {
 		if _, err := verificationmethod.DIDFromVerificationMethodURL(vm.ID); err != nil {
-			return nil, err
+			return &Key{Err: err}
 		}
 	}
 	if err := verificationmethod.RequireController(doc, vm); err != nil {
-		return nil, err
+		return &Key{Err: err}
 	}
+	return &Key{Method: vm, Allowed: sync.OnceValue(func() error { return requireAllowedKey(doc, vm, purpose, accept) })}
+}
+
+// keyFor settles the key doc lists under url for the purpose, which must be one the format signs with. With TokenKey,
+// its method must be one that may sign a token of signer.
+func (s Signed) keyFor(doc *verificationmethod.DIDDocument, signer, url string) *Key {
+	key := methodKey(doc, s.Purpose.String(), url, s.OwnDIDKey, s.AcceptKey)
+	if key.Err != nil {
+		return key
+	}
+	vm := key.Method
 	if s.TokenKey {
 		if err := tokenkey.Check(signer, tokenkey.Method{ID: vm.ID, Type: vm.Type, HasJWK: vm.PublicKeyJwk != nil,
 			HexKey: vm.PublicKeyHex, MultibaseKey: vm.PublicKeyMultibase}); err != nil {
-			return nil, fmt.Errorf("%w: %w", err, verificationmethod.ErrMethodNotFound)
+			return &Key{Err: fmt.Errorf("%w: %w", err, verificationmethod.ErrMethodNotFound)}
 		}
 	}
 	kind, ok := verificationmethod.VMKeyKind(vm)
 	if !ok {
-		return nil, fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vm.ID))
+		return &Key{Err: fmt.Errorf("verification method %q has an unrecognized key type", errtext.Clip(vm.ID))}
 	}
-	alg, ok := JOSEAlg(kind)
-	if !ok {
-		return nil, fmt.Errorf("verification method %q: key kind %v is not supported for %s", errtext.Clip(vm.ID), kind, s.Format)
+	if key.Alg, ok = JOSEAlg(kind); !ok {
+		return &Key{Err: fmt.Errorf("verification method %q: key kind %v is not supported for %s", errtext.Clip(vm.ID), kind, s.Format)}
 	}
-	publicKey, err := verificationmethod.ECPubFromVM(vm)
-	if err != nil {
-		return nil, fmt.Errorf("invalid public key: %w", err)
+	var err error
+	if key.PublicKey, err = verificationmethod.ECPubFromVM(vm); err != nil {
+		return &Key{Err: fmt.Errorf("invalid public key: %w", err)}
 	}
-	if err := check(publicKey, alg); err != nil {
-		return nil, err
-	}
-	return vm, nil
+	return key
 }
 
 // maxUnnamedKeys bounds the keys tried for signatures that name none, per
@@ -305,8 +369,8 @@ func NewKeyBudget() *KeyBudget { return &KeyBudget{left: maxUnnamedKeys} }
 // in a presentation cost one check each after the first, as with kid. The
 // Table answers signer with one document, so the id it gives is the one this
 // search would end at for the same public key.
-func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, check Check, allowed func(*verificationmethod.VerificationMethodEntry) error, memo *didmemo.Table) (*verificationmethod.VerificationMethodEntry, error) {
-	ids := doc.AssertionMethod
+func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, check Check, memo *didmemo.Table) (*Key, error) {
+	ids, purpose := doc.AssertionMethod, s.Purpose.String()
 	if s.Purpose == Authentication {
 		ids = doc.Authentication
 	}
@@ -321,41 +385,47 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 	if budget == nil {
 		budget = NewKeyBudget()
 	}
-	known := memo.Key(signer, s.Purpose.String())
-	if !slices.Contains(ids, known) {
-		known = ""
+	at := func(place int) *Key {
+		return settled(memo, keyName{Signer: signer, Purpose: purpose, Format: s.Format, TokenKey: s.TokenKey, Place: place}, func() *Key {
+			key := s.keyFor(doc, signer, ids[place-1])
+			key.First = 1 + slices.Index(ids, ids[place-1])
+			return key
+		})
 	}
-	order := ids
-	if known != "" {
-		order = make([]string, 0, len(ids))
-		order = append(order, known)
-		for _, id := range ids {
-			if id != known {
-				order = append(order, id)
-			}
+	last := lastKey{signer, purpose}
+	known, _ := memo.Kept(last).(int)
+	causes := make([]error, 0, len(ids))
+	for i := range len(ids) + 1 {
+		place := i
+		if i == 0 {
+			place = known
 		}
-	}
-	causes := make([]error, 0, len(order))
-	for _, id := range order {
+		if place == 0 || i > 0 && known > 0 && at(i).First == known {
+			continue // no key is known, or the known one, tried first, again
+		}
 		if budget.left == 0 {
 			return nil, fmt.Errorf("%s names no kid and the %d keys one verification may try for such signatures are used up: name the signing key in kid: %w",
 				s.Format, maxUnnamedKeys, ErrTooManyKeyTries)
 		}
 		budget.left--
-		vm, err := keyFor(doc, signer, s, id, check)
+		key := at(place)
+		err := key.Err
+		if err == nil {
+			err = check(key.PublicKey, key.Alg)
+		}
 		if err != nil {
 			causes = append(causes, err)
 			continue
 		}
-		if allowed(vm) != nil {
-			other, otherID := sameKeyAllowed(doc, signer, s, ids, vm, allowed)
+		if key.Allowed() != nil {
+			other := sameKeyAllowed(len(ids), at, key)
 			if other == nil {
-				return vm, nil
+				return key, nil
 			}
-			vm, id = other, otherID
+			key = other
 		}
-		memo.RememberKey(signer, s.Purpose.String(), id)
-		return vm, nil
+		memo.Keep(last, key.First)
+		return key, nil
 	}
 	// With one candidate its own failure is the reason; with several, which
 	// one the issuer meant is not known, so none is named in the text, and
@@ -369,26 +439,15 @@ func unnamedKey(doc *verificationmethod.DIDDocument, signer string, s Signed, ch
 	}
 }
 
-// sameKeyAllowed returns the first of ids that lists the public key of vm and
-// that allowed accepts, nil when there is none. It compares keys and checks no
-// signature, so it takes nothing from the KeyBudget.
-func sameKeyAllowed(doc *verificationmethod.DIDDocument, signer string, s Signed, ids []string, vm *verificationmethod.VerificationMethodEntry, allowed func(*verificationmethod.VerificationMethodEntry) error) (*verificationmethod.VerificationMethodEntry, string) {
-	want, err := verificationmethod.ECPubFromVM(vm)
-	if err != nil {
-		return nil, ""
-	}
-	sameKey := func(publicKey *ecdsa.PublicKey, _ string) error {
-		if !want.Equal(publicKey) {
-			return errors.New("another key")
-		}
-		return nil
-	}
-	for _, id := range ids {
-		if other, err := keyFor(doc, signer, s, id, sameKey); err == nil && allowed(other) == nil {
-			return other, id
+// sameKeyAllowed returns the first of the n keys at gives that has the public key of key and is allowed, nil when
+// there is none. It compares keys and checks no signature, so it takes nothing from the KeyBudget.
+func sameKeyAllowed(n int, at func(place int) *Key, key *Key) *Key {
+	for place := 1; place <= n; place++ {
+		if other := at(place); other.Err == nil && key.PublicKey.Equal(other.PublicKey) && other.Allowed() == nil {
+			return other
 		}
 	}
-	return nil, ""
+	return nil
 }
 
 // noKeyVerifiesError refuses a signature that names no kid when every listed
@@ -632,15 +691,15 @@ func signerOfKid(s Signed) (string, error) {
 	return document, nil
 }
 
-// ResolveKid makes a relative kid ("#key-1", "key-1") absolute against iss, a URL
-// with no fragment (vmurl.Base). vc-jose-cose §4.2 requires an absolute kid when
+// ResolveKid makes a relative kid ("#key-1", "key-1", "./key-1") absolute against iss, whose
+// fragment is dropped. vc-jose-cose §4.2 requires an absolute kid when
 // iss is absent, so a relative one without iss is refused before any DID is
-// resolved. SignerOf has already required iss to name the signer, so the kid
-// cannot point into another DID's document. Every route that verifies through
+// resolved. SignerOf has already required iss to name the signer. "//example:b#k" names a key of another
+// DID (RFC 3986 §5.2.2), which the signer's document must then list, as for the absolute kid. Every route that verifies through
 // Verify, JWT and COSE alike, reads a relative kid this way. ownDIDKey is
-// Signed.OwnDIDKey: such a proof reads a "#fragment" only, any other kid as written.
+// Signed.OwnDIDKey, which only changes what the error asks for.
 func ResolveKid(kid string, registered map[string]interface{}, ownDIDKey bool) (string, error) {
-	if !strings.HasPrefix(kid, "#") && (ownDIDKey || !vmurl.IsSegment(kid)) {
+	if kid == "" || urlref.Absolute(kid) {
 		return kid, nil
 	}
 	iss, _ := registered["iss"].(string)
@@ -651,14 +710,14 @@ func ResolveKid(kid string, registered map[string]interface{}, ownDIDKey bool) (
 		}
 		return "", fmt.Errorf("relative kid %q requires an iss claim; without one the kid must be %s: %w", errtext.Clip(kid), want, jose.ErrMalformed)
 	}
-	return vmurl.At(iss).Resolve(kid), nil
+	return urlref.At(iss).Resolve(kid), nil
 }
 
-// RequireAllowedKey runs the key checks every route makes after the signature
+// requireAllowedKey runs the key checks every route makes after the signature
 // verifies: the key usable at the current time (RequireUsableToVerify, which
 // says what accept does), and listed by doc for purpose, whatever accept says.
 // The key is not judged by a time the signer writes, such as proof.created or iat.
-func RequireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string, accept didresolver.AcceptKeyFunc) error {
+func requireAllowedKey(doc *verificationmethod.DIDDocument, vm *verificationmethod.VerificationMethodEntry, purpose string, accept didresolver.AcceptKeyFunc) error {
 	if err := doc.RequireUsableToVerify(purpose, vm.ID, accept); err != nil {
 		return err
 	}
